@@ -18,6 +18,23 @@ await check('commands require admitted active sessions and same-origin writes',a
  await denied(cg,'create_review',{patientId:'otherarea',fields:f.fields,evaluatedAt:new Date().toISOString()},'clinical_scope_denied');
  await denied('synthetic-homa-mcm.localtest','create_review',{patientId:'long',fields:f.fields,evaluatedAt:new Date().toISOString()},'clinical_scope_denied');
 });
+await check('surveillance source conditions remain filtered by server-side patient scope',async()=>{
+ const original=f.state().db.patientConditions||[];
+ f.change(s=>{s.db.patientConditions=[
+  {id:'synthetic-source-kisumu',patientId:'long',key:'malaria',status:'suspected'},
+  {id:'synthetic-source-homa',patientId:'homa',key:'tb',status:'confirmed'},
+  {id:'synthetic-source-other',patientId:'other',key:'diarrhoea',status:'suspected'}];});
+ try{
+  for(const route of ['state','state/collection?name=patientConditions']){
+   for(const [user,expected] of [[mcm,['synthetic-source-kisumu','synthetic-source-homa']],
+     ['synthetic-homa-mcm.localtest',['synthetic-source-homa']], ['synthetic-finance.localtest',[]]]){
+    const res=await f.call(route,{token:f.tokens[user]});assert.equal(res.status,200);
+    const rows=route==='state'?(res.body.db.patientConditions||[]):(res.body.records||[]);
+    assert.deepEqual(rows.map(row=>row.id).sort(),expected.slice().sort(),user+' '+route);
+   }
+  }
+ }finally{f.change(s=>{s.db.patientConditions=original;});}
+});
 await check('home visit writes respect trusted patient scope for field staff and lead MCM',async()=>{
  const form=(id,patientId)=>({c:'formRecords',id,set:{id,patientId,kind:'home_visit',status:'draft',data:{conditionToday:'Synthetic visit'}}});
  for(const [user,id,patientId,allowed] of [

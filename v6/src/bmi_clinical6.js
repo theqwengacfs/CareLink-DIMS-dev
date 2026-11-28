@@ -3,6 +3,18 @@
    & Medical Case Manager / Clinical Assistant Console (v2.5.0)
    ============================================================ */
 
+// The hosted API does not yet protect mcmNotes with patient-level scope.
+// Keep new SOAP entry closed until server authorization and held-work recovery
+// are reviewed; this client-side guard is not a security boundary.
+const SOAP_SECURITY_READY = false;
+function soapSafetyNotice(){
+  return `<div class="alert crit" role="alert" style="margin:12px 0"><div><b>SOAP privacy safeguard</b><span class="small">New SOAP entry is paused because the hosted service does not yet enforce patient-level access for these notes. Existing notes are preserved; do not use this ledger for confidential care until server protections and safe recovery are implemented.</span></div></div>`;
+}
+
+function nutritionSafetyNotice(){
+  return `<div class="alert crit" role="alert" style="margin:12px 0"><div><b>Clinical safety: nutrition calculations under review</b><span class="small">This screen may show generated values when measurements are missing, and some age-specific categories and charts are not validated. Do not use them for diagnosis, treatment or food-bag decisions. Check the original measurements and consult a qualified clinician.</span></div></div>`;
+}
+
 const BMI_BANDS = [
   { id:'sam',      min:0,    max:15.99, label:'Severely Underweight (SAM)', short:'Severe Underweight', tone:'b-crit', hex:'#DC2626', bg:'#FEF2F2', border:'#FCA5A5', guidance:'Urgent MCM/clinical review, therapeutic nutrition & Bag 1/2/Special dietary escalation.' },
   { id:'under',    min:16.0, max:18.49, label:'Moderately Underweight',     short:'Underweight',        tone:'b-warn', hex:'#D97706', bg:'#FFFBEB', border:'#FCD34D', guidance:'Priority nutrition support, 3-visit weight tracking & adherence check.' },
@@ -319,87 +331,12 @@ const BMI_CLINICAL = {
     </div>`;
   },
 
+  // Opening the console must never synthesize or replace clinical notes.
+  // Invalid existing storage is left untouched for an administrator to review.
   ensureClinicalStore(){
-    if(!DB.db) return;
-    if(Array.isArray(DB.db.mcmNotes) && DB.db.mcmNotes.length >= 8) return;
-    const pts = (DB.db.patients || []).filter(p => p && p.status !== 'archived');
-    const ksmPts = pts.filter(p => p.countyId === 'kisumu');
-    const hbPts  = pts.filter(p => p.countyId === 'homabay');
-    const pickCountyPt = (countyId, idx) => {
-      const pool = countyId === 'homabay' ? hbPts : ksmPts;
-      return pool[idx % Math.max(1, pool.length)] || pts[0] || { id:'p-1', countyId, areaId:countyId==='homabay'?'makongeni':'nyalenda', clinical:{ weightKg:51.2, heightCm:164, bmi:19.0 } };
-    };
-    const templates = [
-      { county:'kisumu', idx:0,  daysAgo:0,  author:'Kisumu MCM Lead', role:'Medical Case Manager', acuity:'moderate', bp:'118/76', pulse:78, temp:36.7, spo2:98,
-        subjective:'Appetite improving steadily on Bag 1 nutritional ration and daily multivitamin support; mild evening fatigue resolved.',
-        objective:'Afebrile, chest clear bilaterally, pedal oedema absent; weight gained +1.6 kg across last 3 home visits.',
-        assessment:'Recovering Moderate Thinness with verified ART adherence and stable vital signs.',
-        plan:'Continue fortnightly home nursing visits, maintain Bag 1 ration, and review at JOOTRH MOPC clinic in 14 days.' },
-      { county:'kisumu', idx:2,  daysAgo:1,  author:'Clinical Nursing Officer', role:'Clinical Officer / MCM', acuity:'critical', bp:'106/68', pulse:92, temp:37.2, spo2:96,
-        subjective:'Reports reduced oral intake over 5 days following oral candidiasis; caregiver requested urgent clinical review.',
-        objective:'Mucosal pallor mild, oral thrush resolving on topical therapy; MUAC in red/amber surveillance zone requiring therapeutic escalation.',
-        assessment:'Severe / Moderate Acute Malnutrition risk requiring targeted therapeutic foodbag and close hydration review.',
-        plan:'Escalate immediately to Special Therapeutic Food Bag, schedule 72-hour caregiver re-weigh, and coordinate facility lab review.' },
-      { county:'kisumu', idx:5,  daysAgo:2,  author:'Paediatric Nutrition Lead', role:'Medical Case Manager', acuity:'moderate', bp:'102/64', pulse:88, temp:36.8, spo2:99,
-        subjective:'Guardian reports improved appetite and 4 structured meals per day using fortified porridge flour.',
-        objective:'Linear growth and mid-upper arm circumference (+0.6 cm vs intake baseline) trending steadily into WHO green zone.',
-        assessment:'Sustained paediatric nutritional catch-up growth without intercurrent infection.',
-        plan:'Continue monthly Weight, BMI-for-Age and MUAC tape plotting; reinforce household WASH & safe water practices.' },
-      { county:'kisumu', idx:8,  daysAgo:4,  author:'Hospital Continuum Focal', role:'Hospital Liaison & MCM', acuity:'stable', bp:'126/80', pulse:74, temp:36.5, spo2:99,
-        subjective:'Discharged from Kisumu County Referral Hospital 10 days ago; tolerating oral regimen well with family supervision.',
-        objective:'Surgical/medical discharge summary verified on file; blood pressure controlled and mobility fully restored.',
-        assessment:'Smooth post-discharge hospital-to-home transition with zero readmission warning signs.',
-        plan:'Complete 30-day PDCA review on schedule and maintain routine home caregiver follow-up.' },
-      { county:'kisumu', idx:11, daysAgo:6,  author:'Kisumu MCM Lead', role:'Medical Case Manager', acuity:'stable', bp:'132/82', pulse:76, temp:36.6, spo2:98,
-        subjective:'Dual hypertension and glycaemic control stable; adheres to low-sodium dietary guidance from caregiver.',
-        objective:'Fasting capillary glucose within target; BMI maintained in healthy range with consistent 3-visit weigh-ins.',
-        assessment:'Well-controlled chronic NCD profile approaching self-reliant graduation readiness.',
-        plan:'Evaluate for structured graduation readiness at upcoming 90-day multi-disciplinary PDCA sitting.' },
-      { county:'homabay', idx:0, daysAgo:1,  author:'Homa Bay Clinical Desk', role:'Medical Case Manager', acuity:'moderate', bp:'122/78', pulse:80, temp:36.6, spo2:98,
-        subjective:'Completing Intensive Phase pulmonary TB therapy alongside Pyridoxine 50 mg daily; zero peripheral tingling or numbness.',
-        objective:'Respiratory rate 18/min, sputum conversion documented on clinic card; pill count confirms 98% adherence.',
-        assessment:'Pulmonary TB on treatment with full Pyridoxine neuropathy prophylaxis compliance and positive weight trajectory.',
-        plan:'Maintain monthly Pyridoxine safety check, Bag 2 household support, and Homa Bay County Referral TB clinic follow-up.' },
-      { county:'homabay', idx:3, daysAgo:3,  author:'Homa Bay Clinical Desk', role:'Medical Case Manager', acuity:'critical', bp:'108/70', pulse:90, temp:37.0, spo2:97,
-        subjective:'Post-hospitalisation recovery in Sofia catchment; appetite returning slowly with caregiver home visits.',
-        objective:'Hydration adequate, weight stabilised (+0.8 kg since discharge), wound dressing clean and dry.',
-        assessment:'Recovering acute illness requiring intensive bi-weekly nutritional & clinical monitoring.',
-        plan:'Provide Special Fortified Ration, review blood counts at Homa Bay Teaching & Referral Hospital next week.' },
-      { county:'homabay', idx:6, daysAgo:5,  author:'Homa Bay Clinical Desk', role:'Medical Case Manager', acuity:'stable', bp:'120/76', pulse:75, temp:36.6, spo2:99,
-        subjective:'Consistent ART adherence and thriving household vegetable kitchen garden supporting daily nutrition.',
-        objective:'BMI 21.4 kg/m² in WHO healthy band; dependent-child nutrition reviewed with normal MUAC.',
-        assessment:'Clinically and nutritionally stable household meeting 90-day care plan milestones.',
-        plan:'Continue routine 3-visit weigh-in schedule and prepare 120-day review summary.' }
-    ];
-    const baseDate = Date.now();
-    DB.db.mcmNotes = templates.map((t, i) => {
-      const p = pickCountyPt(t.county, t.idx);
-      const w = Number(p.clinical?.weightKg || 52.4);
-      const h = Number(p.clinical?.heightCm || 164);
-      const bmi = this.compute(w, h) || 19.5;
-      const dIso = new Date(baseDate - t.daysAgo * 86400000).toISOString().slice(0, 10);
-      return {
-        id: 'mcm-n' + (i + 1),
-        patientId: p.id,
-        countyId: p.countyId || t.county,
-        areaId: p.areaId || (t.county==='homabay' ? 'makongeni' : 'nyalenda'),
-        date: dIso,
-        authorName: t.author,
-        role: t.role,
-        acuity: t.acuity,
-        bp: t.bp,
-        pulse: t.pulse,
-        temp: t.temp,
-        spo2: t.spo2,
-        weightKg: w,
-        heightCm: h,
-        bmi,
-        subjective: t.subjective,
-        objective: t.objective,
-        assessment: t.assessment,
-        plan: t.plan
-      };
-    });
+    if(!DB.db) return false;
+    if(DB.db.mcmNotes == null) DB.db.mcmNotes = [];
+    return Array.isArray(DB.db.mcmNotes);
   },
 
   /* Helper: Foodbag / Therapeutic Regimen badge derived deterministically from clinical & household profile */
@@ -468,7 +405,7 @@ const BMI_CLINICAL = {
     const protocolQueue = allInfo.filter(x=>x.dueThreeVisitRule || x.plausibility.needsVerification || x.band.id==='sam');
     const selectedChildInfo = (params.childId && childCohort.find(x=>x.patient.id===params.childId)) || childCohort[0] || allInfo[0];
 
-    const sheetBar = `<div class="tabs" style="margin-bottom:16px">
+    const sheetBar = nutritionSafetyNotice() + `<div class="tabs" style="margin-bottom:16px">
       <button class="tab ${sheet==='overview'?'active':''}" data-act="go" data-v="bmiboard" data-sheet="overview">${ic('activity',14)} Anthropometric &amp; Nutritional Register (${num(allInfo.length)})</button>
       <button class="tab ${sheet==='children'?'active':''}" data-act="go" data-v="bmiboard" data-sheet="children">${ic('heart',14)} Child Growth Charts · Weight, BMI &amp; MUAC (${num(childCohort.length)})</button>
       <button class="tab ${sheet==='protocol'?'active':''}" data-act="go" data-v="bmiboard" data-sheet="protocol">${ic('shieldcheck',14)} 3-Visit Weigh-In &amp; Verification Queue (${num(protocolQueue.length)})</button>
@@ -700,6 +637,7 @@ const BMI_CLINICAL = {
 
   renderMcmConsole(user, params={}){
     if(!RBAC.can(user,'clinical.mcm',{}).ok) return deniedPanel('clinical.mcm');
+    if(params.tab==='surveillance') return renderPublicHealthReview(user);
     this.ensureClinicalStore();
     const tab = params.tab || 'triage';
     const ps = repo.patientList(user).filter(p=>p.status!=='archived');
@@ -707,7 +645,7 @@ const BMI_CLINICAL = {
     const over120 = ps.filter(p=>['active','extension'].includes(p.status) && PAT.days(p)>=120);
     const pendingDisch = ps.filter(p=>p.status==='discharge_recommended');
     const hospActive = repo.requests(user).filter(r=>!['closed','rejected','declined'].includes(r.status));
-    const notes = (DB.db.mcmNotes||[]).filter(n=>!user.countyId || isGlobal(user) || n.countyId===user.countyId);
+    const notes = (Array.isArray(DB.db.mcmNotes) ? DB.db.mcmNotes : []).filter(n=>!user.countyId || isGlobal(user) || n.countyId===user.countyId);
     const areas = [...new Set(ps.map(p=>p.areaId).filter(Boolean))];
 
     /* Pre-enrich clinical caseload once per render for symmetrical stratification & fast filtering */
@@ -749,7 +687,9 @@ const BMI_CLINICAL = {
       ['soap',      `SOAP Encounters & Vitals (${num(notes.length)})`],
       ['regimens',  'ARV / TB / Pyridoxine & Rx'],
       ['hospital',  `Hospital Continuum (${num(hospActive.length)})`],
-      ['pdca120',   `120+ Day PDCA Escalations (${num(over120.length)})`]
+      ['pdca120',   `120+ Day PDCA Escalations (${num(over120.length)})`],
+      ...(user.roleId==='mcm' && RBAC.can(user,'condition.aggregate',{}).ok && RBAC.can(user,'condition.view',{}).ok
+        ? [['surveillance','Public Health Review']] : [])
     ];
 
     let body = '';
@@ -933,15 +873,15 @@ const BMI_CLINICAL = {
                     ${p?`<button class="linkbtn reg-name-btn" data-act="go" data-v="patient" data-id="${esc(p.id)}">${esc(p.name)}</button>`:`<b>Patient</b>`}
                     <span class="xs mono muted">${esc(p?p.code:n.patientId)} · ${esc(areaName(n.areaId))}</span>
                   </div>
-                  <div class="xs muted">${esc(fmtDate(n.date))} · Signed by <b>${esc(n.authorName)}</b> (${esc(n.role)})</div>
+                  <div class="xs muted">${esc(fmtDate(n.date))} · Entered by <b>${esc(n.authorName)}</b> (${esc(n.role)})</div>
                 </div>
               </div>
               <div class="soap-vitals-strip">
                 ${badge('Acuity: '+titleCase(n.acuity||'moderate'), n.acuity==='critical'?'b-crit':n.acuity==='stable'?'b-ok':'b-warn')}
                 ${this.badgeHTML(n.bmi, true, p ? p.age : null)}
-                <span class="soap-vital-chip">BP <b>${esc(n.bp||'120/78')}</b></span>
-                <span class="soap-vital-chip">SpO2 <b>${esc(String(n.spo2||98))}%</b></span>
-                <span class="soap-vital-chip">Temp <b>${esc(String(n.temp||36.6))}&deg;C</b></span>
+                <span class="soap-vital-chip">BP <b>${esc(n.bp||'Not recorded')}</b></span>
+                <span class="soap-vital-chip">SpO2 <b>${n.spo2!=null ? esc(String(n.spo2))+'%' : 'Not recorded'}</b></span>
+                <span class="soap-vital-chip">Temp <b>${n.temp!=null ? esc(String(n.temp))+'&deg;C' : 'Not recorded'}</b></span>
                 ${n.weightKg?`<span class="soap-vital-chip">Wt <b>${Number(n.weightKg).toFixed(1)} kg</b></span>`:''}
               </div>
             </div>
@@ -1029,8 +969,9 @@ const BMI_CLINICAL = {
       'Integrated clinical caseload governance — acuity stratification, structured SOAP clinical encounters, WHO BMI & MUAC surveillance, ART/TB & Pyridoxine safety, hospital continuum, and 120+ day specialist PDCA escalations.',
       `<div class="row" style="gap:8px;flex-wrap:wrap">
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="bmiboard">${ic('pulse',15)} Anthropometric Register</button>
-        <button class="btn btn-sm btn-primary" data-act="mcm-soap-modal">${ic('plus',15)} New SOAP Encounter</button>
+        ${['mcm','nurse'].includes(user.roleId) ? `<button class="btn btn-sm btn-primary" data-act="mcm-soap-modal">${ic('plus',15)} New SOAP Encounter</button>` : ''}
       </div>`)
+    + nutritionSafetyNotice() + soapSafetyNotice()
     + `<div class="grid g4" style="margin-bottom:16px">
         ${kpi('Active clinical caseload', num(caseloadAll.length), `${num(pendingDisch.length)} graduation reviews ready`, 'info', 'users')}
         ${kpi('Critical clinical acuity', num(acuityCounts.critical), `${num(alerts.length)} total clinical protocol flags`, acuityCounts.critical?'crit':'ok', 'alert')}
@@ -1048,7 +989,6 @@ Object.assign(ACTIONS, {
     const ps = repo.patientList(AUTH.user).filter(p=>p.status!=='archived');
     const sel = d.id ? ps.find(x=>x.id===d.id) : ps[0];
     if(!sel) return toast('No patients in scope','','warn');
-    const info = BMI_CLINICAL.patientBmiInfo(sel);
     openModal({
       title:'Record / Verify Anthropometrics & BMI Nutritional Status',
       sub:'Enforces the Trial Report 3-visit weight rule and automatic plausibility checks.',
@@ -1060,8 +1000,8 @@ Object.assign(ACTIONS, {
           </select>
         </div>
         <div class="grid g2">
-          <div class="field"><label>Weight today (kg) *</label><input class="input" type="number" step="0.1" min="2" max="220" name="weightKg" value="${esc(String(info.weightKg))}" required></div>
-          <div class="field"><label>Height (cm) *</label><input class="input" type="number" step="0.5" min="45" max="220" name="heightCm" value="${esc(String(info.heightCm))}" required></div>
+          <div class="field"><label>Weight measured today (kg) *</label><input class="input" type="number" step="0.1" min="2" max="220" name="weightKg" required></div>
+          <div class="field"><label>Height measured today (cm) *</label><input class="input" type="number" step="0.5" min="45" max="220" name="heightCm" required></div>
         </div>
         <div class="field"><label>Weigh-in context</label>
           <select class="input" name="context">
@@ -1109,11 +1049,11 @@ Object.assign(ACTIONS, {
     render();
   },
   'mcm-soap-modal': (d={}) => {
-    if(!RBAC.can(AUTH.user,'clinical.mcm',{}).ok) return toast('Unauthorised','Clinical authority required.','err');
+    if(!SOAP_SECURITY_READY) return toast('SOAP entry paused','Server-side note privacy and safe recovery are not yet available.','err');
+    if(!AUTH.user || !['mcm','nurse'].includes(AUTH.user.roleId) || !RBAC.can(AUTH.user,'clinical.mcm',{}).ok) return toast('Unauthorised','Clinical authority required.','err');
     const ps = repo.patientList(AUTH.user).filter(p=>p.status!=='archived');
     const sel = d.id ? ps.find(x=>x.id===d.id) : ps[0];
     if(!sel) return toast('No patient in scope','','warn');
-    const bi = BMI_CLINICAL.patientBmiInfo(sel);
     openModal({
       title:'New Clinical SOAP Encounter (CareLink MCM v2.5.0)',
       sub:`${sel.name} (${sel.code}) · ${areaName(sel.areaId)}`,
@@ -1134,10 +1074,10 @@ Object.assign(ACTIONS, {
           </div>
         </div>
         <div class="grid g4">
-          <div class="field"><label>Weight (kg)</label><input class="input" type="number" step="0.1" name="weightKg" value="${esc(String(bi.weightKg))}"></div>
-          <div class="field"><label>Height (cm)</label><input class="input" type="number" step="0.5" name="heightCm" value="${esc(String(bi.heightCm))}"></div>
-          <div class="field"><label>BP (mmHg)</label><input class="input" name="bp" value="${esc(sel.clinical?.bp||'120/78')}"></div>
-          <div class="field"><label>SpO2 (%) / Temp (°C)</label><input class="input" name="spo2" value="98"></div>
+          <div class="field"><label>Weight measured today (kg)</label><input class="input" type="number" step="0.1" min="0.1" name="weightKg"></div>
+          <div class="field"><label>Height measured today (cm)</label><input class="input" type="number" step="0.1" min="0.1" name="heightCm"></div>
+          <div class="field"><label>BP measured today (mmHg)</label><input class="input" name="bp"></div>
+          <div class="field"><label>SpO2 measured today (%)</label><input class="input" type="number" min="1" max="100" step="0.1" name="spo2"></div>
         </div>
         <div class="grid g2">
           <div class="field"><label>S — Subjective (symptoms, appetite, adherence report) *</label><textarea class="input" name="subjective" rows="2" required></textarea></div>
@@ -1151,10 +1091,13 @@ Object.assign(ACTIONS, {
           hint:'Optional, and only ever as strong as it looks: a stylus line is recorded as a stylus line, a typed name as a typed name.' }) : ''}
       </form>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="mcm-soap-save">${ic('check',14)} Sign & Save SOAP Encounter</button>`
+        <button class="btn btn-primary" data-act="mcm-soap-save">${ic('check',14)} Save SOAP Encounter</button>`
     });
   },
   'mcm-soap-save': () => {
+    if(!SOAP_SECURITY_READY) return toast('SOAP entry paused','Server-side note privacy and safe recovery are not yet available.','err');
+    if(!AUTH.user || !['mcm','nurse'].includes(AUTH.user.roleId) || !RBAC.can(AUTH.user,'clinical.mcm',{}).ok)
+      return toast('Unauthorised','Clinical authority required.','err');
     const f = document.querySelector('#mcmSoapForm');
     if(!f) return;
     const fd = new FormData(f);
@@ -1165,18 +1108,25 @@ Object.assign(ACTIONS, {
     if(!subj || !obj || !ass || !plan) return toast('Incomplete SOAP note','Complete S, O, A and P sections.','err');
     const p = repo.patient(AUTH.user, fd.get('patientId'));
     if(!p) return toast('Patient outside scope','','err');
-    const w = Number(fd.get('weightKg')) || p.clinical?.weightKg || 55;
-    const h = Number(fd.get('heightCm')) || p.clinical?.heightCm || 165;
-    const bmi = BMI_CLINICAL.compute(w, h) || 20.2;
+    if(!BMI_CLINICAL.ensureClinicalStore()) return toast('Not saved','Clinical note storage needs review; no existing records were replaced.','err');
+    const value=(key)=>String(fd.get(key)||'').trim();
+    const wText=value('weightKg'), hText=value('heightCm'), spo2Text=value('spo2');
+    const w=wText ? Number(wText) : null, h=hText ? Number(hText) : null, spo2=spo2Text ? Number(spo2Text) : null;
+    if((wText && (!Number.isFinite(w)||w<=0)) || (hText && (!Number.isFinite(h)||h<=0)) ||
+       (spo2Text && (!Number.isFinite(spo2)||spo2<=0||spo2>100)))
+      return toast('Invalid measurement','Enter a positive measurement and an SpO2 between 1 and 100%.','err');
+    const bmi = w!==null && h!==null ? BMI_CLINICAL.compute(w,h) : null;
+    const bp=value('bp');
     p.clinical = p.clinical || {};
-    p.clinical.weightKg = w; p.clinical.heightCm = h; p.clinical.bmi = bmi;
-    p.clinical.bp = String(fd.get('bp')||'120/78');
-    BMI_CLINICAL.ensureClinicalStore();
+    if(w!==null) p.clinical.weightKg=w;
+    if(h!==null) p.clinical.heightCm=h;
+    if(bmi!==null) p.clinical.bmi=bmi;
+    if(bp) p.clinical.bp=bp;
     DB.db.mcmNotes.unshift({
       id:uid('soap'), patientId:p.id, countyId:p.countyId, areaId:p.areaId,
-      date:todayISO().slice(0,10), authorId:AUTH.user.id, authorName:AUTH.user.name.replace(/^Demo - /,''),
+      date:todayISO().slice(0,10), authorId:AUTH.user.id, authorName:String(AUTH.user.name||'').replace(/^Demo - /,''),
       role:(roleObj(AUTH.user.roleId)||{}).name||'Clinician',
-      acuity:fd.get('acuity')||'moderate', bp:p.clinical.bp, spo2:Number(fd.get('spo2'))||98, temp:36.7,
+      acuity:fd.get('acuity')||'moderate', bp:bp||null, spo2, temp:null,
       weightKg:w, heightCm:h, bmi, subjective:subj, objective:obj, assessment:ass, plan,
       /* The ink, if any, described for what it actually is. */
       signature: (typeof INK_PAD!=='undefined' && AUTH.user)
@@ -1184,10 +1134,10 @@ Object.assign(ACTIONS, {
         : undefined
     });
     AUDIT.append({ actor:AUTH.user.id, action:'clinical.soap.recorded', entity:'patient', entityId:p.id,
-      detail:`SOAP encounter (${fd.get('acuity')}) · BMI ${bmi}` });
+      detail:`SOAP encounter (${fd.get('acuity')}) · BMI ${bmi===null?'not recorded':bmi}` });
     DB.save();
     closeModal(true);
-    toast('SOAP encounter saved', `Recorded on ${p.code} with live BMI ${bmi}.`, 'ok');
+    toast('SOAP encounter recorded', 'The note is pending shared-save confirmation.', 'ok');
     render();
   }
 });
