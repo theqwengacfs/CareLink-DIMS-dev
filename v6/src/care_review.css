@@ -51,6 +51,7 @@
 .ink-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;pointer-events:none;color:var(--ink-3,#64748B);font-size:12px;font-weight:600;}
 .ink-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;}
 .ink-tools .xs{color:var(--ink-3,#64748B);font-variant-numeric:tabular-nums;}
+.ink-field [data-ink-error]:not(:empty){margin-top:6px;color:var(--crit,#B00020);font-weight:700;}
 .ink-typed{margin-top:6px;display:grid;gap:4px;}
 .ink-typed label{font-weight:600;color:var(--ink-3,#64748B);}
 .ink-field .xs.muted{margin-top:4px;}

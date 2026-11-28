@@ -116,6 +116,24 @@ ok('points are normalised to the canvas, so a phone and a desktop store comparab
       {width:600, height:180, getBoundingClientRect:()=>({left:0,top:0,width:300,height:90})});
     return p[0] === 600 && p[1] === 180; })()`), run(`JSON.stringify(INK_PAD.toCanvasSpace({clientX:300,clientY:90,pressure:0.5},{width:600,height:180,getBoundingClientRect:()=>({left:0,top:0,width:300,height:90})}))`));
 
+/* Limits must never silently replace the beginning of a signature or save a
+   truncated stroke. An incomplete mark is not a recordable signature. */
+run(`globalThis.__atLimit=INK.empty();
+  for(let i=0;i<220;i++) __atLimit=INK.addStroke(__atLimit,[[i*2,1,0.5]],{kind:'stylus'});
+  globalThis.__overLimit=INK.addStroke(__atLimit,[[999,1,0.5]],{kind:'stylus'});
+  globalThis.__longStroke=INK.addStroke(__pen,Array.from({length:901},(_,i)=>[i*2,0,0.5]),{kind:'stylus'});`);
+ok('at the stroke limit previous strokes are preserved, never shifted out',
+  run(`__overLimit.strokes.length===220 && JSON.stringify(__overLimit.strokes)===JSON.stringify(__atLimit.strokes) && !!__overLimit.captureError`));
+ok('a long stroke is not stored as a silently truncated mark',
+  run(`JSON.stringify(__longStroke.strokes)===JSON.stringify(__pen.strokes) && !!__longStroke.captureError && INK.toRecord(__longStroke)===null && INK.svg(__longStroke)===''`));
+run(`INK_PAD.down('sig-over',{clientX:0,clientY:0,pointerType:'pen'},null);
+  for(let i=1;i<=900;i++) INK_PAD.move('sig-over',{clientX:i*2,clientY:0,pointerType:'pen'},null);
+  INK_PAD.up('sig-over',{clientX:1800,clientY:0,pointerType:'pen'},null);`);
+ok('the controller rejects recording an over-limit mark and shows an accessible warning',
+  run(`!!INK_PAD.error('sig-over') && INK_PAD.record('sig-over')===null && /aria-live="polite"/.test(INK_PAD.field('sig-over')) && /not fully captured/.test(INK_PAD.field('sig-over'))`));
+ok('clear resets an over-limit pad so the user can try again',
+  run(`INK_PAD.reset('sig-over'); !INK_PAD.error('sig-over') && INK_PAD.record('sig-over')===null`));
+
 /* ---- wired into a real clinical record -------------------------------- */
 const clinical = fs.readFileSync(path.join(__dirname, '..', 'src', 'bmi_clinical6.js'), 'utf8');
 ok('the SOAP encounter offers a signature pad', /INK_PAD\.field\('mcm-soap-sign'/.test(clinical));

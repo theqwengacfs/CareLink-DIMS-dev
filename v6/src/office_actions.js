@@ -61,7 +61,7 @@ const FORMS_ACTIONS = {
   'preview-blank-form':(d)=>{
     const meta = FORM_KINDS[d.kind];
     if(!meta) return;
-    const blankRec = { id:'BLANK-'+meta.id.toUpperCase(), kind:meta.id, title:meta.title, status:'template', enteredBy:AUTH.user?.id||'', createdAt:todayISO(), data:{} };
+    const blankRec = { kind:meta.id, status:'template', data:{} };
     printDoc(meta.title+' (Blank Physical Form Template)', formDoc(blankRec));
   },
   'proofread-form':()=>{

@@ -11,6 +11,31 @@ assert.equal(snapshot({userAgent:'Windows NT Chrome/130'},1440).platform,'Window
 assert.equal(snapshot({userAgent:'Windows NT Chrome/130'},540).layout,'compact');
 assert.equal(snapshot({userAgent:'Windows NT Chrome/130'},1400).layout,'wide');
 run('DB.load();DB.seedDemo();');
+// Every mapped blank form is a template, not a generated patient record.
+// Physical pagination still requires browser and printer acceptance.
+run(`DB.db.patients=[{name:'Synthetic stray patient',code:'SYN-STRAY'}, {id:'synthetic-patient',name:'Synthetic patient',code:'SYN-1'}];`);
+for(const kind of JSON.parse(run('JSON.stringify(Object.keys(FORM_KINDS))'))){
+  const spec=JSON.parse(run(`JSON.stringify(FORM_SPECS[${JSON.stringify(kind)}])`));
+  const pages=[...new Set(spec.map(section=>section.page))];
+  const html=run(`formDoc({kind:${JSON.stringify(kind)},status:'template',data:{}})`);
+  assert.match(html,/Blank template/);assert.match(html,/Not a patient record/);
+  assert.doesNotMatch(html,/Synthetic stray patient|SYN-STRAY|BLANK-/i);
+  assert.doesNotMatch(html.slice(html.lastIndexOf('<b>Provenance.')),/Entered by|verified by/i);
+  const values=[...html.matchAll(/<span class="dv">([\s\S]*?)<\/span>/g)].map(match=>match[1]);
+  assert.equal(values.length,spec.reduce((sum,section)=>sum+section.fields.length,0),kind+' fields');
+  assert.ok(values.every(value=>value===''),kind+' blank values');
+  assert.equal((html.match(/class="doc-page-break"/g)||[]).length,pages.length-1,kind+' page breaks');
+  assert.equal((html.match(/class="doc-foot"/g)||[]).length,pages.length,kind+' page footers');
+  assert.ok(html.indexOf('class="doc-section"')<((html.indexOf('class="doc-page-break"')<0)?Infinity:html.indexOf('class="doc-page-break"')),kind+' must not break before first section');
+  for(const page of pages)assert.match(html,new RegExp(`Page ${page} of ${run(`FORM_KINDS[${JSON.stringify(kind)}].pages`)}`));
+  if(kind==='discharge')assert.match(html,/Only page 1 of the two-page discharge form was supplied/);
+  if(kind==='minor_assessment')assert.match(html,/printed on the paper form as Page 4 of 3/);
+}
+const templateWithData=run(`formDoc({kind:'home_visit',id:'synthetic-form',patientId:'synthetic-patient',patientName:'Synthetic name',status:'template',data:{conditionToday:'Synthetic note'}})`);
+assert.doesNotMatch(templateWithData,/synthetic-form|Synthetic patient|Synthetic name|SYN-1|Synthetic note/);
+const filled=run(`formDoc({kind:'home_visit',id:'synthetic-form',patientId:'synthetic-patient',status:'submitted',enteredBy:'synthetic-user',createdAt:'2026-01-02',data:{conditionToday:'Synthetic note'}})`);
+assert.match(filled,/Synthetic patient/);assert.match(filled,/synthetic-form/);assert.match(filled,/Entered by/);
+assert.doesNotMatch(filled,/Blank template|Not a patient record/);
 run('PRINT_CONTROL.open("workspace")');
 assert.ok(ctx.document.querySelector('#root'));
 assert.equal(run('typeof FORMS["print-settings"]'),'function');
