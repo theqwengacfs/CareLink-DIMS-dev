@@ -149,7 +149,7 @@ function hosted() {
     const reloaded=hosted();
     reloaded.ctx.localStorage.setItem('carelink.sync.outbox',c.ctx.localStorage.getItem('carelink.sync.outbox'));
     reloaded.ctx.fetch=async(url,init)=>{
-      reloaded.requests.push({url,init});return answer({ok:true,rev:13});
+      reloaded.requests.push({url,init});return answer({ok:true,rev:13,rejected:[]});
     };
     assert.equal(await reloaded.run('SYNC.attemptOutbox()'),true);
     const sent=JSON.parse(reloaded.requests[0].init.body);

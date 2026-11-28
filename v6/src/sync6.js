@@ -874,6 +874,22 @@ const SYNC = {
     if(!patches.length) return 0;
     let username = null;
     try{ username = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
+    // Never replace an unowned, unreadable or different account's legacy box.
+    // Same-owner overwrites and cross-tab races still require a new protocol.
+    let raw = null;
+    this._outboxBlocked = false;
+    try{ raw = Store.get(SYNC_OUTBOX_KEY); }catch(e){ this._outboxStorageFailed=true; return patches.length; }
+    if(raw){
+      const previous = this.loadOutbox();
+      if(!previous || !username || !previous.username || previous.username!==username){
+        this._outboxStorageFailed=true;
+        this._outboxBlocked=true;
+        this.state='error';
+        this.message='Existing browser work was not replaced. Current changes are not stored in the held-work box and may be lost if this page closes.';
+        this.bump();
+        return patches.length;
+      }
+    }
     this.outbox = Object.assign({}, this.outbox, {
       patches,
       rev: this.rev,
@@ -890,9 +906,10 @@ const SYNC = {
     return patches.length;
   },
 
-  /* Replay held work before anything else reads the shared record. Rejections
-     the host will never accept (a scope refusal) are reported and dropped;
-     transport failures keep the work here for the next attempt. */
+  /* Legacy replay remains unsafe: the host has no per-operation receipts and
+     an interrupted multi-chunk save may be repeated. Keep the original box on
+     refusal, partial acknowledgement or unknown outcome; this is containment,
+     not a safe recovery protocol. */
   async attemptOutbox(){
     if(this.kvBlocked() || this._clinicalBusy) return false;
     if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return false;
@@ -915,16 +932,11 @@ const SYNC = {
           method:'PUT', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({patches: slice, baseRev: this.rev, opId:'op-out-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7), ts:new Date().toISOString()})
         });
-        if(!r.ok){
-          if([403, 401, 409, 422].includes(r.status)){
-            /* The host will not accept this work: say so and stop holding it,
-               rather than pretending forever that it will be saved. */
-            this.outbox.authFailed = true;
-            this.clearOutbox();
-            this.state = 'error';
-            this.message = (r.body && r.body.error) || 'The shared online source refused work held on this device';
-            this.bump();
-          }
+        if(!r.ok || !r.body || !Array.isArray(r.body.rejected) || r.body.rejected.length || !Number.isSafeInteger(r.body.rev)){
+          this.state = 'error';
+          this.message = ((r.body && r.body.error) || 'Held work was refused or its outcome could not be confirmed') +
+            '. The original browser box was not removed; some changes may already have reached the shared source. Review with an authorized administrator.';
+          this.bump();
           return false;
         }
         rev = r.body.rev;
@@ -933,12 +945,18 @@ const SYNC = {
       this.saved = new Date().toISOString();
       DB.db.meta = Object.assign({}, DB.db.meta, {serverRev:rev, serverSaved:this.saved});
       this.clearOutbox();
-      this.state = 'connected';
-      this.message = 'Held work saved to the shared online source';
+      // The generic endpoint may silently skip malformed patches; no per-row
+      // receipt exists. Avoid displaying a green confirmed state here.
+      this.state = 'error';
+      this.message = 'The host reported no refusals and the browser box was removed. Individual receipt is not proven; verify each change on the shared source.';
       this.bump();
       return true;
     }catch(e){
-      this.holdWork();
+      // A lost response has an unknown outcome. Do not replace the original
+      // box from a possibly rebased/empty local diff.
+      this.state='error';
+      this.message='Held work could not be confirmed; some changes may already have reached the shared source. The original browser box was not removed. Review with an authorized administrator.';
+      this.bump();
       return false;
     }finally{
       this._inflight = false;
@@ -973,9 +991,11 @@ const SYNC = {
           const held = r.status >= 500 || r.status === 429 ? this.holdWork() : 0;
           this.state = 'error';
           this.message = (r.body.error || 'The shared online source refused the save') +
-            (held ? (this._outboxStorageFailed
-              ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
-              : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`) : '');
+            (held ? (this._outboxBlocked
+              ? ' Existing browser work was not replaced; current unsaved changes are not in the held-work box and may be lost if this page closes.'
+              : this._outboxStorageFailed
+                ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
+                : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`) : '');
           this.bump(); this._inflight=false; return;
         }
         // A PUT acknowledges our edits, not intervening remote revisions.
@@ -1007,10 +1027,12 @@ const SYNC = {
       APPX.dirty = remaining.length > 0;
       this._retry = 0;
       this.lastMerged = merged;
-      this.clearOutbox();
-      this.state = rejected.length ? 'error' : merged ? 'merge' : 'connected';
+      // A normal push cannot acknowledge an unrelated stored legacy box.
+      const held = this.heldOutbox();
+      this.state = rejected.length || held ? 'error' : merged ? 'merge' : 'connected';
       this.message = rejected.length
-        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${[...new Set(rejected.map(p=>p.reason))].join(', ')}).`
+        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${[...new Set(rejected.map(p=>p.reason))].join(', ')}).${held?' Existing held work was not removed.':''}`
+        : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';
       this.bump();
@@ -1025,7 +1047,9 @@ const SYNC = {
       this._retry++;
       const held = this.holdWork();
       this.state='error';
-      this.message = held && this._outboxStorageFailed
+      this.message = held && this._outboxBlocked
+        ? 'The shared online source is unreachable. Existing browser work was not replaced; current unsaved changes are not in the held-work box and may be lost if this page closes.'
+        : held && this._outboxStorageFailed
         ? 'The shared online source is unreachable and browser storage failed. Unsaved changes may be lost if this page closes.'
         : held
           ? `The shared online source is unreachable — ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`
