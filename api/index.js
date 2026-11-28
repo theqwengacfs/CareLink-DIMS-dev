@@ -5256,16 +5256,13 @@ async function handleRequest(req, res) {
   }
 
   /* 8. Merge Journal & Audit */
-  if (route === 'merge-journal' && method === 'GET') {
+  if ((route === 'merge-journal' || route === 'audit') && method === 'GET') {
     const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Authentication required' });
-    return sendJson(res, 200, { ok: true, entries: (state.mergeJournal || []).slice(0, 200) });
-  }
-
-  if (route === 'audit' && method === 'GET') {
-    const sess = await getSession(state, req);
-    if (!sess) return sendJson(res, 401, { ok: false, error: 'Authentication required' });
-    return sendJson(res, 200, { ok: true, entries: (state.audit || []).slice(-500) });
+    // Legacy entries have no trustworthy per-record access metadata and can
+    // contain sensitive values. Preserve them, but do not expose global logs
+    // until a separately reviewed, authorized access path exists.
+    return sendJson(res, 503, { ok: false, code: 'diagnostic_review_paused', error: 'Diagnostic log access is paused pending a privacy review.' });
   }
 
   /* 9. Shared Online Intelligence (/api/ai/probe & /api/ai/chat) */

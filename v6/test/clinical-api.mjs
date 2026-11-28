@@ -18,6 +18,22 @@ await check('commands require admitted active sessions and same-origin writes',a
  await denied(cg,'create_review',{patientId:'otherarea',fields:f.fields,evaluatedAt:new Date().toISOString()},'clinical_scope_denied');
  await denied('synthetic-homa-mcm.localtest','create_review',{patientId:'long',fields:f.fields,evaluatedAt:new Date().toISOString()},'clinical_scope_denied');
 });
+await check('global diagnostic endpoints fail closed without deleting legacy history',async()=>{
+ const oldJournal=f.state().mergeJournal, oldAudit=f.state().audit;
+ f.change(s=>{s.mergeJournal=[{id:'synthetic-conflict',collection:'mcmNotes',recordId:'synthetic-patient',kept:'SYNTHETIC-KEPT-SECRET',replaced:'SYNTHETIC-REPLACED-SECRET'}];
+  s.audit.push({seq:999999,action:'synthetic.event',detail:'SYNTHETIC-AUDIT-SECRET'});});
+ const journalBefore=JSON.stringify(f.state().mergeJournal),auditBefore=JSON.stringify(f.state().audit);
+ for(const route of ['merge-journal','audit']){
+  assert.equal((await f.call(route)).status,401);
+  for(const user of ['chief',cg,mcm,'synthetic-finance.localtest','synthetic-director.localtest']){
+   const res=await f.call(route,{token:f.tokens[user]});assert.equal(res.status,503,route+' '+user);
+   assert.equal(res.body.code,'diagnostic_review_paused');assert.doesNotMatch(JSON.stringify(res.body),/SYNTHETIC-(KEPT|REPLACED|AUDIT)-SECRET/);
+   assert.equal(res.headers['cache-control'],'no-store, max-age=0');
+  }
+ }
+ assert.equal(JSON.stringify(f.state().mergeJournal),journalBefore);assert.equal(JSON.stringify(f.state().audit),auditBefore);
+ f.change(s=>{s.mergeJournal=oldJournal;s.audit=oldAudit;});
+});
 await check('surveillance source conditions remain filtered by server-side patient scope',async()=>{
  const original=f.state().db.patientConditions||[];
  f.change(s=>{s.db.patientConditions=[

@@ -1257,9 +1257,8 @@ Object.assign(ACTIONS, {
     toast('Saved to Workspace Drafts','Open Workspace Drafts in the left navigation at any time to review or send.','ok');
     render();
   },
-  'mj-load': async () => {
-    SYNC.journal = await SYNC.mergeJournal();
-    render();
+  'mj-load': () => {
+    toast('Journal unavailable','Diagnostic access is paused for privacy review. This does not mean there are no conflicts.','warn');
   }
 });
 
