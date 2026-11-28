@@ -248,4 +248,26 @@ check('clinical console preserves existing notes and pauses SOAP entry until ser
  r(`DB.db.mcmNotes={unreadable:'synthetic retained value'};BMI_CLINICAL.ensureClinicalStore();`);
  assert.equal(r(`DB.db.mcmNotes.unreadable`),'synthetic retained value','invalid storage is not replaced');
 });
+check('workspace draft shortcuts retain visit and report drafts without inventing clinical data',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank(); AUTH.user={id:'synthetic-owner',roleId:'caregiver',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};
+   DB.db.patients=[{id:'synthetic-p',name:'Synthetic patient',countyId:'kisumu',areaId:'ombeyi',status:'active'}];
+   DB.db.visits=[];
+   DB.db.workspaceDrafts=['visit','request','report'].map((kind,i)=>({id:'synthetic-draft-'+i,kind,ownerId:'synthetic-owner',status:'draft',countyId:'kisumu',dept:'ministry',title:'Synthetic draft',summary:'Synthetic notes',payload:{patientId:'synthetic-p'}}));
+   DB.db.workspaceDrafts.push({id:'synthetic-other',kind:'message',ownerId:'synthetic-other-owner',status:'draft',countyId:'kisumu',dept:'ministry',title:'Other draft',payload:{thread:'global:all',text:'Synthetic message'}});
+   DB.db.drafts={'synthetic-other-owner:home_visit':{form:'home_visit',values:{notes:'keep'}}};
+   DB.save=()=>{};render=()=>{}; globalThis.__sendCount=0;MESSAGING.send=()=>{__sendCount++;return {id:'synthetic-message'}};`);
+ const before=r('JSON.stringify(DB.db.workspaceDrafts)');
+ const html=r('WORKSPACE_DRAFTS.render(AUTH.user)');
+ assert.match(html,/not submissions/);assert.doesNotMatch(html,/Sync Visit|Finalise/);
+ r(`for(let i=0;i<3;i++) ACTIONS['draft-sync-now']({id:'synthetic-draft-'+i});
+   ACTIONS['draft-sync-now']({id:'synthetic-other'});
+   ACTIONS['draft-discard-item']({id:'synthetic-other'});
+   ACTIONS['draft-discard-item']({id:'formdraft:synthetic-other-owner:home_visit'});`);
+ assert.equal(r('DB.db.visits.length'),0);assert.equal(r('JSON.stringify(DB.db.workspaceDrafts)'),before);
+ assert.equal(r('__sendCount'),0);assert.equal(r(`DB.db.drafts['synthetic-other-owner:home_visit'].values.notes`),'keep');
+ r(`DB.db.workspaceDrafts.push({id:'synthetic-own-message',kind:'message',ownerId:'synthetic-owner',status:'draft',payload:{thread:'global:all',text:'Synthetic message'}});
+   ACTIONS['draft-sync-now']({id:'synthetic-own-message'});ACTIONS['draft-sync-now']({id:'synthetic-own-message'});`);
+ assert.equal(r('__sendCount'),1);assert.equal(r(`DB.db.workspaceDrafts.find(d=>d.id==='synthetic-own-message').status`),'synced');
+});
 console.log(`Clinical UI/export: ${checks} policy groups passed`);
