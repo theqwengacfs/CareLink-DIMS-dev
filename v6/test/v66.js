@@ -133,21 +133,16 @@ test('3. All 4,000 patients have >=12 visits, 100% metadata & Child Weight/BMI/M
     const ch = repo.patientList(AUTH.user).find(p => p.age < 10);
     return BMI_CLINICAL.renderPatientGrowthCharts(ch);
   })()`));
-  ok('Child growth chart renders 3 SVG curves (Weight, BMI-for-Age & MUAC) with WHO/MoH cutoffs',
-    (childChartHtml.match(/<svg\b/g) || []).length >= 3 && /Weight-for-Age|Weight Trajectory/i.test(childChartHtml) && /BMI-for-Age/i.test(childChartHtml) && /MUAC/i.test(childChartHtml));
+  ok('Child visit panel shows recorded measurements without unvalidated reference curves',
+    childChartHtml.includes('Recorded visit measurements only') && !/WHO BMI-for-Age Curve|Shaded SAM/.test(childChartHtml));
 
   const bmiChildrenSheet = String(run(`BMI_CLINICAL.renderBmiBoard(AUTH.user, {sheet:'children'})`));
-  ok('BMI & Child Growth board renders dedicated Child Growth (Weight, BMI & MUAC) sheet',
-    /MUAC|Paediatric|Child/i.test(bmiChildrenSheet) && !bmiChildrenSheet.includes('Access denied'));
-
-  /* Verify redesigned Patient Anthropometric & Nutritional Register + Protocol Queue + Global Register Toolbar */
   const bmiOverview = String(run(`BMI_CLINICAL.renderBmiBoard(AUTH.user, {sheet:'overview'})`));
   const bmiProtocol = String(run(`BMI_CLINICAL.renderBmiBoard(AUTH.user, {sheet:'protocol'})`));
-  ok('Anthropometric & Nutritional Register renders symmetrical 6-band WHO matrix, theme-safe data-tone pills, unified reg-toolbar, foodbag tags & pagination',
-    bmiOverview.includes('bmi-band-grid') && bmiOverview.includes('data-tone="') && !bmiOverview.includes('style="background:#FEF2F2') &&
-    bmiOverview.includes('reg-toolbar') && bmiOverview.includes('anthro-bag-tag') && bmiOverview.includes('visit-dots-3') && bmiOverview.includes('reg-pager-bar'));
-  ok('3-Visit Weigh-In & Plausibility Verification Queue sheet renders cleanly',
-    bmiProtocol.includes('Anthropometric Action & Verification Register') && bmiProtocol.includes('reg-toolbar'));
+  ok('Care team can review recorded anthropometry with a clinical safety notice',
+    [bmiChildrenSheet,bmiOverview,bmiProtocol].every(html => html.includes('Recorded anthropometric measurements') && html.includes('nutrition calculations under review') && !html.includes('Access denied')));
+  ok('Unvalidated BMI bands, growth zoning and foodbag recommendations are not displayed',
+    !bmiOverview.includes('bmi-band-grid') && !bmiOverview.includes('anthro-bag-tag'));
 
   /* Verify Global Register Toolbar & Entity Cell applied to Master Patient Register */
   const ptRegHtml = String(run(`renderPatients(AUTH.user, {})`));
@@ -471,6 +466,7 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
 
   /* Pillar 1: Monday Management Meeting, Admin Assistant Secretary Desk & Post-Close AI Processing Engine */
   as('secretary.kisumu');
+  run(`MONDAY_PROC.ensureStore(); DB.db.mondayAgendas.push({id:'synthetic-agenda-v66',countyId:'kisumu',weekOf:'2026-10-26',title:'Synthetic meeting',pushedBy:'Synthetic secretary',chair:'Synthetic chair',venue:'Synthetic venue',items:[{time:'09:00',topic:'Synthetic agenda item',owner:'Synthetic lead'}]});`);
   const secDeskHtml = String(run(`MONDAY_PROC.render(AUTH.user, {tab:'secretary'})`));
   ok('Admin Assistant (secretary.kisumu) receives processed Master Agenda Pack & Minutes Recording Desk with custom template support',
     secDeskHtml.includes('Master Agenda') && secDeskHtml.includes('monday-minutes-save') && secDeskHtml.includes('monday-upload-minutes-tpl'));

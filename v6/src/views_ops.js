@@ -75,6 +75,19 @@ function renderLiaison(user){
   const done = mine.filter(r=>r.status==='completed');
   const feedbackItems = mine.filter(r=>r.postFollowUp);
   const unacked = feedbackItems.filter(r=>!r.postFollowUp.hospitalAck);
+  // A form describes a recorded encounter, not a confirmed current admission.
+  // Restrict the panel to patients in this focal person's assignments and the
+  // existing form visibility policy; never infer an outpatient from missing data.
+  const assignedPatientIds=new Set(mine.map(r=>r.patientId).filter(Boolean));
+  const forms=(typeof FORMSX!=='undefined' ? FORMSX.records(user) : [])
+    .filter(r=>assignedPatientIds.has(r.patientId) && ['submitted','verified'].includes(r.status));
+  const hospitalForms=kind=>forms.filter(r=>r.kind===kind);
+  const formSection=(kind,title)=>card(title,table([
+    {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||'Patient not available')},
+    {label:'Recorded visit date',render:r=>r.visitDate?esc(fmtDate(r.visitDate)):'Not recorded'},
+    {label:'Form status',render:r=>esc(titleCase(r.status))},
+    {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="open-form" data-id="${esc(r.id)}">Open form</button>`}
+  ],hospitalForms(kind),{emptyMsg:'No accessible submitted or verified forms of this type.'}));
   return pageHead('Focal person assignments','Only assignments made to you are visible, plus live post-visit caregiver clinic feedback (MOPC, GOPC, SOPC, Physiotherapy, Facility Referral).',
     '')
   + `<div class="grid g4" style="margin-bottom:16px">
@@ -82,6 +95,11 @@ function renderLiaison(user){
       ${kpi('Evidence to submit', num(done.length),'Receipts & clinical report',done.length?'warn':'ok','receipt')}
       ${kpi('Caregiver clinic feedback', num(unacked.length), `${feedbackItems.length} total MOPC/GOPC/Physio notes`, unacked.length?'info':'ok','send')}
       ${kpi('Completed', num(mine.filter(r=>['reconciled','closed'].includes(r.status)).length),'Reconciled or closed','ok','check')}
+    </div>
+    <div class="note" style="margin-bottom:14px">${ic('info',15)}<span>Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types, not confirmation of current admission or discharge. The same patient may appear in both. Check the current facility record before providing inpatient-only support.</span></div>
+    <div class="grid g2" style="margin-bottom:16px">
+      ${formSection('hospital_inpatient','Recorded inpatient forms')}
+      ${formSection('hospital_outpatient','Recorded outpatient forms')}
     </div>
     ${feedbackItems.length ? card('Caregiver Post-Visit Clinic & Referral Feedback Queue', table([
       {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
