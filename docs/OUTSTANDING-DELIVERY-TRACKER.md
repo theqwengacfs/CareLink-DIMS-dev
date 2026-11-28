@@ -56,6 +56,10 @@ This tracker records known outstanding work; it is **not** proof of completion, 
 - Do not publish real patient information, private organizational documents or credentials in this public repository. Real-data verification uses an approved private process.
 - Release only individually reviewed, tested and authorized changes; keep unmet items open. A passing build or Vercel preview is not clinical, security, privacy or physical-device acceptance.
 
+## Android and the 19-point extension
+
+The latest verbatim request is preserved in [audit/PROMPT-SOURCE-002.md](audit/PROMPT-SOURCE-002.md), with staged work and limitations in [audit/PROMPT-002-STATUS.md](audit/PROMPT-002-STATUS.md). The selected `android/` Capacitor build steps and integration blockers are in [ANDROID-STUDIO-TESTING.md](ANDROID-STUDIO-TESTING.md). This does not close any item or supersede earlier release gates.
+
 ## Cross-system upgrade — all open or partial
 
 Numbers follow the draft PR audit, not an assertion that the original prompts have been recovered.

@@ -182,4 +182,25 @@ check('Chief default role stays nonclinical; the existing audited target-account
  assert.equal(run('CARE_WORKFLOW.writer(AUTH.user,DB.db.patients[0],{},DB.db)'),false);
  run(`AUTH.user=DB.db.users.find(u=>u.id==='synthetic-mcm');`);assert.ok(run(`CARE_REVIEW.data('synthetic-p')`));
 });
+check('home visit forms use the existing clinical scope for field staff and the lead case manager',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();
+  DB.db.patients=[{id:'synthetic-kisumu',name:'Synthetic patient',countyId:'kisumu',areaId:'ombeyi',status:'active',intake:'2028-01-01'},
+   {id:'synthetic-homabay',name:'Synthetic patient two',countyId:'homabay',areaId:'makongeni',status:'active',intake:'2028-01-01'},
+   {id:'synthetic-other',name:'Synthetic patient three',countyId:'other',areaId:'other-area',status:'active',intake:'2028-01-01'}];
+  globalThis.__visit={visitDate:'2028-02-01',caregiverName:'Synthetic author',foodBagLeft:'No food bag left',atHome:'Yes',conditionToday:'Synthetic condition',caregiverRecommendation:'Synthetic follow-up'};`);
+ for(const role of ['caregiver','chw','mcm']){
+  r(`AUTH.user={id:'synthetic-${role}',username:'synthetic.${role}',roleId:'${role}',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
+  assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:__visit}).ok`),true,role+' draft');
+  assert.equal(r(`FORMSX.submit(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:{...__visit,visitDate:'2028-02-0${role==='caregiver'?2:role==='chw'?3:4}'}}).ok`),true,role+' submission');
+  assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit}).ok`),false,role+' outside county');
+ }
+ r(`AUTH.user={id:'synthetic-lead',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',status:'active'};`);
+ r(`globalThis.__leadDraft=FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit});`);
+ assert.equal(r('__leadDraft.ok'),true,'lead MCM existing clinical reach includes Homa Bay');
+ assert.equal(r(`FORMSX.submit(AUTH.user,{kind:'home_visit',id:__leadDraft.rec.id,patientId:'synthetic-homabay',data:__visit}).ok`),true,'lead MCM can submit in existing clinical reach');
+ assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-other',data:__visit}).ok`),false,'no unrestricted national access');
+ r(`AUTH.user.permOverrides={deny:['form.create']};`);
+ assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit}).ok`),false,'explicit account denial is respected');
+});
 console.log(`Clinical UI/export: ${checks} policy groups passed`);
