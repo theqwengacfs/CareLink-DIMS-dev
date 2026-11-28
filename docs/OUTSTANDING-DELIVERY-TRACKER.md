@@ -1,5 +1,7 @@
 # Outstanding delivery tracker
 
+**Current working sequence:** [sequential outstanding-work register](audit/SEQUENTIAL-OUTSTANDING-WORK.md). The older audit counts and verdicts below are historical and do not override the later safety findings, staged status or actual acceptance gates.
+
 > **Prompt source now available.** The verbatim prompt set was supplied on
 > 26 November 2026. See [audit/PROMPT-SOURCE-OF-TRUTH.md](audit/PROMPT-SOURCE-OF-TRUTH.md)
 > for provenance and [audit/PROMPT-AUDIT-001.md](audit/PROMPT-AUDIT-001.md) for the
