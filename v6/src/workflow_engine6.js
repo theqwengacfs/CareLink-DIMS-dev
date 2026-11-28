@@ -859,7 +859,7 @@ const WORKSPACE_DRAFTS = {
     }[k] || { label: 'Draft Item', tone: 'b-neutral', icon: 'edit' });
 
     return pageHead('Unified Workspace Drafts',
-      'Review, edit, sync or dispatch all unsent coordination messages, field home visits awaiting database sync, referral/operational requests and narrative reports from one structured hub.',
+      'Review held messages, visit notes, requests and reports. Visit, request and report drafts are not submissions: use the appropriate workflow and retain the draft until you have confirmed the result.',
       `<button class="btn btn-sm btn-primary" data-act="draft-new-modal">${ic('plus',15)} New Workspace Draft</button>`)
     + `<div class="grid g4" style="margin-bottom:14px">
         ${kpi('Total Open Drafts', num(items.length), 'Across your authorised workspace', items.length?'info':'ok', 'edit')}
@@ -880,8 +880,8 @@ const WORKSPACE_DRAFTS = {
         { label: 'Owner & Updated', render: d => `<div class="small">${esc(userName(d.ownerId).replace(/^Demo - /,''))}<div class="xs muted">${fmtDateTime(d.updatedAt)}</div></div>` },
         { label: 'Actions', cls: 'act', render: d => `<div class="row" style="gap:6px;justify-content:flex-end;flex-wrap:wrap">
             <button class="btn btn-xs btn-ghost" data-act="draft-open-target" data-id="${esc(d.id)}">Open Workspace</button>
-            ${d.source === 'workspace' ? `<button class="btn btn-xs btn-primary" data-act="draft-sync-now" data-id="${esc(d.id)}">${d.kind==='message'?'Send Now':d.kind==='visit'?'Sync Visit':'Finalise'}</button>` : ''}
-            ${(d.source === 'workspace' || d.source === 'form') ? `<button class="btn btn-xs btn-ghost" data-act="draft-discard-item" data-id="${esc(d.id)}">Discard</button>` : ''}
+            ${d.source === 'workspace' && d.ownerId === user.id && d.kind === 'message' ? `<button class="btn btn-xs btn-primary" data-act="draft-sync-now" data-id="${esc(d.id)}">Send Message</button>` : ''}
+            ${(d.source === 'form' || (d.source === 'workspace' && d.ownerId === user.id)) ? `<button class="btn btn-xs btn-ghost" data-act="draft-discard-item" data-id="${esc(d.id)}">Discard</button>` : ''}
           </div>` }
       ], shown) : emptyState('No open drafts in this category', 'Create a draft message, home visit, request or report above — or save any form mid-entry.', 'check'));
   }
@@ -898,41 +898,35 @@ if (typeof ACTIONS !== 'undefined') {
     'draft-sync-now': (d = {}) => {
       const list = DB.db.workspaceDrafts || [];
       const item = list.find(x => x.id === d.id);
-      if (!item) return;
-      if (item.kind === 'message' && item.payload?.thread && item.payload?.text) {
-        const res = MESSAGING.send(AUTH.user, { thread: item.payload.thread, text: item.payload.text });
-        if (res.error) return toast('Message could not be sent', res.error, 'err');
-      } else if (item.kind === 'visit' && item.payload?.patientId) {
-        const pt = (DB.db.patients || []).find(p => p.id === item.payload.patientId);
-        if (pt) {
-          DB.db.visits.push({
-            id: uid('v'), patientId: pt.id, by: AUTH.user.id, caregiverId: pt.caregiverId || AUTH.user.id,
-            countyId: pt.countyId, areaId: pt.areaId, date: todayISO().slice(0, 10), recordedAt: todayISO(),
-            type: 'home', weight: Number(item.payload.weight) || pt.clinical?.weightKg || 55,
-            heightCm: pt.clinical?.heightCm || 162, bmi: pt.clinical?.bmi || 20.8,
-            muacCm: Number(item.payload.muacCm) || pt.clinical?.muacCm || 23.5,
-            muacMm: Math.round((Number(item.payload.muacCm) || pt.clinical?.muacCm || 23.5) * 10),
-            gps: pt.gps, outcome: 'seen', summary: item.payload.notes || item.summary, notes: item.payload.notes || item.summary,
-            nextAction: 'Synced from Caregiver Workspace Drafts', nextDue: todayISO().slice(0, 10)
-          });
-          if (typeof DB.invalidateIndexes === 'function') DB.invalidateIndexes();
-        }
-      }
+      if (!item || !AUTH.user || item.ownerId !== AUTH.user.id || item.status !== 'draft')
+        return toast('Draft unavailable', 'Only the owner can send an active draft.', 'warn');
+      // A draft summary is not a completed visit, request or report. The old
+      // shortcut fabricated visit measurements and marked unsupported kinds as
+      // synced without submitting anything. Preserve the draft instead.
+      if (item.kind !== 'message')
+        return toast('Draft retained', 'Open the appropriate workflow to enter and submit this information; this draft was not submitted.', 'warn');
+      if (!item.payload?.thread || !item.payload?.text)
+        return toast('Draft retained', 'This message is incomplete; open the messaging workspace to review it.', 'warn');
+      const res = MESSAGING.send(AUTH.user, { thread: item.payload.thread, text: item.payload.text });
+      if (!res || res.error) return toast('Message could not be sent', res?.error || 'Please review the draft.', 'err');
       item.status = 'synced';
       item.syncedAt = todayISO();
       AUDIT.append({ actor: AUTH.user.id, action: 'workspace_draft.synced', entity: item.kind, entityId: item.id, detail: item.title });
       DB.save();
-      toast('Draft synced & committed', `${item.title} has been committed to the live CareLink database.`, 'ok');
+      toast('Message queued', 'Check the message and connection status; local changes are not proof of server receipt.', 'info');
       render();
     },
     'draft-discard-item': (d = {}) => {
       const id = String(d.id || '');
+      if (!AUTH.user) return;
       if (id.startsWith('formdraft:')) {
         const rawKey = id.slice(10);
-        if (DB.db.drafts) delete DB.db.drafts[rawKey];
+        if (!rawKey.startsWith(AUTH.user.id + ':') || !DB.db.drafts || !DB.db.drafts[rawKey]) return;
+        delete DB.db.drafts[rawKey];
       } else {
         const item = (DB.db.workspaceDrafts || []).find(x => x.id === id);
-        if (item) item.status = 'discarded';
+        if (!item || item.ownerId !== AUTH.user.id || item.status !== 'draft') return;
+        item.status = 'discarded';
       }
       DB.save();
       toast('Draft discarded', 'Removed from your active Workspace Drafts.', 'info');
@@ -945,7 +939,7 @@ if (typeof ACTIONS !== 'undefined') {
       const pts = canVisit ? repo.patientList(u).slice(0, 40) : [];
       openModal({
         title: 'Save New Workspace Draft',
-        sub: 'Hold a draft message, home visit, request or narrative report for review before syncing to the live register.',
+        sub: 'Keep a draft message, visit note, request or report for review. Visit, request and report drafts must be entered into their own workflows; saving here does not submit them.',
         body: `<form id="newWsDraftForm">
           <div class="grid g2">
             <div class="field"><label>Draft Category *</label>
