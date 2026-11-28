@@ -13,9 +13,9 @@
 
      - two devices editing different patients both succeed;
      - two devices editing different fields of one patient both succeed;
-     - two devices editing the same field: the later edit wins, and both values
-       are written to the host's merge journal for review. Nothing is lost
-       silently, and nobody is interrupted by a dialog.
+     - two devices editing the same field: the later edit wins. The host may
+       record both values in its journal, but access is paused for privacy
+       review and the record must be checked through an approved process.
 
    The client also polls for changes. When the host has moved on, only the
    records that changed are delivered (`/api/state?since=REV`), so a tablet on
@@ -1017,7 +1017,7 @@ const SYNC = {
       if(merged){
         const box = document.createElement('div');
         box.className = 'merge-note';
-        box.innerHTML = `<b>${merged} overlapping field${merged===1?'':'s'}</b> were changed on two devices and reconciled automatically. Both values are in the merge journal.`;
+        box.innerHTML = `<b>${merged} overlapping field${merged===1?'':'s'}</b> were changed on two devices and reconciled automatically. Journal access is paused for privacy review; verify the resulting record.`;
         document.body.appendChild(box);
         setTimeout(()=>box.remove(), 7000);
       }
@@ -1299,14 +1299,6 @@ const SYNC = {
   },
 
   /* ---- administrator operations --------------------------------------- */
-  async mergeJournal(){
-    const r = await this._json('api/merge-journal?limit=300');
-    return r.ok ? (r.body.entries||[]) : [];
-  },
-  async serverAudit(){
-    const r = await this._json('api/audit?limit=500');
-    return r.ok ? (r.body.entries||[]) : [];
-  },
   async rollback(rev, reason){
     const r = await this._json('api/rollback', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({toRev:rev, reason})});
@@ -1331,7 +1323,7 @@ function openSyncModal(){
     <div class="sync-row"><span>Last confirmed save</span><b>${esc((s.saved||'not yet').replace('T',' ').slice(0,19))}</b></div>
     <p class="small muted" style="margin:10px 0 0;text-align:left">Every PC, tablet and other client reads the same
     shared online source. Edits made on two clients are merged field by field by the online service; when both clients change the
-    <b>same</b> field the later edit may be kept and recorded in the merge journal. Offline drafts and held work are not a secure or lossless clinical vault; reconnect and verify the server accepted each change.</p>`;
+    <b>same</b> field the later edit may be kept and recorded in the merge journal, whose access is paused for privacy review. Offline drafts and held work are not a secure or lossless clinical vault; reconnect and verify the server accepted each change.</p>`;
   if(s.state==='device'){
     body += `<div class="alert warn" style="margin-top:12px">${ic('wifi',16)}<div><b>Offline/static mode</b>
       <span class="small">This local mode is not an approved secure clinical vault and does not provide managed-device enforcement or a shared save. Use synthetic demonstration data only.</span></div></div>
@@ -1347,27 +1339,12 @@ function openSyncModal(){
       <button class="btn btn-ghost" data-act="go" data-v="mergejournal">Merge journal</button>`});
 }
 
-/* Merge journal page: the audit view of automatic reconciliation. */
+/* Global diagnostic entries can contain confidential values. Do not display
+   previously fetched rows while access and per-record scope are reviewed. */
 function renderMergeJournal(user){
   if(!RBAC.has(user,'system.audit') && !RBAC.has(user,'audit.view')) return deniedPanel('system.audit');
-  const rows = SYNC.journal || null;
-  const body = rows===null
-    ? emptyState('Read the journal from the host','The journal is held on the online source, not in this browser.','refresh',
-        `<button class="btn btn-primary btn-sm" style="margin-top:10px" data-act="mj-load">Read the journal</button>`)
-    : (rows.length
-        ? table([
-            {label:'When', render:r=>esc(String(r.ts||'').replace('T',' ').slice(0,19))},
-            {label:'Who', render:r=>esc(r.actor||'—')},
-            {label:'Record', render:r=>`<b>${esc(r.collection)}</b> <span class="mono xs">${esc(r.record_id)}</span>`},
-            {label:'Field', render:r=>esc(r.field)},
-            {label:'This edit', render:r=>`<span class="mono xs">${esc(String(r.mine||'').slice(0,60))}</span>`},
-            {label:'Other copy', render:r=>`<span class="mono xs">${esc(String(r.theirs||'').slice(0,60))}</span>`},
-            {label:'Resolution', render:r=>badge(r.resolution||'kept','b-warn',false)}
-          ], rows)
-        : emptyState('Nothing to reconcile','No two devices have changed the same field since this database was created.','check'));
-  return pageHead('Merge journal','Every field that two devices changed at the same time, and how the host resolved it.',
-      `<button class="btn btn-sm btn-ghost" data-act="mj-load">${ic('refresh',15)} Refresh</button>`) +
-    `<div class="card"><div class="card-b">${body}</div></div>`;
+  return pageHead('Merge journal','Diagnostic access is temporarily paused for privacy review.') +
+    `<div class="card"><div class="card-b"><div class="alert warn">${ic('alert',16)}<div><b>Journal unavailable</b><span class="small">Existing entries are retained on the host, but cannot be reviewed here until an authorized access path is in place. This does not mean there are no conflicts; verify affected records through an approved process.</span></div></div></div></div>`;
 }
 
 /* Live presence and location. Coordinates are only ever taken when the person

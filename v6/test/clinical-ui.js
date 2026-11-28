@@ -12,6 +12,12 @@ run(`DB.db=DB.blank();DB.db.meta={schema:6,label:'Synthetic clinical UI fixture'
  AUTH.user=DB.db.users[0];SYNC.rebase();`);
 function check(name,fn){fn();checks++;console.log('  ok  '+name);}
 const J=code=>JSON.parse(run('JSON.stringify('+code+')'));
+check('merge journal does not display cached conflict values or claim no conflicts',()=>{
+ run(`SYNC.journal=[{actor:'synthetic',mine:'SYNTHETIC-PRIVATE-CONFLICT'}]`);
+ const html=run(`renderMergeJournal({id:'synthetic-admin',roleId:'chief'})`);
+ assert.match(html,/Journal unavailable/);assert.match(html,/does not mean there are no conflicts/);
+ assert.doesNotMatch(html,/SYNTHETIC-PRIVATE-CONFLICT|Nothing to reconcile/);
+});
 check('classification flags differ and use visible labels, not color alone',()=>{
  const html=run(`['2027-06-30','2026-06-30'].map(discharge=>CARE_REVIEW.flag({...DB.db.patients[0],status:'discharged',discharge},'2028-06-30')).join('')`);
  assert.match(html,/care-kind-repeat/);assert.match(html,/care-kind-returning/);assert.match(html,/within 12 months/);assert.match(html,/after 12 months/);
