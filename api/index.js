@@ -26,6 +26,7 @@ import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
 import devotionRules from '../v6/src/devotion_rules.js';
+import {readEquipmentLoans,equipmentLoanCommand,isEquipmentStaff} from './equipment-loans.mjs';
 
 /* The interactive evaluation deployment must be explicitly configured and
    backed by its own KV database. Its namespace must never address live keys. */
@@ -4925,6 +4926,42 @@ async function handleRequest(req, res) {
     });
   }
 
+  /* The equipment-loan ledger is server-owned and not part of generic sync or
+     the library. The explicit custodian appointment starts empty. */
+  if(route==='equipment-loans' && (method==='GET'||method==='POST')){
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to use equipment loans.'});
+    // Disabled by default: no production use until backup/recovery, account
+    // appointments, legacy inventory integrity and end-to-end UI are reviewed.
+    if(process.env.CARELINK_EQUIPMENT_LOANS_MODE!=='experimental-v1')return sendJson(res,503,{ok:false,code:'equipment_loans_not_ready',error:'Office equipment loans are not yet available.'});
+    const scope=principalScope(state,sess);
+    if(method==='GET'){
+      const result=readEquipmentLoans(state.equipmentLoanLedger,scope);
+      return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
+    }
+    const body=await readJsonBody(req),command=clipString(body.command||'',80),payload=safeObject(body.payload),requestId=String(body.requestId||'');
+    const now=nowISO();
+    const result=equipmentLoanCommand(state.equipmentLoanLedger,scope,command,payload,{
+      requestId,digest:sha256Hex(JSON.stringify(payload)),now,today:careRules.programDate(now),id:prefix=>prefix+'-'+crypto.randomUUID(),
+      existingInventoryItem:id=>(state.db.inventoryItems||[]).some(item=>item && String(item.id)===id),
+      activeStaff:(id,county)=>{
+        const user=activeServerUser(state,id);
+        if(!user || user.unconfirmed===true || user.countyId!==county)return false;
+        const cred=state.creds && state.creds[String(user.username||'').toLowerCase()];
+        return Boolean(cred && String(cred.id)===id && cred.active!==false && !cred.revokedAt && String(cred.countyId||'')===county && isEquipmentStaff({userId:id,roleId:cred.roleId,countyId:cred.countyId}));
+      }
+    });
+    if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
+    state.equipmentLoanLedger=result.ledger;
+    state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,scope.userId,'equipment_loan.'+command,'equipment_loan',String(result.record.id||'office-equipment'),'Office equipment loan action; details remain in the separate ledger.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,record:result.record,rev:state.rev,saved:state.saved});
+  }
+
   if(route==='devotions/command'&&method==='POST'){
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
@@ -5005,7 +5042,7 @@ async function handleRequest(req, res) {
     for (const p of patches) {
       if (!p || typeof p.c !== 'string' || !SAFE_COLLECTION.test(p.c) || FORBIDDEN_KEYS.has(p.c)) continue;
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes','equipmentLoanLedger'].includes(p.c)) {
         rejected.push({c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='execIssues'){rejected.push({c:p.c,id:p.id,reason:'coordination_command_required'});continue;}

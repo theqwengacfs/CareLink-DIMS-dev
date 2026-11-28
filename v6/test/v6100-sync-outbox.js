@@ -75,7 +75,7 @@ function hostedCtx() {
       DB.db.visits = [];
       AUTH.user = { id:'u-care-1', username:'caregiver.nyalenda', roleId:'caregiver', countyId:'kisumu', areaIds:['nyalenda'] };
       SYNC.loadToken(); SYNC.rev = 12;
-      SYNC._json = async (url, opts) => { if(/api\\/state$/.test(url) && opts && opts.method === 'PUT'){ __sent.push(JSON.parse(opts.body)); return { ok:true, status:200, body:{ rev:13, merged:0 } }; } return { ok:true, status:200, body:{} }; };`);
+      SYNC._json = async (url, opts) => { if(/api\\/state$/.test(url) && opts && opts.method === 'PUT'){ __sent.push(JSON.parse(opts.body)); return { ok:true, status:200, body:{ rev:13, merged:0, rejected:[] } }; } return { ok:true, status:200, body:{} }; };`);
     reloaded.ctx.__sent = [];
     const heldAfterReload = reloaded.run('SYNC.heldOutbox()');
     const replayed = await reloaded.run('SYNC.attemptOutbox()');
@@ -85,7 +85,7 @@ function hostedCtx() {
     check('the held visit carries its real content, not an empty shell',
       reloaded.ctx.__sent[0].patches.some(p => p.c === 'visits' && p.set && p.set.notes === 'Held visit' && p.set.weight === 48.2));
     check('the outbox is emptied once the host accepts the work', reloaded.run('SYNC.heldOutbox()') === 0);
-    check('the operator is told the held work was saved', reloaded.run(`SYNC.state === 'connected' && /Held work saved/.test(SYNC.message)`));
+    check('the operator is told individual receipt is not proven', reloaded.run(`SYNC.state === 'error' && /receipt is not proven/.test(SYNC.message)`));
   }
 
   /* 3. Held work is never published under a colleague's name. */
@@ -108,7 +108,7 @@ function hostedCtx() {
       other.result === false && other.posted === false && c.run('SYNC.heldOutbox()') === 1);
   }
 
-  /* 4. Work the host will never accept is reported and released, not held forever. */
+  /* 4. Refusal is not permission to discard the only held copy. */
   {
     const c = hostedCtx();
     c.run(`DB.db = DB.blank();
@@ -123,7 +123,7 @@ function hostedCtx() {
     const refused = await c.run(`SYNC._json = async () => ({ ok:false, status:403, body:{ ok:false, code:'scope_denied', error:'That patient is outside this account\\'s area.' } });
       (async () => { const result = await SYNC.attemptOutbox(); return { result, held: SYNC.heldOutbox(), message: SYNC.message }; })()`);
     check('a refusal the host will never accept is reported plainly', refused.result === false && /outside this account/.test(refused.message));
-    check('refused work is released rather than promising a save that cannot happen', refused.held === 0);
+    check('refused work remains in the original box for review', refused.held === 1);
   }
 
   /* 5. Signing out keeps held work for that account. */
@@ -213,6 +213,31 @@ function hostedCtx() {
     check('HTTP service failure also warns when browser storage fails', c.run(`/storage failed/i.test(SYNC.message) && /may be lost/i.test(SYNC.message) && SYNC.label()==='Unsaved work at risk'`));
   }
 
+  /* Synthetic containment checks: none imply idempotent replay or a vault. */
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank(); AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};
+      SYNC.storeToken('synthetic-token'); SYNC.rev=12; SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-visit',notes:'Synthetic entry'}); SYNC.holdWork();`);
+    const original=c.ctx.localStorage.getItem('carelink.sync.outbox');
+    c.run(`SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{c:'visits',id:'synthetic-visit',reason:'scope_denied'}]}});`);
+    check('HTTP 200 with refused rows retains the original box', await c.run('SYNC.attemptOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===original);
+    for(const status of [401,403,409,422,429,503]){
+      c.ctx.__status=status;
+      c.run(`SYNC._json=async()=>({ok:false,status:__status,body:{error:'Synthetic refusal'}});`);
+      check(`HTTP ${status} replay refusal retains the original box`, await c.run('SYNC.attemptOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===original);
+    }
+    c.run(`SYNC._json=async()=>({ok:true,status:200,body:{rev:13}});`);
+    check('malformed acknowledgement retains the original box', await c.run('SYNC.attemptOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===original);
+    c.run(`DB.db.visits=[]; SYNC._json=async()=>{throw Error('response lost');};`);
+    check('unknown replay outcome cannot replace the original box', await c.run('SYNC.attemptOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`/may already/.test(SYNC.message)`));
+    c.run(`AUTH.user={id:'synthetic-other',username:'synthetic.other'}; SYNC.rebase(); DB.db.visits.push({id:'synthetic-other-visit'});`);
+    c.run('SYNC.holdWork()');
+    check('a different account cannot overwrite an existing box during hold', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run('SYNC._outboxStorageFailed'));
+    c.run(`SYNC._json=async()=>({ok:true,status:200,body:{rev:13,merged:0,rejected:[]}});`);
+    await c.run('SYNC.push()');
+    check('an unrelated successful push cannot clear held work', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`SYNC.state==='error' && /not been confirmed/.test(SYNC.message)`));
+  }
   console.log(`sync-outbox: ${passed} checks passed`);
 })().catch((error) => {
   console.error(error);
