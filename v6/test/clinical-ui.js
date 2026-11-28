@@ -131,6 +131,36 @@ check('paper verification never invents discharge facts or overwrites a later cy
  assert.equal(facts.orphansPrevented,null);assert.equal(facts.daysInProgram,null);
  assert.equal(r(`FORMSX.verify(AUTH.user,'synthetic-paper-old').ok`),true);assert.equal(r('DB.db.patients[0].clinical.weightKg'),50);assert.equal(r('DB.db.patients[0].dischargeProtocol.believer'),'');
 });
+check('paper measurements stay on their source without inferred baseline or current BMI',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();AUTH.user={id:'synthetic-verifier',username:'mcm.kisumu',name:'Synthetic verifier',roleId:'mcm',countyId:'kisumu',status:'active'};
+  DB.db.patients=[{id:'synthetic-measure-p',name:'Synthetic patient',countyId:'kisumu',areaId:'ombeyi',status:'active',intake:'2028-01-01',careCycleId:'synthetic-cycle',heightCm:165,clinical:{weightKg:50,heightCm:160,bmi:19.5}},
+    {id:'synthetic-measure-empty',name:'Synthetic empty patient',countyId:'kisumu',areaId:'ombeyi',status:'active',intake:'2028-01-01',careCycleId:'synthetic-cycle-empty'}];
+  DB.db.formRecords=[{id:'synthetic-measure-form',kind:'home_visit',patientId:'synthetic-measure-p',cycleId:'synthetic-cycle',status:'submitted',enteredBy:'synthetic-other',visitDate:'2028-02-01',data:{weightKg:'20'}},
+    {id:'synthetic-measure-form-2',kind:'home_visit',patientId:'synthetic-measure-empty',cycleId:'synthetic-cycle-empty',status:'submitted',enteredBy:'synthetic-other',visitDate:'2028-02-01',data:{weightKg:'12',heightCm:'95',bmi:'13.3'}}];`);
+ const before=r('JSON.stringify(DB.db.patients[0].clinical)');
+ assert.equal(r(`FORMSX.verify(AUTH.user,'synthetic-measure-form').ok`),true);
+ assert.equal(r('JSON.stringify(DB.db.patients[0].clinical)'),before,'verification cannot combine a source weight with a stale height or replace current fields');
+ assert.equal(r('DB.db.patients[0].baselineWeightKg'),undefined);
+ assert.equal(r(`DB.db.formRecords.find(x=>x.id==='synthetic-measure-form').data.weightKg`),'20');
+ assert.equal(r(`FORMSX.verify(AUTH.user,'synthetic-measure-form-2').ok`),true);
+ assert.equal(r('DB.db.patients[1].clinical'),undefined);assert.equal(r('DB.db.patients[1].baselineWeightKg'),undefined);
+ assert.equal(r(`DB.db.formRecords.find(x=>x.id==='synthetic-measure-form-2').data.bmi`),'13.3','recorded source value retained');
+ const html=r(`formEditor('home_visit','synthetic-measure-p',null)`);
+ assert.match(html,/No automatic calculation or classification/);assert.match(html,/does not establish a clinical schedule/);
+ assert.match(html,/id="ff_heightCm"[^>]*value=""/);assert.match(html,/id="ff_bmi"[^>]*value=""/);
+ assert.doesNotMatch(html,/Weight check is DUE|Auto-calculates|Baseline height \(cm, for live BMI\)|Multivitamins follow a 7-day cycle/);
+ assert.match(html,/Older dates may have been calculated automatically/);
+ assert.match(html,/Legacy options are not validated treatment guidance/);
+ const source=r(`formDataFrom({get:k=>({kind:'home_visit',atHome:'Yes',weightKg:'50',heightCm:'160',bmi:'21.2'}[k]??''),getAll:()=>[]})`);
+ assert.equal(source.bmi,'21.2','form reader preserves a source BMI instead of recalculating it');
+ const noBmi=r(`formDataFrom({get:k=>({kind:'home_visit',atHome:'Yes',weightKg:'50',heightCm:'160'}[k]??''),getAll:()=>[]})`);
+ assert.equal(noBmi.bmi,'','weight and height do not silently manufacture BMI');
+ assert.ok(r(`FORMSX.validate('home_visit',{atHome:'Yes',bmi:'Infinity'}).errors.some(e=>/BMI recorded/.test(e))`));
+ const {run:eventRun}=makeCtx({setTimeout:()=>0,clearTimeout(){},document:{handlers:{},addEventListener(type,fn){if(new Error().stack.includes('forms.js:'))(this.handlers[type]??=[]).push(fn)},querySelector(){return null},querySelectorAll(){return[]},createElement(){return{}},body:{appendChild(){}},documentElement:{setAttribute(){},style:{setProperty(){}}}}});
+ assert.equal(eventRun(`(document.handlers.input||[]).length`),1,'exercise the form input listener');
+ assert.equal(eventRun(`(()=>{const form={elements:{kind:{value:'home_visit'},patientId:{value:'p'},visitDate:{value:'2028-01-01'},multivitaminDate:{value:'2028-01-01'},multivitaminExpectedUntil:{value:'2028-01-19'}},querySelectorAll:()=>[],querySelector:()=>null}; const e={target:{closest:()=>form}}; document.handlers.input.forEach(f=>f(e)); return form.elements.multivitaminExpectedUntil.value;})()`),'2028-01-19','editing must not replace recorded course end with an inferred seven-day date');
+});
 check('new / legacy paper drafts bind their actual source date on submission and cannot relink retained forms',()=>{
  const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
  r(`DB.db=DB.blank();DB.db.users=[{id:'synthetic-paper-author',name:'Synthetic paper author',roleId:'caregiver',countyId:'kisumu',areaIds:['ombeyi'],status:'active'},

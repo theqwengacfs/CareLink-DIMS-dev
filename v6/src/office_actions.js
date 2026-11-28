@@ -76,7 +76,7 @@ const FORMS_ACTIONS = {
     if(!box){ box = document.createElement('div'); box.id='proofreadBanner'; f.prepend(box); }
     box.innerHTML = `<div class="alert ${v.ok?'ok':'warn'}" style="margin-bottom:12px">
       ${ic(v.ok?'check':'alert',16)}
-      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Calculated BMI: ${esc(data.bmi)} kg/m²`:''}</b>
+      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Recorded BMI: ${esc(data.bmi)} kg/m² (provenance unverified; not classified)`:''}</b>
         <div class="xs" style="margin-top:3px">${v.ok ? 'All required Trial Report fields & skip-logic dependencies pass validation. Ready to submit for County Admin Assistant verification.' : 'Please review before submitting: '+v.errors.map(esc).join(' · ')}</div>
       </div>
     </div>`;
