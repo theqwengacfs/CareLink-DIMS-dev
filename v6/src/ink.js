@@ -45,7 +45,9 @@ const INK = (() => {
       const point = [Math.round(x * 2) / 2, Math.round(y * 2) / 2, Math.round((Number.isFinite(pr) ? pr : 0.5) * 100) / 100];
       out.push(point);
       last = point;
-      if (out.length >= MAX_POINTS_PER_STROKE) break;
+      // Keep one extra point only to detect overflow; do not silently keep
+      // the first part of a long mark and represent it as the whole mark.
+      if (out.length > MAX_POINTS_PER_STROKE) break;
     }
     return out;
   }
@@ -58,9 +60,14 @@ const INK = (() => {
      array that a save is reading. */
   function addStroke(pad, points, meta = {}) {
     const base = pad && Array.isArray(pad.strokes) ? pad : empty();
+    if (base.captureError) return base;
     const stroke = thin(points);
     if (!stroke.length) return base;
-    const strokes = base.strokes.length >= MAX_STROKES ? base.strokes.slice(1).concat([stroke]) : base.strokes.concat([stroke]);
+    if (stroke.length > MAX_POINTS_PER_STROKE || base.strokes.length >= MAX_STROKES) {
+      // Preserve previous strokes, but prohibit recording a partial mark.
+      return { ...base, captureError:'This mark exceeded the pad limit and was not fully captured. Clear it and draw a shorter mark.' };
+    }
+    const strokes = base.strokes.concat([stroke]);
     const kinds = Array.from(new Set((base.kinds || []).concat([meta.kind || 'pointer'])));
     return {
       ...base,
@@ -111,6 +118,7 @@ const INK = (() => {
      guessed, and `verification` is always `unverified` — only the clinical review
      step may change what a document claims about a signature. */
   function toRecord(pad, meta = {}) {
+    if (pad && pad.captureError) return null;
     const method = meta.typed ? 'typed' : methodOf(pad);
     return {
       format: FORMAT,
@@ -156,7 +164,7 @@ const INK = (() => {
     return stroke.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]} ${p[1]}`).join(' ');
   }
   function svg(pad, opts = {}) {
-    if (isEmpty(pad)) return '';
+    if (isEmpty(pad) || pad.captureError) return '';
     const w = pad.width || opts.width || 300;
     const h = pad.height || opts.height || 120;
     const paths = pad.strokes.map(s => `<path d="${pathData(s)}" fill="none" stroke="${opts.stroke || '#162F59'}" stroke-width="${opts.sw || 2}" stroke-linecap="round" stroke-linejoin="round"/>`).join('');

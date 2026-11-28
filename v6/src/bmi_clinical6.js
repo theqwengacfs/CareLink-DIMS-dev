@@ -675,6 +675,8 @@ Object.assign(ACTIONS, {
     const ass = String(fd.get('assessment')||'').trim();
     const plan = String(fd.get('plan')||'').trim();
     if(!subj || !obj || !ass || !plan) return toast('Incomplete SOAP note','Complete S, O, A and P sections.','err');
+    if(typeof INK_PAD!=='undefined' && INK_PAD.error('mcm-soap-sign'))
+      return toast('Signature incomplete',INK_PAD.error('mcm-soap-sign'),'err');
     const p = repo.patient(AUTH.user, fd.get('patientId'));
     if(!p) return toast('Patient outside scope','','err');
     if(!BMI_CLINICAL.ensureClinicalStore()) return toast('Not saved','Clinical note storage needs review; no existing records were replaced.','err');

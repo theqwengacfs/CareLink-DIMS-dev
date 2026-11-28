@@ -46,6 +46,7 @@ const INK_PAD = (() => {
         <span class="xs" data-ink-method="${escapeAttr(id)}">${escapeAttr(INK.describeMethod(pad))}</span>
         <span class="xs" data-ink-count="${escapeAttr(id)}">${INK.pointCount(pad)} points</span>
       </div>
+      <div class="xs" role="status" aria-live="polite" data-ink-error="${escapeAttr(id)}">${escapeAttr(pad.captureError || '')}</div>
       <div class="ink-typed">
         <label class="xs" for="${escapeAttr(id)}-typed">Or record a typed name (saved as typed, not as a signature)</label>
         <input class="input" id="${escapeAttr(id)}-typed" name="${escapeAttr(name)}Typed" autocomplete="off"
@@ -78,8 +79,9 @@ const INK_PAD = (() => {
   /* Begin a stroke. Returns false when the event carries no position, which is
      how a keyboard "press" on the pad is ignored. */
   function down(id, ev, canvas) {
-    const st = live[id] = { drawing: true, points: [toCanvasSpace(ev, canvas)], kind: INK.kindOf(ev) };
     const pad = padFor(id);
+    if (pad.captureError) return false;
+    live[id] = { drawing: true, points: [toCanvasSpace(ev, canvas)], kind: INK.kindOf(ev) };
     pads[id] = { ...pad, startedAt: pad.startedAt || new Date().toISOString() };
     return true;
   }
@@ -134,11 +136,13 @@ const INK_PAD = (() => {
   function isEmpty(id) { return INK.isEmpty(pads[id]); }
   function points(id) { return INK.pointCount(pads[id]); }
   function method(id) { return INK.methodOf(pads[id]); }
+  function error(id) { return (pads[id] && pads[id].captureError) || ''; }
 
   /* What a save stores. `null` means "nothing was drawn": callers must then omit
      the signature rather than write an empty one. */
   function record(id, meta = {}) {
     const pad = pads[id];
+    if (pad && pad.captureError) return null;
     const typedEl = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById(id + '-typed') : null;
     const typed = typedEl && typedEl.value ? String(typedEl.value).trim() : '';
     if (!INK.isEmpty(pad)) {
@@ -158,6 +162,6 @@ const INK_PAD = (() => {
 
   function svg(id, opts) { return INK.svg(pads[id], opts); }
 
-  return { field, down, move, up, repaint, reset, isEmpty, points, method, record, caption, svg, padFor, toCanvasSpace };
+  return { field, down, move, up, repaint, reset, isEmpty, points, method, error, record, caption, svg, padFor, toCanvasSpace };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = INK_PAD;

@@ -990,9 +990,11 @@ function updateMarks(id){
   try{
     const methodEl = document.querySelector && document.querySelector(`[data-ink-method="${id}"]`);
     const countEl = document.querySelector && document.querySelector(`[data-ink-count="${id}"]`);
+    const errorEl = document.querySelector && document.querySelector(`[data-ink-error="${id}"]`);
     const emptyEl = document.querySelector && document.querySelector(`[data-ink-empty="${id}"]`);
     if (methodEl) methodEl.textContent = INK.describeMethod(INK_PAD.padFor(id));
     if (countEl) countEl.textContent = INK_PAD.points(id) + ' points';
+    if (errorEl) errorEl.textContent = INK_PAD.error(id);
     if (emptyEl) emptyEl.style.display = INK_PAD.isEmpty(id) ? '' : 'none';
     const hidden = document.querySelector && document.querySelector(`[data-ink-record="${id}"]`);
     if (hidden){

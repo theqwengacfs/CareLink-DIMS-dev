@@ -886,17 +886,21 @@ if(typeof document!=='undefined' && !window.__formLiveWired){
 /* ---------------- printable document ---------------- */
 function formDoc(rec){
   const meta = FORMSX.meta(rec.kind), spec=FORM_SPECS[rec.kind]||[];
-  const data = rec.data||{};
-  const p = DB.db.patients.find(x=>x.id===rec.patientId);
-  let page=0;
-  const rows = spec.map(sec=>{
-    const brk = sec.page!==page;
+  const template = rec.status==='template';
+  const data = template ? {} : (rec.data||{});
+  const p = template || rec.patientId==null ? null : (DB.db.patients||[]).find(x=>x.id===rec.patientId);
+  let page=null;
+  const rows = spec.map((sec, index)=>{
+    // The first section follows the header; breaking before it prints a
+    // header-only sheet. Only later transitions need a page break.
+    const brk = page!==null && sec.page!==page;
+    const lastOnPage = !spec[index+1] || spec[index+1].page!==sec.page;
     page=sec.page;
     return `${brk?'<div class="doc-page-break"></div>':''}
       <div class="doc-section"><h4>${esc(sec.section)}</h4>
       ${sec.fields.map(f=>`<div class="doc-row"><span class="dl">${esc(f.l)}</span><span class="dv">${
         f.t==='checks' ? esc(Array.isArray(data[f.k])? data[f.k].join(', ') : data[f.k]||'') : esc(data[f.k]??'')}</span></div>`).join('')}
-      <div class="doc-foot">Page ${sec.page} of ${meta.pages}${rec.kind==='minor_assessment'&&sec.page===4?' (printed on the paper form as Page 4 of 3)':''}</div></div>`;
+      ${lastOnPage?`<div class="doc-foot">Page ${sec.page} of ${meta.pages}${rec.kind==='minor_assessment'&&sec.page===4?' (printed on the paper form as Page 4 of 3)':''}</div>`:''}</div>`;
   }).join('');
   return `<div class="form-doc">
     <div class="doc-head">
@@ -907,14 +911,14 @@ function formDoc(rec){
       <div class="doc-code">${esc(meta.formNo||'')}</div>
     </div>
     <div class="doc-meta">
-      <span><b>Patient</b> ${esc(rec.patientName||p?.name||'')}</span>
+      <span><b>Patient</b> ${template?'':esc(rec.patientName||p?.name||'')}</span>
       <span><b>Code</b> ${esc(p?.code||'')}</span>
-      <span><b>Record</b> ${esc(rec.id)}</span>
-      <span><b>Status</b> ${esc(titleCase(rec.status))}</span>
+      <span><b>${template?'Document':'Record'}</b> ${template?'Blank template':esc(rec.id)}</span>
+      <span><b>Status</b> ${template?'Not a patient record':esc(titleCase(rec.status))}</span>
     </div>
     ${rows}
-    ${meta.partial?`<div class="doc-note"><b>Reproduction note.</b> Only page 1 of the two-page discharge form was supplied. Page 2 has not been invented. This record is a partial electronic reproduction.</div>`:''}
-    <div class="doc-note"><b>Provenance.</b> ${esc(meta.source)}. Entered by ${esc(userName(rec.enteredBy))} on ${esc((rec.enteredAt||rec.createdAt||'').slice(0,10))}${rec.verifiedBy?`; verified by ${esc(userName(rec.verifiedBy))} on ${esc((rec.verifiedAt||'').slice(0,10))}`:''}.</div>
+    ${meta.partial?`<div class="doc-note"><b>Reproduction note.</b> Only page 1 of the two-page discharge form was supplied. Page 2 has not been invented. This ${template?'template':'record'} is a partial electronic reproduction.</div>`:''}
+    <div class="doc-note"><b>Provenance.</b> ${esc(meta.source)}.${template?' Blank template; no patient entry or verification is asserted.':` Entered by ${esc(userName(rec.enteredBy))} on ${esc((rec.enteredAt||rec.createdAt||'').slice(0,10))}${rec.verifiedBy?`; verified by ${esc(userName(rec.verifiedBy))} on ${esc((rec.verifiedAt||'').slice(0,10))}`:''}.`}</div>
   </div>`;
 }
 
