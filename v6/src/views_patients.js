@@ -873,12 +873,12 @@ function patientClinical(user,p){
       : `<div class="alert info" style="margin-bottom:14px">${ic('info',15)}<div><span class="small">No medication allergy recorded. That is not the same as no allergy: ask at every visit and record the answer.</span></div></div>`}
     ${typeof nutritionSafetyNotice==='function' ? nutritionSafetyNotice() : ''}
     <div class="grid g4" style="margin-bottom:16px">
-      ${kpi('Weight & Height', c.weightKg?`${c.weightKg} kg · ${c.heightCm||'-'} cm`:'-', bi?`Baseline ${bi.baselineWeightKg} kg (${bi.weightDeltaKg>=0?'+':''}${bi.weightDeltaKg} kg)`:'Most recently recorded','','activity')}
-      ${kpi(p.age<18?'WHO BMI-for-Age':'Adult BMI', bi?`${bi.bmi} kg/m²`:'-', bi?bi.band.short:'Nutritional band','info','heart')}
-      ${kpi('MUAC Arm Tape', bi?`${bi.muacCm} cm (${bi.muacMm} mm)`:'-', bi?bi.muacBand.short:'Arm circumference', bi&&bi.muacBand.id==='sam'?'crit':(bi&&bi.muacBand.id==='mam'?'warn':'ok'),'shield')}
+      ${kpi('Recorded weight & height', `${bi?.weightKg != null ? bi.weightKg+' kg' : 'Weight not recorded'} · ${bi?.heightCm != null ? bi.heightCm+' cm' : 'Height not recorded'}`, 'Verify dates and source','','activity')}
+      ${kpi('Recorded BMI', bi?.bmi != null ? `${bi.bmi} kg/m²` : 'Not recorded', 'Not classified','info','heart')}
+      ${kpi('Recorded MUAC', bi?.muacMm != null ? `${bi.muacMm} mm` : 'Not recorded', 'Not classified','','shield')}
       ${kpi('Adherence', c.adherence||'-','Self-reported at visit','',"check")}
     </div>
-    ${typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.renderPatientGrowthCharts ? `<div style="margin-bottom:16px">${card(p.age<18?`Child Weight, BMI-for-Age & MUAC Growth Charts (${p.age} yrs)`:'Longitudinal Weight, BMI & MUAC Surveillance', BMI_CLINICAL.renderPatientGrowthCharts(p), {sub:'Plotted across all recorded Home, Hospital & Homestay visits.'})}</div>` : ''}
+    ${typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.renderPatientGrowthCharts ? `<div style="margin-bottom:16px">${card('Recorded visit measurements', BMI_CLINICAL.renderPatientGrowthCharts(p), {sub:'Reference curves are paused pending validation.'})}</div>` : ''}
     <div class="grid g3">
       ${card('Clinical summary', `<dl class="dl">
         <dt>Primary diagnosis</dt><dd>${esc(c.diagnosis||'-')}</dd>
@@ -953,7 +953,7 @@ function patientVisits(user,p,params={}){
   const hsN = vs.filter(v=>v.type==='homestay').length;
   const shown = !vtype ? vs : vs.filter(v=>vtype==='home' ? (v.type==='home'||v.type==='clinical') : v.type===vtype);
   const growthPanel = (typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.renderPatientGrowthCharts && (p.age < 18 || RBAC.has(user,'patient.view.clinical') || RBAC.has(user,'visit.create')))
-    ? `<div style="margin-bottom:16px">${card(p.age<18?`Child Growth Curves — Weight, BMI-for-Age & MUAC (${p.age} yrs)`:'Anthropometric Growth Trajectory Across Visits', BMI_CLINICAL.renderPatientGrowthCharts(p))}</div>`
+    ? `<div style="margin-bottom:16px">${card('Recorded visit measurements', BMI_CLINICAL.renderPatientGrowthCharts(p))}</div>`
     : '';
   return `<div class="grid g4" style="margin-bottom:14px">
       ${kpi('Total visits recorded', num(vs.length), 'Longitudinal care continuum','info','activity')}

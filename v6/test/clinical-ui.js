@@ -270,4 +270,46 @@ check('workspace draft shortcuts retain visit and report drafts without inventin
    ACTIONS['draft-sync-now']({id:'synthetic-own-message'});ACTIONS['draft-sync-now']({id:'synthetic-own-message'});`);
  assert.equal(r('__sendCount'),1);assert.equal(r(`DB.db.workspaceDrafts.find(d=>d.id==='synthetic-own-message').status`),'synced');
 });
+check('nutrition review never invents missing measurements or unvalidated child classifications',()=>{
+ const {run:r,ctx:c}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();AUTH.user={id:'synthetic-cg',roleId:'caregiver',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};
+   DB.db.patients=[{id:'synthetic-missing',name:'Synthetic missing values',code:'SYN-MISSING',countyId:'kisumu',areaId:'ombeyi',status:'active',clinical:{}},
+     {id:'synthetic-child',name:'Synthetic child',code:'SYN-CHILD',countyId:'kisumu',areaId:'ombeyi',status:'active',age:2,clinical:{weightKg:11,muacCm:12.4}}];
+   DB.db.visits=[{id:'synthetic-observation',patientId:'synthetic-child',date:'2028-01-01',weight:10},
+     {id:'synthetic-observation-2',patientId:'synthetic-child',date:'2028-02-01',weight:11,muacMm:124}];
+   DB.save=()=>{};render=()=>{};`);
+ const missing=JSON.parse(r(`JSON.stringify(BMI_CLINICAL.patientBmiInfo(DB.db.patients[0]))`));
+ for(const field of ['age','weightKg','heightCm','bmi','muacMm','baselineWeightKg','weightDeltaKg']) assert.equal(missing[field],null,field);
+ assert.equal(missing.band.id,'unknown');assert.equal(missing.muacBand.id,'unknown');assert.equal(missing.dueThreeVisitRule,false);
+ const child=JSON.parse(r(`JSON.stringify(BMI_CLINICAL.patientBmiInfo(DB.db.patients[1]))`));
+ assert.equal(child.weightKg,11);assert.equal(child.heightCm,null);assert.equal(child.bmi,null);assert.equal(child.muacMm,124);assert.equal(child.muacBand.id,'unknown');
+ const chart=r(`BMI_CLINICAL.renderPatientGrowthCharts(DB.db.patients[1])`);
+ assert.match(chart,/Recorded visit measurements only/);assert.match(chart,/124 mm/);assert.match(chart,/Not recorded/);
+ assert.doesNotMatch(chart,/WHO BMI-for-Age Curve|RED Tape|GREEN Tape|SAM|MAM/);
+ const board=r(`BMI_CLINICAL.renderBmiBoard(AUTH.user,{q:'SYN-CHILD'})`);
+ assert.match(board,/Synthetic child/);assert.doesNotMatch(board,/Synthetic missing values/);assert.match(board,/No malnutrition classification or foodbag is inferred/);
+ const before=r(`JSON.stringify(DB.db.patients)`);
+ c.__form={patientId:'synthetic-child',weightKg:'40',heightCm:'160'};
+ r(`ACTIONS['bmi-record-save']();ACTIONS['bmi-record-modal']({id:'synthetic-child'})`);
+ assert.equal(r(`JSON.stringify(DB.db.patients)`),before,'paused shortcut must not modify a record');
+ assert.equal(r(`BMI_CLINICAL.classifyPediatricBmi(14,null).id`),'unknown');
+ assert.equal(r(`BMI_CLINICAL.classifyMuac(124,2).id`),'unknown');
+ assert.match(r(`BMI_CLINICAL.foodBagTag(BMI_CLINICAL.patientBmiInfo(DB.db.patients[1]))`),/Not determined/);
+});
+check('focal desk separates accessible inpatient and outpatient forms without inferring current admission',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();AUTH.user={id:'synthetic-focal',name:'Synthetic focal',roleId:'liaison',countyId:'kisumu',status:'active'};
+  DB.db.patients=[{id:'synthetic-assigned',name:'Synthetic assigned patient',countyId:'kisumu',areaId:'ombeyi'},
+    {id:'synthetic-other',name:'Synthetic unassigned patient',countyId:'kisumu',areaId:'ombeyi'}];
+  DB.db.requests=[{id:'synthetic-req',patientId:'synthetic-assigned',assignedTo:'synthetic-focal',countyId:'kisumu',status:'assigned',no:'REQ-SYN',reason:'Synthetic',facility:'Synthetic',submittedAt:'2028-01-01'},
+    {id:'synthetic-req-other',patientId:'synthetic-other',assignedTo:'other-focal',countyId:'kisumu',status:'assigned',no:'REQ-OTHER',reason:'Synthetic',facility:'Synthetic',submittedAt:'2028-01-01'}];
+  DB.db.formRecords=[{id:'synthetic-in',kind:'hospital_inpatient',patientId:'synthetic-assigned',status:'verified',visitDate:'2028-01-01'},
+    {id:'synthetic-out',kind:'hospital_outpatient',patientId:'synthetic-assigned',status:'submitted',visitDate:'2028-02-01'},
+    {id:'synthetic-draft-in',kind:'hospital_inpatient',patientId:'synthetic-assigned',status:'draft',visitDate:'2028-03-01'},
+    {id:'synthetic-hidden-form',kind:'hospital_inpatient',patientId:'synthetic-other',status:'verified',visitDate:'2028-01-01'}];`);
+ const html=r('renderLiaison(AUTH.user)');
+ assert.match(html,/Recorded inpatient forms/);assert.match(html,/Recorded outpatient forms/);
+ assert.match(html,/synthetic-in/);assert.match(html,/synthetic-out/);assert.doesNotMatch(html,/synthetic-draft-in|synthetic-hidden-form|Synthetic unassigned patient/);
+ assert.match(html,/not confirmation of current admission or discharge/);
+});
 console.log(`Clinical UI/export: ${checks} policy groups passed`);

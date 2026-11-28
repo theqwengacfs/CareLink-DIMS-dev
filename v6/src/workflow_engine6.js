@@ -269,51 +269,11 @@ const WORKFLOW_ENGINE = {
       }
     }
 
-    /* 3. Field & Clinical: Child Growth RED/AMBER MUAC & Anthropometry */
-    if (isFieldOrClinical && typeof BMI_CLINICAL !== 'undefined') {
+    /* 3. Registry gaps. Automated nutrition classifications and inferred
+       weigh-in tasks remain paused until the source and rules are validated. */
+    if (isFieldOrClinical) {
       const ps = repo.patientList(user).filter(p => p.status === 'active');
-      let childSam = 0, childMam = 0, due3 = 0, idGaps = 0;
-      for (let i = 0; i < ps.length; i++) {
-        const p = ps[i];
-        if (!p.nationalId || !p.phone || !p.docsVerified) idGaps++;
-        const bi = BMI_CLINICAL.patientBmiInfo(p);
-        if (!bi) continue;
-        if (bi.isChild && bi.muacBand.id === 'sam') childSam++;
-        else if (bi.isChild && bi.muacBand.id === 'mam') childMam++;
-        if (bi.dueThreeVisitRule) due3++;
-      }
-      if (childSam > 0 || childMam > 0) {
-        tasks.push({
-          id: 'wf-child-muac',
-          score: 96,
-          band: 'P1 · Clinical & Child Priority',
-          tone: childSam ? 'b-crit' : 'b-warn',
-          category: 'Paediatric Anthropometry',
-          title: `Review ${childSam} RED (SAM) & ${childMam} YELLOW (MAM) Child MUAC / BMI-for-Age Curves`,
-          detail: 'Inspect longitudinal Weight, BMI-for-Age & MUAC growth charts and verify Special Therapeutic Food Bag / IMAM escalation.',
-          aiWhy: 'CareLink AI: Early paediatric MUAC intervention prevents hospitalisation and protects household stability.',
-          lift: '+Child Nutritional Safety',
-          view: 'bmiboard',
-          params: { sheet: 'children' },
-          btnLabel: 'Inspect Child Charts'
-        });
-      }
-      if (due3 > 0) {
-        tasks.push({
-          id: 'wf-weigh3',
-          score: 86,
-          band: 'P2 · Field Standard',
-          tone: 'b-warn',
-          category: '3-Visit Weight Rule',
-          title: `Complete 3-Visit Anthropometric Weigh-In for ${due3} Active Beneficiary Household(s)`,
-          detail: 'Trial Report standard: record verified weight (kg), height (cm) and MUAC every 3rd household visit.',
-          aiWhy: 'CareLink AI: Keeps longitudinal BMI & growth trajectories 100% current before Monday reporting.',
-          lift: '+Anthropometric Completeness',
-          view: 'bmiboard',
-          params: { band: 'due3' },
-          btnLabel: 'Open Weigh-In Queue'
-        });
-      }
+      const idGaps = ps.filter(p=>!p.nationalId || !p.phone || !p.docsVerified).length;
       if (idGaps > 0) {
         tasks.push({
           id: 'wf-id-gaps',
