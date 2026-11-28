@@ -468,15 +468,15 @@ function buildReportDoc(type, params, user){
       ['Discharged month to date', f.dischargedMonth.length, 'discharged_month'],
       ['Requiring follow-up', f.followup.length, null],
       ['Not found at home (7 days)', f.notFound.length, null],
-      ['Inpatients', 0, null],
-      ['Outpatients (tracked)', DB.db.encounters.length, null],
-      ['Foodbags issued', f.support['Foodbag']||0, null],
-      ['Bibles issued', f.support['Bible']||0, null],
-      ['Mosquito nets issued', f.support['Mosquito net']||0, null],
-      ['Mattresses issued', f.support['Mattress']||0, null],
-      ['Blankets issued', f.support['Blanket']||0, null],
-      ['Special bags / other support', f.support['Special bag']||0, null],
-      ['Children in orphan-prevention outcome', f.orphans, null],
+      ['Inpatients', null, 'inpatient'],
+      ['Outpatients (tracked)', null, 'outpatient'],
+      ['Foodbag support records', f.support['Foodbag']||0, null],
+      ['Bible support records', f.support['Bible']||0, null],
+      ['Mosquito net support records', f.support['Mosquito net']||0, null],
+      ['Mattress support records', f.support['Mattress']||0, null],
+      ['Blanket support records', f.support['Blanket']||0, null],
+      ['Special bag support records', f.support['Special bag']||0, null],
+      ['Children recorded as supported in households (unverified)', f.orphans, null],
       ['Hospital requests submitted', f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
       ['Hospital requests approved', f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
       ['Hospital requests completed', f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
@@ -497,7 +497,7 @@ function buildReportDoc(type, params, user){
     const body = `
       <h4>1. Programme indicators</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Definition source</th></tr></thead><tbody>
-        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
+        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[1]===null?'Verified hospital episode data not available':esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
       </tbody></table>
 
       <h4>2. Caseload calculation</h4>
@@ -557,10 +557,10 @@ function buildReportDoc(type, params, user){
 
       <h4>5. Notes and limitations</h4>
       <ul>
-        <li>Inpatient and outpatient figures reflect hospital encounters recorded in the DDMS; facilities that do not yet submit structured returns will under-report.</li>
-        <li>Children in orphan-prevention work are counted only where the approved outcome definition is evidenced - not every child in an enrolled household.</li>
+        <li>Inpatient and outpatient figures are unavailable until verified hospital episode data and definitions are in place. Recorded requests and forms do not establish current admission or discharge.</li>
+        <li>Household child-support values are recorded counts, not independently verified orphan-prevention outcomes.</li>
         <li>Reported faith engagement is a restricted field and is excluded from this report.</li>
-        <li>Support items are physical distributions evidenced by field records, not monetary transfers.</li>
+        <li>Support counts are recorded labels, not independently verified distributions; they may include duplicates and are not reconciled issuance totals.</li>
         <li>Where source documents remain unverified, figures are provisional and marked as such.</li>
       </ul>`;
     return reportShell({ title:'Patient Figures Report', sub:`${reportPeriodLabel('patient_figures')} · ${countyId==='all'?'All authorised counties':countyName(countyId)}`,
@@ -589,18 +589,17 @@ function buildReportDoc(type, params, user){
         ${row('Deceased patients', w.deceased, 'Recorded on the patient record')}
       </tbody></table>
 
-      <h4>2. Food bags, by type and by bag number</h4>
-      <table><thead><tr><th>Code</th><th>Type</th><th style="text-align:right">Issued this week</th></tr></thead><tbody>
-        <tr><td>BG1</td><td>Bag 1 - normal and couple households</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag1)}</b></td></tr>
-        <tr><td>BG2</td><td>Bag 2 - family</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag2)}</b></td></tr>
-        <tr><td>SPB</td><td>Special dietary bag</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.special)}</b></td></tr>
-        <tr style="font-weight:700"><td colspan="2">Total food bags issued</td><td class="tnum" style="text-align:right">${num(w.foodBags.total)}</td></tr>
-        <tr><td colspan="2">Couple households</td><td class="tnum" style="text-align:right"><span style="font-weight:400">not separable</span></td></tr>
+      <h4>2. Legacy food bag labels on visits</h4>
+      <table><thead><tr><th>Code</th><th style="text-align:right">Visit records with label</th></tr></thead><tbody>
+        <tr><td>BG1</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag1)}</b></td></tr>
+        <tr><td>BG2</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag2)}</b></td></tr>
+        <tr><td>SPB</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.special)}</b></td></tr>
+        <tr><td>Verified issue total and household-type split</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
       </tbody></table>
-      <p style="font-size:11px;color:#5F6B7A">${esc(w.foodBags.coupleNote)} Bags standing against the register (all periods): <b>${num(w.foodBags.assignedInRegister)}</b>. The register holds ${num(w.foodBags.hygienePacks)} hygiene pack(s) issued this week; the four-way type split the trial report asks for cannot be read from bag codes alone, so the three real codes are shown instead of an invented split.</p>
+      <p style="font-size:11px;color:#5F6B7A">${esc(w.foodBags.coupleNote)} These labels may be duplicated or historical and must not be used as a procurement or reconciliation total.</p>
 
-      <h4>3. Support issued this week</h4>
-      <table><thead><tr><th>Item</th><th style="text-align:right">Issued</th></tr></thead><tbody>
+      <h4>3. Support records this week</h4>
+      <table><thead><tr><th>Recorded item label</th><th style="text-align:right">Records</th></tr></thead><tbody>
         <tr><td>Mattresses</td><td class="tnum" style="text-align:right">${num(w.mattresses)}</td></tr>
         <tr><td>Blankets</td><td class="tnum" style="text-align:right">${num(w.blankets)}</td></tr>
         <tr><td>Bibles</td><td class="tnum" style="text-align:right">${num(w.bibles)}</td></tr>
@@ -608,17 +607,19 @@ function buildReportDoc(type, params, user){
         <tr><td>Mosquito nets</td><td class="tnum" style="text-align:right">${num(w.mosquitoNets)}</td></tr>
         <tr><td>Special bags</td><td class="tnum" style="text-align:right">${num(w.specialBags)}</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">Recorded labels may include duplicates and do not independently verify physical issue or usage.</p>
 
       <h4>4. Home visits, weights and hospital activity</h4>
       <table><tbody>
         <tr><td>Visits recorded</td><td class="tnum" style="text-align:right">${num(w.visitsRecorded)}</td></tr>
         <tr><td>Patients seen at home</td><td class="tnum" style="text-align:right">${num(w.visitsSeen)}</td></tr>
         <tr><td>Patients not found at home</td><td class="tnum" style="text-align:right">${num(w.notFoundAtHome)}</td></tr>
-        <tr><td>Weight measurements taken (three-weekly schedule)</td><td class="tnum" style="text-align:right">${num(w.weightsTaken)}</td></tr>
+        <tr><td>Visit records with weight (source unverified)</td><td class="tnum" style="text-align:right">${num(w.weightsTaken)}</td></tr>
         <tr><td>Hospital requests in the period</td><td class="tnum" style="text-align:right">${num(w.hospitalRequests)}</td></tr>
-        <tr><td>Inpatient activity</td><td class="tnum" style="text-align:right">${num(w.inpatient)}</td></tr>
-        <tr><td>Outpatient activity</td><td class="tnum" style="text-align:right">${num(w.outpatient)}</td></tr>
+        <tr><td>Inpatient activity</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
+        <tr><td>Outpatient activity</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">Hospital activity figures require verified episode data; request labels and completion do not establish admission or outpatient status.</p>
 
       <h4>5. Recorded decisions</h4>
       <table><tbody>
