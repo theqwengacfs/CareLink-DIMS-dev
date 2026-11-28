@@ -213,15 +213,24 @@ check('public health review is scoped, suppressed, read-only and never claims of
     {id:'synthetic-tb-2',patientId:'synthetic-surv-0',key:'hiv_tb',status:'confirmed'},
     {id:'synthetic-homa',patientId:'synthetic-surv-homa',key:'diarrhoea',status:'suspected'},
     {id:'synthetic-outside',patientId:'synthetic-surv-outside',key:'tb',status:'confirmed'});
+  DB.db.supportIssues=[{id:'synthetic-net',patientId:'synthetic-surv-0',item:'Mosquito net'},
+    {id:'synthetic-net-duplicate',patientId:'synthetic-surv-0',item:'Mosquito net'},
+    {id:'synthetic-net-hidden',patientId:'synthetic-surv-homa',item:'Mosquito net'},
+    {id:'synthetic-not-net',patientId:'synthetic-surv-1',item:'Foodbag'}];
   AUTH.user={id:'synthetic-mcm-surv',username:'ordinary.mcm',roleId:'mcm',countyId:'kisumu',status:'active'};`);
  let s=JSON.parse(r('JSON.stringify(COND.surveillanceSnapshot(AUTH.user))'));
  assert.equal(s.allowed,true);assert.equal(s.rows.find(x=>x.key==='malaria').display,'6');
  assert.equal(s.rows.find(x=>x.key==='tb').display,'Fewer than 5');
  assert.equal(s.rows.find(x=>x.key==='diarrhoea').display,'No recorded entries');
+ assert.equal(s.nets.display,'Fewer than 5');
+ assert.deepEqual(Object.keys(s.nets),['display'],'no suppressed underlying count is exposed');
  assert.doesNotMatch(JSON.stringify(s),/synthetic-surv-|Synthetic sensitive name/);
  let html=r(`BMI_CLINICAL.renderMcmConsole(AUTH.user,{tab:'surveillance'})`);
  assert.match(html,/Not a statutory report/);assert.match(html,/not new or confirmed cases/);assert.match(html,/does not notify any authority/);
+ assert.match(html,/not verified net distribution/);assert.match(html,/current household access/);
  assert.doesNotMatch(html,/Synthetic sensitive name|synthetic-surv-/);
+ r(`for(let i=1;i<5;i++) DB.db.supportIssues.push({id:'synthetic-net-'+i,patientId:'synthetic-surv-'+i,item:'Mosquito net'});`);
+ assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).nets.display`),'5');
  r(`AUTH.user.username='mcm.kisumu';`);
  s=JSON.parse(r('JSON.stringify(COND.surveillanceSnapshot(AUTH.user))'));
  assert.equal(s.rows.find(x=>x.key==='diarrhoea').display,'Fewer than 5','lead scope includes Homa Bay');
