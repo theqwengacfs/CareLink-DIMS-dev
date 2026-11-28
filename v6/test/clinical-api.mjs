@@ -18,6 +18,19 @@ await check('commands require admitted active sessions and same-origin writes',a
  await denied(cg,'create_review',{patientId:'otherarea',fields:f.fields,evaluatedAt:new Date().toISOString()},'clinical_scope_denied');
  await denied('synthetic-homa-mcm.localtest','create_review',{patientId:'long',fields:f.fields,evaluatedAt:new Date().toISOString()},'clinical_scope_denied');
 });
+await check('home visit writes respect trusted patient scope for field staff and lead MCM',async()=>{
+ const form=(id,patientId)=>({c:'formRecords',id,set:{id,patientId,kind:'home_visit',status:'draft',data:{conditionToday:'Synthetic visit'}}});
+ for(const [user,id,patientId,allowed] of [
+  [cg,'synthetic-field-visit','long',true], [cg,'synthetic-field-outside','otherarea',false],
+  [mcm,'synthetic-lead-homa','homa',true], [mcm,'synthetic-lead-outside','other',false],
+  ['synthetic-homa-mcm.localtest','synthetic-homa-outside','long',false],
+  ['synthetic-finance.localtest','synthetic-finance-visit','long',false]]){
+  const r=await patch(user,[form(id,patientId)]);
+  assert.equal(r.status,200);
+  assert.equal(r.body.rejected.length,allowed?0:1,id);
+  assert.equal((f.state().db.formRecords||[]).some(row=>row.id===id),allowed,id+' durable result');
+ }
+});
 await check('direct sync, forged before-state and alternate collections cannot enroll or authorize / transmit',async()=>{
  const cases=[{c:'patients',id:'return',before:{countyId:'kisumu',status:'approved_enrolment'},set:{status:'active',careCycleId:'forged'}},
   {c:'patients',id:'forged-identity',set:{id:'forged-identity',name:'Synthetic forbidden active intake',countyId:'kisumu',areaId:'nairobird',status:'active'}},

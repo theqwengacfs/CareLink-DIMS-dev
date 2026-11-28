@@ -45,7 +45,9 @@ function leadMcmClinicalCounty(user, countyId){
     ['kisumu','homabay'].includes(String(countyId||''));
 }
 function leadMcmClinicalCap(cap){
-  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|report\.(patient_days|patient_figures|referral))/.test(cap);
+  // Paper clinical forms follow the lead MCM's existing two-county clinical
+  // reach; this does not grant the capabilities or change any other role.
+  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|form\.(view|create|verify)$|report\.(patient_days|patient_figures|referral))/.test(cap);
 }
 /* True when the signed-in role spans more than one county. */
 function isGlobal(user){
