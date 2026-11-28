@@ -156,7 +156,12 @@ test('3. All 4,000 patients have >=12 visits, 100% metadata & Child Weight/BMI/M
 
   /* Verify completely overhauled Medical Case Manager Caseload Register & 4-Quadrant SOAP Encounters */
   const mcmTriage = String(run(`BMI_CLINICAL.renderMcmConsole(AUTH.user, {tab:'triage'})`));
+  // Explicit synthetic fixtures exercise the display; opening a console must
+  // never create examples against actual patient records.
+  run(`globalThis.__priorTestNotes=DB.db.mcmNotes;
+    DB.db.mcmNotes=Array.from({length:5},(_,i)=>({id:'synthetic-soap-test-'+i,patientId:DB.db.patients[0].id,countyId:'kisumu',areaId:DB.db.patients[0].areaId,date:'2028-01-01',authorName:'Synthetic author',role:'Synthetic clinician',subjective:'Synthetic S',objective:'Synthetic O',assessment:'Synthetic A',plan:'Synthetic P'}));`);
   const mcmSoap = String(run(`BMI_CLINICAL.renderMcmConsole(AUTH.user, {tab:'soap'})`));
+  run(`DB.db.mcmNotes=__priorTestNotes;`);
   ok('Medical Case Manager Caseload Register renders 4-tier acuity ribbon, unified reg-toolbar, clinical drivers, adherence standing & pagination',
     mcmTriage.includes('mcm-acuity-ribbon') && mcmTriage.includes('reg-toolbar') && mcmTriage.includes('mcm-driver-chip') &&
     mcmTriage.includes('mcm-adh-pill') && mcmTriage.includes('reg-pager-bar'));

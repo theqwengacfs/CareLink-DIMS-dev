@@ -203,4 +203,49 @@ check('home visit forms use the existing clinical scope for field staff and the 
  r(`AUTH.user.permOverrides={deny:['form.create']};`);
  assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit}).ok`),false,'explicit account denial is respected');
 });
+check('public health review is scoped, suppressed, read-only and never claims official reporting',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();DB.db.patients=Array.from({length:6},(_,i)=>({id:'synthetic-surv-'+i,name:'Synthetic sensitive name '+i,countyId:'kisumu',areaId:'ombeyi'}));
+  DB.db.patients.push({id:'synthetic-surv-homa',name:'Synthetic hidden name',countyId:'homabay',areaId:'makongeni'}, {id:'synthetic-surv-outside',countyId:'other',areaId:'elsewhere'});
+  DB.db.patientConditions=DB.db.patients.slice(0,6).map((p,i)=>({id:'synthetic-malaria-'+i,patientId:p.id,key:'malaria',status:i===0?'historical':'suspected'}));
+  DB.db.patientConditions.push({id:'synthetic-duplicate',patientId:'synthetic-surv-0',key:'malaria',status:'confirmed'},
+    {id:'synthetic-tb-1',patientId:'synthetic-surv-0',key:'tb',status:'suspected'},
+    {id:'synthetic-tb-2',patientId:'synthetic-surv-0',key:'hiv_tb',status:'confirmed'},
+    {id:'synthetic-homa',patientId:'synthetic-surv-homa',key:'diarrhoea',status:'suspected'},
+    {id:'synthetic-outside',patientId:'synthetic-surv-outside',key:'tb',status:'confirmed'});
+  AUTH.user={id:'synthetic-mcm-surv',username:'ordinary.mcm',roleId:'mcm',countyId:'kisumu',status:'active'};`);
+ let s=JSON.parse(r('JSON.stringify(COND.surveillanceSnapshot(AUTH.user))'));
+ assert.equal(s.allowed,true);assert.equal(s.rows.find(x=>x.key==='malaria').display,'6');
+ assert.equal(s.rows.find(x=>x.key==='tb').display,'Fewer than 5');
+ assert.equal(s.rows.find(x=>x.key==='diarrhoea').display,'No recorded entries');
+ assert.doesNotMatch(JSON.stringify(s),/synthetic-surv-|Synthetic sensitive name/);
+ let html=r(`BMI_CLINICAL.renderMcmConsole(AUTH.user,{tab:'surveillance'})`);
+ assert.match(html,/Not a statutory report/);assert.match(html,/not new or confirmed cases/);assert.match(html,/does not notify any authority/);
+ assert.doesNotMatch(html,/Synthetic sensitive name|synthetic-surv-/);
+ r(`AUTH.user.username='mcm.kisumu';`);
+ s=JSON.parse(r('JSON.stringify(COND.surveillanceSnapshot(AUTH.user))'));
+ assert.equal(s.rows.find(x=>x.key==='diarrhoea').display,'Fewer than 5','lead scope includes Homa Bay');
+ r(`AUTH.user.permOverrides={deny:['condition.sensitive']};`);
+ assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).rows.find(x=>x.key==='tb').display`),'Restricted');
+ r(`AUTH.user.status='inactive';`);assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).allowed`),false);
+ r(`AUTH.user={id:'synthetic-cg',roleId:'caregiver',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
+ assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).allowed`),false);
+});
+check('clinical console preserves existing notes and pauses SOAP entry until server privacy is ready',()=>{
+ const {run:r,ctx:c}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();AUTH.user={id:'synthetic-soap-author',username:'mcm.kisumu',name:'Synthetic clinician',roleId:'mcm',countyId:'kisumu',status:'active'};
+  DB.db.patients=[{id:'synthetic-soap-p',name:'Synthetic patient',code:'SYN-SOAP',countyId:'kisumu',areaId:'ombeyi',status:'active',clinical:{weightKg:43,heightCm:150,bmi:19.1,bp:'110/70'}}];
+  DB.db.mcmNotes=[{id:'synthetic-existing',patientId:'synthetic-soap-p',countyId:'kisumu',subjective:'Existing retained note'}];
+  DB.save=()=>{};render=()=>{};INK_PAD.record=()=>undefined;`);
+ const before=r('JSON.stringify(DB.db.mcmNotes)');
+ const html=r(`BMI_CLINICAL.renderMcmConsole(AUTH.user,{tab:'soap'})`);
+ assert.match(html,/SOAP privacy safeguard/);assert.match(html,/nutrition calculations under review/);
+ assert.equal(r('JSON.stringify(DB.db.mcmNotes)'),before,'opening console retains fewer than eight existing notes');
+ c.__form={patientId:'synthetic-soap-p',subjective:'Synthetic S',objective:'Synthetic O',assessment:'Synthetic A',plan:'Synthetic P',acuity:'moderate',weightKg:'',heightCm:'',bp:'',spo2:''};
+ r(`ACTIONS['mcm-soap-modal']({id:'synthetic-soap-p'});ACTIONS['mcm-soap-save']()`);
+ assert.equal(r('JSON.stringify(DB.db.mcmNotes)'),before,'a direct client action cannot bypass the pause');
+ assert.equal(r('DB.db.patients[0].clinical.weightKg'),43);assert.equal(r('DB.db.patients[0].clinical.bp'),'110/70');
+ r(`DB.db.mcmNotes={unreadable:'synthetic retained value'};BMI_CLINICAL.ensureClinicalStore();`);
+ assert.equal(r(`DB.db.mcmNotes.unreadable`),'synthetic retained value','invalid storage is not replaced');
+});
 console.log(`Clinical UI/export: ${checks} policy groups passed`);

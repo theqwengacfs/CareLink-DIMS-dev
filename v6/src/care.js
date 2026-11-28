@@ -150,8 +150,54 @@ const COND = {
     return { allowed:true, rows, suppressed, maySeeSensitive,
       total: patients.length,
       note: suppressed? `${suppressed} categor${suppressed===1?'y':'ies'} held fewer than five patients and are shown as a band, not a number.` : '' };
+  },
+
+  /* Internal review only: counts distinct scoped patients with a recorded
+     condition, not new cases, validated IDSR definitions or a submission. */
+  surveillanceSnapshot(user){
+    if(!user || user.roleId!=='mcm' || !RBAC.can(user,'clinical.mcm',{}).ok ||
+       !RBAC.can(user,'condition.aggregate',{}).ok || !RBAC.can(user,'condition.view',{}).ok)
+      return {allowed:false, rows:[]};
+    const ids = new Set((DB.db.patients||[]).filter(p=>p && RBAC.patientVisible(user,p) &&
+      RBAC.can(user,'condition.view',{countyId:p.countyId,areaId:p.areaId}).ok).map(p=>p.id));
+    const maySeeTb=RBAC.can(user,'condition.sensitive',{}).ok;
+    const groups=[
+      {key:'tb', label:'Tuberculosis (including recorded co-infection)', keys:['tb','hiv_tb'], sensitive:true},
+      {key:'diarrhoea', label:'Diarrhoeal illness', keys:['diarrhoea']},
+      {key:'malaria', label:'Malaria', keys:['malaria']}
+    ];
+    const rows=groups.map(group=>{
+      if(group.sensitive && !maySeeTb) return {key:group.key,label:group.label,display:'Restricted'};
+      const found=new Set();
+      (DB.db.patientConditions||[]).forEach(record=>{
+        if(record && ids.has(record.patientId) && group.keys.includes(record.key) &&
+           (!this.isSensitive(record) || maySeeTb)) found.add(record.patientId);
+      });
+      const n=found.size;
+      // Do not return the underlying count for a suppressed cell.
+      return {key:group.key,label:group.label,display:n===0?'No recorded entries':n<5?'Fewer than 5':String(n)};
+    });
+    return {allowed:true, rows};
   }
 };
+
+function renderPublicHealthReview(user){
+  const snapshot=COND.surveillanceSnapshot(user);
+  if(!snapshot.allowed) return deniedPanel('condition.aggregate');
+  return pageHead('LOMAMO Public Health — Internal Review',
+    'Recorded conditions in your authorized patient scope. Review with a qualified public-health professional.')
+    + `<div class="alert warn"><div><b>Not a statutory report or outbreak detection system</b>
+      <span class="small">These are distinct patients with a recorded condition of any status or date, not new or confirmed cases. Missing entries are not a zero report. Review individual records, case definitions and local reporting requirements; this screen does not notify any authority.</span></div></div>`
+    + card('Conditions recorded in the available register', table([
+      {label:'Recorded category',render:r=>esc(r.label)},
+      {label:'Distinct patients',render:r=>esc(r.display)}
+    ], snapshot.rows, {emptyMsg:'No available categories.'}),
+    {sub:'Counts 1–4 are suppressed. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
+    + card('Other requested programme indicators',
+      `<p>WASH, mosquito-net access, linkage back to CCCs/PSCs, pregnancy and PMTCT require defined, verified data sources and authorised reporting workflows. They are not calculated here.</p>
+       <p class="small">For potentially notifiable events, follow the current Ministry of Health and county surveillance procedures immediately when applicable; do not wait for this screen. Consult the <a href="https://nphi.go.ke/sites/default/files/2024-02/IDSR%20Technical%20Guidelines%20for%20Kenya%2011.05.2022_9am.pdf" target="_blank" rel="noopener noreferrer">Kenya IDSR technical guidelines</a> and local authorities.</p>
+       <button class="btn btn-sm btn-ghost" data-act="go" data-v="clinicalmcm" data-tab="triage">Back to clinical console</button>`);
+}
 
 /* ------------------------------------------------------------------
    Care plans and the 30-day review cycle
