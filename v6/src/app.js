@@ -156,7 +156,7 @@ const SESSION = {
     render();
     toast(reason==='superseded' ? 'Signed in elsewhere' : 'Signed out',
       reason==='superseded'
-        ? 'This account signed in on another browser, so this window was signed out. Any unsaved work is held and will be offered again after you sign in.'
+        ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
         : 'Your session ended. Sign in again to continue.', 'warn');
   }
 };
@@ -254,7 +254,7 @@ async function boot(){
         const held = typeof SYNC.heldOutbox === 'function' ? SYNC.heldOutbox() : 0;
         if(typeof toast === 'function'){
           if(held > 0){
-            toast('Network Connection Restored', `Connection resumed with ${held} pending offline change${held === 1 ? '' : 's'}. Syncing with server now...`, 'ok');
+            toast('Network Connection Restored', 'Pending browser work is not proof of shared receipt. Verify each change on the shared source; browser storage is not a secure clinical vault.', 'warn');
           } else {
             toast('Network Connection Restored', 'Online connection resumed. Shared online sync active.', 'ok');
           }
