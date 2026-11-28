@@ -87,21 +87,17 @@ const SYNC = {
   },
 
   /* ---- held work ("outbox") -------------------------------------------- */
-  /* Everything typed while the host was unreachable or half-way through a tick
-     is written here before the screen can be lost. It is a patch list against
-     the shadow the host last confirmed, so replaying it is the same operation
-     as the save that was interrupted. */
+  /* This legacy browser queue is unencrypted and is not a reliable clinical
+     vault. A stored patch is not proof of server receipt or safe replay. */
   writeOutbox(){
     if(typeof Store === 'undefined' || !Store.set) return false;
     const box = this.outbox;
-    if(!box || !Array.isArray(box.patches) || !box.patches.length){
-      try{ Store.del(SYNC_OUTBOX_KEY); }catch(e){}
-      return false;
-    }
+    // An empty in-memory diff is not evidence that an older held box is saved.
+    if(!box || !Array.isArray(box.patches) || !box.patches.length) return false;
     box.savedAt = new Date().toISOString();
     box.rev = this.rev;
-    try{ Store.set(SYNC_OUTBOX_KEY, JSON.stringify(box)); }catch(e){ return false; }
-    return true;
+    try{ return Store.set(SYNC_OUTBOX_KEY, JSON.stringify(box)) === true; }
+    catch(e){ return false; }
   },
   loadOutbox(){
     if(typeof Store === 'undefined' || !Store.get) return null;
@@ -115,6 +111,7 @@ const SYNC = {
   },
   clearOutbox(){
     this.outbox = { patches:[], savedAt:null, rev:null, authFailed:false };
+    this._outboxStorageFailed = false;
     try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
   },
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
@@ -870,11 +867,11 @@ const SYNC = {
     finally{ if(!this._inflight) this._pushPromise = null; }
   },
 
-  /* Hold whatever the host has not confirmed. The patch list is written to
-     durable storage first: losing a reload must not lose a home visit. */
+  /* Best-effort legacy storage only. An empty current diff must not erase
+     previously held work after a pull or failed replay. */
   holdWork(){
     const patches = this.patches();
-    if(!patches.length){ this.outbox.patches = []; this.writeOutbox(); return 0; }
+    if(!patches.length) return 0;
     let username = null;
     try{ username = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
     this.outbox = Object.assign({}, this.outbox, {
@@ -884,7 +881,12 @@ const SYNC = {
       authFailed: false,
       username
     });
-    this.writeOutbox();
+    this._outboxStorageFailed = !this.writeOutbox();
+    if(this._outboxStorageFailed){
+      this.state = 'error';
+      this.message = 'Changes are not confirmed by the shared source and browser storage failed. They may be lost if this page closes; do not rely on this device to retain them.';
+      this.bump();
+    }
     return patches.length;
   },
 
@@ -898,10 +900,10 @@ const SYNC = {
     if(!box) return false;
     if(!this.sessionToken) return false;
     if(this._inflight || this._pulling) return false;
-    /* Held work belongs to the account that typed it: a second person signing
-       in on this tablet must never publish the first person's edits. */
+    /* Missing or mismatched identity must never cause automatic replay. This
+       client comparison is not a server-authenticated ownership guarantee. */
     const signedIn = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null;
-    if(box.username && signedIn && box.username !== signedIn) return false;
+    if(!box.username || !signedIn || box.username !== signedIn) return false;
     this.outbox = box;
     this._inflight = true;
     try{
@@ -971,7 +973,9 @@ const SYNC = {
           const held = r.status >= 500 || r.status === 429 ? this.holdWork() : 0;
           this.state = 'error';
           this.message = (r.body.error || 'The shared online source refused the save') +
-            (held ? ` ${held} change${held===1?' is':'s are'} held on this device.` : '');
+            (held ? (this._outboxStorageFailed
+              ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
+              : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`) : '');
           this.bump(); this._inflight=false; return;
         }
         // A PUT acknowledges our edits, not intervening remote revisions.
@@ -1019,11 +1023,13 @@ const SYNC = {
       }
     }catch(e){
       this._retry++;
-      this.holdWork();
+      const held = this.holdWork();
       this.state='error';
-      this.message = this.outbox.patches.length
-        ? `The shared online source is unreachable — ${this.outbox.patches.length} change${this.outbox.patches.length===1?' is':'s are'} held on this device and will be retried`
-        : 'The shared online source is unreachable — the change is held on this device and will be retried';
+      this.message = held && this._outboxStorageFailed
+        ? 'The shared online source is unreachable and browser storage failed. Unsaved changes may be lost if this page closes.'
+        : held
+          ? `The shared online source is unreachable — ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`
+          : 'The shared online source is unreachable. No shared save is confirmed; do not rely on this device to retain unsaved changes.';
       this.bump();
     }finally{
       this._inflight = false;
@@ -1239,6 +1245,7 @@ const SYNC = {
     /* The chip must never read "unconfirmed" while work is actually held: the
        clinic needs to know whether a visit is safely on the shared record or
        waiting here. */
+    if(this.state==='error' && this._outboxStorageFailed) return 'Unsaved work at risk';
     if(this.state==='error' && this.heldOutbox() > 0) return 'Held on this device';
     if(this.offline()) return 'Offline on this device';
     if(this.state==='device') return 'Offline/static mode';
@@ -1264,7 +1271,7 @@ const SYNC = {
     if(this.state==='device') return this.available() ? 'Online source unavailable — no shared save is claimed' : 'Offline/static mode — local records only';
     if(this.state==='error'){
       const held = this.heldOutbox();
-      if(held) return this.message || `${held} change${held===1?' is':'s are'} held on this device and will be retried`;
+      if(held) return this.message || `${held} change${held===1?' is':'s are'} in browser storage; shared receipt is not confirmed.`;
       if(this.offline()) return 'This device has no network. Records stay here until it reconnects.';
       return this.message;
     }

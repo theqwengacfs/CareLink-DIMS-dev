@@ -179,6 +179,40 @@ function hostedCtx() {
       c.run(`/1 change is held/.test(SYNC.detail())`));
   }
 
+  /* Narrow safeguards do not make the legacy queue secure or lossless. */
+  {
+    const c = hostedCtx();
+    c.run(`DB.db=DB.blank(); AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};
+      SYNC.storeToken('synthetic-token'); SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-visit',notes:'Synthetic entry'}); SYNC.holdWork();`);
+    const before=c.ctx.localStorage.getItem('carelink.sync.outbox');
+    c.run(`DB.db.visits=[];`);
+    check('an empty current diff never deletes a pre-existing held box', c.run('SYNC.holdWork()')===0 && c.ctx.localStorage.getItem('carelink.sync.outbox')===before);
+    c.run(`SYNC.outbox={patches:[]};`);
+    check('an empty outbox write never deletes an existing box', c.run('SYNC.writeOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===before);
+    c.run(`AUTH.user=null; globalThis.__sent=false; SYNC._json=async()=>{globalThis.__sent=true;return {ok:true,body:{rev:13}};};`);
+    check('a token without an active client identity cannot replay held work', await c.run('SYNC.attemptOutbox()')===false && !c.run('__sent') && c.ctx.localStorage.getItem('carelink.sync.outbox')===before);
+    c.run(`AUTH.user={username:'synthetic.owner'}; const box=JSON.parse(Store.get('carelink.sync.outbox')); delete box.username; Store.set('carelink.sync.outbox',JSON.stringify(box));`);
+    const unowned=c.ctx.localStorage.getItem('carelink.sync.outbox');
+    check('a legacy box with no owner is not automatically replayed', await c.run('SYNC.attemptOutbox()')===false && !c.run('__sent') && c.ctx.localStorage.getItem('carelink.sync.outbox')===unowned);
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank(); AUTH.user={id:'synthetic-owner',username:'synthetic.owner'}; SYNC.storeToken('synthetic-token'); SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-visit',notes:'Synthetic entry'}); Store.set=()=>false; SYNC._json=async()=>{throw Error('synthetic offline');};`);
+    await c.run('SYNC.push()');
+    check('storage failure is not reported as a durable outbox write', c.run('SYNC.writeOutbox()')===false);
+    check('storage failure is visibly reported without promising retention', c.run(`SYNC.label()==='Unsaved work at risk' && /storage failed/i.test(SYNC.detail()) && /may be lost/i.test(SYNC.detail())`));
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank(); AUTH.user={id:'synthetic-owner',username:'synthetic.owner'}; SYNC.storeToken('synthetic-token'); SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-visit',notes:'Synthetic entry'}); Store.set=()=>false;
+      SYNC._json=async()=>({ok:false,status:503,body:{error:'Synthetic service outage'}});`);
+    await c.run('SYNC.push()');
+    check('HTTP service failure also warns when browser storage fails', c.run(`/storage failed/i.test(SYNC.message) && /may be lost/i.test(SYNC.message) && SYNC.label()==='Unsaved work at risk'`));
+  }
+
   console.log(`sync-outbox: ${passed} checks passed`);
 })().catch((error) => {
   console.error(error);
