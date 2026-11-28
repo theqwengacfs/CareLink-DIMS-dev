@@ -35,6 +35,23 @@ await check('surveillance source conditions remain filtered by server-side patie
   }
  }finally{f.change(s=>{s.db.patientConditions=original;});}
 });
+await check('net support source records remain filtered by hosted patient scope',async()=>{
+ const original=f.state().db.supportIssues||[];
+ f.change(s=>{s.db.supportIssues=[
+  {id:'synthetic-net-ksm',patientId:'long',item:'Mosquito net'},
+  {id:'synthetic-net-homa',patientId:'homa',item:'Mosquito net'},
+  {id:'synthetic-net-other',patientId:'other',item:'Mosquito net'}];});
+ try{
+  for(const route of ['state','state/collection?name=supportIssues']){
+   for(const [user,expected] of [[mcm,['synthetic-net-ksm','synthetic-net-homa']],
+    ['synthetic-homa-mcm.localtest',['synthetic-net-homa']],['synthetic-finance.localtest',[]]]){
+    const res=await f.call(route,{token:f.tokens[user]});assert.equal(res.status,200);
+    const rows=route==='state'?(res.body.db.supportIssues||[]):(res.body.records||[]);
+    assert.deepEqual(rows.map(row=>row.id).sort(),expected.slice().sort(),user+' '+route);
+   }
+  }
+ }finally{f.change(s=>{s.db.supportIssues=original;});}
+});
 await check('home visit writes respect trusted patient scope for field staff and lead MCM',async()=>{
  const form=(id,patientId)=>({c:'formRecords',id,set:{id,patientId,kind:'home_visit',status:'draft',data:{conditionToday:'Synthetic visit'}}});
  for(const [user,id,patientId,allowed] of [

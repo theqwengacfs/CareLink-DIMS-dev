@@ -177,7 +177,14 @@ const COND = {
       // Do not return the underlying count for a suppressed cell.
       return {key:group.key,label:group.label,display:n===0?'No recorded entries':n<5?'Fewer than 5':String(n)};
     });
-    return {allowed:true, rows};
+    // A labelled support record is not evidence that the household currently
+    // has or uses a net. Count people rather than rows and preserve suppression.
+    const netIds=new Set();
+    (DB.db.supportIssues||[]).forEach(record=>{
+      if(record && ids.has(record.patientId) && String(record.item||'').trim().toLowerCase()==='mosquito net') netIds.add(record.patientId);
+    });
+    const netCount=netIds.size;
+    return {allowed:true, rows, nets:{display:netCount===0?'No recorded entries':netCount<5?'Fewer than 5':String(netCount)}};
   }
 };
 
@@ -193,8 +200,10 @@ function renderPublicHealthReview(user){
       {label:'Distinct patients',render:r=>esc(r.display)}
     ], snapshot.rows, {emptyMsg:'No available categories.'}),
     {sub:'Counts 1–4 are suppressed. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
+    + card('Mosquito-net support records',
+      `<p>Distinct patients with a support record labelled mosquito net, of any date: <b>${esc(snapshot.nets.display)}</b>.</p><p class="small">This is not verified net distribution, current household access, usage, coverage or an absence-of-risk measure. Records may be incomplete, historical or unverified. Counts 1–4 are suppressed.</p>`)
     + card('Other requested programme indicators',
-      `<p>WASH, mosquito-net access, linkage back to CCCs/PSCs, pregnancy and PMTCT require defined, verified data sources and authorised reporting workflows. They are not calculated here.</p>
+      `<p>WASH, current mosquito-net access and usage, linkage back to CCCs/PSCs, pregnancy and PMTCT require defined, verified data sources and authorised reporting workflows. They are not calculated here.</p>
        <p class="small">For potentially notifiable events, follow the current Ministry of Health and county surveillance procedures immediately when applicable; do not wait for this screen. Consult the <a href="https://nphi.go.ke/sites/default/files/2024-02/IDSR%20Technical%20Guidelines%20for%20Kenya%2011.05.2022_9am.pdf" target="_blank" rel="noopener noreferrer">Kenya IDSR technical guidelines</a> and local authorities.</p>
        <button class="btn btn-sm btn-ghost" data-act="go" data-v="clinicalmcm" data-tab="triage">Back to clinical console</button>`);
 }
