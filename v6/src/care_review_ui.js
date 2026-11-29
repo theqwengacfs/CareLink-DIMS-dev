@@ -33,9 +33,9 @@ const CARE_REVIEW = (()=>{
     // polling tick must not slip into the preflight-save / command gap.
     SYNC._clinicalBusy=true;
     try{
-      if(SYNC.heldOutbox())return {ok:false,msg:'Work is held in this account’s outbox. Reconnect and confirm it before an office decision; it has not been discarded.'};
+      if(SYNC.unconfirmedOutbox())return {ok:false,msg:'Browser work is unconfirmed or cannot be checked. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
       await SYNC.push({clinicalPreflight:true});
-      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.heldOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Reconnect / resolve it before an office decision; this form is still open.'};
+      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.unconfirmedOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
       const previousRev=SYNC.rev;
       const r=await SYNC._json(kind==='devotion'?'api/devotions/command':'api/care/command',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({command:name,payload,requestId:requestId||token()})});

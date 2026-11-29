@@ -18,6 +18,13 @@ assert(run(`renderPatient(AUTH.user,{id:__p.id,tab:'visits'})`).includes('id="pa
 const recognition=run('renderRecognition(AUTH.user)');
 assert(recognition.includes('does not independently verify accuracy, timeliness, effectiveness or efficiency'));
 assert(recognition.includes('coins-standings'));
+assert(recognition.includes('Recognition and redemptions paused'));
+run(`DB.db.rewardEvents=[{id:'preserved',userId:AUTH.user.id,delta:500}];DB.db.borrowRequests=[];globalThis.__rewards=JSON.stringify(DB.db.rewardEvents);`);
+assert.equal(run('CREDITS.runMonthly(AUTH.user).ok'),false);
+assert.equal(run("CREDITS.redeem(AUTH.user,'perk-camera').ok"),false);
+assert.equal(run('CREDITS.award(AUTH.user.id,100,"synthetic")'),null);
+assert.equal(run('JSON.stringify(DB.db.rewardEvents)'),run('__rewards'));
+assert.equal(run('DB.db.borrowRequests.length'),0);
 assert(!recognition.includes('100% Evidence-Driven Formula'));
 assert.equal(run("roleObj('mediahead').consoleTitle"),'Media & Information Governance');
 console.log('Synthetic patient metadata, recognition explanation and naming regressions passed.');

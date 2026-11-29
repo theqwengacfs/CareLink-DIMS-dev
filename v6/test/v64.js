@@ -199,7 +199,7 @@ test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column l
   as('coord.nyalenda');
   const hoHtml = String(run(`contentFor('handover',{},AUTH.user)`));
   ok('Coordinator opens Delegation & Role Handover console with Scoped Reliever plans',
-    /Delegation|Handover/i.test(hoHtml) && hoHtml.includes('handover-new-modal'));
+    /Handover creation and acceptance paused/i.test(hoHtml) && !hoHtml.includes('data-act="handover-new-modal"'));
   as('hr.officer');
   const lvHtml = String(run(`contentFor('leave',{},AUTH.user)`));
   ok('HR Leave console renders EPPH v2.2 6-Column Leave Balance Ledger & >=14d annual notice rule',

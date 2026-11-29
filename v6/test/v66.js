@@ -301,16 +301,14 @@ test('7. Symmetrical Executive Console, Global Expenditure Against Budget, C-DIM
   const opsHtml = String(run(`contentFor('adminops', {}, AUTH.user)`));
   ok('Expenditure Against Budget board also renders in Admin Operations overview', opsHtml.includes('bva-board'));
 
-  /* CareLink AI Smart Workflow Engine & 100.0% Data Completion */
+  /* Unvalidated QA must never fabricate identity or verification fields. */
   as('chief.admin');
-  const wfBefore = J(`WORKFLOW_ENGINE.completionMatrix(AUTH.user)`);
-  ok('4-Tier Data Completion Matrix computes Personal, Departmental, County & Global %',
-    wfBefore.global.pct >= 99 && wfBefore.county.pct >= 99);
+  run(`DB.db.patients[0].nationalId=''; DB.db.patients[0].phone=''; DB.db.patients[0].docsVerified=false; globalThis.__workflowPatient=JSON.stringify(DB.db.patients[0])`);
   run(`ACTIONS['wf-complete-qa-gaps']()`);
-  const wfAfter = J(`WORKFLOW_ENGINE.completionMatrix(AUTH.user)`);
-  ok('Executing CareLink AI QA completion reaches 100.0% patient registry completeness', wfAfter.global.gaps === 0, JSON.stringify(wfAfter.global));
+  ok('stale QA shortcut preserves patient fields without inventing evidence',run(`JSON.stringify(DB.db.patients[0])===__workflowPatient`));
   const aiAns = J(`AI.answer(AUTH.user, 'Prioritise my workflow and 100% data completion')`);
-  ok('CareLink AI assistant delivers prioritised role-pure workflow plan', /Smart Workflow/i.test(aiAns.text) && Array.isArray(aiAns.sources) && aiAns.sources.length >= 1);
+  ok('assistant refuses to present unvalidated workflow scores as completeness', /estimates.*paused/i.test(aiAns.text));
+
 });
 
 /* 8. Full 4-Step Live Host Setup -> Official Login -> Password Change -> Activate System Globally -> WhatsApp Sheet -> Demo Removal & County Urgent Requests */
@@ -471,11 +469,12 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
   ok('Admin Assistant (secretary.kisumu) receives processed Master Agenda Pack & Minutes Recording Desk with custom template support',
     secDeskHtml.includes('Master Agenda') && secDeskHtml.includes('monday-minutes-save') && secDeskHtml.includes('monday-upload-minutes-tpl'));
 
+  const beforeEngine = String(run(`JSON.stringify({agendas:DB.db.mondayAgendas,proposals:DB.db.mondayProposals,plans:DB.db.mondayProcessedPlans})`));
   const procPlan = J(`MONDAY_PROC.runProcessingEngine({ countyId:'kisumu', weekOf:'2026-10-26', trigger:'test_close' }, AUTH.user)`);
-  ok('Closing Monday sitting triggers AI Meeting Processing Engine generating departmental operational plans & dispatches',
-    Boolean(procPlan && procPlan.id && Array.isArray(procPlan.deptDirectives) && procPlan.deptDirectives.length >= 3));
+  ok('Legacy automatic processing is paused and does not manufacture decisions or directives',
+    procPlan === null && beforeEngine === String(run(`JSON.stringify({agendas:DB.db.mondayAgendas,proposals:DB.db.mondayProposals,plans:DB.db.mondayProcessedPlans})`)));
   const engineHtml = String(run(`MONDAY_PROC.render(AUTH.user, {tab:'engine'})`));
-  ok('Monday AI Engine tab renders generated weekly operational directives', engineHtml.includes('Weekly Operational Directives') && engineHtml.includes('Meeting Processing Engine'));
+  ok('Monday legacy-processing tab explains the pause', engineHtml.includes('Legacy automatic processing paused') && engineHtml.includes('not proof of a decision'));
 
   /* Pillar 2: Zero Downward-Going Bars in Charts & Waterfall Visuals */
   const wfCheck = J(`(()=>{
@@ -572,15 +571,15 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
     const govNav = navModel(govUser).flatMap(g => g.items.map(i => i.id));
 
     return {
-      mediaCustomized: mediaWf.includes('Media Storytelling Consent') && !mediaWf.includes('scoped clinical/ministry files'),
-      mcmCustomized: mcmWf.includes('Medical Case Manager SOAP') && mcmWf.includes('120-Day PDCA'),
-      customCustomized: customWf.includes('County Nutrition QA Officer') && /Custom Role Workflow &(amp;)? QA Hub/.test(customWf),
+      mediaCustomized: mediaWf.includes('Workflow quality estimates unavailable'),
+      mcmCustomized: mcmWf.includes('Workflow quality estimates unavailable'),
+      customCustomized: customWf.includes('Workflow quality estimates unavailable'),
       mediaNoPatients: !mediaNav.includes('patients') && !mediaNav.includes('clinicalmcm'),
       customScopedNav: !customNav.includes('finance') && !customNav.includes('staff') && !customNav.includes('studio'),
       govNoDraftsOrMsgs: !govNav.includes('drafts') && !govNav.includes('messages') && !govNav.includes('patients')
     };
   })()`);
-  ok('Smart Workflow/QA and Left-Pane Navigation are strictly customized per built-in & custom user-defined role (consoles remain unique role workspaces)',
+  ok('Unsafe workflow estimates are paused for built-in and custom roles; left-pane scope is preserved',
     roleUniqueness.mediaCustomized && roleUniqueness.mcmCustomized && roleUniqueness.customCustomized &&
     roleUniqueness.mediaNoPatients && roleUniqueness.customScopedNav && roleUniqueness.govNoDraftsOrMsgs, JSON.stringify(roleUniqueness));
 });

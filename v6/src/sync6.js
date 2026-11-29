@@ -99,22 +99,39 @@ const SYNC = {
     try{ return Store.set(SYNC_OUTBOX_KEY, JSON.stringify(box)) === true; }
     catch(e){ return false; }
   },
-  loadOutbox(){
-    if(typeof Store === 'undefined' || !Store.get) return null;
+  readOutbox(){
+    // Do not fall back to Store.get's memory cache here: a failed persistent
+    // read is not evidence that the browser has no older work to preserve.
+    if(typeof Store === 'undefined' || typeof Store.getChecked !== 'function') return {status:'unavailable'};
+    let result;
+    try{ result=Store.getChecked(SYNC_OUTBOX_KEY); }catch(e){ return {status:'unavailable'}; }
+    if(!result || result.ok!==true) return {status:'unavailable'};
+    if(result.value===null) return {status:'absent'};
     try{
-      const raw = Store.get(SYNC_OUTBOX_KEY);
-      if(!raw) return null;
-      const parsed = JSON.parse(raw);
-      if(!parsed || !Array.isArray(parsed.patches) || !parsed.patches.length) return null;
-      return parsed;
-    }catch(e){ return null; }
+      const parsed=JSON.parse(result.value);
+      if(!parsed || typeof parsed!=='object' || Array.isArray(parsed) || !Array.isArray(parsed.patches) || !parsed.patches.length)
+        return {status:'invalid'};
+      return {status:'available',box:parsed};
+    }catch(e){ return {status:'invalid'}; }
   },
-  clearOutbox(){
-    this.outbox = { patches:[], savedAt:null, rev:null, authFailed:false };
-    this._outboxStorageFailed = false;
-    try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
-  },
+  loadOutbox(){ return this.readOutbox().box || null; },
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
+  outboxReadRisk(){ const status=this.readOutbox().status; return status==='unavailable' || status==='invalid'; },
+  unconfirmedOutbox(){ return Boolean(this._outboxStorageFailed || this._unknownPushOutcome) || this.readOutbox().status!=='absent'; },
+  hasPendingLocal(){
+    if(typeof APPX !== 'undefined' && APPX.dirty) return true;
+    // An uninitialized shadow does not prove the initial loaded workspace is a
+    // local edit. Once a shadow exists, a differing workspace is pending.
+    return !!(this._shadow && Object.hasOwn(this._shadow,'__settings') && this.patches().length);
+  },
+  riskySnapshotReplacement(){
+    return this.hasPendingLocal() && (this.unconfirmedOutbox() || (this._pulling && this._pullStartedClean));
+  },
+  pauseUnconfirmedSync(){
+    this.state='error';
+    this.message='Sync is paused because earlier work is unconfirmed or cannot be checked. Some changes may already be on the shared source. Keep this page and browser data; newer changes may be lost if this page closes. Contact an authorized administrator.';
+    this.bump();
+  },
 
   /* A provider quota cannot recover through a fast-pack/page/write retry.
      Keep failures (never data or authorization) during a short retry window.
@@ -306,12 +323,9 @@ const SYNC = {
       canTakeover:Boolean(r.body.canTakeover), heldForSeconds:r.body.heldForSeconds};
   },
 
-  /* A closed or hidden tab must not keep the account lease alive. The browser
-     gives no promise that anything runs as the page is torn down, so this is a
-     best-effort release sent with `keepalive` (which survives the document being
-     unloaded); the server also retires the lease when the same account signs in
-     again, and the idle window is the final backstop. Nothing here touches data:
-     it only gives up the session. */
+  /* Best-effort exit release: keepalive and pagehide are not guaranteed to run
+     or complete. Explicit sign-out is preferable; do not claim close succeeded.
+     This only attempts to release the session; it does not save pending work. */
   releaseOnExit(){
     try{
       if(!this.sessionToken) return;
@@ -399,8 +413,7 @@ const SYNC = {
       return;
     }
     await this.pullFull();
-    /* Work typed before the browser closed goes back before any further reading,
-       so a reload can never quietly discard a visit. */
+    /* Surface preserved legacy work; automatic replay is paused. */
     await this.attemptOutbox();
     this.startPolling();
   },
@@ -432,13 +445,16 @@ const SYNC = {
     if(!fromRev || fromRev <= 0) return;
     try{
       const d = await this._json(`api/state?since=${fromRev}`, { timeoutMs: 12000, preserveTokenOn401: true });
+      if(this.unconfirmedOutbox() || this.hasPendingLocal()){
+        this.pendingRemote=true;
+        return;
+      }
       if(d && d.ok && d.body){
         if(Array.isArray(d.body.patches) && d.body.patches.length){
           this.applyPatchList(d.body.patches);
           this.rev = Number(d.body.rev) || this.rev;
           this.saved = d.body.saved || this.saved;
           DB.db.meta = Object.assign({}, DB.db.meta, { serverRev: this.rev, serverSaved: this.saved });
-          this.rebase();
           if(typeof DB !== 'undefined' && DB.persistState) DB.persistState();
         } else if(d.body.unchanged && d.body.rev){
           this.rev = Math.max(this.rev || 0, Number(d.body.rev) || 0);
@@ -509,7 +525,7 @@ const SYNC = {
       const unpacked = await this._gunzipBase64Json(chunks.join(''));
       if(!unpacked || !unpacked.db || typeof unpacked.db !== 'object' || Number(unpacked.rev) !== packRev) return null;
       if(requireReferenceMaster && !(unpacked.db.meta && unpacked.db.meta.referenceMaster)) return null;
-      this.adoptRemote(unpacked.db, unpacked.rev || packRev, unpacked.saved || first.body.saved);
+      if(!this.adoptRemote(unpacked.db, unpacked.rev || packRev, unpacked.saved || first.body.saved)) return false;
       await this._catchUpDeltasSince(unpacked.rev || packRev);
       if(this.kvBlocked()) return false;
       this.state = 'connected';
@@ -528,18 +544,20 @@ const SYNC = {
     // permanently failed post-login / verified reference-master refresh.
     if(this._inflight && this._pushPromise)await this._pushPromise;
     if(this._inflight || this._clinicalBusy || this._pulling || this.kvBlocked())return false;
+    if(this.riskySnapshotReplacement()){ this.pauseUnconfirmedSync(); return false; }
     const minRev = Number(opts && opts.minRev) || 0;
     const requireReferenceMaster = Boolean(opts && opts.requireReferenceMaster);
     const inlineState = opts && opts.inlineState && typeof opts.inlineState === 'object' ? opts.inlineState : null;
     /* If POST /api/auth/login already included the complete non-paged Primary
        state snapshot, adopt it directly with zero extra round-trip or replica lag. */
     if(!requireReferenceMaster && inlineState && inlineState.db && (!Array.isArray(inlineState.pagedCollections) || inlineState.pagedCollections.length === 0)){
-      this.adoptRemote(Object.assign({}, inlineState.db), inlineState.rev || minRev, inlineState.saved);
+      if(!this.adoptRemote(Object.assign({}, inlineState.db), inlineState.rev || minRev, inlineState.saved)) return false;
       this.state='connected'; this.message='Reading the shared online source'; this.bump();
       return true;
     }
 
     clearTimeout(this._timer);
+    this._pullStartedClean = !this.hasPendingLocal();
     this._pulling = true;
     try{
       /* Always obtain a server-scoped snapshot. Older IndexedDB snapshots were
@@ -549,7 +567,7 @@ const SYNC = {
       /* Fast compressed stream, then paged state when compression is unavailable. */
       const fastOk = await this._tryFastPackPull(minRev, requireReferenceMaster);
       if(fastOk === true) return true;
-      if(this.kvBlocked()) return false;
+      if(fastOk === false || this.kvBlocked()) return false;
 
       /* Controlled-concurrency, revision-tolerant paged collection loader. */
       const delays = [0, 250, 600, 1200];
@@ -686,7 +704,7 @@ const SYNC = {
           for(let i=0; i<paged.length; i++){
             await pullCollection(paged[i]);
           }
-          this.adoptRemote(remoteDb, baseRev, r.body.saved);
+          if(!this.adoptRemote(remoteDb, baseRev, r.body.saved)) return false;
           if(maxSeenRev > baseRev){
             await this._catchUpDeltasSince(baseRev);
           }
@@ -709,16 +727,20 @@ const SYNC = {
       return false;
     }finally{
       this._pulling = false;
+      this._pullStartedClean = false;
     }
   },
 
   adoptRemote(db, rev, saved){
+    // Recheck at the actual adoption boundary: a person or another callback
+    // may have created unsaved work while pages were being downloaded.
+    if(this.riskySnapshotReplacement()){ this.pauseUnconfirmedSync(); return false; }
     const keep = (DB.db && DB.db.meta) || {};
     const prevPrefs = (DB.db && DB.db.personalPrefs && typeof DB.db.personalPrefs === 'object') ? DB.db.personalPrefs : {};
     const storedPrefs = (typeof DB.loadLocalPrefs === 'function' && DB.loadLocalPrefs()) || null;
     if((db.meta?.schema||0) > (APP.schema||0)){
       this.state='error'; this.message='The host holds a newer schema — update this device';
-      this.bump(); return;
+      this.bump(); return false;
     }
     DB.db = db;
     DB.migrate();
@@ -739,6 +761,7 @@ const SYNC = {
     this.rebase();
     APPX.dirty = false;
     if(typeof WTHEME !== 'undefined' && typeof WTHEME.syncCustomThemes === 'function') WTHEME.syncCustomThemes();
+    return true;
   },
 
   /* The single decision table for joining a shared online source. Kept pure so the
@@ -846,7 +869,7 @@ const SYNC = {
   queue(){
     /* Nothing to send yet (offline copy, or signed out): the register itself is
        the record, exactly as before. */
-    if(!this.available() || !this.sessionToken || this._clinicalBusy) return;
+    if(!this.available() || !this.sessionToken || this._clinicalBusy || this._passwordBeforeWorkspace) return;
     if(this.kvBlocked()){ this.holdWork(); return; }
     if(this._pulling || (typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading'))) return;
     if(this._inflight){ this._queuedWhileInflight = true; return; }
@@ -855,7 +878,7 @@ const SYNC = {
   },
 
   async push(opts={}){
-    if(this._pulling || !this.sessionToken || (this._clinicalBusy && !opts.clinicalPreflight)) return;
+    if(this._pulling || !this.sessionToken || this._passwordBeforeWorkspace || (this._clinicalBusy && !opts.clinicalPreflight)) return;
     if(this.kvBlocked()){ this.holdWork(); return; }
     if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return;
     if(this._inflight){
@@ -874,18 +897,40 @@ const SYNC = {
     if(!patches.length) return 0;
     let username = null;
     try{ username = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
-    // Never replace an unowned, unreadable or different account's legacy box.
-    // Same-owner overwrites and cross-tab races still require a new protocol.
-    let raw = null;
+    // Retain an unowned, unreadable, different-owner or divergent box. Even
+    // for the same username, a refreshed shadow or another tab can yield a
+    // different diff. A replacement is safe only when it contains every old
+    // patch unchanged (including duplicate occurrences). This check/write is
+    // not atomic across tabs and does not prove account ownership or receipt.
     this._outboxBlocked = false;
-    try{ raw = Store.get(SYNC_OUTBOX_KEY); }catch(e){ this._outboxStorageFailed=true; return patches.length; }
-    if(raw){
-      const previous = this.loadOutbox();
-      if(!previous || !username || !previous.username || previous.username!==username){
+    const read = this.readOutbox();
+    if(read.status==='unavailable' || read.status==='invalid'){
+      this._outboxStorageFailed=true;
+      this._outboxBlocked=true;
+      this.state='error';
+      this.message='Browser-held work cannot be checked safely and was not replaced. Current changes may be lost if this page closes. Keep this browser data and contact an authorized administrator.';
+      this.bump();
+      return patches.length;
+    }
+    if(read.status==='available'){
+      const previous = read.box;
+      let containsPrevious=false;
+      if(previous && username && previous.username===username){
+        try{
+          const counts=new Map();
+          for(const patch of patches){const key=JSON.stringify(patch);counts.set(key,(counts.get(key)||0)+1);}
+          containsPrevious=previous.patches.every(patch=>{
+            const key=JSON.stringify(patch), n=counts.get(key)||0;
+            if(!n)return false;
+            counts.set(key,n-1);return true;
+          });
+        }catch(e){ containsPrevious=false; }
+      }
+      if(!containsPrevious){
         this._outboxStorageFailed=true;
         this._outboxBlocked=true;
         this.state='error';
-        this.message='Existing browser work was not replaced. Current changes are not stored in the held-work box and may be lost if this page closes.';
+        this.message='Existing browser work was not replaced. Not all current changes are in the held-work box; they may be lost if this page closes.';
         this.bump();
         return patches.length;
       }
@@ -906,61 +951,18 @@ const SYNC = {
     return patches.length;
   },
 
-  /* Legacy replay remains unsafe: the host has no per-operation receipts and
-     an interrupted multi-chunk save may be repeated. Keep the original box on
-     refusal, partial acknowledgement or unknown outcome; this is containment,
-     not a safe recovery protocol. */
+  /* The generic endpoint has no durable per-operation receipts. Even an HTTP
+     success with no refusals cannot prove that every held patch was applied,
+     and replay after an unknown outcome can duplicate earlier writes. Keep
+     legacy boxes unchanged and do not send them until a reviewed recovery
+     protocol exists. This does not prevent normal pushes from resending a diff. */
   async attemptOutbox(){
-    if(this.kvBlocked() || this._clinicalBusy) return false;
-    if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return false;
     const box = this.loadOutbox();
-    if(!box) return false;
-    if(!this.sessionToken) return false;
-    if(this._inflight || this._pulling) return false;
-    /* Missing or mismatched identity must never cause automatic replay. This
-       client comparison is not a server-authenticated ownership guarantee. */
-    const signedIn = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null;
-    if(!box.username || !signedIn || box.username !== signedIn) return false;
-    this.outbox = box;
-    this._inflight = true;
-    try{
-      const chunk = 1200;
-      let rev = this.rev;
-      for(let i=0;i<box.patches.length;i+=chunk){
-        const slice = box.patches.slice(i, i+chunk);
-        const r = await this._json('api/state', {
-          method:'PUT', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({patches: slice, baseRev: this.rev, opId:'op-out-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7), ts:new Date().toISOString()})
-        });
-        if(!r.ok || !r.body || !Array.isArray(r.body.rejected) || r.body.rejected.length || !Number.isSafeInteger(r.body.rev)){
-          this.state = 'error';
-          this.message = ((r.body && r.body.error) || 'Held work was refused or its outcome could not be confirmed') +
-            '. The original browser box was not removed; some changes may already have reached the shared source. Review with an authorized administrator.';
-          this.bump();
-          return false;
-        }
-        rev = r.body.rev;
-      }
-      this.rev = rev;
-      this.saved = new Date().toISOString();
-      DB.db.meta = Object.assign({}, DB.db.meta, {serverRev:rev, serverSaved:this.saved});
-      this.clearOutbox();
-      // The generic endpoint may silently skip malformed patches; no per-row
-      // receipt exists. Avoid displaying a green confirmed state here.
-      this.state = 'error';
-      this.message = 'The host reported no refusals and the browser box was removed. Individual receipt is not proven; verify each change on the shared source.';
-      this.bump();
-      return true;
-    }catch(e){
-      // A lost response has an unknown outcome. Do not replace the original
-      // box from a possibly rebased/empty local diff.
-      this.state='error';
-      this.message='Held work could not be confirmed; some changes may already have reached the shared source. The original browser box was not removed. Review with an authorized administrator.';
-      this.bump();
-      return false;
-    }finally{
-      this._inflight = false;
-    }
+    if(!box || !this.sessionToken) return false;
+    this.state='error';
+    this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
+    this.bump();
+    return false;
   },
 
   async _runPush(){
@@ -970,6 +972,15 @@ const SYNC = {
     const sentShadow = this.captureShadow();
     const rejected = [];
     const patches = this.patches();
+    if(this.unconfirmedOutbox()){
+      // A fresh opId cannot safely retry an earlier unknown outcome. Do not
+      // transmit or overwrite the existing box; later edits may remain only
+      // in memory and must be reported as such.
+      if(patches.length) APPX.dirty = true;
+      this._queuedWhileInflight=false;
+      this.pauseUnconfirmedSync();
+      return;
+    }
     if(!patches.length){ APPX.dirty = false; return; }
     this._inflight = true;
     const before = this.state;
@@ -986,26 +997,56 @@ const SYNC = {
                                 ts: new Date().toISOString()})
         });
         if(!r.ok){
-          /* Provider/network failures are retryable work, not a successful save
-             or a permanent scope rejection. Persist it before returning. */
-          const held = r.status >= 500 || r.status === 429 ? this.holdWork() : 0;
+          this._unknownPushOutcome=true;
+          /* A refusal is not permission to discard unsent work. _json already
+             attempted to hold before ending a 401 session; do not recompute a
+             diff after sign-out, when the current account may have changed. */
+          const held = r.status === 401 && !this.sessionToken ? this.heldOutbox() : this.holdWork();
+          // Do not immediately resend the whole diff from the finally block.
+          // A prior chunk may already have committed without a durable receipt.
+          this._queuedWhileInflight=false;
           this.state = 'error';
-          this.message = (r.body.error || 'The shared online source refused the save') +
+          this.message = ((r.body && r.body.error) || 'The shared online source refused the save') +
+            (i>0 ? ' Earlier chunks may already have reached the shared source; review before retrying.' : '') +
             (held ? (this._outboxBlocked
-              ? ' Existing browser work was not replaced; current unsaved changes are not in the held-work box and may be lost if this page closes.'
+              ? ' Existing browser work was not replaced; not all current unsaved changes are in the held-work box and they may be lost if this page closes.'
               : this._outboxStorageFailed
                 ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
-                : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`) : '');
+                : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`)
+              : this._outboxStorageFailed ? ' Browser retention is not confirmed; unsaved changes may be lost if this page closes.' : '');
+          this.bump(); this._inflight=false; return;
+        }
+        // A success status without the expected response is an unknown
+        // outcome, not proof the server accepted the submitted changes.
+        if(!r.body || !Number.isSafeInteger(r.body.rev) || !Array.isArray(r.body.rejected)){
+          this._unknownPushOutcome=true;
+          const held=this.holdWork();
+          this.state='error';
+          this.message='The save response was incomplete; some changes may already be on the shared source. '+
+            (this._outboxBlocked ? 'Existing browser work was not replaced; current changes may be lost if this page closes.'
+              : held && !this._outboxStorageFailed ? 'Current changes were put in browser storage but are not confirmed.'
+              : 'Browser retention is not confirmed; current changes may be lost if this page closes.');
+          this._queuedWhileInflight=false;
           this.bump(); this._inflight=false; return;
         }
         // A PUT acknowledges our edits, not intervening remote revisions.
         if(r.body.rev === rev+1) rev = r.body.rev;
         else if(r.body.rev > rev) this.pendingRemote = true;
         merged += (r.body.merged||0);
-        rejected.push(...(r.body.rejected||[]));
+        // Malformed collection names are redacted by the server. Its index is
+        // relative to this chunk; use our original patch to retain the local
+        // shadow instead of treating that rejected row as confirmed.
+        rejected.push(...r.body.rejected.map(p=>{
+          if(p && p.reason==='invalid_patch' && Number.isSafeInteger(p.index) && p.index>=0 && p.index<slice.length){
+            const original=slice[p.index];
+            if(original && typeof original.c==='string') return {...p,c:original.c,id:original.id};
+          }
+          return p;
+        }));
       }
       // HTTP 200 may include per-row refusals. They remain visibly unsaved;
       // never bless them into the confirmed shadow or preflight a decision.
+      if(rejected.length) this._unknownPushOutcome=true;
       for(const p of rejected){
         if(p.c==='settings'){sentShadow.__settings=previousShadow.__settings;continue;}
         if(p.c==='audit'){sentShadow.__auditLen=previousShadow.__auditLen;continue;}
@@ -1028,10 +1069,14 @@ const SYNC = {
       this._retry = 0;
       this.lastMerged = merged;
       // A normal push cannot acknowledge an unrelated stored legacy box.
+      // Preserve newly refused work only if there is no readable existing box;
+      // holdWork itself also refuses to replace unreadable/unowned boxes.
+      const existingHeld=this.heldOutbox();
+      if(rejected.length && remaining.length && !existingHeld) this.holdWork();
       const held = this.heldOutbox();
       this.state = rejected.length || held ? 'error' : merged ? 'merge' : 'connected';
       this.message = rejected.length
-        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${[...new Set(rejected.map(p=>p.reason))].join(', ')}).${held?' Existing held work was not removed.':''}`
+        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${[...new Set(rejected.map(p=>p.reason))].join(', ')}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
         : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';
@@ -1045,10 +1090,14 @@ const SYNC = {
       }
     }catch(e){
       this._retry++;
+      this._unknownPushOutcome=true;
+      // An exception can mean the server committed but the response was lost.
+      // In particular, do not recursively retry due to a concurrent local edit.
+      this._queuedWhileInflight=false;
       const held = this.holdWork();
       this.state='error';
       this.message = held && this._outboxBlocked
-        ? 'The shared online source is unreachable. Existing browser work was not replaced; current unsaved changes are not in the held-work box and may be lost if this page closes.'
+        ? 'The shared online source is unreachable. Existing browser work was not replaced; not all current unsaved changes are in the held-work box and they may be lost if this page closes.'
         : held && this._outboxStorageFailed
         ? 'The shared online source is unreachable and browser storage failed. Unsaved changes may be lost if this page closes.'
         : held
@@ -1087,9 +1136,15 @@ const SYNC = {
     if(!this.sessionToken || this._inflight || this._pulling || this._clinicalBusy || this._ticking || document.hidden || this.kvBlocked()) return;
     this._ticking = true;
     try{
+      if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
       if(APPX.dirty){ await this.push(); }
+      // A failed push may have put work on hold. Do not follow it with a full
+      // poll that could replace the unsaved in-memory workspace.
+      if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
       if(this._inflight || this._pulling || !this.sessionToken || this.kvBlocked()) return;
       const r = await this._json(`api/state?since=${this.rev}`);
+      if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
+      if(this.hasPendingLocal()){ this.pendingRemote=true; return; }
       if(!r || !r.ok || !r.body){
         this.pollFailed();
         return;
@@ -1131,8 +1186,7 @@ const SYNC = {
           if(ok) this.softRefresh();
           return;
         }
-        this.adoptRemote(r.body.db, r.body.rev, r.body.saved);
-        this.softRefresh();
+        if(this.adoptRemote(r.body.db, r.body.rev, r.body.saved)) this.softRefresh();
         return;
       }
     }catch(e){
@@ -1269,14 +1323,17 @@ const SYNC = {
     /* The chip must never read "unconfirmed" while work is actually held: the
        clinic needs to know whether a visit is safely on the shared record or
        waiting here. */
-    if(this.state==='error' && this._outboxStorageFailed) return 'Unsaved work at risk';
-    if(this.state==='error' && this.heldOutbox() > 0) return 'Held on this device';
+    if(this.outboxReadRisk()) return 'Browser work cannot be checked';
+    if(this._outboxStorageFailed) return 'Unsaved work at risk';
+    if(this.heldOutbox() > 0) return 'Held on this device';
+    if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
     if(this.offline()) return 'Offline on this device';
     if(this.state==='device') return 'Offline/static mode';
     return ({ idle:'Connecting', probing:'Connecting', connected:'Shared online source', device:'Offline/static mode',
       saving:'Saving', merge:'Reconciled', error:'Online save unconfirmed' })[this.state] || 'Unknown';
   },
   tone(){
+    if(this.unconfirmedOutbox()) return 'crit';
     if(this.offline()) return 'warn';
     if(this.state==='connected'||this.state==='merge') return 'ok';
     if(this.state==='saving'||this.state==='probing'||this.state==='idle') return 'neutral';
@@ -1288,7 +1345,11 @@ const SYNC = {
      point of this flag is that nothing is claimed as shared until it is. */
   offline(){ try{ return typeof navigator!=='undefined' && navigator.onLine === false; }catch(e){ return false; } },
   detail(){
+    if(this.outboxReadRisk()) return 'Browser-held work cannot be checked. Do not clear browser data; contact an authorized administrator. Current changes may be lost if this page closes.';
+    if(this._outboxStorageFailed) return 'Browser storage failed to retain all unsaved work; it may be lost if this page closes. Shared receipt is not confirmed.';
+    if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page and browser data; contact an authorized administrator. Some changes may already be on the shared source.';
     if(this.offline()) return 'No network. Secure offline clinical access is not available; do not rely on this device to retain or sync clinical work.';
+    if(this.heldOutbox() > 0 && this.state!=='error') return 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and contact an authorized administrator; some changes may already be on the shared source.';
     if(this.state==='connected') return `Revision ${this.rev} · live`;
     if(this.state==='merge') return `Revision ${this.rev} · ${this.lastMerged} field(s) reconciled`;
     if(this.state==='saving') return 'Writing to the online source';
@@ -1302,10 +1363,10 @@ const SYNC = {
     if(this.state==='idle' && this.offline()) return 'This device has no network. Records stay here until it reconnects.';
     return this.message || 'Checking the shared online source';
   },
-  /* Called by the shell when the browser reports the network has come back, so
-     a held visit is replayed at once rather than at the next poll. */
+  /* Called when connectivity returns. Legacy held work is not replayed. */
   async retryNow(){
     if(!this.sessionToken || !this.available() || this._inflight || this._pulling) return false;
+    if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return false; }
     try{
       if(APPX.dirty) await this.push();
       await this.attemptOutbox();

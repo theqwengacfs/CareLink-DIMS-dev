@@ -27,6 +27,8 @@ import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
 import devotionRules from '../v6/src/devotion_rules.js';
 import {readEquipmentLoans,equipmentLoanCommand,isEquipmentStaff} from './equipment-loans.mjs';
+import {runTrialReceipt} from './sync-receipt-trial.mjs';
+import {runTrialBatch,runDeviceTrialBatch} from './sync-batch-trial.mjs';
 
 /* The interactive evaluation deployment must be explicitly configured and
    backed by its own KV database. Its namespace must never address live keys. */
@@ -2565,7 +2567,7 @@ const ACCOUNT_ADMIN_ROLES = new Set(['chief', 'countyadmin', 'hr', 'director', '
 /* Fields on a user record that grant or revoke access. */
 const PRIVILEGED_USER_FIELDS = new Set([
   'roleId', 'countyId', 'areaIds', 'departmentId', 'jobTitle', 'seatTier', 'unconfirmed',
-  'permissions', 'scopes', 'status', 'active', 'username', 'mustChange', 'demo',
+  'permissions', 'permOverrides', 'scopes', 'status', 'active', 'username', 'mustChange', 'demo',
   'consoles', 'extraRoles', 'deptId', 'hash', 'salt',
 ]);
 
@@ -3436,135 +3438,19 @@ async function handleRequest(req, res) {
     });
   }
 
-  /* 1b. Governed public statistics.
-     The Foundation's public site must state figures it can defend, so the numbers
-     are computed from the central database on the server and never typed into a
-     marketing page. Four rules are enforced here:
-       * only an explicit allow-list of aggregates is ever computed - no patient
-         record, name, identifier or free-text field can be reached through it;
-       * any cell backed by fewer than `k` people is suppressed, so a small area
-         cannot be re-identified by subtraction;
-       * the figures are cumulative programme totals reported by the Foundation,
-         and are labelled as such rather than as a live count;
-       * a value is published only once the Chief has recorded that it has been
-         reviewed, and the response says plainly which it is.
-     The allow-list and the suppression floor live here, in the server, because a
-     figure that can be recomputed by a client is not a governance decision. */
+  /* Public aggregate release is paused. A mutable reviewer label is not an
+     approved, immutable snapshot, and live recomputation permits differencing.
+     Do not return hidden counts, suppression reasons, register size or stale
+     labels to an anonymous caller while governance is being designed. */
   if (route === 'public/statistics' && method === 'GET') {
-    const K_FLOOR = 5;
-    const db = state.db || {};
-    const published = (db.settings && db.settings.publicStatistics) || {};
-    /* The floor protects people, so it applies to counts of *people*. A count of
-       counties, ministry areas or departments is a structural fact about the
-       organisation; suppressing "2 counties served" would hide a public
-       commitment without protecting anybody. Both kinds still need a named
-       reviewer before the page may print them. */
-    const personCount = (value) => (Number(value) > 0 && Number(value) < K_FLOOR ? null : Number(value) || 0);
-    const structuralCount = (value) => Number(value) || 0;
-    const nowIso = nowISO();
-    const startOfYear = nowIso.slice(0, 4) + '-01-01';
-
-    /* WHERE THE REGISTER ACTUALLY LIVES. A commissioned tablet is a view of the
-       shared record: the host keeps the 4,000-patient register as a verified
-       reference master in KV rather than as `state.db.patients`, and a request to
-       this public route is never allowed to pull that multi-megabyte payload. So
-       reading `db.patients` alone reported zero for every figure on a working
-       installation - a public page saying "0 patients discharged" while the
-       programme was running. Three sources are consulted, in order of authority,
-       and the answer says which one it used:
-
-         1. `db.patients` when a session or a full state read put it in hand;
-         2. the register's own recorded totals (`meta.referenceMaster.counts`),
-            written by the import that verified every row;
-         3. nothing - and then the figures are reported as unavailable rather
-            than as zero. */
-    const headCounts = (state._headCounts && typeof state._headCounts === 'object') ? state._headCounts : null;
-    const masterCounts = (db.meta && db.meta.referenceMaster && db.meta.referenceMaster.counts) || null;
-    const registerSize = Number(
-      (headCounts && headCounts.patients) || (masterCounts && masterCounts.patients) || 0
-    ) || 0;
-    const patients = Array.isArray(db.patients) ? db.patients : null;
-    const visits = Array.isArray(db.visits) ? db.visits : null;
-    const hasRows = Array.isArray(patients) && patients.length > 0;
-
-    const count = (arr) => (Array.isArray(arr) ? arr.length : 0);
-    const computed = hasRows
-      ? {
-          patientsDischargedHealthy: personCount(patients.filter(p => p && String(p.status || '') === 'discharged' && (p.outcome === 'healthy' || p.dischargeOutcome === 'healthy')).length),
-          activeCaseload: personCount(patients.filter(p => p && String(p.status || '') === 'active').length),
-          homeVisitsThisYear: personCount(count(visits && visits.filter(v => v && String(v.date || '').slice(0, 10) >= startOfYear))),
-          countiesServed: structuralCount(new Set(patients.map(p => p && p.countyId).filter(Boolean)).size),
-          ministryAreasServed: structuralCount(new Set(patients.map(p => p && p.areaId).filter(Boolean)).size),
-          /* The department roster is organisation structure, held in the
-             generated official structure rather than in the database document. */
-          departmentsOperating: structuralCount(Array.isArray(officialStructure && officialStructure.departments) ? officialStructure.departments.length : 0),
-        }
-      : null;
-
-    /* Without rows in hand, report what the register itself records: its size and
-       the structure it serves, and say plainly that the programme totals were not
-       computed for this request. */
-    const structure = officialStructure && typeof officialStructure === 'object' ? officialStructure : {};
-    const structureCounties = Array.isArray(structure.counties) ? structure.counties : [];
-    /* Ministry areas are the villages and slums the roster is organised by, so
-       they are counted from the roster itself rather than typed as a constant. */
-    const structureAreas = new Set(structureCounties.flatMap(c => (Array.isArray(c && c.areas) ? c.areas : []).map(a => a && a.id).filter(Boolean)));
-    const structureDepartments = Array.isArray(structure.departments) ? structure.departments : [];
-    /* Structure describes *this installation's* organisation, so it is only
-       reported once that organisation exists. Before commissioning there is
-       nothing to describe, and reporting the product's own defaults as though
-       they were the Foundation's would be an invented figure. */
-    const commissioned = Boolean(state.setup);
-    const structuralOnly = {
-      patientsDischargedHealthy: null,
-      activeCaseload: null,
-      homeVisitsThisYear: null,
-      countiesServed: structuralCount(commissioned ? structureCounties.length : 0),
-      ministryAreasServed: structuralCount(commissioned ? structureAreas.size : 0),
-      departmentsOperating: structuralCount(commissioned ? structureDepartments.length : 0),
-    };
-    const values = computed || structuralOnly;
-
     const figures = {};
-    for (const [key, value] of Object.entries(values)) {
-      const review = published[key];
-      const withheldForPrivacy = value === null && computed !== null;
-      const notComputed = value === null && computed === null;
-      figures[key] = {
-        value: value === null ? null : value,
-        suppressed: withheldForPrivacy,
-        reason: withheldForPrivacy ? `Fewer than ${K_FLOOR} people support this figure, so it is withheld rather than published.`
-          : notComputed ? 'Not computed for this request: the register totals are not held in this process. Open the dashboard to read them from the register.'
-          : null,
-        /* Says which rule produced the number, so a reader can tell a protected
-           people-count from a structural fact about the organisation. */
-        basis: ['countiesServed', 'ministryAreasServed', 'departmentsOperating'].includes(key) ? 'organisational structure' : 'people count',
-        reviewedBy: (review && review.reviewedBy) || null,
-        reviewedAt: (review && review.reviewedAt) || null,
-        publishable: Boolean(review && review.reviewedBy) && value !== null,
-      };
+    for (const key of ['patientsDischargedHealthy','activeCaseload','homeVisitsThisYear',
+      'countiesServed','ministryAreasServed','departmentsOperating']) {
+      figures[key] = {value:null, suppressed:false, publishable:false,
+        reason:'Public statistics are unavailable pending provenance and publication review.'};
     }
-    return sendJson(res, 200, {
-      ok: true,
-      generatedAt: nowIso,
-      rev: state.rev || 0,
-      /* Which source answered, so a reader can tell a figure counted from the
-         register from one read out of the register's own recorded totals. */
-      source: computed ? 'register rows' : 'register metadata',
-      registerSize,
-      basis: computed
-        ? 'Cumulative programme totals computed from the central CareLink database'
-        : 'Organisational structure from the official roster; programme totals are recorded in the register and not recomputed for this request',
-      suppressionFloor: K_FLOOR,
-      figures,
-      /* The page must not print a figure the Chief has not reviewed; the flag says
-         which ones those are instead of leaving the decision to the renderer. */
-      note: Object.values(figures).some(f => f.value !== null && !f.publishable)
-        ? 'Some figures have not yet been reviewed for publication. They are computed here so they can be checked, not so they can be published unreviewed.'
-        : Object.values(figures).some(f => f.value === null)
-          ? 'Figures the register cannot support for this request are withheld rather than reported as zero.'
-          : 'Every published figure has been reviewed by a named official.',
-    });
+    return sendJson(res, 200, {ok:true, source:'withheld', registerSize:null, figures,
+      note:'Public statistics are unavailable pending provenance, privacy and publication review.'});
   }
 
   if (route === 'public/status' && method === 'GET') {
@@ -4115,7 +4001,7 @@ async function handleRequest(req, res) {
           heldForSeconds: age === null ? null : Math.round(age / 1000),
           error: duplicateSubmission
             ? 'This account signed in a moment ago on another client. Wait a few seconds and sign in again.'
-            : 'This account is signed in on another browser. Sign out there, or choose "Sign out the other browser and continue" to take it over now. Closing that window releases the account immediately.',
+            : 'This account is signed in on another browser. Sign out there, or choose "Sign out the other browser and continue" to take it over now. A browser close may not release the session; use sign out or takeover.',
         });
       }
       supersededSessionId = await runKvCommand(['GET', sessionLeaseKey(username, cred.sessionEpoch)]);
@@ -4135,7 +4021,7 @@ async function handleRequest(req, res) {
       }
     }
     if (!sessionReserved) return sendJson(res, 409, {
-      ok: false, code: 'session_conflict', error: 'This account is still signed in on another client and that session could not be released. Sign out there first, then sign in here. A closed window releases the account immediately; an abandoned one ends after fifteen minutes.',
+      ok: false, code: 'session_conflict', error: 'This account is still signed in on another client and that session could not be released. Sign out there first, then sign in here. A browser close may not release the session; retry or use the authorized takeover process.',
     });
     const loginDevice = state.devices[admission.deviceId];
     if (loginDevice) {
@@ -4926,6 +4812,59 @@ async function handleRequest(req, res) {
     });
   }
 
+  /* Deliberately confined to the isolated synthetic trial namespace and
+     disabled by default. This is not the application's generic outbox and
+     must never be used for clinical or real personal data. */
+  if(route==='sync-trial/operation' && method==='POST'){
+    if(!TRIAL_MODE || process.env.CARELINK_SYNC_RECEIPT_TRIAL!=='experimental-v1')
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
+    const actor=String(sess.userId||''),user=activeServerUser(state,actor);
+    if(!user || String(user.username||'').toLowerCase()!==sess.username)
+      return sendJson(res,403,{ok:false,code:'scope_denied',error:'The trial account is not active.'});
+    const body=await readJsonBody(req);
+    const nextRev=Number.isSafeInteger(state.rev) && state.rev>=0 ? state.rev+1 : NaN;
+    const result=runTrialReceipt(state.syncReceiptTrial,actor,body,nextRev);
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The trial operation was not accepted.'});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,receipt:result.receipt});
+    state.syncReceiptTrial=result.ledger;
+    state.rev=nextRev;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:sess.username,patches:[]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,actor,'sync_trial.operation','sync_trial','trial','Synthetic receipt trial; no clinical content.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,duplicate:false,receipt:result.receipt});
+  }
+
+  /* Isolated synthetic multi-operation receipt experiments; unavailable in
+     the production namespace and not called by the application. The device
+     variant has a separate ledger so old trial evidence is never rewritten. */
+  if((route==='sync-trial/batch' || route==='sync-trial/device-batch') && method==='POST'){
+    if(!TRIAL_MODE || process.env.CARELINK_SYNC_RECEIPT_TRIAL!=='experimental-v1')
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
+    const actor=String(sess.userId||''),user=activeServerUser(state,actor);
+    if(!user || String(user.username||'').toLowerCase()!==sess.username)
+      return sendJson(res,403,{ok:false,code:'scope_denied',error:'The trial account is not active.'});
+    const body=await readJsonBody(req);
+    const nextRev=Number.isSafeInteger(state.rev) && state.rev>=0 ? state.rev+1 : NaN;
+    const deviceBound=route==='sync-trial/device-batch';
+    const result=deviceBound
+      ? runDeviceTrialBatch(state.syncDeviceBatchTrial,actor,sess.deviceId,body,nextRev)
+      : runTrialBatch(state.syncBatchTrial,actor,body,nextRev);
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The trial batch was not accepted.'});
+    if(!result.changed)return sendJson(res,200,{ok:true,duplicate:true,receipts:result.receipts});
+    if(deviceBound)state.syncDeviceBatchTrial=result.ledger;else state.syncBatchTrial=result.ledger;
+    state.rev=nextRev;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:sess.username,patches:[]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,actor,deviceBound?'sync_trial.device_batch':'sync_trial.batch','sync_trial','trial','Synthetic batch receipt trial; no clinical content.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,duplicate:false,receipts:result.receipts});
+  }
+
   /* The equipment-loan ledger is server-owned and not part of generic sync or
      the library. The explicit custodian appointment starts empty. */
   if(route==='equipment-loans' && (method==='GET'||method==='POST')){
@@ -5032,17 +4971,25 @@ async function handleRequest(req, res) {
     if (state.rebuildRevision && (!Number.isSafeInteger(body.baseRev) || body.baseRev < state.rebuildRevision)) {
       return sendJson(res, 409, { ok:false, code:'rebuild_refresh_required', error:'The account hierarchy was rebuilt. Refresh the shared state before saving pending changes.' });
     }
-    const patches = (Array.isArray(body.patches) ? body.patches : []).slice(0, MAX_PATCHES_PER_WRITE);
+    // Never acknowledge a truncated batch: a legacy client may otherwise
+    // clear work the server never examined. Reject the whole request before
+    // changing the state, rather than applying an unknown prefix.
+    if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
+    if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
+    const patches = body.patches;
     state.db = state.db || { meta: { schema: 6, version: '6.11.4' } };
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
     const applied = [];
     const rejected = [];
     let merged = 0;
 
-    for (const p of patches) {
-      if (!p || typeof p.c !== 'string' || !SAFE_COLLECTION.test(p.c) || FORBIDDEN_KEYS.has(p.c)) continue;
+    for (const [index, p] of patches.entries()) {
+      if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.c !== 'string' || !SAFE_COLLECTION.test(p.c) || FORBIDDEN_KEYS.has(p.c)) {
+        // Return only bounded metadata, never rejected field contents.
+        rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
+      }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes','equipmentLoanLedger'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes','equipmentLoanLedger','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial'].includes(p.c)) {
         rejected.push({c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='execIssues'){rejected.push({c:p.c,id:p.id,reason:'coordination_command_required'});continue;}
@@ -5060,7 +5007,7 @@ async function handleRequest(req, res) {
       if(clinicalRefusal){rejected.push({c:p.c,id:p.id,reason:clinicalRefusal});continue;}
       if (p.c === 'personalPrefs') {
         const prefKey = clipString(p.id || '', 160).trim();
-        if (!prefKey || FORBIDDEN_KEYS.has(prefKey)) continue;
+        if (!prefKey || FORBIDDEN_KEYS.has(prefKey)) { rejected.push({c:'personalPrefs', id:prefKey, reason:'invalid_preference_key'}); continue; }
         const isOwnPref = prefKey === sess.userId || prefKey.toLowerCase() === sess.username || canAdminAccounts;
         if (!isOwnPref) {
           rejected.push({ c: p.c, id: prefKey, reason: 'not_permitted' });
@@ -5155,6 +5102,18 @@ async function handleRequest(req, res) {
       /* Clinical records are authorized by the server against the patient's
          trusted county/area, not merely by client-side navigation guards. */
       if (PATIENT_LINKED_COLLECTIONS.has(p.c)) {
+        // Narrow containment for an explicit account-level denial. Scope alone
+        // must not authorize new forms or draft/returned edits after revocation.
+        // Submitted-form verification has separate authority and is not solved
+        // by this check; the complete form permission model remains open.
+        if (p.c === 'formRecords' && ((!p.del && idx < 0) || (idx >= 0 && ['draft','returned'].includes(col[idx].status)))) {
+          const account = (state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === sess.username);
+          const denied = account?.permOverrides?.deny;
+          if (Array.isArray(denied) && denied.includes('form.create')) {
+            rejected.push({c:p.c, id:p.id, reason:'form_create_denied'});
+            continue;
+          }
+        }
         const financialWrite = ['transactions', 'adminOpsPayg'].includes(p.c) && financialPatchInScope(p, state, sess);
         const clinicalWrite = CLINICAL_WRITE_ROLES.has(sess.roleId) && patchInPrincipalScope(p, state, sess);
         if (!financialWrite && !clinicalWrite) {
@@ -5195,6 +5154,9 @@ async function handleRequest(req, res) {
         const target = idx >= 0 ? col[idx] : null;
         const isSelf = target && (target.id === sess.userId || String(target.username || '').toLowerCase() === sess.username);
         if (p.del || !isSelf) { rejected.push({ c: p.c, id: p.id, reason: 'not_permitted' }); continue; }
+        // Overrides directly affect client capabilities. Do not silently drop
+        // the field and acknowledge the accompanying profile edits as saved.
+        if (Object.hasOwn(set, 'permOverrides')) { rejected.push({c:p.c,id:p.id,reason:'account_admin_required'}); continue; }
         for (const k of Object.keys(set)) if (PRIVILEGED_USER_FIELDS.has(k)) delete set[k];
       }
 
@@ -5302,23 +5264,15 @@ async function handleRequest(req, res) {
     return sendJson(res, 503, { ok: false, code: 'diagnostic_review_paused', error: 'Diagnostic log access is paused pending a privacy review.' });
   }
 
-  /* 9. Shared Online Intelligence (/api/ai/probe & /api/ai/chat) */
+  /* External processing and the legacy broad-scope responder are unavailable
+     pending approved processor, per-record scope and privacy review. */
   if (route === 'ai/probe' && (method === 'GET' || method === 'POST')) {
-    return sendJson(res, 200, {
-      ok: true,
-      online: true,
-      mode: 'online-cloud',
-      model: process.env.OPENAI_API_KEY ? (process.env.CARELINK_OPENAI_MODEL || 'gpt-4o-mini') : 'carelink-online-intelligence-v6.4',
-      engine: 'CareLink Shared Online Intelligence',
-    });
+    return sendJson(res, 503, {ok:false, online:false, code:'ai_review_paused', error:'Online assistant processing is paused pending privacy review.'});
   }
-
   if (route === 'ai/chat' && method === 'POST') {
     const sess = await getSession(state, req);
-    if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in to use Shared Online Intelligence.' });
-    const body = await readJsonBody(req);
-    const ans = await answerOnlineIntelligence(state, sess, body);
-    return sendJson(res, 200, ans);
+    if (!sess) return sendJson(res, 401, {ok:false,error:'Sign in to use the assistant.'});
+    return sendJson(res, 503, {ok:false,code:'ai_review_paused',error:'Online assistant processing is paused pending privacy review.'});
   }
 
   /* 10. Public County-Routed Urgent Account Request / Recovery */

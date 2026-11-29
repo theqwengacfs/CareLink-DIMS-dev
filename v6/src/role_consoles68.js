@@ -682,11 +682,11 @@ const ROLE_CONSOLES_68 = {
         const agency = user.agency || `${cname} Department of Health`;
         return {
           color: '#14532D',
-          code: 'GOVERNMENT & MOH PARTNERSHIP DESK (ZERO PII · k ≥ 5)',
+          code: 'GOVERNMENT & MOH PARTNERSHIP DESK',
           headline: `County Health Partnership & KHIS Aggregate Oversight — ${agency}`,
-          summary: 'Read-only statutory partnership console: displays de-identified county health outcomes with k ≥ 5 small-cell suppression aligned with KAISF & SHA.',
+          summary: 'Internal aggregate review; source validation, disclosure and hosted privacy safeguards require further review. This is not a statutory report.',
           tiles: [
-            { v:'govpartner', icon:'globe', title:'Partnership Impact Dashboard', sub:'k ≥ 5 suppressed county aggregates', count:'ZERO PII', tone:'ok' },
+            { v:'govpartner', icon:'globe', title:'Partnership Impact Dashboard', sub:'Recorded aggregates require disclosure review', count:'REVIEW', tone:'warn' },
             { v:'messages', icon:'send', title:'Liaison with Country Director', sub:'Joint MOH / county coordination' }
           ]
         };

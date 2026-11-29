@@ -122,7 +122,7 @@ const PORTAL_CONTENT = {
     pillars:[
       { title:'1 · Bidirectional CCC / PSC Referral Synchronisation', body:'Facility Clinical Officers, Nurses and CHPs refer defaulting, malnourished or bedridden PLHIV/TB patients directly into CareLink; LOMAMO returns monthly Master Referral outcomes to the originating CCC/PSC desk.' },
       { title:'2 · Joint Community Health Promoter (CHP) Household Support', body:'Weekly home-based nutrition (Bag 1 / Bag 2), DOT adherence checks, BMI recovery monitoring and SHA registration prevent hospital readmissions and orphanhood.' },
-      { title:'3 · Privacy-Safe Data Governance (Kenya DPA 2019)', body:'County and National Government oversight accounts view verified sub-county aggregates, recovery rates and facility referral outcomes with strict k>=5 cell suppression and zero patient PII exposure.' },
+      { title:'3 · Data Governance', body:'Aggregate reporting and access controls require source verification and privacy review. Small-cell suppression alone cannot guarantee confidentiality, and CareLink does not claim statutory reporting compliance.' },
       { title:'4 · Last-Mile Health System Strengthening', body:'Emergency inpatient/outpatient cost support, Friday hospital escort transport, 10-day pyridoxine/TB stock reconciliation and 120+ day specialist PDCA clinical reviews.' }
     ]
   },
@@ -275,21 +275,8 @@ const PORTAL_CONTENT = {
 };
 
 /* ---------------- portal service ---------------- */
-/* Live register aggregates for the public page.
-
-   The Foundation asked for the public statistics to come from the central
-   database. They are fetched from `/api/public/statistics`, which computes them on
-   the server, applies the suppression floor and refuses to mark a figure
-   publishable until a named official has reviewed it. This cache holds the last
-   answer and is deliberately conservative:
-
-     * until the endpoint has answered, no live figure is shown at all - the page
-       falls back to the Foundation's own cumulative totals, which are labelled as
-       reported rather than counted;
-     * a figure the server has suppressed is never rendered as a number;
-     * a figure that has not been reviewed is not rendered either, because a page
-       that prints an unreviewed number has published it whatever the endpoint
-       says about its status. */
+/* Public aggregate release is paused pending a reviewed publication design.
+   Legacy static figures are retained as source material, not publication proof. */
 const PORTAL_STATS_LIVE = {
   data: null,
   loading: false,
@@ -326,11 +313,11 @@ const PORTAL_STATS_LIVE = {
   },
   /* How the page describes the source of what it is showing. */
   provenance() {
-    if (!this.data) return 'Cumulative programme totals reported by the Foundation';
+    if (!this.data) return 'Public figures unavailable pending review';
     const cleared = Object.keys(this.publishable()).length;
     return cleared
-      ? 'Counted from the central CareLink register and reviewed for publication'
-      : 'Cumulative programme totals reported by the Foundation';
+      ? 'Public figure metadata returned by the service; verify before use'
+      : 'Public figures unavailable pending review';
   }
 };
 

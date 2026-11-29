@@ -1,5 +1,9 @@
 # Monday meeting review
 
+## Safety and legacy processing status
+
+The former client-side automatic close/processing action is paused: it could promote proposals to `processed` and create departmental directives or minutes without recorded, authorized decisions. Stale close and reopen actions no longer change records. Existing agendas, proposals, minutes and generated plans remain intact; the legacy-output tab labels them for provenance review, not as verified decisions or dispatches. This is client containment only: older clients and direct generic sync paths are not protected by it. No data was migrated or deleted. The existing provisional minutes command remains separate and requires actual user-entered content. Department-by-department submission tracking, meeting-specific correction history, accept/hold/not-accept decisions and reviewed dispatch are not implemented; follow the authorized manual process.
+
 ## Reporting periods
 
 Select a **Meeting Monday**. The patient assessment and weekly paid-expenditure periods cover the preceding Monday through Sunday, using Africa/Nairobi calendar dates. The default is the current week's Monday. Month-to-date finances cover that Monday's calendar month from day one through the selected Monday, inclusive. When a week crosses a month boundary, weekly and monthly totals therefore cover different, explicitly labelled periods.

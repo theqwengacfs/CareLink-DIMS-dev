@@ -131,6 +131,9 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   pc.run(`__form = { current:${JSON.stringify(initialPassword)}, password:${JSON.stringify(privatePassword)}, password2:${JSON.stringify(privatePassword)} }; AUTH.mustChange = true;`);
   await pc.run('FORMS.mustchange6(new FormData())');
   assert.equal(pc.run('AUTH.mustChange'), false);
+  // The import must not replace pending local activation/audit changes.
+  await pc.run('SYNC.push()');
+  assert.equal(pc.run('SYNC.hasPendingLocal()'), false);
 
   pc.run(`REFERENCE_MASTER.inspect(${JSON.stringify(manifest)}, {name:'CareLink-Reference-Master-v6.6.json'});`);
   const importHtml = pc.run('renderImport(AUTH.user)');

@@ -1,0 +1,47 @@
+/* Synthetic API regression checks; never load real records or accounts. */
+import assert from 'node:assert/strict';
+import {clinicalFixture} from './clinical-api-fixture.mjs';
+const f=await clinicalFixture();
+const send=patches=>f.call('state',{method:'PUT',token:f.tokens.chief,body:{patches}});
+process.env.CARELINK_SYNC_RECEIPT_TRIAL='experimental-v1';
+const productionDisabled=await f.call('sync-trial/operation',{method:'POST',token:f.tokens.chief,body:{requestId:'a'.repeat(32),expectedVersion:0,value:true}});
+assert.equal(productionDisabled.status,404,'trial-only receipt endpoint cannot be enabled in the production namespace');
+assert.equal(f.state().syncReceiptTrial,undefined);
+assert.equal((await f.call('sync-trial/batch',{method:'POST',token:f.tokens.chief,body:{operations:[]}})).status,404,'batch experiment is unavailable in the production namespace');
+assert.equal(f.state().syncBatchTrial,undefined);
+delete process.env.CARELINK_SYNC_RECEIPT_TRIAL;
+const before=f.state().rev;
+const mixed=await send([
+  null,
+  {c:'bad.collection',id:'synthetic-secret',set:{note:'synthetic-content-must-not-appear'}},
+  {c:'constructor',id:'synthetic-invalid'},
+  {c:'personalPrefs',id:'__proto__',set:{theme:'light'}},
+  {c:'syntheticRows',id:'synthetic-valid',set:{note:'synthetic-value'}}
+]);
+assert.equal(mixed.status,200);
+assert.equal(mixed.body.rejected.length,4);
+assert.deepEqual(mixed.body.rejected.slice(0,3).map(x=>x.index),[0,1,2]);
+assert.equal(mixed.body.rejected[3].reason,'invalid_preference_key');
+assert.equal(JSON.stringify(mixed.body).includes('synthetic-content-must-not-appear'),false);
+assert.equal(f.state().db.syntheticRows[0].note,'synthetic-value');
+assert.equal(f.state().rev,before+1);
+const tooMany=Array.from({length:5001},(_,id)=>({c:'syntheticRows',id:'synthetic-'+id,set:{value:id}}));
+const snapshot=JSON.stringify(f.state().db.syntheticRows), rev=f.state().rev;
+const over=await send(tooMany);
+assert.equal(over.status,413);
+assert.equal(over.body.code,'patch_batch_too_large');
+assert.equal(JSON.stringify(f.state().db.syntheticRows),snapshot,'no prefix of an oversized batch is applied');
+assert.equal(f.state().rev,rev);
+const invalid=await send({not:'an array'});
+assert.equal(invalid.status,400);assert.equal(invalid.body.code,'invalid_patch_batch');
+assert.equal(f.state().rev,rev);
+const userId='fx-caregiver', user=()=>f.state().db.users.find(u=>u.id===userId);
+const oldOverrides=JSON.stringify(user().permOverrides ?? null), oldName=user().name;
+const self=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[{c:'users',id:userId,set:{permOverrides:{grant:['inventory.manage'],deny:[]},name:'Synthetic forged name'}}]}});
+assert.equal(self.status,200);assert.equal(self.body.rejected[0].reason,'account_admin_required');
+assert.equal(JSON.stringify(user().permOverrides ?? null),oldOverrides);assert.equal(user().name,oldName,'a mixed rejected profile patch is not partially applied');
+const own=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[{c:'users',id:userId,set:{name:'Synthetic legitimate profile'}}]}});
+assert.equal(own.body.rejected.length,0);assert.equal(user().name,'Synthetic legitimate profile');
+const admin=await send([{c:'users',id:userId,set:{permOverrides:{grant:[],deny:['inventory.manage']}}}]);
+assert.equal(admin.body.rejected.length,0);assert.deepEqual(user().permOverrides,{grant:[],deny:['inventory.manage']});
+console.log('State patch accounting: malformed rows reported, oversized batches rejected atomically, and self-granted permission overrides refused in synthetic fixtures.');

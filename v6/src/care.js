@@ -199,7 +199,7 @@ function renderPublicHealthReview(user){
       {label:'Recorded category',render:r=>esc(r.label)},
       {label:'Distinct patients',render:r=>esc(r.display)}
     ], snapshot.rows, {emptyMsg:'No available categories.'}),
-    {sub:'Counts 1–4 are suppressed. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
+    {sub:'Counts 1–4 are suppressed, but comparing overlapping groups or releases can reveal small counts. Suppression alone does not guarantee confidentiality. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
     + card('Mosquito-net support records',
       `<p>Distinct patients with a support record labelled mosquito net, of any date: <b>${esc(snapshot.nets.display)}</b>.</p><p class="small">This is not verified net distribution, current household access, usage, coverage or an absence-of-risk measure. Records may be incomplete, historical or unverified. Counts 1–4 are suppressed.</p>`)
     + card('Other requested programme indicators',
@@ -424,44 +424,12 @@ const CARE = {
    Delegation
    ------------------------------------------------------------------ */
 const DELEGATION = {
-  issue(user, { delegateId, caps, from, to, reason }){
-    if(!RBAC.has(user,'delegation.manage'))
-      return { ok:false, msg:'Your role may not issue a delegation.' };
-    const delegate = DB.db.users.find(u=>u.id===delegateId);
-    if(!delegate) return { ok:false, msg:'Choose a member of staff.' };
-    if(delegate.id===user.id) return { ok:false, msg:'You cannot delegate to yourself.' };
-    if(!Array.isArray(caps) || !caps.length) return { ok:false, msg:'Choose at least one responsibility.' };
-    const mine = RBAC.expandedPerms(user.roleId);
-    const excess = caps.filter(c=>!CAPS[c] || !mine.includes(c));
-    if(excess.length) return { ok:false, msg:'You can only delegate responsibilities you hold yourself. Not held: '+excess.join(', ') };
-    const start = new Date(from), end = new Date(to);
-    if(isNaN(start) || isNaN(end) || end<=start) return { ok:false, msg:'The end of the delegation must be after the start.' };
-    if(end - start > 120*86400000) return { ok:false, msg:'A delegation may not run longer than 120 days. Issue a new one if it is still needed.' };
-    /* A county-scoped delegator cannot create a cross-county delegate. */
-    const role = roleObj(user.roleId)||{scope:{}};
-    if((role.scope?.geo==='county') && delegate.countyId!==user.countyId)
-      return { ok:false, msg:'A county delegation must stay within your county.' };
-    const d = { id:'dlg-'+Date.now().toString(36), fromId:user.id, fromName:user.name,
-      delegateId, caps:[...new Set(caps)], from:start.toISOString(), to:end.toISOString(),
-      status:'active', reason:String(reason||'').slice(0,300), issuedBy:user.id,
-      issuedAt:new Date().toISOString(), fromRoleId:user.roleId, capsAtIssue:[...new Set(caps)], demo:false };
-    DB.db.delegations.push(d);
-    AUDIT.append({actor:user.id, action:'delegation.issued', entity:'user', entityId:delegateId,
-      detail:`${caps.length} responsibilities delegated until ${end.toISOString().slice(0,10)}`});
-    DB.save();
-    return { ok:true, d };
+  // Legacy client records cannot establish approved server-side delegation.
+  issue(user, details){
+    return { ok:false, msg:'Delegation is paused pending an approved server-controlled workflow.' };
   },
-
   revoke(user, id, note=''){
-    const d = (DB.db.delegations||[]).find(x=>x.id===id);
-    if(!d) return { ok:false, msg:'Delegation not found.' };
-    if(d.issuedBy!==user.id && !RBAC.has(user,'delegation.manage'))
-      return { ok:false, msg:'Only the delegating officer may revoke this.' };
-    d.status='revoked'; d.revokedAt=new Date().toISOString(); d.revokedBy=user.id; d.revokeNote=note;
-    AUDIT.append({actor:user.id, action:'delegation.revoked', entity:'user', entityId:d.delegateId,
-      detail:'Delegation revoked'});
-    DB.save();
-    return { ok:true, d };
+    return { ok:false, msg:'Revocation is unavailable here. Contact the authorized administrator; this does not change server access.' };
   },
 
   forUser(user){ return (DB.db.delegations||[]).filter(d=>d.delegateId===user.id); },

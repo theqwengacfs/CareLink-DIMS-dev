@@ -9,11 +9,11 @@
    ============================================================ */
 
 const RETENTION = [
-  { id:'clinical',   label:'Clinical record',       years:7,  note:'Kept for seven years after the last episode of care.' },
-  { id:'employment', label:'Employment record',     years:7,  note:'Kept for seven years after the end of employment.' },
-  { id:'finance',    label:'Finance record',        years:7,  note:'Kept for seven years for audit.' },
-  { id:'permanent',  label:'Permanent record',      years:null, note:'Never destroyed without a recorded authority.' },
-  { id:'standard',   label:'General document',      years:3,  note:'Kept for three years, then reviewed.' }
+  { id:'clinical',   label:'Clinical record',       years:7,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'employment', label:'Employment record',     years:7,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'finance',    label:'Finance record',        years:7,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'permanent',  label:'Permanent record',      years:null, note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'standard',   label:'General document',      years:3,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' }
 ];
 const RETENTION_BY_ID = Object.fromEntries(RETENTION.map(r=>[r.id,r]));
 

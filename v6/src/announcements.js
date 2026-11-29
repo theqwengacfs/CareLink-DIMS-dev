@@ -1,25 +1,6 @@
-/* ============================================================================
-   announcements.js — notices addressed to a defined audience, not broadcast.
-
-   The Foundation asked for notifications that can be *scoped* (D21): a message to
-   one department, one county, one ministry area, or one named set of people, and
-   nothing outside it. A global "everyone" notice is also allowed, but it has to be
-   asked for explicitly and it says so on the card.
-
-   Three rules this module enforces, because each one is a way the feature could
-   quietly go wrong:
-
-     1. **The audience is resolved on read, never on write.** A notice stores the
-        rule ("everyone in Finance", "the Kisumu office", "these five people"),
-        not a frozen list of ids. Somebody who joins the department tomorrow reads
-        today's notice; somebody who transfers out stops reading it.
-     2. **The author must be able to address the audience.** Scoping is only
-        meaningful if a caregiver cannot write to the whole country, so the author
-        is checked against the audience they are trying to reach.
-     3. **Reading is recorded per person.** A notice that has been acknowledged is
-        distinguishable from one that has merely scrolled past, which is what makes
-        "everybody was told" a claim somebody can check.
-   ============================================================================ */
+/* Legacy client-side announcement helpers. Audience rules and per-person fields
+   here do not enforce server-side authorization or prove delivery. A reviewed
+   server workflow and durable receipts are still required. */
 const ANNOUNCEMENTS = (() => {
   const NEEDS_ACK = ['critical', 'policy', 'safeguarding'];
   const SEVERITY = {
@@ -46,7 +27,7 @@ const ANNOUNCEMENTS = (() => {
 
   function normalise(a) {
     return {
-      audience: AUDIENCES[a && a.audience] ? a.audience : 'everyone',
+      audience: AUDIENCES[a && a.audience] ? a.audience : 'invalid',
       countyId: (a && a.countyId) || '',
       departmentId: (a && a.departmentId) || (a && a.dept) || '',
       areaId: (a && a.areaId) || '',
@@ -74,7 +55,8 @@ const ANNOUNCEMENTS = (() => {
           || (u.roleId === 'coordinator' && (u.areaIds || []).includes(a.areaId))
           || (u.roleId === 'mcm' && (db.patients || []).some(p => p && p.areaId === a.areaId && p.countyId === u.countyId)));
       }
-      default: return active;
+      case 'everyone': return active;
+      default: return [];
     }
   }
 
@@ -87,20 +69,19 @@ const ANNOUNCEMENTS = (() => {
     const global = (() => {
       try { return (typeof isGlobal === 'function' ? isGlobal(user) : false) || (roleObj(user.roleId) || {}).scope?.geo === 'global'; } catch (_e) { return false; }
     })();
+    if (!AUDIENCES[a.audience]) return {ok:false, msg:'Choose a valid audience.'};
     if (global) return { ok: true };
-    if (a.audience === 'everyone') return { ok: false, msg: 'Only a national role may address everyone.' };
-    if (a.audience === 'county' && a.countyId && a.countyId !== user.countyId) {
-      return { ok: false, msg: 'You may only address your own county office.' };
-    }
-    if (a.audience === 'department' && a.departmentId && user.departmentId && a.departmentId !== user.departmentId) {
-      return { ok: false, msg: 'You may only address your own department.' };
-    }
+    // Dynamic role, area, department and named audiences can grow across county
+    // boundaries after publication. Until server scope is designed, allow only
+    // the author's own explicitly selected county for county-scoped authors.
+    if (a.audience !== 'county' || !user.countyId || a.countyId !== user.countyId) return {ok:false,msg:'Only your own county audience is available here.'};
     return { ok: true };
   }
 
-  /* Publish a notice. The resolved audience size is stored with it so a reader can
-     see how far it went, and so a shrinking audience is visible rather than silent. */
+  /* Record the currently resolved audience size, not a delivery receipt. */
   function publish(db, user, input = {}, opts = {}) {
+    if (!user || !(isGlobal(user) || ['depthead','assistant','countyadmin','coordinator','mcm','hr','welfare','mediahead','auditor'].includes(user.roleId) || RBAC.has(user,'org.manage'))) return {ok:false,msg:'This role may not publish notices.'};
+    if (Array.isArray(db.announcements) && db.announcements.length >= 500) return {ok:false,msg:'Notice capacity reached; existing records have been preserved. Contact an administrator.'};
     const title = String(input.title || '').trim();
     const body = String(input.body || '').trim();
     if (!title) return { ok: false, msg: 'Give the notice a title.' };
@@ -129,7 +110,6 @@ const ANNOUNCEMENTS = (() => {
       seen: {}, acknowledged: {},
     };
     blank(db).unshift(rec);
-    if (db.announcements.length > 500) db.announcements.length = 500;
     return { ok: true, rec };
   }
 
@@ -163,7 +143,7 @@ const ANNOUNCEMENTS = (() => {
 
   function markSeen(db, user, id, now = new Date().toISOString()) {
     const rec = blank(db).find(a => a && a.id === id);
-    if (!rec || !user) return false;
+    if (!rec || !user || rec.withdrawn || (rec.expiresAt && String(rec.expiresAt) < now)) return false;
     if (!resolve(db, rec.audience).some(u => u.id === user.id)) return false;
     rec.seen = rec.seen || {};
     if (!rec.seen[user.id]) rec.seen[user.id] = now;
@@ -172,7 +152,7 @@ const ANNOUNCEMENTS = (() => {
 
   function acknowledge(db, user, id, now = new Date().toISOString()) {
     const rec = blank(db).find(a => a && a.id === id);
-    if (!rec || !user) return { ok: false, msg: 'That notice is no longer available.' };
+    if (!rec || !user || rec.withdrawn || (rec.expiresAt && String(rec.expiresAt) < now)) return { ok: false, msg: 'That notice is no longer available.' };
     if (!resolve(db, rec.audience).some(u => u.id === user.id)) return { ok: false, msg: 'That notice was not addressed to you.' };
     rec.seen = rec.seen || {};
     rec.acknowledged = rec.acknowledged || {};

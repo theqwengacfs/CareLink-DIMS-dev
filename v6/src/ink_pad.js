@@ -78,24 +78,31 @@ const INK_PAD = (() => {
 
   /* Begin a stroke. Returns false when the event carries no position, which is
      how a keyboard "press" on the pad is ignored. */
+  const samePointer = (st,ev) => st.pointerId == null || (ev && ev.pointerId === st.pointerId);
   function down(id, ev, canvas) {
     const pad = padFor(id);
-    if (pad.captureError) return false;
-    live[id] = { drawing: true, points: [toCanvasSpace(ev, canvas)], kind: INK.kindOf(ev) };
+    if (pad.captureError || (live[id] && live[id].drawing) || !ev ||
+        !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return false;
+    live[id] = { drawing: true, points: [toCanvasSpace(ev, canvas)], kind: INK.kindOf(ev), pointerId:ev.pointerId == null ? null : ev.pointerId };
     pads[id] = { ...pad, startedAt: pad.startedAt || new Date().toISOString() };
     return true;
   }
 
   function move(id, ev, canvas) {
     const st = live[id];
-    if (!st || !st.drawing) return false;
+    if (!st || !st.drawing || !samePointer(st,ev)) return false;
+    if(!ev || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return cancel(id,ev,canvas);
+    // Bound raw events too: thinning happens only when the stroke ends.
+    // An overflow invalidates the mark rather than saving a partial stroke.
+    if(st.points.length >= 5000) return cancel(id,ev,canvas);
     st.points.push(toCanvasSpace(ev, canvas));
     return true;
   }
 
   function up(id, ev, canvas) {
     const st = live[id];
-    if (!st || !st.drawing) return false;
+    if (!st || !st.drawing || !samePointer(st,ev)) return false;
+    if(!ev || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return cancel(id,ev,canvas);
     if (ev && ev.clientX !== undefined) st.points.push(toCanvasSpace(ev, canvas));
     st.drawing = false;
     const canvasEl = canvas || (typeof document !== 'undefined' && document.getElementById ? document.getElementById(id) : null);
@@ -107,6 +114,17 @@ const INK_PAD = (() => {
     });
     delete live[id];
     repaint(id, canvasEl);
+    return true;
+  }
+
+  // An interrupted pointer is not a completed stroke. Preserve earlier strokes
+  // in memory but block recording/printing the incomplete mark until cleared.
+  function cancel(id,ev,canvas){
+    const st=live[id];
+    if(!st || !st.drawing || !samePointer(st,ev)) return false;
+    delete live[id];
+    pads[id]={...padFor(id),captureError:'The mark was interrupted and was not fully captured. Clear it and draw again.'};
+    repaint(id,canvas);
     return true;
   }
 
@@ -136,13 +154,13 @@ const INK_PAD = (() => {
   function isEmpty(id) { return INK.isEmpty(pads[id]); }
   function points(id) { return INK.pointCount(pads[id]); }
   function method(id) { return INK.methodOf(pads[id]); }
-  function error(id) { return (pads[id] && pads[id].captureError) || ''; }
+  function error(id) { return (pads[id] && pads[id].captureError) || (live[id] && live[id].drawing ? 'The mark is still being drawn. Finish or clear it before saving.' : ''); }
 
   /* What a save stores. `null` means "nothing was drawn": callers must then omit
      the signature rather than write an empty one. */
   function record(id, meta = {}) {
     const pad = pads[id];
-    if (pad && pad.captureError) return null;
+    if (error(id)) return null;
     const typedEl = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById(id + '-typed') : null;
     const typed = typedEl && typedEl.value ? String(typedEl.value).trim() : '';
     if (!INK.isEmpty(pad)) {
@@ -160,8 +178,8 @@ const INK_PAD = (() => {
     return INK.caption(rec);
   }
 
-  function svg(id, opts) { return INK.svg(pads[id], opts); }
+  function svg(id, opts) { return error(id) ? '' : INK.svg(pads[id], opts); }
 
-  return { field, down, move, up, repaint, reset, isEmpty, points, method, error, record, caption, svg, padFor, toCanvasSpace };
+  return { field, down, move, up, cancel, repaint, reset, isEmpty, points, method, error, record, caption, svg, padFor, toCanvasSpace };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = INK_PAD;

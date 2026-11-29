@@ -36,6 +36,16 @@ assert.doesNotMatch(templateWithData,/synthetic-form|Synthetic patient|Synthetic
 const filled=run(`formDoc({kind:'home_visit',id:'synthetic-form',patientId:'synthetic-patient',status:'submitted',enteredBy:'synthetic-user',createdAt:'2026-01-02',data:{conditionToday:'Synthetic note'}})`);
 assert.match(filled,/Synthetic patient/);assert.match(filled,/synthetic-form/);assert.match(filled,/Entered by/);
 assert.doesNotMatch(filled,/Blank template|Not a patient record/);
+run(`globalThis.printNotices=[];toast=(...args)=>printNotices.push(args);modalStack=[];PRINT_CONTROL.source='document';PRINT_CONTROL.open('document');`);
+assert.equal(run('modalStack.length'),0,'missing document must not open workspace print settings');
+assert.match(run('printNotices.at(-1)[0]'),/Document unavailable/);
+assert.equal(run('PRINT_CONTROL.source'),'document','missing document must not silently select the workspace');
+const {run:docRun,ctx:docCtx}=makeCtx();let printRoot=null;
+docCtx.document.getElementById=id=>id==='printRoot'?printRoot:null;
+docCtx.document.body.appendChild=node=>{if(node.id==='printRoot')printRoot=node;};
+docRun(`openModal=opts=>globalThis.printOptions=opts;modalStack=[{querySelector:s=>s==='.print-area'?{innerHTML:'<p>Synthetic selected document</p>'}:null}];PRINT_CONTROL.open('document')`);
+assert.equal(docRun('PRINT_CONTROL.source'),'document');assert.match(printRoot.innerHTML,/Synthetic selected document/);
+assert.equal(docRun('printOptions.sub'),'Selected document');
 run('PRINT_CONTROL.open("workspace")');
 assert.ok(ctx.document.querySelector('#root'));
 assert.equal(run('typeof FORMS["print-settings"]'),'function');

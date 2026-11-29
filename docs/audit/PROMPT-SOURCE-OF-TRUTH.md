@@ -1,14 +1,13 @@
 # Prompt source of truth
 
-Status: **verbatim user text, supplied 26 November 2026.** This file exists because
-[the request traceability checklist](../REQUEST-TRACEABILITY.md) and the
-[outstanding delivery tracker](../OUTSTANDING-DELIVERY-TRACKER.md) were both
-reconstructed, and both state in their own opening lines that the original wording
-was not available for a word-for-word comparison. That gap is now closed.
-
-This file is the **index and provenance record**. It does not restate every line;
-the audit that reconciles each line against the code is in
-[PROMPT-AUDIT-001.md](PROMPT-AUDIT-001.md).
+Status: **historical index, not verbatim A–D text.** This record reports that
+four prompt batches were supplied to an earlier session, but the full messages
+and screenshots are not reproduced in this file. The earlier
+[request traceability checklist](../REQUEST-TRACEABILITY.md) and
+[outstanding delivery tracker](../OUTSTANDING-DELIVERY-TRACKER.md) were reconstructed.
+This index and the historical [audit](PROMPT-AUDIT-001.md) retain summaries and
+some quoted fragments; they cannot by themselves support a word-for-word check.
+The later 19-point request is preserved in [PROMPT-SOURCE-002.md](PROMPT-SOURCE-002.md).
 
 ## What was supplied
 

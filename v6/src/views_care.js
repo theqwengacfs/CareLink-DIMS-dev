@@ -186,10 +186,10 @@ function renderConditions(user){
     {label:'Condition / subtype',render:x=>`${esc(x.condition.label)}${x.condition.sensitive?' '+badge('Sensitive','b-warn'):''}${x.condition.details?.tbType?`<div class="xs muted">${esc(x.condition.details.tbType)}</div>`:''}${x.condition.details?.cancerType?`<div class="xs muted">${esc(x.condition.details.cancerType)}</div>`:''}${x.condition.details?.hivStatus?`<div class="xs muted">${esc(x.condition.details.hivStatus)}</div>`:''}`},
     {label:'Status / severity',render:x=>`${badge(titleCase(x.condition.status),'b-neutral')}${x.condition.details?.severity||x.condition.details?.anaemiaSeverity?`<div class="xs">${esc(x.condition.details.severity||x.condition.details.anaemiaSeverity)}</div>`:''}`},
     {label:'Treatment dates & history',render:x=>{const d=x.condition.details||{};const history=d.tbTreatmentHistory||[];const note=d.treatmentHistory||'';return d.treatmentStartedAt||d.expectedCompletionAt||history.length||note?`<div class="xs">${d.treatmentStartedAt?`Started: ${esc(d.treatmentStartedAt)}<br>`:''}${d.expectedCompletionAt?`Expected completion: ${esc(d.expectedCompletionAt)}<br>`:''}${history.length?esc(history.map(h=>`${h.date} ${h.event}`).join(' · ')):esc(note)}</div>`:'-' }},
-    {label:'BMI / MUAC',render:x=>canAnthro?`${x.condition.details?.bmi||x.patient.clinical?.bmi||'-'} · ${x.condition.details?.muacCm||x.patient.clinical?.muacCm||'-'} cm`:'Restricted'}
+    {label:'BMI / MUAC',render:x=>canAnthro?`${esc(String(x.condition.details?.bmi ?? x.patient.clinical?.bmi ?? '-'))} · ${esc(String(x.condition.details?.muacCm ?? x.patient.clinical?.muacCm ?? '-'))} cm`:'Restricted'}
   ],profileRows,{emptyMsg:'No condition records are visible in your current scope and clearance.'});
 
-  return `${pageHead('Condition register','Scoped disease profiles with role- and clearance-based clinical detail.',
+  return `${pageHead('Condition register','Recorded condition review. Hosted sensitive-field authorization and historical data need further review.',
       `<select class="input input-sm" data-filter="countyId" data-view="conditions" style="width:auto">
         ${isGlobal(user)?`<option value="all" ${countyId==='all'?'selected':''}>Both counties</option>`:''}
         ${counties.map(c=>`<option value="${c.id}" ${countyId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}
@@ -200,14 +200,14 @@ function renderConditions(user){
       ${kpi('Conditions recorded', agg.rows.reduce((a,r)=>a+(r.n||0),0), 'Excludes withheld categories', '', 'layers')}
       ${kpi('Small groups suppressed', agg.suppressed, 'Fewer than five patients', '', 'shield')}
     </div><div class="grid g2">
-      ${card('Distribution', chartRows({ rows:agg.rows.map(r=>({label:r.label, value:r.n===null?5:r.n})), unit:'patients',title:'Recorded conditions' }), {sub: agg.note || 'Counts are of patients, not episodes. A patient with two conditions appears twice.'})}
+      ${card('Distribution', chartRows({ rows:agg.rows.filter(r=>r.n!==null).map(r=>({label:r.label, value:r.n})), unit:'patients',title:'Recorded conditions' }), {sub:'Suppressed categories are omitted from this chart, not plotted as five. Counts are of patients, not episodes; a patient may appear in multiple categories. Suppression alone cannot prevent inference.'})}
       ${card('Aggregate register', table([
         {label:'Condition', render:r=>`${esc(r.label)}${r.sensitive?' '+badge('Sensitive','b-warn'):''}`},
         {label:'Classification', render:r=>esc((COND.def(r.key)||{}).cls||'-')},
         {label:'Patients', cls:'right', render:r=>r.n===null?`<span class="small muted">${esc(r.band)}</span>`:`<b>${r.n}</b>`}
       ], agg.rows), {sub:'Sensitive categories are only counted for roles with explicit authority.'})}
     </div>${!agg.maySeeSensitive?`<div class="note" style="margin-top:14px">${ic('shield',14)}<span>Sensitive HIV/TB, cancer and related clinical categories are withheld from aggregate reporting for this role.</span></div>`:''}`:''}
-    ${canDetails?card('Scoped disease profiles',profileTable,{sub:'Named records are limited to your authorised patient scope. Sensitive diagnoses and treatment detail are withheld unless your role has explicit sensitive-data clearance.'}):''}
+    ${canDetails?card('Scoped disease profiles',profileTable,{sub:'This view applies client-side patient and sensitive-category checks. They do not establish hosted sensitive-field isolation; do not rely on this screen as a privacy boundary.'}):''}
   `;
 }
 
@@ -216,22 +216,15 @@ function renderDelegation(user){
   if(!RBAC.has(user,'delegation.manage') && !(DELEGATION.forUser(user).length)) return deniedPanel('delegation.manage');
   const issued = DELEGATION.issuedBy(user);
   const received = DELEGATION.forUser(user);
-  const active = received.filter(d=>d.status==='active');
-  const candidates = DB.db.users.filter(u=>u.status==='active' && u.id!==user.id &&
-    (isGlobal(user) || u.countyId===user.countyId));
-  const myCaps = RBAC.expandedPerms(user.roleId).filter(c=>CAPS[c]);
-
-  return `${pageHead('Delegation','Time-bound authority given to a named colleague. Never a shared password.',
-      RBAC.has(user,'delegation.manage')?`<button class="btn btn-primary btn-sm" data-act="delegation-issue">${ic('plus',15)} Issue delegation</button>`:'')}
-    ${active.length? `<div class="alert info" style="margin-bottom:16px">${ic('info',16)}<div><b>You are acting under delegated authority</b>
-      <span class="small">${active.map(d=>`${esc(d.caps.map(c=>capLabel(c)).join(', '))} from ${esc(d.fromName)} until ${esc(d.to.slice(0,10))}`).join('; ')}. The delegation expires automatically and every action remains recorded against your own name.</span></div></div>`:''}
+  return `${pageHead('Delegation review','Retained client entries are not verified server grants.')}
+    <div class="alert warn" role="alert"><div><b>Delegation paused</b><span class="small">Legacy records cannot establish approval, authority or server-side revocation. Use the authorized manual process and contact an administrator about access. Entries are preserved for review.</span></div></div>
     <div class="grid g2">
       ${card('Authority you have issued', issued.length? table([
         {label:'Delegate', render:d=>`<b>${esc(userName(d.delegateId))}</b>`},
         {label:'Responsibilities', render:d=>`<span class="small">${esc(d.caps.map(c=>capLabel(c)).join(', '))}</span>`},
         {label:'Window', render:d=>`<span class="small">${esc(d.from.slice(0,10))} to ${esc(d.to.slice(0,10))}</span>`},
         {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':d.status==='expired'?'b-neutral':'b-warn')},
-        {label:'', cls:'right', render:d=>d.status==='active'?`<button class="btn btn-ghost btn-sm" data-act="delegation-revoke" data-id="${d.id}">Revoke</button>`:''}
+        {label:'Review', render:d=>'Unverified legacy entry'}
       ], issued) : emptyState('Nothing issued','Use a delegation to cover planned absence without sharing credentials.','key'))}
       ${card('Authority delegated to you', received.length? table([
         {label:'From', render:d=>esc(d.fromName)},
@@ -240,7 +233,7 @@ function renderDelegation(user){
         {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':'b-neutral')}
       ], received) : emptyState('Nothing delegated to you','Your permissions are your own role permissions.','key'))}
     </div>
-    <div class="note" style="margin-top:14px">${ic('shield',14)}<span>A delegation can only contain responsibilities the delegating officer holds, lasts no longer than 120 days, and is withdrawn the moment it is revoked or expires. It never transfers identity: the audit trail records both people.</span></div>
+    <div class="note" style="margin-top:14px">${ic('shield',14)}<span>Stored dates and status are not proof of an approved absence or server-enforced access.</span></div>
   `;
 }
 

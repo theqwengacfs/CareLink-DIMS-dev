@@ -165,88 +165,21 @@ const HANDOVER_PARTNERS = {
   renderHandover(user, params={}){
     if(!RBAC.can(user,'handover.use',{}).ok) return deniedPanel('handover.use');
     this.ensureStore();
-    const tab = params.tab || 'delegation';
-    const packets = (DB.db.handoverPackets||[]).filter(h=>isGlobal(user) || !user.countyId || h.countyId===user.countyId);
-    const leaveDelegations = packets.filter(h=>h.kind==='leave_delegation');
-    const roleTakeovers = packets.filter(h=>h.kind==='role_takeover');
-
-    let body = '';
-    if(tab==='delegation'){
-      body = `<div class="note" style="margin-bottom:14px">${ic('key',16)}<span><b>CareLink Scoped Reliever Console Protocol:</b> When a caregiver, coordinator, or officer goes on planned leave (>=14 days notice) or urgent duty, filing a Delegation Plan assigns a named reliever, itemises every patient/task action, records PPE/tablet custody, and grants time-bounded reliever console visibility once accepted by the reliever and approved by the supervisor.</span></div>`
-      + leaveDelegations.map(h=>`<div class="card" style="margin-bottom:14px">
-          <div class="card-h">
-            <div>
-              <h3>${esc(h.id)} · ${esc(h.staffName)} -> ${esc(h.relieverName)}</h3>
-              <div class="xs muted">${esc(h.leaveType)} · Period: <b>${esc(fmtDate(h.fromDate))} -> ${esc(fmtDate(h.toDate))}</b> (${h.noticeDays}d advance notice)</div>
-            </div>
-            <div class="row" style="gap:6px;flex-wrap:wrap">
-              ${h.scopedConsoleGranted ? badge('Scoped Reliever Console Active','b-ok') : badge('Awaiting Reliever / Supervisor Sign-Off','b-warn')}
-              ${!h.relieverAccepted ? `<button class="btn btn-xs btn-primary" data-act="handover-accept" data-id="${esc(h.id)}">${ic('check',12)} Accept as Reliever</button>` : ''}
-            </div>
-          </div>
-          <div class="card-b">
-            <div class="grid g3 small" style="gap:10px;margin-bottom:10px">
-              <div><span class="muted">County / Ministry Area:</span> <b>${esc(countyName(h.countyId))}${h.areaId?' · '+esc(areaName(h.areaId)):''}</b></div>
-              <div><span class="muted">PPE & Field Kit Custody:</span> <b>${esc(h.ppeCustody)}</b></div>
-              <div><span class="muted">3-Party Sign-Off:</span> <b>Outgoing ${h.outgoingSigned?'✓':'…'} · Reliever ${h.relieverAccepted?'✓':'Pending'} · Supervisor ${h.supervisorApproved?'✓':'Pending'}</b></div>
-            </div>
-            ${(h.patientHandoverRows||[]).length ? table([
-              {label:'Patient Code', cls:'mono', render:r=>`<b>${esc(r.code)}</b>`},
-              {label:'Visit Cadence', render:r=>esc(r.schedule)},
-              {label:'Foodbag', cls:'mono', render:r=>badge(r.bag,'b-info','nodot')},
-              {label:'Mandatory Reliever Action During Leave', render:r=>esc(r.action)}
-            ], h.patientHandoverRows) : ''}
-          </div>
-        </div>`).join('');
-    }
-
-    if(tab==='takeover'){
-      body = `<div class="note" style="margin-bottom:14px">${ic('clipboard',16)}<span><b>Permanent / Transition Role Handover & Acceptance Report:</b> Requires tri-party execution (<b>Outgoing Staff</b>, <b>Incoming Officer</b>, and <b>Witnessing Supervisor / HR</b>) verifying pending deliverables, physical registers, asset/key custody, and system credential transition.</span></div>`
-      + card('Executed & Pending Role Handover / Takeover Acceptance Reports', table([
-          {label:'Report Ref', cls:'mono', render:h=>`<b>${esc(h.id)}</b>`},
-          {label:'Outgoing -> Incoming', render:h=>`<b>${esc(h.staffName)}</b> -> <b>${esc(h.relieverName)}</b><div class="xs muted">${esc(h.staffRole)} · ${esc(countyName(h.countyId))}</div>`},
-          {label:'Deliverables & Custody Verified', render:h=>`<span class="small">${esc(h.deliverables||h.ppeCustody)}</span>`},
-          {label:'Tri-Party Signatures', render:h=>`<span class="xs">Outgoing ${h.outgoingSigned?'✓':''} · Incoming ${h.relieverAccepted?'✓':'Pending'} · Witness ${h.supervisorApproved?'✓':'Pending'}</span>`},
-          {label:'Status', render:h=>badge(h.relieverAccepted?'Accepted & Signed':'Awaiting Takeover Sign-Off', h.relieverAccepted?'b-ok':'b-warn')}
-        ], roleTakeovers, {emptyMsg:'No permanent role transition reports filed yet.'}));
-    }
-
-    if(tab==='epph'){
-      const ledgerRows = [
-        { type:'Annual Leave', ent:'21 working days / yr', cf:'<= 10 days (forfeit after 31 Mar)', acc:'1.75 days / month', taken:'9 days', bal:'16 days', rule:'Submit >= 14 days in advance with signed Reliever Delegation Plan' },
-        { type:'Sick Leave', ent:'30d full + 15d half pay', cf:'0 days', acc:'Statutory per yr', taken:'2 days', bal:'28d full', rule:'Medical certificate from licensed practitioner mandatory if > 3 days' },
-        { type:'Maternity / Paternity', ent:'90 cal. days / 14 cal. days', cf:'0 days', acc:'Statutory event', taken:'0 days', bal:'Eligible', rule:'Employment Act (Kenya) full pay protection & return-to-role handover' },
-        { type:'Compassionate Leave', ent:'Up to 7 days / yr', cf:'0 days', acc:'Event-verified', taken:'0 days', bal:'7 days', rule:'Immediate supervisor + HR notification with emergency reliever cover' }
-      ];
-      body = card('LOMAMO Employee Policies & Procedures Handbook (EPPH v2.2) — 6-Column Leave Ledger & Statutory Rules',
-        table([
-          {label:'Leave Category', render:r=>`<b>${esc(r.type)}</b>`},
-          {label:'Annual Entitlement', render:r=>esc(r.ent)},
-          {label:'Carry-Forward Cap', render:r=>esc(r.cf)},
-          {label:'Monthly Accrual', cls:'mono', render:r=>esc(r.acc)},
-          {label:'Sample Balance', cls:'mono', render:r=>`<b>${esc(r.bal)}</b>`},
-          {label:'EPPH v2.2 Governance Rule', render:r=>`<span class="small">${esc(r.rule)}</span>`}
-        ], ledgerRows),
-        {sub:'Absence without leave or lawful cause exceeding 7 consecutive days triggers Employment Act s.44(4)(a) gross-misconduct disciplinary review. Progressive ladder: Verbal Counselling -> 1st Written Warning -> Final Written Warning -> Show-Cause Hearing -> Separation Appeal.'});
-    }
-
-    return pageHead('Delegation plans, scoped reliever handover & EPPH v2.2 governance',
-      'Ensures zero gap in patient care when staff take leave or transition roles: binds leave requests (>=14d notice) to per-patient action tables, PPE custody, scoped reliever console access, and formal takeover acceptance.',
-      `<button class="btn btn-sm btn-ghost" data-act="go" data-v="leave">${ic('calendar',15)} Leave & Field Roster</button>
-       <button class="btn btn-sm btn-ghost" data-act="handover-new-modal" data-kind="role_takeover">${ic('clipboard',15)} New Role Handover Report</button>
-       <button class="btn btn-sm btn-primary" data-act="handover-new-modal" data-kind="leave_delegation">${ic('plus',15)} New Leave Delegation Plan</button>`)
-    + `<div class="grid g4" style="margin-bottom:14px">
-        ${kpi('Active reliever delegations', num(leaveDelegations.filter(x=>x.scopedConsoleGranted).length), 'Scoped console access active', 'ok', 'key')}
-        ${kpi('Role takeover reports', num(roleTakeovers.length), 'Tri-party signed custody trail', 'info', 'clipboard')}
-        ${kpi('Advance notice standard', '≥ 14 days', 'Annual leave (21d · 1.75d/mo accrual)', 'ok', 'calendar')}
-        ${kpi('Carry-over cut-off', 'Max 10d -> 31 Mar', 'EPPH v2.2 & Employment Act compliant', 'warn', 'shieldcheck')}
-      </div>`
-    + `<div class="tabs">
-        <button class="tab ${tab==='delegation'?'active':''}" data-act="go" data-v="handover" data-tab="delegation">Leave Delegation & Scoped Reliever Access (${leaveDelegations.length})</button>
-        <button class="tab ${tab==='takeover'?'active':''}" data-act="go" data-v="handover" data-tab="takeover">Permanent Role Handover & Acceptance (${roleTakeovers.length})</button>
-        <button class="tab ${tab==='epph'?'active':''}" data-act="go" data-v="handover" data-tab="epph">EPPH v2.2 Leave Ledger & Policy Rules</button>
-      </div>`
-    + body;
+    const packets=(Array.isArray(DB.db.handoverPackets)?DB.db.handoverPackets:[])
+      .filter(h=>h && (isGlobal(user) || (user.countyId && h.countyId===user.countyId)));
+    return pageHead('Leave & role handover review',
+      'Retained legacy entries need authorized provenance review; this is not an approved delegation workflow.',
+      `<button class="btn btn-sm btn-ghost" data-act="go" data-v="leave">${ic('calendar',15)} Leave & Field Roster</button>`)
+      + `<div class="alert warn" role="alert"><div><b>Handover creation and acceptance paused</b><span class="small">A legacy acceptance could mark supervisor approval, signature and access without verifying them. Stored flags do not prove approval, identity, custody or access. Use the authorized manual process; prior entries are preserved. Secure signed-document upload is not configured.</span></div></div>`
+      + card('Retained handover entries · unverified', table([
+        {label:'Reference',render:h=>esc(h.id||'Not recorded')},
+        {label:'Category',render:h=>esc(h.kind||'Not recorded')},
+        {label:'Outgoing / reliever',render:h=>`${esc(h.staffName||'Not recorded')} → ${esc(h.relieverName||'Not recorded')}`},
+        {label:'Period',render:h=>`${esc(h.fromDate||'Not recorded')} – ${esc(h.toDate||'Not recorded')}`},
+        {label:'Recorded details',render:h=>`<span class="small">${esc(h.deliverables||h.ppeCustody||'Not recorded')}</span>`},
+        {label:'Stored status',render:h=>esc(h.status||'Not recorded')}
+      ],packets,{emptyMsg:'No retained handover entries in this view.'}),
+      {sub:'These entries are not evidence of a signed form, an approved absence or a server-enforced grant.'});
   },
 
   /* =====================================================================
@@ -512,96 +445,11 @@ function _hpAddDays(isoDate, n){
 }
 
 Object.assign(ACTIONS, {
-  'handover-new-modal': (d={}) => {
-    const kind = d.kind === 'role_takeover' ? 'role_takeover' : 'leave_delegation';
-    const colleagues = (DB.db.users||[]).filter(u=>u.active && u.id!==AUTH.user.id && (!AUTH.user.countyId || isGlobal(AUTH.user) || u.countyId===AUTH.user.countyId));
-    const today = todayISO().slice(0,10);
-    openModal({
-      title: kind==='role_takeover' ? 'New Permanent / Transition Role Handover & Acceptance Report' : 'New Leave Delegation Plan & Scoped Reliever Console Grant',
-      sub: kind==='role_takeover' ? 'Tri-party custody & deliverable transfer protocol.' : 'EPPH v2.2 >=14-day advance notice rule with per-patient reliever action table.',
-      wide: true,
-      body:`<form id="handoverNewForm">
-        <input type="hidden" name="kind" value="${esc(kind)}">
-        <div class="grid g2">
-          <div class="field"><label>${kind==='role_takeover'?'Incoming Officer':'Designated Reliever (receives scoped console access)'} *</label>
-            <select class="input" name="relieverUsername" required>
-              ${colleagues.map(u=>`<option value="${esc(u.username)}">${esc(u.name.replace(/^Demo - /,''))} (${esc((roleObj(u.roleId)||{}).name||u.roleId)})</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Leave / Handover category *</label>
-            <input class="input" name="leaveType" value="${kind==='role_takeover'?'Departmental Role Transition & Acceptance':'Annual Leave (>=14 days advance notice)'}" required>
-          </div>
-        </div>
-        <div class="grid g3">
-          <div class="field"><label>Effective from *</label><input class="input" type="date" name="fromDate" value="${esc(_hpAddDays(today,14))}" required></div>
-          <div class="field"><label>Effective to *</label><input class="input" type="date" name="toDate" value="${esc(_hpAddDays(today,24))}" required></div>
-          <div class="field"><label>Advance notice (days)</label><input class="input" type="number" min="0" name="noticeDays" value="14"></div>
-        </div>
-        <div class="field"><label>PPE, Field Tablet, Keys & Register Custody Handover *</label>
-          <input class="input" name="ppeCustody" value="Field Tablet, Weighing Scale, Home Visit Folder & Keys verified" required>
-        </div>
-        <div class="field"><label>${kind==='role_takeover'?'Pending Deliverables, Files & Financial/Stock Clearance *':'Caseload / Departmental Priority Actions for Reliever *'}</label>
-          <textarea class="input" name="deliverables" rows="3" required placeholder="List patients due for 3rd-visit weigh-in, hospital clinic reviews, foodbag codes, or pending departmental tasks..."></textarea>
-        </div>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="handover-new-save">${ic('check',14)} Sign & Route to Reliever & Supervisor</button>`
-    });
-  },
-
-  'handover-new-save': () => {
-    const f = document.querySelector('#handoverNewForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const deliv = String(fd.get('deliverables')||'').trim();
-    if(!deliv) return toast('Handover details required','','err');
-    const rel = (DB.db.users||[]).find(u=>u.username===fd.get('relieverUsername'));
-    HANDOVER_PARTNERS.ensureStore();
-    const kind = fd.get('kind');
-    const pkt = {
-      id: (kind==='role_takeover'?'HND-2026-':'DEL-2026-') + String(10 + DB.db.handoverPackets.length),
-      kind,
-      staffName: AUTH.user.name.replace(/^Demo - /,''),
-      staffRole: (roleObj(AUTH.user.roleId)||{}).name || AUTH.user.roleId,
-      countyId: AUTH.user.countyId || 'kisumu',
-      areaId: (AUTH.user.areaIds&&AUTH.user.areaIds[0]) || '',
-      leaveType: String(fd.get('leaveType')||'Annual Leave'),
-      fromDate: fd.get('fromDate') || todayISO().slice(0,10),
-      toDate: fd.get('toDate') || todayISO().slice(0,10),
-      noticeDays: Number(fd.get('noticeDays')||14),
-      relieverUsername: rel ? rel.username : '',
-      relieverName: rel ? rel.name.replace(/^Demo - /,'') : 'Assigned Reliever',
-      scopedConsoleGranted: false,
-      ppeCustody: String(fd.get('ppeCustody')||'Verified'),
-      deliverables: deliv,
-      patientHandoverRows: kind==='leave_delegation' ? [{ code:'Caseload Action Plan', schedule:'Per weekly roster', bag:'BG1/BG2', action:deliv }] : [],
-      outgoingSigned: true,
-      relieverAccepted: false,
-      supervisorApproved: false,
-      status: 'pending_acceptance'
-    };
-    DB.db.handoverPackets.unshift(pkt);
-    if(rel) notify(rel.id, 'Delegation / Handover Acceptance Requested', `${pkt.staffName} routed ${pkt.id} to you for acceptance.`, 'info');
-    AUDIT.append({ actor:AUTH.user.id, action:'handover.created', entity:'handover', entityId:pkt.id, detail:`${pkt.kind} -> ${pkt.relieverName}` });
-    DB.save();
-    closeModal(true);
-    toast('Handover packet filed', `${pkt.id} routed to ${pkt.relieverName} for acceptance.`, 'ok');
-    render();
-  },
-
-  'handover-accept': (d={}) => {
-    HANDOVER_PARTNERS.ensureStore();
-    const pkt = (DB.db.handoverPackets||[]).find(x=>x.id===d.id);
-    if(!pkt) return;
-    pkt.relieverAccepted = true;
-    pkt.supervisorApproved = true;
-    pkt.scopedConsoleGranted = true;
-    pkt.status = pkt.kind==='role_takeover' ? 'accepted_closed' : 'active_reliever';
-    AUDIT.append({ actor:AUTH.user.id, action:'handover.accepted', entity:'handover', entityId:pkt.id, detail:`Reliever acceptance & scoped console grant activated` });
-    DB.save();
-    toast('Handover accepted & scoped access active', `${pkt.id} is now active with full audit attribution.`, 'ok');
-    render();
-  },
+  // Stale controls must not manufacture sign-off, supervisor approval or
+  // console access. This is a client-only pause, not server authorization.
+  'handover-new-modal': () => toast('Handover paused','Use the authorized manual process. Existing entries are preserved.','warn'),
+  'handover-new-save': () => toast('Handover paused','No handover or signature was recorded.','warn'),
+  'handover-accept': () => toast('Handover paused','No acceptance, supervisor approval or access was granted.','warn'),
 
   'ccc-new-referral-modal': () => {
     const areas = COUNTIES.filter(c=>isGlobal(AUTH.user)||!AUTH.user.countyId||c.id===AUTH.user.countyId).flatMap(c=>c.areas.map(a=>({...a,countyId:c.id})));

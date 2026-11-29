@@ -98,8 +98,8 @@ function cccClinicianHome(user, st){
     kpi('Facility-linked patients', num(ps.length), user.facility || countyName(user.countyId), 'info', 'users'),
     kpi('Open CCC / referral cases', num(openReqs.length), 'Bidirectional feedback queue', openReqs.length ? 'warn' : 'ok', 'hospital'),
     kpi('Active on home follow-up', num(st.active || ps.filter(p=>p.status==='active').length), 'Joint adherence continuum', 'ok', 'heart'),
-    kpi('DPA-2019 Safeguard', 'Enforced', 'HIV/CCC records scoped strictly to facility', 'ok', 'shield'),
-    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Review facility-linked home-based care referrals, ART/TB adherence notes, and hospital return feedback under Kenya Data Protection Act (2019) §44–46 safeguards.</p>
+    kpi('Clinical privacy', 'Review needed', 'Hosted sensitive-field isolation unverified', 'warn', 'shield'),
+    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Review recorded referrals and feedback only within authorized duties. Hosted sensitive-field isolation and facility scope require further verification; this screen is not a privacy guarantee.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="cccdesk">${ic('hospital',14)} Open CCC / PSC Referral Desk</button>
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="requests">${ic('clipboard',14)} Referral Requests (${num(openReqs.length)})</button>
@@ -113,11 +113,11 @@ function govPartnerHome(user){
   const activeCount = cPatients.filter(p => p.status === 'active').length;
   const gradCount = cPatients.filter(p => p.status === 'discharged').length;
   return [
-    kpi('County active households', activeCount >= 5 ? num(activeCount) : '<5', cname + ' aggregate (k ≥ 5)', 'info', 'users'),
-    kpi('Healthy graduations', gradCount >= 5 ? num(gradCount) : '<5', 'Completed recovery cycles', 'ok', 'check'),
-    kpi('Privacy & DPA-2019', 'Zero PII', 'Aggregate county health metrics only', 'ok', 'shield'),
+    kpi('Patients recorded active', activeCount >= 5 ? num(activeCount) : '<5', cname + ' local register; unverified', 'info', 'users'),
+    kpi('Patients recorded discharged', gradCount >= 5 ? num(gradCount) : '<5', 'Not verified recovery outcomes', 'info', 'check'),
+    kpi('Privacy review', 'Required', 'Small-cell suppression is not anonymity', 'warn', 'shield'),
     kpi('Health Strategy Alignment', 'KAISF / SHA', '2025–2030 Partnership Framework', 'info', 'target'),
-    card('County Health Partnership & Aggregate Oversight', `<p class="small">Welcome to the ${esc(cname)} Government &amp; MOH Partnership Desk. All indicators are de-identified with <code>k &ge; 5</code> small-cell suppression in full compliance with the Kenya Data Protection Act (2019).</p>
+    card('County Health Partnership & Aggregate Oversight', `<p class="small">Welcome to the ${esc(cname)} Government &amp; MOH Partnership Desk. These locally calculated counts require source and disclosure review. Small-cell suppression alone does not prevent inference or establish privacy-law compliance; do not publish without authorization.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="govpartner">${ic('globe',14)} Open Partnership Analytics</button>
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="interop">${ic('layers',14)} KHIS / DHIS2 Verification</button>
@@ -132,7 +132,7 @@ function intlMedicalHome(user, st){
     kpi('120+ Day Specialist Queue', num(over120.length), 'Awaiting international clinical concurrence', over120.length ? 'warn' : 'ok', 'activity'),
     kpi('Active clinical caseload', num(st.active || ps.filter(p=>p.status==='active').length), 'Cross-county clinical scope', 'info', 'users'),
     kpi('Open PDCA cycles', num((DB.db.pdcas||[]).filter(x=>x.status==='open').length), 'Structured Plan-Do-Check-Act', '', 'refresh'),
-    kpi('DPA-2019 §48 Safeguard', 'Active', 'Audited clinical review scope', 'ok', 'lock'),
+    kpi('Clinical privacy', 'Review needed', 'Hosted sensitive-field isolation unverified', 'warn', 'lock'),
     card('International Medical Specialist Review Board', `<p class="small">Conduct structured 120+ day clinical extension reviews, complex HIV/TB/malnutrition case concurrences, and PDCA recommendations alongside the Kenya Medical Case Management team.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="intlmedical">${ic('activity',14)} Open 120+ Day Review Queue</button>
