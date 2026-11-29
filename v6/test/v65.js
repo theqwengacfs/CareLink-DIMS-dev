@@ -45,7 +45,7 @@ const J = expr => JSON.parse(run(`JSON.stringify(${expr})`));
 
 /* 1. Version, Browser Tab Title & Zero-Slice-Text Symmetrical Pie/Donut Charts + Complete View-as-Table */
 test('1. Symmetrical pie/donut charts (zero text across slices) & complete View-as-Table mode', () => {
-  ok('APP.version is >= 6.4.0', /^6\.[4-9]\.\d+$/.test(run(`APP.version`)), run(`APP.version`));
+  ok('APP.version is >= 6.4.0', /^6\.(?:[4-9]|[1-9]\d+)\.\d+$/.test(run(`APP.version`)), run(`APP.version`));
   ok('APP.tabTitle is CareLink C-DIMS', run(`APP.tabTitle`) === 'CareLink C-DIMS');
 
   const dHtml = String(run(`chartDonut([{label:'Foodbags',value:120000,color:'#0E7490'},{label:'Medication',value:80000,color:'#15803D'}], {title:'Test mix', fmt:v=>money(v), centerLabel:'TOTAL', centerValue:money(200000)})`));
@@ -226,8 +226,8 @@ test('7. Unified Online Site Database & Shared Online Intelligence zero-localhos
     apiSrc.includes("route === 'ai/chat'"));
 
   const aiSrc = fs.readFileSync(path.join(SRC, 'ai.js'), 'utf8');
-  ok('ai.js routes through relative api/ai/probe and api/ai/chat with zero browser localhost calls',
-    aiSrc.includes("'api/ai/probe'") && aiSrc.includes("'api/ai/chat'") && !/fetch\(['"`]http:\/\/127\.0\.0\.1/.test(aiSrc));
+  ok('Online AI processing and client network probes are paused',
+    !aiSrc.includes("fetch('api/ai/probe'") && !aiSrc.includes("fetch('api/ai/chat'") && apiSrc.includes('ai_review_paused'));
   return true;
 });
 

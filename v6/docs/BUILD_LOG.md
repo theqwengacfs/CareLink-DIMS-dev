@@ -2,17 +2,436 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.9.6 |
+| Application | CareLink DIMS v6.11.4 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-10-18 |
+| Build date | 2026-11-27 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 11 suites · 191 assertions · 1,285 renders |
+| Test suites | 116 test files in `v6/test/`; `npm run test:all` → EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.4a — one version number, everywhere
+
+**The report.** "Make sure everything including version number is accurately and
+truly updated."
+
+It was not. The version lived in eleven places and four of them had drifted:
+
+| where | was | consequence |
+|---|---|---|
+| `public/index.html` (the live entry page) | `?v=6.6.4` | every visitor got a cache-buster five releases stale |
+| `src/App.tsx` (the dist iframe) | `?v=6.9.4` | the shell was requested under an old key |
+| `vite.config.ts` (dist redirect stub) | `?v=6.9.4` | same |
+| `v6/src/data.js` `build:` | `2026.10.29` | the About panel reported an October build |
+
+The app itself was on 6.11.4, so the symptom was a user opening the live link
+and being served a shell from a stale cache key — which looks exactly like "the
+fix didn't ship".
+
+Three tests had *encoded* the drift rather than catching it: `workspace-
+navigation-audit` pinned `release=20261125-workspace-audit`, `canonical-host`
+listed the cache lineage up to `v16`, and `v6101-pwa-hardening` asserted
+`CACHE === 'carelink-shell-v16'`. A correct cache bump failed the suite, and a
+stale one passed it.
+
+**The fix.** All four references moved to 6.11.4, the build stamp to
+2026.11.28, and the service-worker cache to `carelink-shell-v17` so an already
+installed client actually takes the new shell. The three tests now **derive**
+their expectation — from `package.json` for the release tag, from the worker's
+own `CACHE` declaration for the lineage — so a future bump needs no test edit
+and an old value can no longer pass.
+
+**The guard.** `tools/audit-version.cjs` (`npm run test:version`, wired into
+`test:all`) reads the shipping number from `package.json` and checks
+
+    package.json, package-lock.json
+    v6/src/data.js, api/index.js
+    v6/build.py, tools/sync-lovable.mjs
+    index.html, public/index.html, src/App.tsx, vite.config.ts
+    both built bundles, BUILD_LOG.md
+
+and that the worker declares a versioned cache. **16 checks, all agree on
+6.11.4.** Release history in `dev_console6.js` is exempt by design — it is
+supposed to list old versions.
+
+## v6.11.4 — the identity block, and saying when a table slides
+
+**The report.** Two layout faults in one screenshot:
+
+1. the top-left block of every console was badly composed — the console name
+   rendered as *"Ministry Area …"*, the role name was pushed into the bottom
+   corner, and *"Signed in as Catherine Awuor Obila"* was squeezed into a
+   column too narrow for it;
+2. wide tables, registers and reports slid sideways with nothing to say so:
+   *"ensure that new users aren't confused when rows need sliding left and
+   right to view more information."*
+
+**The identity block was a structural fault, not a cosmetic one.** The
+coloured tag, the logo, the identity column and the close control were four
+flex **siblings in one row**. On a 300 px pane each starved the others: the tag
+took ~120 px, the title column got what was left and clipped to an ellipsis,
+and the account band was crammed under the role name.
+
+It is now three stacked bands, each owning its own row:
+
+| band | contents |
+|---|---|
+| 1 | the coloured department tag, with the close control opposite it |
+| 2 | the logo, then the console name (two-line clamp, wrapping) and the role |
+| 3 | "Signed in as · name" on its own rule, full pane width |
+
+The title is allowed to wrap to two lines instead of being cut. `overflow-wrap:
+anywhere` means a long name breaks rather than overflows. The folded icon rail
+hides all three bands — a 64 px rail has room for the logo only — and every
+colour is still a chrome token, so all 45 themes inherit the layout.
+
+`v6/test/v6114-identity-and-scrollers.js` checks the structure on the rendered
+shell **and sweeps every seeded account**, so the fix is not specific to the
+ministry console in the screenshot.
+
+**The scroll affordance.** A wide table looks finished: the header stops at the
+panel edge, the last visible column has a border, and a phone shows no
+scrollbar at all. `v6/src/table_hints.js` decorates every scrolling table
+family (`.tbl-wrap`, `.tbl-scroll`, `.reg-tbl-wrap`, `.reg-table-wrap`,
+`.chart-tbl-wrap`, `.monday-review-ledger`) from **measurement**, never from a
+breakpoint:
+
+* an **edge fade** on the side that still has content — so the cut reads as a
+  cut, and a sheet that fits has no fade at all;
+* a **"Slide to see all 8 columns"** pill, which names the count, is
+  `aria-hidden`, and is **spent** the first time the reader slides;
+* a **position rail** whose thumb is the visible fraction (430/1200 → 36 %),
+  draggable, so the reader can see and control how much is hidden.
+
+The scroller is focusable and labelled from the table's caption, panel heading
+or first column, with *"slide to see every column"* in its accessible name —
+the same instruction the pill gives. A swipe inside the sheet does not scroll
+the console behind it. Print shows the whole sheet with no controls; reduced
+motion drops the nudge.
+
+The same reasoning is applied to the other strips that scroll with no visible
+scrollbar: the role tabs under the banner, the sheet toolbar, and the console
+tool row now fade at their cut, and snap.
+
+**Verified.** `npm run test:all` EXIT=0, including 32 new checks
+(`npm run test:layout`). The mechanism was exercised against real numbers:
+770 px of overflow, a 36 % thumb, and the at-end state after a slide.
+
+## v6.11.3 — text on a tinted panel, the corner tab, and the themes as real choices
+
+**The report.** The hero metric cards on a Foundation console showed
+"Caregiver Feedback **71**" as white text on a pale card: the number was
+painted, and invisible. "The former default Foundation White and its beautiful
+features didn't have the issue of fonts and texts in these boxes not being
+seen."
+
+**Why it happened.** The card's SURFACE came from one layer — a 7% wash of the
+console signature over `--surface`, `#F4F1EF` — and its NUMBER came from
+another: a hard `#fff` in `entry_theme.css`. White on that wash is **1.12:1**.
+Same shape of defect as the tab in v6.11.2: two layers, each correct alone, the
+pair never solved. Two related faults came out of the same sweep:
+
+* the alert card is pale (`#fff4df`) and was also pinned to white text;
+* in a DARK theme the card panel is **darker than the page**, so a hue
+  corrected to read on the page lost contrast on the panel (**4.34:1**).
+
+**The fix.** `themes.js` now solves each signature hue a second time, against
+the panel it is actually printed on, and emits `--console-cN-panel` and
+`--console-cN-panel-ink`. The card reads that pair; the chip above it keeps the
+page-corrected one. Foundation White's card number went from **1.12:1 to
+9.17:1**; the dark themes from 4.34:1 to 4.71:1.
+
+**The audit.** `tools/audit-surface-ink.cjs` resolves the real cascade for the
+16 surfaces that carry text on a coloured banner — metric numbers, labels and
+icons, the greeting, the pills, the action button, the KPI tiles, the page tab
+— across **45 themes × 8 colour schemes × 4 account signatures: 23,040 pairs,
+all at 4.5:1 or better**.
+
+The audit itself had to be fixed before it could be trusted: it initially read
+`:root` as matching every element (so every dark theme was scored as light), it
+composited translucent fills against the page instead of the banner behind them,
+and it ignored the inline theme tokens that `themes.js` writes on `<html>`. All
+three are corrected in `tools/css-cascade.cjs`, which both this audit and the
+v6.11.2 tab audit now share.
+
+**Foundation White stays the default**, and gains what the screenshot was
+missing:
+
+* a **coloured corner tab** on the navigation block — department and console on
+  the console's own solved fill/ink pair;
+* a slim **coloured rail** across the head, and the same colour on the block's
+  edge, so the identity reads as a console rather than a page with a colour bar;
+* a **scrolling workspace banner** on a phone: the copy and the metric cards
+  keep their natural widths and the strip scrolls with snap points, instead of
+  squeezing the cards until the numbers wrap.
+
+**The themes were perfected, not replaced.** All 30 remain. The fifteen
+"additional institutional" themes were Foundation White with only chrome and
+action swapped — fifteen names for one look. Each now carries its own ground,
+surface tint, ink ramp, dark chrome, banner inks and operational colours, and
+`tools/audit-theme-catalogue.cjs` scores every theme on 13 text pairs plus the
+solved tab and card pairs. **45 themes, all at 4.5:1 or better.**
+
+The theme shelf now draws the real console — corner tab, rail, banner, metric
+cards, status row — so a palette cannot look better on the shelf than it does
+in use, and each card states its family (Warm, Cool, Botanical, Neutral) and
+whether it is a day or a night palette.
+
+**More icons.** 26 new ones (compass, sunrise, moonstar, leaf, waves, mountain,
+droplet, flame, seed, anchor, scale, handshake, badge, stethoscope, pill,
+syringe, dumbbell, apple, bedpan, ambulance, siren, chart bar, chart pie, trend,
+calendar, clock, pin, grid, list, filter, bell, quote, star, spark, tree, shield,
+book, link, message, wifi, sync, target), drawn on the same 24×24 grid at 1.9
+stroke so they take the ink of whatever they sit in.
+
+## v6.11.2 — a selected tab may not paint its text from another layer
+
+**The report.** Two phone screenshots: the current page tab had a visible shape
+and no readable label. One was a green chip with its text hidden, the other a
+navy chip carrying maroon text.
+
+**Why it happened.** A selected tab's surface and its text were painted by
+different layers, and each layer used a colour that was correct *on its own*:
+
+| Layer | What it painted | Token |
+|---|---|---|
+| `console_color_schemes.css` | the chip's fill | `--console-c1-fill` (the console's solved maroon) |
+| `carelink63.css:2103` | the label `<span>` and `<svg>` inside it | `--accent-fg` (the accent *as ink*, solved against the page) |
+
+Both pass their own contrast checks — navy on the page is 10.4:1, white on
+maroon is 12.2:1 — but navy on maroon is **1.02:1**. Every earlier review had
+checked a colour against the page. None had checked a label against the surface
+that ended up behind it, because no single stylesheet was wrong.
+
+**The fix.** One pair, declared once per state, and every selected control reads
+only those two tokens: `v6/src/tab_ink.css` (new, loaded last) sets
+`--tab-fill` and `--tab-ink` in the same declaration block for the sheet page
+tabs, module tab strips, console shortcuts, the header quick bar, the collapsed
+rail, the role chips, the Layout segment and the module tiles. The labels and
+icons of those controls are re-pointed at `--tab-ink` rather than left to
+inherit, because three other sheets colour a tab's `<span>` directly.
+
+`--accent-fg` and `--accent-soft` are no longer used to colour or wash a
+selected control: `--accent-fg` is ink solved for the page, and `--accent-soft`
+is a pale wash the console fill overpaints. The foundation theme keeps its
+crimson selected state, but now owns both halves of the pair instead of pinning
+white text while a solved ink arrived from elsewhere.
+
+**The audit.** `tools/audit-tab-ink.cjs` resolves the real cascade — importance,
+then specificity, then source order — for every theme × console colour scheme ×
+account signature, follows `color:inherit` up the tree, resolves `var()`,
+`color-mix()` and `rgba()` against the tokens the page actually emits, and
+measures the text against the surface really behind it. 18,720 pairs, minimum
+4.5:1, currently the weakest is 5.5:1. With `tab_ink.css` emptied it reports
+1,440 failures at 1.00:1, so it is a real gate and not a rubber stamp.
+
+`v6/test/v6112-tab-ink.js` (23 checks) locks the structure down: fill and ink in
+one block, a forced ink on the label and the icon, no `--accent-fg`/`--accent-soft`
+on a selected control, and no literal fill paired with a variable ink.
+
+## v6.11.0 — Monday Procurement Protocol, colour coherence, sign-in latency
+
+**Monday Procurement Protocol** (`v6/src/monday_procurement_protocol6.js`, new;
+route `foodprotocol`; console navigation, and four tabs). Every Monday the Active
+Programme Register is counted after discharges, deaths and completions, taken off
+the Foundation's 180-patients-a-week envelope, and the remainder is that week's
+new-intake target — the same number that sets how many assessment forms the week
+can accept. Household and headcount are shown side by side because a couple
+household takes one Bag 2 rather than two Bag 1s.
+
+Bag 1 and Bag 2 are bought and issued every week, and each patient alternates, so
+no patient receives the same bag twice running; a patient in a ward that week
+takes the bedside pack (milk and oranges) instead of a dry household bag. The
+item budget is per-bag contents × bags to issue, priced per unit, and a line reads
+*working* until Procurement keys the verified quotation price — the sheet says
+which figures are which, and closing the Monday freezes both quantities and
+prices so a later price change cannot rewrite the order.
+
+**The colour clash.** The current role chip filled with the raw signature hue
+(contrast-checked only against the page) while its label assumed white, so on a
+dark green console the current tab was dark-on-dark and effectively invisible —
+the phone screenshot that started this. Every filled console surface now takes
+both its fill and its ink from one solved pair (`--console-cN-fill` /
+`--console-cN-ink`, solved by `WTC.fillWithInk`, minimum 4.5:1), covering the
+current role chip, the selected navigation tile, the "all" sheet chip, the quick
+button and the workspace mode segment. Three Admin Ops index badges were also
+moved above 4.5:1.
+
+**Sign-in latency.** Measured rather than guessed: the server counts KV
+round-trips per request and `/api/auth/login?timing=1` now reports the stage
+timings (credential check, device admission, auth write) and the round-trip
+count. A device that already holds the host's current document no longer
+re-downloads the whole workspace on sign-in (with an owner check so another
+account's document is never reused), and admission no longer reconstructs a
+sharded workspace merely to read the device register. The dominant remaining
+cost is the mobile link itself: on the 15 kbps connection in the screenshot a
+first sign-in legitimately needs ~50 s to download a large register.
+
+**The three phone defects.** All three came from the screenshot and none of them
+was visible on a desktop: (1) every inner page rendered **two** role-tab rows —
+six chips in the banner and seven again in the context strip directly beneath
+it, because the strip kept its own copy of a tab bar the banner already draws;
+the strip now yields its tabs (`contextStrip(user, view, {omitTabs})`) and keeps
+only what is genuinely per-page. (2) The `Layout` chip's label was a bare text
+node with a `::after` plus sign and no gap, so it clipped; the label is now its
+own element and the indicator is `flex:0 0 auto`.
+
+**Correction: the install pill.** An earlier attempt at (2) also converted the
+install prompt from a floating pill into a flow chip inside the workspace. That
+was wrong on both counts. The pill is the one control whose job is to be
+noticed, it was already easy to see and easy to use, and being `position:fixed`
+it contributes **zero height** to the page — so it was never what pushed the
+one-screen landing or sign-in past `100dvh`. The pill is restored exactly: red,
+bottom-right, `16px` from each edge, a direct child of the body, in the flow of
+nothing. The notice strips are restored too. The only adjustment left is inside
+a signed-in console, whose bottom edge belongs to the shortcut row and the role
+strip; there the pill steps up by a **measured** clearance (bounded 64–160px,
+with a constant fallback for hosts it cannot measure), never on the entry
+pages.
+
+**Sign-in, measured on the wire at the contractual size** (4,000 patients,
+1,334 in the field officer's scope, real handler behind a real fetch):
+
+| | calls | downloaded |
+|---|---|---|
+| `auth/login` | 1 | **1.1 KB** |
+| plain snapshot | 1 | 0.41 MB |
+| compressed pack | 1 | **0.04 MB** (90.8% saving) |
+| no-op revision probe | 1 | 0.1 KB |
+
+Stages `credential_lookup 0 / password_verify 32 / device_admission 8 /
+auth_metadata_saved 27 ms`, `totalMs 67`, `kvRoundTrips 5` — the stages now sum
+to the reported total, and the KV round-trip count includes the cold read path
+(`readKvStringFromCandidate`), which it previously missed. The sign-in response
+never carried the workspace: the register is a separate request, where the
+compressed pack applies.
+
+**A reported defect that was not one.** `api/state?fast=1` sometimes answered
+`rev 1, patients 0`, which read like an empty pack a client could not boot from.
+It is what a freshly commissioned installation holds before a register has been
+imported, and the plain snapshot says exactly the same. Both routes are now
+asserted to agree on an empty install, so the real failure — the two ever
+disagreeing — is what fails a test.
+
+**Checks.** `v6110-monday-procurement-protocol` (58), `v6110-active-tab-colour-
+coherence` (28, including the solver's maths run for real across 18 hues),
+`v6110-signin-latency` (24), `v6110-mobile-layout` (43, phone **and** tablet
+tiers **and** the restored pill), `v6110-entry-one-screen` (27, the one-screen
+policy for the landing and sign-in pages),
+`v6110-signin-wire-cost` (14, measured at 4,000 patients). `npm run test:all`
+exit 0. `views.js` renders 5051 views without a fallback.
+
+## Deployed state — v6.10.0, and what is still awaited
+
+**v6.10.0** is the current release. The Foundation's preferred host is
+**https://care-link-dims-dev-three.vercel.app/** (project `dandante01-2639/care-link-dims-dev`);
+the older `care-link-dims-dev.vercel.app` and the GitHub Pages mirror are kept in
+step by the same push to `main`, so all three serve one build.
+
+### v6.10.0 — the banner height, one colour system, and motion
+
+The console banner had been made taller than it used to be: the role-tab strip
+(the row of console tabs plus the `Layout` control) had been folded *inside* the
+coloured card, so the gradient ran on past the divider that used to end it and
+covered the tabs as well.
+
+**Restored geometry (the size question, answered).** The card now contains the
+greeting, the actions and the quick metric cards and nothing else; the role strip
+is a tab bar directly below it, on the page. On desktop the card keeps the base
+`.ws67-hero` padding, **`18px 22px 14px`** (≈626px tall at 1600×900 for a console
+with six role tabs), with a **`10px`** gap to the strip.
+
+Two things had grown it. The strip's own `margin-top:20px; padding-top:18px` moved
+from inside the card to below it, and — the larger one — a "workspace breathing
+room" block in `entry_theme.css` re-declared the card padding at **`26px 28px
+22px`** *later in the cascade* than the compact palette value, adding 16px of
+padding plus 12px of gap, so the gradient reached ~835px and swallowed the tab
+row. That competing declaration is gone: the card padding is stated once. Phone
+(`14px 16px 12px`) and short-screen (`10px 20px 8px`) tiers keep the same rule.
+
+The role strip now sits on the page, so its chips are styled against the page
+rather than against the gradient: each chip carries its own signature hue and the
+current one is filled with `--console-c1`. No stylesheet may paint a border or a
+fill on the strip inside the banner, and
+`v6100-banner-height-motion-and-scheme-coherence` fails if one does.
+
+**One colour system.** Two blocks were painting a second, fixed palette on top
+of each console's own signature: a light-mode block pinned six hex tints onto the
+metric cards and role chips of every console in every scheme, and a Foundation
+block stepped `.rc68-tile`/`.ctx-rtab` through five fixed colours. A Procurement
+crimson console therefore showed teal, mauve and sand chips beside it. Both now
+derive from `--console-c1..c6`/`--console-hero-1..3` (already contrast-corrected
+by `WTHEME.safeFill`). The mauve page sheet, the blue-to-mauve sheet header, the
+three fixed navigation-tile fills and the three fixed metric fills follow the
+signature too. Alert/warning/critical colours are untouched. One accent stays
+fixed on purpose: `--console-highlight` (`#1e40af`) marks the *current* item
+beside gold, in the sidebar and the shortcut bar.
+
+**Motion.** Page changes use the browser View Transition where available and a
+short CSS fade-and-lift where not (never both). Sheets fade and scale in, and
+play a closing frame before removal — with removal guaranteed by a timer, so a
+dialog can never be trapped by an animation. Switches slide their knob
+(travel corrected to `20px` so the checked knob sits inside the 44px track),
+segmented controls and tabs cross-fade colour. Every rule is dropped for
+`prefers-reduced-motion`, for the Interface animation switch (`html[data-calm="on"]`)
+and under `@media print`; nothing animates width, height, margin, padding or font
+size.
+
+**Measured effect.** On the 6.9.7 screenshots the coloured card ended at ~835px
+in a 1599px-wide 1600×900 capture, with the tab row at ~593–620px and the
+`Layout` chip at ~643–680px painted inside it. The card is now `18px 22px 14px`
+(16px shorter than the `26px 28px 22px` that was winning the cascade) and the
+strip sits below it, so the gradient ends on the divider under the copy and the
+whole banner region is roughly a quarter shorter. The strip keeps a 10px gap.
+
+**Deployed and verified.** PR #87 → `931e192`; PR #88 → `639d712` (edge cache).
+`GET /api/health` (bare path), `/api/bootstrap`, `/api/rev`, `/api/public/statistics`
+and the served `carelink-v6.html?v=6.10.0` all report **6.10.0** on
+`care-link-dims-dev-three.vercel.app`; GitHub Pages build `built @ 639d712`;
+Vercel commit status `success`. One wrinkle worth recording: after #87 the bare
+`/api/health` kept answering `6.9.9` from a stale Vercel edge object while every
+other route (and the same route with any query string) reported 6.10.0, so the
+`/api/(.*)` rule now also sends `CDN-Cache-Control: no-store` and
+`Vercel-CDN-Cache-Control: no-store`. If a bare probe ever disagrees with
+`/api/bootstrap` again, the probe is cached, not the deployment.
+
+**Checks.** `v6100-banner-height-motion-and-scheme-coherence` (25 checks) pins the
+card boundary in real rendered markup for every account, the strip's placement,
+the signature-derived palette, the eight schemes' contrast, and each motion guard.
+`npm run test:all` → exit 0; `v697` 20/20; `v695` 16/16; `v670` 17/17;
+`v6100` **25/25**. `v65`'s version gate was widened from `6.[4-9].x` to accept
+`6.10.x` and later.
+
+### v6.9.9 — the public statistics fix
+
+Probing the live host found a real defect rather than a test problem: on a
+commissioned installation the 4,000-patient register is a **verified reference
+master in KV**, not `state.db.patients` in the process answering a public request.
+The endpoint read the rows alone and therefore reported **0 patients discharged,
+0 active caseload and 0 home visits** while the programme was running — a public
+page stating something false about the Foundation.
+
+`GET /api/public/statistics` now reports which source answered (`register rows` or
+`register metadata`), returns the register size it can see, describes the
+organisational structure (2 county offices, 10 ministry areas, 16 departments) once
+the installation is commissioned, and **withholds** any programme total it cannot
+compute for the request with an explanation instead of returning a zero. Before
+commissioning it describes nothing at all, because reporting the product's own
+defaults as the Foundation's organisation would be an invented figure.
+`public-statistics-governance` grew to **29 checks** and now drives the
+commissioned-with-no-rows shape as well as the rows-in-hand shape.
+
+The items that remain open need a person rather than a commit, and are listed once
+in [docs/OUTSTANDING-DELIVERY-TRACKER.md](../OUTSTANDING-DELIVERY-TRACKER.md) under
+*Pending on the Foundation's side*: the three decisions (52-week rule, 4,444
+reconciliation, 16→11 departments), real-device and print acceptance, the Bible
+translation licence, private storage and scanning, clinical/privacy review, and the
+signing of the Android build. Every one of them is also named in the audit record
+beside the requirement it blocks.
 
 ## Rebuild
 
@@ -177,6 +596,36 @@ Modules added: `forms.js`, `pharmacy.js`, `leave.js`, `omaha.js`, `schedule.js`,
 - **Team Chat audio & video calling** (`v6/src/calling6.js`, `api/index.js`, `views_care.js`, `app.js`, `sync6.js`, `styles.css`): participant-only `teamCalls` rows with an `{offer, answer, callerCandidates[], calleeCandidates[]}` handshake, 45-second ring expiry, 2-hour read window, and a visible `#callUnavailable` explanation instead of hidden buttons when a device cannot call.
 - **Held work instead of a lost visit** (`v6/src/sync6.js`). A hosted tablet is a view of the shared record and deliberately does not keep the whole register in browser storage, so a save that failed could not actually be kept anywhere — the status chip said "held on this device" when it was not. Work the host has not accepted (network down, tick interrupted, session ended, browser closed mid-save) is now written to durable storage as a patch list, replayed before anything else after the next sign-in, emptied only when the host accepts it, scoped to the account that typed it, and released with a plain refusal message when the host will never accept it. The chip reads **Held on this device** with a count instead of "Online save unconfirmed".
 - **Tests:** new `v6/test/v6100-sync-outbox.js` (16 checks) drives the real `SYNC` object through those paths, including a reload and a second person signing in on the same tablet. New `v6/test/v699-demo-register-spec.js` (29 checks) asserts the register specification, the published master package, the server's single register constant and that no module still advertises the old size. `v60` (175), `v66` (77), `v665` (33), `v696` (27), `v698` (21), `reference-master-e2e`, `kv-recovery-and-autofeed` and `client-login-and-themes-e2e` updated to the 4,000-patient register. `npm run test:all` green; `npm run build` green.
+
+## v6.9.8 · 22 November 2026 · The six unbuilt requirements, built — and the five lines the audit said were partial, measured
+
+### Release notes
+
+- **Public statistics are now governed, not printed** (`api/index.js`, `v6/src/portal_content.js`, `v6/src/views_entry.js`). `GET /api/public/statistics` builds each figure from the central database and returns `{value, suppressed, reason, reviewedBy, reviewedAt, publishable, basis}` for it. Any count of people below the **suppression floor of 5** comes back with `value:null` and a reason; the portal prints only figures a named reviewer has released, and the payload always states its `basis`, `generatedAt` and `rev`. A marketing number can no longer be presented as a counted one. New `v6/test/public-statistics-governance.js` (20 checks).
+- **Announcements can be addressed** (`v6/src/announcements.js`). An announcement is aimed at `everyone`, a county, a department, an area, a role or named people, and the audience is resolved **on read** — so a person who transfers into a department sees the notice that was waiting for them. `everyone` is refused for a role that cannot reach everyone, an empty audience is refused rather than quietly widened, `receipt()` reports seen / acknowledged / outstanding, and expired announcements are hidden from readers but kept for audit. Bell, unread count and acknowledgement highlight are wired in `v6/src/app.js`. New `v6/test/scoped-announcements.js` (37 checks).
+- **Handwriting is captured, and labelled as exactly that** (`v6/src/ink.js`, `v6/src/ink_pad.js`, SOAP encounter in `v6/src/bmi_clinical6.js`). Strokes are recorded as `[x,y,pressure]` triples, normalised to canvas space, pressure-thinned, and printed as SVG paths — no rasters, so a record stays legible at any size. The pad accepts a stylus, a finger or a mouse and is keyboard-reachable. Every captured mark is `verification:'unverified'` and is described as a captured stroke, never an attested signature; a typed name is captioned `name as written: …` and marked "not a signature". **Recognition and grammar proofing are not built** and are not claimed. New `v6/test/stylus-handwriting.js` (38 checks).
+- **Offline sign-in, opt-in and fail-closed** (`v6/src/offline_signin.js`, `v6/src/entry6.js`, `v6/src/views_settings.js`). An account can tick *Remember this device for offline sign-in* **after** a successful online sign-in; the credential is a PBKDF2-SHA256 record over its own 16-byte salt with **210,000** iterations stored in `localStorage['carelink.offline.signin.v1']` — never the server digest. It expires after `security.offlineSignInDays` (default 14, clamped at 60) without an online sign-in, and is refused outright for a locked, inactive or revoked account. A browser without WebCrypto is refused with a plain sentence rather than falling back to something weaker. An offline session sets `SYNC.deviceOnlyOverride`, so nothing typed in it is claimed as saved centrally. New `v6/test/offline-signin.js` (30 checks). **Not built:** an encrypted offline copy of the register re-synced and logged on reconnect.
+- **The PDCA review engine is real, and says what it is** (`v6/src/pdca_review.js`, wired to `pdca-review-comment` in `v6/src/app.js`). It learns from both record shapes in the register — `pdcas` rows and `careReviews` narratives — the fill rate, median and p25 length of each PDCA field, refuses to judge below 40 closed cycles, and then reads a new cycle against that pattern. Findings name the field, the reason and the basis: missing, thin, restated (shares ≥80% of the plan's words), undated, unowned, or chain-incomplete (a 120-day cycle with no MCM comment). It never approves anything and the modal says so; the reviewer's own comment box is left empty for the reviewer. On the current register it reads 361 cycles, 302 closed, plan filled 302/302 at a median of 5 words, with check and act fill rates of 0% — which is itself the most useful thing it has said. New `v6/test/pdca-review-engine.js` (26 checks). **Honest limit:** the corpus is the demonstration register, not 120 real MCM-reviewed cycles.
+- **Bible references, seven translations, and no unlicensed copying** (`v6/src/scripture.js`, `v6/src/devotion_rules.js`, `v6/src/monday_procurement6.js`). References are read the way staff write them — `John 3:16`, `Jn. 3:16-18`, `1 Cor 13:4-7`, `I Pet 5:7`, `Psalm 23`, `Rom 8:28,31` — with ordinal prefixes preserved ("1 John" is not "John") and ranges formatted consistently. The seven translations are registered with their publisher and permission state; only a public-domain translation (KJV) is displayed in full, any other one can be switched on by recording the clearance in settings, and until then the reference opens at the publisher. The devotion prepare form now offers the translation, stores it with the minutes and states whether anyone has checked the reference against the printed text. New `v6/test/scripture-registry.js` (36 checks).
+
+### Build notes
+
+- **Tab-close release is real, not designed** (`v6/src/sync6.js:266`, `v6/src/app.js:220`). `SYNC.releaseOnExit()` sends a `keepalive` logout on `pagehide` and `visibilitychange` covers a phone backgrounded and then killed, so the next person does not wait out an idle window on a shared tablet. The server's head-only logout path releases the lease even when the sharded state was never loaded. Retiring the 31-minute wait did not remove the single-instance rule: a second client is refused by default and offered an explicit takeover, and the older window is told it was superseded (`session_superseded`) rather than dropped without explanation.
+- **Reveal measured against a real scrollport** (`v6/test/workspace-tab-reveal.js`, 14 checks). A purpose-built scroll container records every scroll and focus call, so the test asserts *where* the reveal lands: the pane that actually scrolls moves (not the window), the workspace view is anchored with the sticky toolbar height subtracted, the movement is `behavior:'auto'` so content is there on the click, focus uses `preventScroll`, and the legacy window-scroll path and deep links behave the same way. The rail routes through the same path rather than its own.
+- **Roster fairness counted, not asserted** (`v6/test/devotion-fairness.js`, 12 checks). Five different shuffles of a full year: spread never above one turn, every eligible person used, never two consecutive weekdays for the same person, no weekends, Tue–Thu on the 08:30–09:00 slot with Mon/Fri saying "Time not specified" rather than guessing, special days to the director, closing prayer against a named active account.
+- **Test suites:** new `public-statistics-governance` (20), `scoped-announcements` (37), `stylus-handwriting` (38), `offline-signin` (30), `pdca-review-engine` (26), `scripture-registry` (36), `devotion-fairness` (12), `workspace-tab-reveal` (14) — all added to `npm run test:all`, which is green. `wiring.js`: 527 actions / 111 forms / 244 emitted controls all handled. `views.js`: 5,037 renders. `npm run build` green (5,112.4 KB single-file artefact).
+- **Audit regrade:** `docs/audit/PROMPT-AUDIT-001.md` moves from 4 captured / 43 partial / 6 not captured to **14 captured (four with a stated limitation) / 37 partial / 1 not captured / 10 blocked / 4 unverified**, counted from the 58 requirement rows. The one remaining not-captured row (D9) needs the approved 8-of-11 mapping. No real patient record was created or modified.
+
+## v6.9.7 · 26 November 2026 · Verbatim prompt audit, report period labels & issuing-department provenance
+
+### Release notes
+
+- **The verbatim prompt set is now on record.** [docs/audit/PROMPT-SOURCE-OF-TRUTH.md](../audit/PROMPT-SOURCE-OF-TRUTH.md) records the four prompt batches supplied by the Foundation and states plainly which clauses were cut off mid-sentence. [docs/audit/PROMPT-AUDIT-001.md](../audit/PROMPT-AUDIT-001.md) reconciles roughly 68 requirements line by line against revision `347122a`: **4 captured, 43 partial, 6 not captured, 10 blocked or needing an external decision, 4 unverified.** Both reconstructed checklists now point at that audit and say they are superseded for source wording.
+- **Report periods corrected across every family.** The 52-week Monday–Friday labelling existed but was applied to one report of eleven; the rest still printed "7 days to …". `reportPeriodLabel()` now classifies weekly (`weekly_indicators`, `patient_figures`, `patient_days`, `home_visits`), monthly (`expenditure`, `referral`, `quality`, `hospital_ops`, `condition_summary`) and quarterly (`executive`, `donor`) documents, and the patient-figures subtitle no longer leaks the rolling window. Labels stay marked **"(provisional)"** until the Foundation supplies the official 52-week boundary rule.
+- **Issuing department on every document.** The report meta grid now reads `Generated by — <name> · <department>`, with the department read from `DEPARTMENTS` rather than typed per report.
+- **New test** `v6/test/report-period-labels.js` (26 checks): the week number never exceeds 52 across an 800-day sweep, two planning weeks never share a label, Mon/Fri bounds hold, each report family carries its correct period, and the issuing department appears on clinical and leadership documents.
+
+### Build notes
 
 ## v6.9.6 · 22 November 2026 · Installed-app hardening, per-department palette review, the weekly planning page & report periods
 

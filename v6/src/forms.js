@@ -90,7 +90,7 @@ const FORM_SPECS = {
       F('age','Age (years)','number',{min:0,max:120,half:true}),
       F('weightKg','Weight (kg)','number',{min:0.5,max:250,step:'0.1',half:true}),
       F('heightCm','Height (cm)','number',{min:30,max:250,step:'0.1',half:true}),
-      F('bmi','BMI (calculated)','computed',{half:true}),
+      F('bmi','Recorded BMI (provenance unverified)','number',{min:0.1,step:'0.1',half:true,hint:'Enter only if recorded on the source; older values may have been calculated automatically. Verify with a clinician.'}),
       F('education','Education history','text',{full:true}),
       F('phones','Phone numbers','text',{half:true}),
       F('idNumber','ID number','text',{half:true}),
@@ -321,10 +321,10 @@ const FORM_SPECS = {
       F('caregiver2Name','Visiting Caregiver 2 (co-visiting partner) name','text',{half:true,hint:'Trial Report rule: record both visiting caregivers in the pair'}),
       F('caregiver2Signature','Visiting Caregiver 2 signature','text',{half:true}),
       F('atHome','1. Patient at home','select',{o:YESNO,req:true,half:true}),
-      F('weightVisitCycle','3-Visit Weight Check Rule','select',{o:['Scheduled 3rd-visit weigh-in','Clinical concern weigh-in','Not a 3rd-visit weigh-in day'],half:true,hint:'Trial Report rule: weigh patient every 3rd home visit or when clinically indicated'}),
+      F('weightVisitCycle','Recorded weight-check context','select',{o:['Scheduled 3rd-visit weigh-in','Clinical concern weigh-in','Not a 3rd-visit weigh-in day'],half:true,hint:'Legacy schedule terminology requires qualified clinical review; do not infer a due date from this form.'}),
       F('weightKg','Weight today (kg)','number',{min:0.5,max:250,step:'0.1',half:true}),
-      F('heightCm','Baseline height (cm, for live BMI)','number',{min:30,max:250,step:'0.1',half:true}),
-      F('bmi','BMI (calculated)','computed',{half:true}),
+      F('heightCm','Height recorded on source (cm)','number',{min:30,max:250,step:'0.1',half:true}),
+      F('bmi','Recorded BMI (provenance unverified)','number',{min:0.1,step:'0.1',half:true,hint:'Enter only if recorded on the source; older values may have been calculated automatically. Verify with a clinician.'}),
       F('conditionToday','2. Describe the patient\'s condition today and comments shared by the patient','textarea',{req:true,full:true}),
       F('healthRisks','3. Any health risks such as communicable or highly infectious disease to the patient','select',{o:YESNO}),
       F('riskExplain','If yes, explain','textarea',{full:true,showWhen:'healthRisks=Yes'}),
@@ -351,7 +351,7 @@ const FORM_SPECS = {
       F('woundPhotoTaken','Current picture of wound taken','select',{o:YESNO,half:true,showWhen:'woundCareNeeded=Yes'}),
       F('photoSent','Sent to office','select',{o:YESNO,half:true,showWhen:'woundCareNeeded=Yes'})
     ]},
-    { page:2, section:'Food Bag Rules (Bag 1 / Bag 2 / Couple / Family / Special) & 7-Day Multivitamin Logic', fields:[
+    { page:2, section:'Food Bag and Multivitamin Record', fields:[
       F('foodBagDelivered','10. Food bag delivered','select',{o:['Normal bag','Couple bag','Family bag','Special bag','None'],half:true,hint:'Normal/Couple -> Bag 1 (BG1); Family -> Bag 2 (BG2); Clinical diet -> Special bag (SPB)'}),
       F('foodBagCode','Food bag type (master register code)','select',{o:['BG1','BG2','SPB','None'],half:true,
         hint:'BG1 = Bag 1 (normal/couple), BG2 = Bag 2 (family), SPB = Special dietary bag.'}),
@@ -359,13 +359,13 @@ const FORM_SPECS = {
       F('foodBagExtra','Extra','text',{half:true}),
       F('personsSharing','Current number of persons living in the home sharing food bag contents','number',{min:0,half:true}),
       F('changeFromLastVisit','Is this a change from the last visit','select',{o:YESNO,half:true}),
-      F('multivitaminsGiven','11. Multivitamins given (7-day / cycle rule)','select',{o:YESNO,half:true,hint:'Review the previous seven-day issue and any remaining supply; do not assume adherence from issuing alone'}),
+      F('multivitaminsGiven','11. Multivitamins given','select',{o:YESNO,half:true,hint:'Record the source information; issuing does not establish adherence. Follow the clinically approved plan.'}),
       F('multivitaminDate','Date last multivitamins were given','date',{half:true}),
-      F('multivitaminDays','Course duration (days)','select',{o:['7 days (Trial standard)','14 days','30 days'],half:true,showWhen:'multivitaminsGiven=Yes'}),
+      F('multivitaminDays','Course duration (days)','select',{o:['7 days (Trial standard)','14 days','30 days'],hint:'Legacy options are not validated treatment guidance; verify the prescribed course.',half:true,showWhen:'multivitaminsGiven=Yes'}),
       F('takingMultivitamins','Taking the multivitamins','select',{o:YNN,half:true}),
       F('multivitaminAdherence','Taking multivitamins consistently and as intended','select',{o:YNN,half:true}),
       F('multivitaminsRemaining','Multivitamins still remaining from previous issue','select',{o:YNN,half:true}),
-      F('multivitaminExpectedUntil','Expected seven-day course end','computed',{half:true}),
+      F('multivitaminExpectedUntil','Recorded course end (provenance unverified)','date',{half:true,hint:'Older dates may have been calculated automatically; verify against the source and clinical plan.'}),
       F('frequencyStatus','12. Home visit frequency','select',{o:['Same','Change frequency'],half:true}),
       F('frequencyChoice','Frequency chosen','select',{o:FREQ,half:true})
     ]},
@@ -598,11 +598,12 @@ const FORMSX = {
     if(kind==='home_visit'&&val('foodBagLeft')==='Food bag left'&&!['BG1','BG2'].includes(val('foodBagCode')))errors.push('Specify Bag 1 or Bag 2 for the issued bag.');
     if(val('age')!==''){
       const a=num('age');
-      if(isNaN(a)||a<0||a>120) errors.push('Age must be between 0 and 120.');
+      if(!Number.isFinite(a)||a<0||a>120) errors.push('Age must be between 0 and 120.');
       if(kind==='minor_assessment' && a>17) errors.push('The minor assessment form is for a child under 18. Use the patient assessment form for an adult.');
     }
-    if(val('weightKg')!=='' && (isNaN(num('weightKg'))||num('weightKg')<=0)) errors.push('Weight must be a positive number.');
-    if(val('heightCm')!=='' && (isNaN(num('heightCm'))||num('heightCm')<=0)) errors.push('Height must be a positive number.');
+    if(val('weightKg')!=='' && (!Number.isFinite(num('weightKg'))||num('weightKg')<=0)) errors.push('Weight must be a positive number.');
+    if(val('heightCm')!=='' && (!Number.isFinite(num('heightCm'))||num('heightCm')<=0)) errors.push('Height must be a positive number.');
+    if(val('bmi')!=='' && (!Number.isFinite(num('bmi'))||num('bmi')<=0)) errors.push('BMI recorded on the source must be a positive number.');
     if(val('healthRisks')==='Yes' && !val('riskExplain')) errors.push('Question 3 asks for an explanation when a health risk is recorded.');
     if(val('referred')==='Yes' && (!val('whereReferred')||!val('referralReasons'))) errors.push('Question 4 needs the place and the reason for the referral.');
     if(val('medicationAllergies')==='Yes' && !val('allergyList')) errors.push('List the medication allergies.');
@@ -613,12 +614,6 @@ const FORMSX = {
     if(val('tbDiagnosis')==='Yes' && !val('tbType')) errors.push('Choose pulmonary or extrapulmonary TB.');
     if(val('extraWaterGuard')==='Yes' && !val('waterGuardQty')) errors.push('Record how many Water Guard sachets were given.');
     return {ok:errors.length===0, errors};
-  },
-
-  bmi(data){
-    const w=Number(data?.weightKg), h=Number(data?.heightCm);
-    if(!w||!h) return '';
-    return (w/Math.pow(h/100,2)).toFixed(1);
   },
 
   /* Save a draft. A draft is local to the device and clearly labelled. */
@@ -703,14 +698,9 @@ const FORMSX = {
     // It must never replace a returning patient's new-cycle clinical values.
     if(p && rec.data && CARE_RULES.recordCycle(rec,p,DB.db)===CARE_RULES.cycleId(p)){
       const d = rec.data;
-      if(Number(d.weightKg)>0){
-        p.clinical = p.clinical || {};
-        if(!p.baselineWeightKg) p.baselineWeightKg = Number(p.clinical.weightKg || d.weightKg);
-        p.clinical.weightKg = Number(d.weightKg);
-        if(Number(d.heightCm)>0) p.clinical.heightCm = Number(d.heightCm);
-        const hCm = Number(d.heightCm || p.clinical.heightCm || 0);
-        if(hCm>0) p.clinical.bmi = +(Number(d.weightKg)/Math.pow(hCm/100,2)).toFixed(1);
-      }
+      // The form remains the source of its measurements. Verification alone
+      // does not establish a baseline, current status or a same-date BMI, and
+      // a late form must not overwrite newer patient measurements.
       if(rec.kind==='discharge'){
         p.dischargeProtocol = Object.assign({}, p.dischargeProtocol||{}, {
           shaActive: d.nhif || '',
@@ -815,16 +805,13 @@ function formEditor(kind, patientId, recordId){
   const me=AUTH.user? AUTH.user.name.replace(/^Demo - /,''):'';
   const priorVisits = p ? (DB.db.visits||[]).filter(v=>v.patientId===p.id&&CARE_RULES.recordCycle(v,p,DB.db)===CARE_RULES.cycleId(p)).length : 0;
   const nextVisitNo = priorVisits + 1;
-  const weightDue = kind==='home_visit' && (nextVisitNo===1 || nextVisitNo%3===0);
   const data = rec? {...rec.data} : {assessmentDate:todayISO(), visitDate:todayISO(), dischargeDate:todayISO(), admissionDate:todayISO(),
     name:p?.name||'', areaLocation: p? areaName(p.areaId):'',
-    heightCm: p?.heightCm||'', visitCycleCount: kind==='home_visit' ? nextVisitNo : '',
+    visitCycleCount: kind==='home_visit' ? nextVisitNo : '',
     caregiverName:me, dataEnteredBy:me, enteredBy:me, providerName:me};
   const evalShowWhen = expr => formFieldVisible(expr,data);
   if(kind==='home_visit')data.changeFromLastVisit=homeHouseholdChange(patientId,data.visitDate,data.personsSharing);
-  const initBmi = (data.weightKg && data.heightCm && Number(data.heightCm)>0)
-    ? Math.round((Number(data.weightKg)/Math.pow(Number(data.heightCm)/100,2))*10)/10 : (data.bmi||'');
-  if(initBmi && !data.bmi) data.bmi = initBmi;
+  const recordedBmi = data.bmi ?? '';
   let page = 0;
   const body = spec.map(sec=>{
     const pageHead = sec.page!==page? `<div class="form-page-mark">Page ${sec.page} of ${meta.pages}${meta.partial&&sec.page===1?' (page 2 not supplied)':''}</div>`:'';
@@ -832,15 +819,15 @@ function formEditor(kind, patientId, recordId){
     return `${pageHead}<div class="form-section"><h4>${esc(sec.section)}</h4>
       <div class="formgrid">${sec.fields.map(f=>{
         const shown = evalShowWhen(f.showWhen);
-        const bmiExtra = f.k==='bmi' ? `<div id="ff_bmi_badge" style="margin-top:4px">${(typeof BMI_CLINICAL!=='undefined' && initBmi)? BMI_CLINICAL.badgeHTML(Number(initBmi)) : '<span class="xs muted">Auto-calculates from weight (kg) and height (cm)</span>'}</div>` : '';
+        const bmiExtra = f.k==='bmi' ? `<div id="ff_bmi_badge" style="margin-top:4px">${(typeof BMI_CLINICAL!=='undefined' && recordedBmi)? BMI_CLINICAL.badgeHTML(Number(recordedBmi)) : '<span class="xs muted">No automatic calculation or classification. Check source and measurement dates.</span>'}</div>` : '';
         return `<div data-form-required="${f.req?1:0}" class="field ${f.full?'full':f.half?'half':''}" ${f.showWhen?`data-show-when="${esc(f.showWhen)}"`:''} style="${shown?'':'display:none'}">
           <label for="ff_${f.k}">${esc(f.l)}${f.req?' <span style="color:var(--crit)">*</span>':''}</label>
           ${formControl({...f,req:f.req&&shown},data)}${bmiExtra}${f.hint?`<div class="hint">${esc(f.hint)}</div>`:''}</div>`;
       }).join('')}</div></div>`;
   }).join('');
-  const trialBanner = kind==='home_visit' ? `<div class="alert ${weightDue?'warn':'info'} no-print" style="margin-bottom:10px">${ic('activity',16)}<div>
+  const trialBanner = kind==='home_visit' ? `<div class="alert warn no-print" style="margin-bottom:10px">${ic('activity',16)}<div>
     <b>CareLink Trial Report Alignment · Home Visit #${nextVisitNo}</b>
-    <span class="small">${weightDue?'Weight check is DUE on this visit (mandatory every 3rd home visit: Visits 1, 3, 6, 9...).':'Routine interim home visit (weight check due every 3rd visit; record immediately if wasting is suspected).'} Multivitamins follow a 7-day cycle; record both Visiting Caregiver and Supporting Caregiver signatures.</span>
+    <span class="small">This number counts available linked visit records; it does not establish a clinical schedule. Record only measurements and information from the source and follow the current clinically approved plan.</span>
   </div></div>` : '';
   return `<form data-form="form-save" id="formDoc">
     <input type="hidden" name="kind" value="${esc(kind)}">
@@ -865,19 +852,9 @@ if(typeof document!=='undefined' && !window.__formLiveWired){
       wrap.querySelectorAll('input,select,textarea').forEach(ctrl=>{ctrl.required=shown&&wrap.getAttribute('data-form-required')==='1';});
     });
     const change=form.elements['changeFromLastVisit'];if(change)change.value=homeHouseholdChange(form.elements.patientId.value,form.elements.visitDate.value,form.elements.personsSharing.value);
-    const until=form.elements['multivitaminExpectedUntil'],given=form.elements['multivitaminDate'];if(until&&given){const date=new Date(given.value+'T12:00:00Z');until.value=Number.isFinite(date.getTime())?new Date(date.getTime()+7*86400000).toISOString().slice(0,10):'';}
-    const wEl = form.elements['weightKg'], hEl = form.elements['heightCm'], bEl = form.elements['bmi'];
-    if(wEl && hEl && bEl){
-      const w = parseFloat(wEl.value), h = parseFloat(hEl.value);
-      const badgeHost = form.querySelector('#ff_bmi_badge');
-      if(w>0 && h>0){
-        const bmi = Math.round((w/Math.pow(h/100,2))*10)/10;
-        bEl.value = bmi;
-        if(badgeHost && typeof BMI_CLINICAL!=='undefined') badgeHost.innerHTML = BMI_CLINICAL.badgeHTML(bmi);
-      } else {
-        bEl.value = '';
-      }
-    }
+    const bEl = form.elements['bmi'], badgeHost = form.querySelector('#ff_bmi_badge');
+    if(bEl && badgeHost && typeof BMI_CLINICAL!=='undefined')
+      badgeHost.innerHTML = BMI_CLINICAL.badgeHTML(bEl.value);
   };
   document.addEventListener('input', syncFormDoc);
   document.addEventListener('change', syncFormDoc);
@@ -886,17 +863,21 @@ if(typeof document!=='undefined' && !window.__formLiveWired){
 /* ---------------- printable document ---------------- */
 function formDoc(rec){
   const meta = FORMSX.meta(rec.kind), spec=FORM_SPECS[rec.kind]||[];
-  const data = rec.data||{};
-  const p = DB.db.patients.find(x=>x.id===rec.patientId);
-  let page=0;
-  const rows = spec.map(sec=>{
-    const brk = sec.page!==page;
+  const template = rec.status==='template';
+  const data = template ? {} : (rec.data||{});
+  const p = template || rec.patientId==null ? null : (DB.db.patients||[]).find(x=>x.id===rec.patientId);
+  let page=null;
+  const rows = spec.map((sec, index)=>{
+    // The first section follows the header; breaking before it prints a
+    // header-only sheet. Only later transitions need a page break.
+    const brk = page!==null && sec.page!==page;
+    const lastOnPage = !spec[index+1] || spec[index+1].page!==sec.page;
     page=sec.page;
     return `${brk?'<div class="doc-page-break"></div>':''}
       <div class="doc-section"><h4>${esc(sec.section)}</h4>
       ${sec.fields.map(f=>`<div class="doc-row"><span class="dl">${esc(f.l)}</span><span class="dv">${
         f.t==='checks' ? esc(Array.isArray(data[f.k])? data[f.k].join(', ') : data[f.k]||'') : esc(data[f.k]??'')}</span></div>`).join('')}
-      <div class="doc-foot">Page ${sec.page} of ${meta.pages}${rec.kind==='minor_assessment'&&sec.page===4?' (printed on the paper form as Page 4 of 3)':''}</div></div>`;
+      ${lastOnPage?`<div class="doc-foot">Page ${sec.page} of ${meta.pages}${rec.kind==='minor_assessment'&&sec.page===4?' (printed on the paper form as Page 4 of 3)':''}</div>`:''}</div>`;
   }).join('');
   return `<div class="form-doc">
     <div class="doc-head">
@@ -907,14 +888,14 @@ function formDoc(rec){
       <div class="doc-code">${esc(meta.formNo||'')}</div>
     </div>
     <div class="doc-meta">
-      <span><b>Patient</b> ${esc(rec.patientName||p?.name||'')}</span>
+      <span><b>Patient</b> ${template?'':esc(rec.patientName||p?.name||'')}</span>
       <span><b>Code</b> ${esc(p?.code||'')}</span>
-      <span><b>Record</b> ${esc(rec.id)}</span>
-      <span><b>Status</b> ${esc(titleCase(rec.status))}</span>
+      <span><b>${template?'Document':'Record'}</b> ${template?'Blank template':esc(rec.id)}</span>
+      <span><b>Status</b> ${template?'Not a patient record':esc(titleCase(rec.status))}</span>
     </div>
     ${rows}
-    ${meta.partial?`<div class="doc-note"><b>Reproduction note.</b> Only page 1 of the two-page discharge form was supplied. Page 2 has not been invented. This record is a partial electronic reproduction.</div>`:''}
-    <div class="doc-note"><b>Provenance.</b> ${esc(meta.source)}. Entered by ${esc(userName(rec.enteredBy))} on ${esc((rec.enteredAt||rec.createdAt||'').slice(0,10))}${rec.verifiedBy?`; verified by ${esc(userName(rec.verifiedBy))} on ${esc((rec.verifiedAt||'').slice(0,10))}`:''}.</div>
+    ${meta.partial?`<div class="doc-note"><b>Reproduction note.</b> Only page 1 of the two-page discharge form was supplied. Page 2 has not been invented. This ${template?'template':'record'} is a partial electronic reproduction.</div>`:''}
+    <div class="doc-note"><b>Provenance.</b> ${esc(meta.source)}.${template?' Blank template; no patient entry or verification is asserted.':` Entered by ${esc(userName(rec.enteredBy))} on ${esc((rec.enteredAt||rec.createdAt||'').slice(0,10))}${rec.verifiedBy?`; verified by ${esc(userName(rec.verifiedBy))} on ${esc((rec.verifiedAt||'').slice(0,10))}`:''}.`}</div>
   </div>`;
 }
 
@@ -1046,6 +1027,5 @@ function formDataFrom(d){
     }
   });
   const captured={...out};for(const field of formFields(kind))if(!formFieldVisible(field.showWhen,captured))delete out[field.k];
-  out.bmi = FORMSX.bmi(out);
   return out;
 }

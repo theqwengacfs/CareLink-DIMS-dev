@@ -215,15 +215,9 @@ const REPORTS = {
      planning meeting can read: patients in programme, discharges, children
      rescued, the deceased, orphaned children, food bags by type and by bag
      number, recorded decisions, patients not found at home, inpatient and
-     outpatient activity, mattress/blanket/Bible/hygiene/net issues, and the
-     weights taken, so the three-weekly weighing schedule can be overseen.
-
-     Two rules govern the page. Every figure is counted from a record that
-     exists - nothing is estimated from a pattern. And where the register cannot
-     answer a question, the page says so instead of inventing a split: a
-     household whose decision was never recorded is reported as *not recorded*,
-     and the couple bag is shown as unreadable because the workbook issues Bag 1
-     to normal and couple households alike. */
+     outpatient activity, mattress/blanket/Bible/hygiene/net issues, and weights.
+     Source records and their provenance are not automatically verified; a
+     request or bag label alone is not proof of an episode or an issue. */
   weeklyIndicators(user, f={}){
     const period = f.period || (f.date ? PERIOD.workWeek(f.date) : PERIOD.lastCompletedWorkWeek());
     const within = value => {
@@ -259,12 +253,9 @@ const REPORTS = {
     const notFoundAtHome = visitsInPeriod.filter(v=>v.outcome==='not_found').length;
     const visitsSeen = visitsInPeriod.filter(v=>v.outcome==='seen').length;
 
-    /* ---- food bags ----
-       Counted from the weekly grid's own three codes on the visits that happened
-       in this period. The workbook issues Bag 1 (BG1) to both normal and couple
-       households and Bag 2 (BG2) to family households, so a four-way split
-       cannot honestly be read off the register; the page reports the three real
-       codes and says why. */
+    /* ---- food bag labels on visit records ----
+       A legacy label is not proof of a physical issue, household type, recipe,
+       current weekly alternation or budget reconciliation. */
     const byCode = { BG1:0, BG2:0, SPB:0 };
     visitsInPeriod.forEach(v=>{ if(v.foodBag && byCode[v.foodBag]!==undefined) byCode[v.foodBag]++; });
     const supportToday = { Foodbag:0, Bible:0, 'Mosquito net':0, Mattress:0, Blanket:0, 'Special bag':0, 'Hygiene kit':0 };
@@ -272,13 +263,13 @@ const REPORTS = {
       .forEach(s=>{ if(supportToday[s.item]!==undefined) supportToday[s.item]++; });
     const assignedInRegister = all.reduce((n,p)=>{ const b=(p.master||{}).bags||{}; return n + Number(b.BG1||0)+Number(b.BG2||0)+Number(b.SPB||0); }, 0);
     const foodBags = {
-      byType: { normal: byCode.BG1, family: byCode.BG2, couple: null, special: byCode.SPB },
+      byType: { normal: null, family: null, couple: null, special: null },
       byBag1: byCode.BG1, byBag2: byCode.BG2, special: byCode.SPB,
-      total: byCode.BG1 + byCode.BG2,
+      total: null,
       hygienePacks: supportToday['Hygiene kit'],
       assignedInRegister,
-      coupleNote: 'Bag 1 is issued to normal and couple households alike, so the register cannot split the two; both are counted under Bag 1 rather than guessed.',
-      source: 'Weekly grid bag codes (BG1, BG2, SPB) on visit records in this period'
+      coupleNote: 'Visit bag labels do not establish household type, actual issuance or a reconciled total. Review the source records.',
+      source: 'Unverified legacy bag labels (BG1, BG2, SPB) on visit records in this period'
     };
 
     /* ---- recorded decisions ----
@@ -293,8 +284,10 @@ const REPORTS = {
     /* ---- hospital activity in the period ---- */
     const hosp = (DB.db.requests||[]).filter(r=>idset.has(r.patientId) && (!countyId || r.countyId===countyId));
     const hospInPeriod = hosp.filter(r=>within(r.submittedAt||r.createdAt) || within(r.serviceCompletedAt));
-    const inpatient = hospInPeriod.filter(r=>r.status==='admitted' || /inpatient|admit/i.test(String(r.serviceType||r.admissionType||''))).length;
-    const outpatient = hospInPeriod.filter(r=>r.status!=='admitted' && (r.serviceCompletedAt || r.clinicalReport)).length;
+    // A request label, completion or clinical report is not a verified
+    // admission/discharge episode or a confirmed outpatient encounter.
+    const inpatient = null;
+    const outpatient = null;
 
     /* ---- ministry areas, split into villages and slums ----
        The classification is the register's own `cls` attribute on each area
@@ -321,7 +314,7 @@ const REPORTS = {
     return {
       period, countyId,
       scope:{ countyId: countyId || 'all', areas: byArea.length, global },
-      basis: 'Counted from verified and published register records only; no figure is estimated, and a field the register does not hold is reported as not recorded.',
+      basis: 'Based on available register records; sources and operational figures require verification. Unavailable figures are not zero.',
       inProgramme: inProgramme.length,
       dischargedInPeriod: dischargedInPeriod.length,
       childrenRescued, becameOrphans, orphanedChildren,

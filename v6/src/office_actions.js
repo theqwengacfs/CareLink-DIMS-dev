@@ -61,7 +61,7 @@ const FORMS_ACTIONS = {
   'preview-blank-form':(d)=>{
     const meta = FORM_KINDS[d.kind];
     if(!meta) return;
-    const blankRec = { id:'BLANK-'+meta.id.toUpperCase(), kind:meta.id, title:meta.title, status:'template', enteredBy:AUTH.user?.id||'', createdAt:todayISO(), data:{} };
+    const blankRec = { kind:meta.id, status:'template', data:{} };
     printDoc(meta.title+' (Blank Physical Form Template)', formDoc(blankRec));
   },
   'proofread-form':()=>{
@@ -76,7 +76,7 @@ const FORMS_ACTIONS = {
     if(!box){ box = document.createElement('div'); box.id='proofreadBanner'; f.prepend(box); }
     box.innerHTML = `<div class="alert ${v.ok?'ok':'warn'}" style="margin-bottom:12px">
       ${ic(v.ok?'check':'alert',16)}
-      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Calculated BMI: ${esc(data.bmi)} kg/m²`:''}</b>
+      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Recorded BMI: ${esc(data.bmi)} kg/m² (provenance unverified; not classified)`:''}</b>
         <div class="xs" style="margin-top:3px">${v.ok ? 'All required Trial Report fields & skip-logic dependencies pass validation. Ready to submit for County Admin Assistant verification.' : 'Please review before submitting: '+v.errors.map(esc).join(' · ')}</div>
       </div>
     </div>`;
@@ -485,10 +485,19 @@ const PRINT_CONTROL = {
     const active=typeof modalStack!=='undefined'&&modalStack[modalStack.length-1];
     const visible=source==='document'&&active&&(active.querySelector('.print-area')||active.querySelector('.modal-b'));
     const report=source==='workspace'&&document.querySelector('#content .report-doc');
-    // A missing document must never silently print a different workspace.
-    if(source==='document'&&!(visible&&visible.innerHTML))return toast('Nothing to print','Open the document preview first.','warn');
-    if(source==='workspace'&&typeof APPX!=='undefined'&&APPX.view==='report'&&!report)return toast('Report not available','Open an authorized report before printing.','warn');
     const documentReady=Boolean((visible&&visible.innerHTML)||report);
+    // Do not substitute a different workspace if the requested document vanished.
+    if(source==='document' && !documentReady){
+      toast('Document unavailable','Open the intended document again before printing. No workspace was selected.','warn');
+      return;
+    }
+    if(source==='workspace'&&typeof APPX!=='undefined'&&APPX.view==='report'&&!report)
+      return toast('Report not available','Open an authorized report before printing.','warn');
+    if(visible&&visible.innerHTML){
+      let host=document.getElementById('printRoot');
+      if(!host){host=document.createElement('div');host.id='printRoot';host.className='print-root';document.body.appendChild(host);}
+      host.innerHTML=visible.innerHTML;
+    }
     this.source=documentReady?'document':'workspace';
     this.printDocument=visible||report||null;
     openModal({title:'Print centre',sub:report?'Report only':documentReady?'Selected document':'Current workspace',narrow:true,stack:true,

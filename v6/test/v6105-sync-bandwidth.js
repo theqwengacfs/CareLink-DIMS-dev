@@ -130,7 +130,7 @@ function hosted() {
     assert.match(c.requests[1].url,/state\/collection/);assert.equal(c.run('SYNC._pulling'),false);
     assert.equal(c.run('DB.db.patients.length'),1,'a failed partial pull cannot replace the current document');
   });
-  await check('quota-refused saves are retained for review and newer work does not overwrite the queue',async()=>{
+  await check('quota-refused saves and edits made during cooldown remain in test storage without recursive or queued uploads',async()=>{
     const c=hosted();
     c.run(`DB.db.visits.push({id:'synthetic-visit-1',patientId:'synthetic-p1',notes:'Synthetic held visit'});APPX.dirty=true;`);
     c.ctx.fetch=async(url,init)=>{
@@ -141,19 +141,22 @@ function hosted() {
     await c.run('SYNC.push()');
     assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),1);
     assert.equal(c.run('SYNC.rev'),12);assert.equal(c.run('SYNC._inflight'),false);
-    assert.match(c.run('SYNC.message'),/1 change is retained for review/);
-    const original=c.ctx.localStorage.getItem('carelink.sync.outbox');
+    assert.match(c.run('SYNC.message'),/1 change is held/);
     c.run(`DB.db.visits.push({id:'synthetic-visit-2',patientId:'synthetic-p1',notes:'Synthetic second visit'});SYNC.queue();`);
-    assert.match(c.run('SYNC.message'),/newer changes are not safely stored/i);
     await c.run('SYNC.push()');assert.equal(await c.run('SYNC.attemptOutbox()'),false);
-    assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),1);
-    assert.equal(c.ctx.localStorage.getItem('carelink.sync.outbox'),original);
+    assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),2);
     assert.equal(c.run('SYNC.sessionToken'),'synthetic-session');
     const reloaded=hosted();
-    reloaded.ctx.localStorage.setItem('carelink.sync.outbox',original);
-    reloaded.ctx.fetch=async(url,init)=>{reloaded.requests.push({url,init});return answer({ok:true,rev:13,appliedCount:1,rejected:[]});};
+    reloaded.ctx.localStorage.setItem('carelink.sync.outbox',c.ctx.localStorage.getItem('carelink.sync.outbox'));
+    reloaded.ctx.fetch=async(url,init)=>{
+      reloaded.requests.push({url,init});return answer({ok:true,rev:13,rejected:[]});
+    };
+    const original=reloaded.ctx.localStorage.getItem('carelink.sync.outbox');
     assert.equal(await reloaded.run('SYNC.attemptOutbox()'),false);
-    assert.equal(reloaded.requests.length,0);assert.equal(reloaded.run('SYNC.heldOutbox()'),1);
+    assert.equal(reloaded.requests.length,0,'legacy work cannot be replayed without per-operation receipts');
+    assert.equal(reloaded.run('SYNC.heldOutbox()'),2);
+    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original);
+    assert.match(reloaded.run('SYNC.message'),/recovery is paused/);
   });
   await check('an explicit KV retry can probe recovery; cooldown expiry alone never claims the provider quota reset',async()=>{
     const c=hosted();

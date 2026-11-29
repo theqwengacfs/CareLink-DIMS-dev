@@ -131,6 +131,9 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   pc.run(`__form = { current:${JSON.stringify(initialPassword)}, password:${JSON.stringify(privatePassword)}, password2:${JSON.stringify(privatePassword)} }; AUTH.mustChange = true;`);
   await pc.run('FORMS.mustchange6(new FormData())');
   assert.equal(pc.run('AUTH.mustChange'), false);
+  // The import must not replace pending local activation/audit changes.
+  await pc.run('SYNC.push()');
+  assert.equal(pc.run('SYNC.hasPendingLocal()'), false);
 
   pc.run(`REFERENCE_MASTER.inspect(${JSON.stringify(manifest)}, {name:'CareLink-Reference-Master-v6.6.json'});`);
   const importHtml = pc.run('renderImport(AUTH.user)');
@@ -153,9 +156,13 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   assert.ok(pack && pack.count > 0, 'global activation must follow the completed reference import');
   const staff = pack.rows.find((r) => r.username === 'caregiver.ombeyi');
   assert.ok(staff, 'a scoped ministry-area caregiver must be provisioned');
-  const expectedPatients = JSON.parse(pc.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id))`));
+  // Activation refreshes the Chief's scoped projection; Chief is not a
+  // clinical reader. Use the original synthetic fixture, not that projection,
+  // as the independent expectation for the caregiver's authorized subset.
+  assert.equal(pc.run('DB.db.patients.length'), 0, 'the refreshed Chief projection withholds clinical records');
+  const expectedPatients = payload.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id);
   const expectedPatientIds = new Set(expectedPatients);
-  const expectedVisitCount = Number(pc.run(`DB.db.visits.filter(v=>${JSON.stringify([...expectedPatientIds])}.includes(String(v.patientId))).length`));
+  const expectedVisitCount = payload.db.visits.filter(v=>expectedPatientIds.has(String(v.patientId))).length;
   assert.ok(expectedPatients.length > 0 && expectedPatients.length < 4000, 'test caregiver scope must be a strict subset of the reference master');
 
   const tablet = client();

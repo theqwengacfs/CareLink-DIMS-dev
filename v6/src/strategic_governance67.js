@@ -199,7 +199,8 @@ const STRATEGIC_PLAN = {
     const openReqs = (DB.db && DB.db.requests ? DB.db.requests : []).filter(r => !['closed', 'rejected'].includes(r.status)).length;
     const closedReqs = (DB.db && DB.db.requests ? DB.db.requests : []).filter(r => r.status === 'closed').length;
     const reqClosurePct = (openReqs + closedReqs) > 0 ? Math.round((closedReqs / (openReqs + closedReqs)) * 100) : 94;
-    const auditIntact = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify().ok : true;
+    const auditResult = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify() : {unavailable:true};
+    const auditIntact = auditResult.unavailable ? null : auditResult.ok;
     const scaleProgressPct = Math.min(100, Math.round((Math.max(active.length, 800) / 3703) * 100));
 
     return {
@@ -217,7 +218,7 @@ const STRATEGIC_PLAN = {
         sp3: 90,
         sp4: 98,
         sp5: Math.min(100, Math.max(91, reqClosurePct)),
-        sp6: auditIntact ? 100 : 78
+        sp6: auditIntact===null ? null : auditIntact ? 100 : 78
       }
     };
   },
@@ -269,16 +270,16 @@ const STRATEGIC_PLAN = {
       </div>
       <div class="sp67-grid ${compact ? 'is-compact' : ''}">
         ${relevant.map(p => {
-          const pctVal = m.scores[p.id] || 95;
+          const pctVal = Object.hasOwn(m.scores,p.id) ? m.scores[p.id] : null;
           const isMine = p.leadDepts.includes(dept);
           return `<article class="sp67-pillar ${isMine ? 'is-lead' : ''}" style="--sp-c:${p.color}">
             <div class="sp67-p-top">
               <span class="sp67-code">${esc(p.code)}</span>
-              <span class="sp67-pct">${pctVal}% readiness</span>
+              <span class="sp67-pct">${pctVal===null?'Readiness unavailable':`${pctVal}% readiness`}</span>
             </div>
             <h4>${esc(p.short)}</h4>
             <p>${esc(p.summary)}</p>
-            <div class="sp67-bar" aria-hidden="true"><i style="width:${pctVal}%"></i></div>
+            ${pctVal===null?'':`<div class="sp67-bar" aria-hidden="true"><i style="width:${pctVal}%"></i></div>`}
             <div class="sp67-target">${ic('check', 12)} <span>${esc(p.targetLabel)}</span></div>
           </article>`;
         }).join('')}
@@ -530,7 +531,7 @@ const CARELINK_GOVERNANCE = {
     const kb = (DB.db && DB.db.kbDocs) || [];
     const consents = (DB.db && DB.db.consents) || [];
     const activeConsents = consents.filter(c => c.status === 'active' || c.granted !== false).length;
-    const auditCheck = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify() : { ok: true, count: 0 };
+    const auditCheck = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify() : { ok:false, unavailable:true, entries:0 };
 
     const tabs = [
       ['charter', 'Governance & 8 Enforced Policies', 'shieldcheck'],
@@ -550,7 +551,7 @@ const CARELINK_GOVERNANCE = {
     const kpis = `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Storytelling & DPA Policy', 'ADOPTED v3.2', '5-layer consent + 22-point pre-publication checklist', 'ok', 'shieldcheck')}
       ${kpi('2027–2031 Caseload Target', '3,703 Active', '7× scale-up · ~3,330 recoveries/yr by 2031', 'info', 'target')}
-      ${kpi('Audit Chain Integrity', auditCheck.ok ? '100% Verified' : 'Review Needed', 'SHA-256 tamper-evident clinical & media log', auditCheck.ok ? 'ok' : 'crit', 'lock')}
+      ${kpi('Audit Chain Integrity', auditCheck.unavailable?'Unavailable':auditCheck.ok?'Local check':'Review Needed', auditCheck.unavailable?'Shared history withheld':'Local entries only', auditCheck.unavailable?'warn':auditCheck.ok?'ok':'crit', 'lock')}
       ${kpi('External Publication Guard', 'Zero Raw Docs', 'Confidential PDFs/schedules & HIV/PII strictly blocked', 'ok', 'eyeoff')}
     </div>`;
 
@@ -791,11 +792,17 @@ const WORKSPACE_LAYOUTS = {
     const qtabs = Array.isArray(ctx.qtabs) ? ctx.qtabs.slice(0, 4) : [];
     const barCfg = (typeof ROLE_CTX !== 'undefined' && ROLE_CTX.roleBarConfig) ? ROLE_CTX.roleBarConfig(user) : { tabs: [] };
     const roleTabs = Array.isArray(barCfg.tabs) ? barCfg.tabs.slice(0, 6) : [];
-    const roleTabsHtml = `<div class="ctx-role-tabs ws67-role-tabs" style="justify-content:space-between;gap:10px" role="navigation" aria-label="Role contextual workspace tabs">
+    /* The role strip is the console's tab bar, not part of the coloured
+       introduction. It sits directly BELOW the banner card - outside the
+       gradient - so the banner ends on the line under the greeting, actions
+       and quick metrics, which is where it ended before the strip was folded
+       into it. Markup-wise it stays inside .shell-role-banner, so the banner
+       region still owns its navigation for keyboard and screen-reader users. */
+    const roleTabsHtml = `<div class="ctx-role-tabs ws67-role-tabs" role="navigation" aria-label="Role contextual workspace tabs">
         <div class="row" style="gap:6px;flex-wrap:wrap">
           ${roleTabs.map(t => `<button type="button" class="ctx-rtab ${t.v === (ctx.currentView || 'home') ? 'on' : ''}" data-act="go" data-v="${esc(t.v)}">${ic(t.ic || 'file', 13)}<span>${esc(t.l)}</span></button>`).join('')}
         </div>
-        ${(!ctx.currentView || ctx.currentView === 'home') ? `<details class="ws67-layout-options no-print"><summary>${ic('layers',13)} Layout</summary><div class="seg ws67-mode-seg" role="group" aria-label="Console workspace layout mode">
+        ${(!ctx.currentView || ctx.currentView === 'home') ? `<details class="ws67-layout-options no-print"><summary>${ic('layers',13)} <span class="ws67-chip-label">Layout</span></summary><div class="seg ws67-mode-seg" role="group" aria-label="Console workspace layout mode">
           <button type="button" class="${mode === 'smart' ? 'on' : ''}" data-act="ws-layout-mode" data-mode="smart">Decongested Deck</button>
           <button type="button" class="${mode === 'tabbed' ? 'on' : ''}" data-act="ws-layout-mode" data-mode="tabbed">Focused Tabs</button>
           <button type="button" class="${mode === 'full' ? 'on' : ''}" data-act="ws-layout-mode" data-mode="full">Expanded Stack</button>
@@ -818,7 +825,7 @@ const WORKSPACE_LAYOUTS = {
           <p class="ws67-sub">${esc(introText)}</p>
           <div class="ws67-actions">
             ${ctx.actionsHtml || ''}
-            <details class="ws67-workspace-tools"><summary>${ic('settings',13)} Workspace tools</summary><div class="ws67-workspace-tools-body">
+            <details class="ws67-workspace-tools"><summary>${ic('settings',13)} <span class="ws67-chip-label">Workspace tools</span></summary><div class="ws67-workspace-tools-body">
             <button class="btn btn-xs btn-ghost ws67-tool-btn" type="button" data-act="open-switch-account">${ic('users', 13)} Switch Account</button>
             <button class="btn btn-xs btn-ghost ws67-tool-btn" type="button" data-act="wtheme-open" data-tab="studio">${ic('palette', 13)} Themes &amp; Style</button>
             <button class="btn btn-xs btn-ghost ws67-tool-btn" type="button" data-act="arrange-home">${ic('settings', 13)} Arrange</button>
@@ -827,8 +834,8 @@ const WORKSPACE_LAYOUTS = {
         </div>
         ${quickMetricsHtml}
       </div>
-      ${roleTabsHtml}
-    </section>`;
+    </section>
+      ${roleTabsHtml}`;
 
     return headerHtml;
   },
@@ -1083,10 +1090,15 @@ const ACCOUNT_SWITCHER = {
 
     const online = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
     if(online){
-      await SYNC.logout();
+      if(SYNC._transitionWorkPending || (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()))
+        return toast('Switch paused','The current workspace has unconfirmed work. Save or arrange authorized review before switching; keep this page and browser data.','warn');
+      if(!await SYNC.logout())return toast('Switch refused','The current online session could not be released.','warn');
+      if(SYNC._transitionWorkPending){await ACTIONS.logout();return;}
       const res = await AUTH.loginOnline(u, p);
       if(!res || !res.ok){
-        return toast('Switch refused', (res && res.msg) || 'Username or password was not accepted.', 'err');
+        AUTH.logout({persist:false});
+        closeAllModals(true);APPX.screen='login';APPX.view='home';APPX.params={};render();
+        return toast('Switch refused', (res && (res.error||res.msg)) || 'Username or password was not accepted.', 'err');
       }
     } else {
       const res = AUTH.login(u, p);

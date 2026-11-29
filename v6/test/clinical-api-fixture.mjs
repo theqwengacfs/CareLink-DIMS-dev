@@ -9,7 +9,7 @@ import {dispatchWithDeviceCookie} from './device-cookies.cjs';
 import {isSnapshotRead,conditionalPrimaryRead} from './kv-primary-read.cjs';
 import R from '../src/care_rules.js';
 export async function clinicalFixture(){
- const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null;
+ const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null,loseCommitResponse=false;
  const reply=(result,status=200)=>({ok:status>=200&&status<300,status,json:async()=>({result})});
  globalThis.fetch=async(input,init={})=>{
   const url=new URL(String(input));assert.equal(url.origin,'https://clinical-fixture.test','synthetic tests must not contact a provider');
@@ -30,7 +30,9 @@ export async function clinicalFixture(){
   if(script.includes('redis.sha1hex')){
    if(beforeCommit){const change=beforeCommit;beforeCommit=null;change();}
    const old=kv.get(key),digest=old==null?'missing':crypto.createHash('sha1').update(old).digest('hex');
-   if(digest!==args[0])return reply(old===args[1]?2:0);kv.set(key,args[1]);return reply(1);
+   if(digest!==args[0])return reply(old===args[1]?2:0);kv.set(key,args[1]);
+   if(loseCommitResponse){loseCommitResponse=false;return {ok:false,status:503,json:async()=>({error:'Synthetic lost commit response'})};}
+   return reply(1);
   }
   if(kv.get(key)!==String(args[0]))return reply(0);if(script.includes('DEL'))kv.delete(key);return reply(1);
  };
@@ -77,5 +79,5 @@ export async function clinicalFixture(){
  const fields=R.cleanFields(Object.fromEntries(R.FIELDS.map(([key,label,type])=>[key,type==='date'?R.addDays(today,30):type==='number'?'1':'Synthetic observed '+label])));
  const plan={needs:'Synthetic need',objectives:'Synthetic measurable objective',interventions:'Synthetic planned support',expectedDays:60,rationale:'Synthetic office rationale',officeConfirmed:true};
  return {call,command,handler,kv,jar,tokens,passwords,accounts,today,db,fields,plan,state,change,
-  setWriteFailure(value){failWrite=value;},onCommit(fn){beforeCommit=fn;}};
+  setWriteFailure(value){failWrite=value;},onCommit(fn){beforeCommit=fn;},loseNextCommitResponse(){loseCommitResponse=true;}};
 }

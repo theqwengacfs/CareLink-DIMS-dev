@@ -22,7 +22,12 @@ const ONB = {
 
 const LOGIN6 = {
   tab:'signin', error:'', notice:'', busy:false, mustChangeBusy:false, usernameDraft:'', results:null,
-  slide:0, demoFilter:'all'
+  slide:0, demoFilter:'all',
+  /* Set when the host reports the account is live on another browser; the form
+     turns it into one explicit takeover button instead of a wait. */
+  conflict:null, takeover:false,
+  /* Set when this session was opened from the device's own offline credential. */
+  offlineNotice:null
 };
 
 const LOGIN_TEAM_SLIDES = [
@@ -64,6 +69,13 @@ async function hostProbe(){
    hosted browser with no health answer is pending/fail-closed, never a new
    demo installation. */
 function hostedEntryPending(){
+  if(typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const isNative = typeof location !== 'undefined' && (
+    location.protocol === 'capacitor:' ||
+    location.protocol === 'file:' ||
+    (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform))
+  );
+  if(isNative) return false;
   return typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() &&
     !(typeof APPX !== 'undefined' && APPX.host) && !(SYNC.server);
 }
@@ -514,6 +526,7 @@ function renderLogin6(){
         <div class="pw-wrap"><input class="input" id="lg-p" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
       <p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>
       <label class="lg-check"><input type="checkbox" name="remember" checked> Keep session active on this device while in active use</label>
+      <p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>
       <button class="btn btn-primary btn-block" type="submit" ${LOGIN6.busy?'disabled':''}>${LOGIN6.busy?'Verifying...':'Sign In to CareLink C-DIMS'} ${ic('chevron',16)}</button>
     </form>
     <div class="lg-links">
@@ -521,7 +534,6 @@ function renderLogin6(){
       <button class="linkbtn" data-act="login-tab" data-tab="forgot" type="button">Forgotten password?</button>
       <button class="linkbtn" data-act="open-dpa-statement" type="button">Kenya DPA (2019) Notice</button>
       ${!trialEntryActive() && !isActivated && !commissionedEntryActive() ? `<button class="linkbtn" data-act="goto-onboard" type="button">First-run online setup</button>` : ''}
-      ${!trialEntryActive() && !isActivated && commissionedEntryActive() ? `<button class="linkbtn" data-act="reset-first-run-fresh" type="button">Reset pre-activation setup</button>` : ''}
     </div>`;
 
   const allUsers = (DB.db && DB.db.users && DB.db.users.length) ? DB.db.users : [];
@@ -652,11 +664,17 @@ function renderLogin6(){
         ${hostLine}
         ${LOGIN6.error?(()=>{
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
-          const showResetBtn = !trialEntryActive() && !isActivated && !isKvUnavailable && (commissionedEntryActive() || (host && host.setup) || /invalid online database|malformed JSON|WRONGTYPE|corrupted|KV/i.test(LOGIN6.error));
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}${showResetBtn ? `<button class="btn btn-xs btn-primary" type="button" data-act="reset-first-run-fresh">${ic('refresh',12)} Reset 4-Step Setup &amp; Set Fresh Password</button>` : ''}</div></div></div>`;
+          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
+        ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
+          <b>This account is open on another browser</b>
+          <div class="xs">Only one browser may hold an account at a time. If that window is yours, take the account over here now — the other window is signed out immediately and anything it had typed but not yet saved is held for it.</div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-xs btn-primary" type="button" data-act="login-takeover">${ic('logout',12)} Sign out the other browser and continue</button>
+            <button class="btn btn-xs btn-ghost" type="button" data-act="login-conflict-dismiss">Not me — cancel</button>
+          </div></div></div>`:''}
         <div class="lg-tabs" role="group" aria-label="Account access">
           ${tabBtn('signin','Sign in')}
           ${tabBtn('activate','Activate')}
@@ -784,9 +802,8 @@ function renderOnboarding6(){
           <button class="ob-choice" type="button" data-act="ob-attach-device">
             <b>3 · Continue on this device only</b>
             <span>Local synthetic demonstration only. This is not secure offline clinical access, and it does not save to the shared installation.</span></button>
-          ${!isActivated ? `<button class="ob-choice" type="button" data-act="reset-first-run-fresh">
-            <b>4 · Reset unfinished setup &amp; start a fresh 4-Step Commissioning</b>
-            <span>Clears an unactivated or interrupted pre-activation setup in Cloud KV and restarts at Step 1 of 4. Permanently disabled once Global System Activation is locked.</span></button>` : ''}
+          ${!isActivated ? `<div class="ob-choice"><b>Existing or interrupted setup</b>
+            <span>Reset is paused to preserve records. Keep online and browser data intact and arrange authorized recovery review.</span></div>` : ''}
         </div>
         ${ONB.advice?`<div class="alert info lg6-alert">${ic('info',15)}<span>${esc(ONB.advice)}</span></div>`:''}
       </div>`
@@ -900,63 +917,7 @@ Object.assign(ACTIONS, {
   'ob-device': () => { ONB.mode='device'; ONB.step=2; render(); },
   'ob-toggle-autofeed': () => { ONB.autoFeedCloudMaster = ONB.autoFeedCloudMaster === false ? true : false; render(); },
   'reset-first-run-fresh': async () => {
-    if (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) {
-      return toast('Reset Locked', 'This installation is globally activated and permanently locked.', 'warn');
-    }
-    ONB.busy = true; LOGIN6.busy = true; ONB.error = ''; LOGIN6.error = ''; render();
-    try {
-      if (typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()) {
-        clearTimeout(SYNC._timer);
-        if (SYNC.stopPolling) SYNC.stopPolling();
-        if (SYNC.storeToken) SYNC.storeToken(null);
-        const res = await SYNC._json('api/setup/reset-first-run', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirm: 'RESET-FIRST-RUN' }),
-          skipAuthHeader: true,
-          timeoutMs: 15000
-        });
-        if (!res.ok || !res.body || !res.body.ok) {
-          throw new Error((res.body && res.body.error) || 'Could not reset pre-activation Cloud KV setup.');
-        }
-      }
-      try {
-        localStorage.removeItem(DB.KEY);
-        sessionStorage.removeItem('carelink.session');
-        sessionStorage.removeItem('carelink.lastUser');
-        sessionStorage.removeItem('carelink.pendingCloudAutoFeed');
-      } catch (_e) {}
-      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout();
-      if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
-      DB.db = DB.blank();
-      APPX.dirty = false;
-      ONB.hostSetup = null;
-      ONB.advice = '';
-      ONB.step = 1;
-      ONB.seed = 'empty';
-      ONB.autoFeedCloudMaster = false;
-      ONB._pendingCloudAutoFeed = false;
-      let freshHealth = null;
-      for (const ms of [0, 200, 450, 900]) {
-        if (ms > 0) await new Promise(r => setTimeout(r, ms));
-        freshHealth = await hostProbe();
-        if (freshHealth && !freshHealth.setup) break;
-      }
-      APPX.host = freshHealth;
-      ONB.host = freshHealth;
-      if (typeof SYNC !== 'undefined') SYNC.server = freshHealth;
-      ONB.busy = false; LOGIN6.busy = false;
-      APPX.screen = 'onboard';
-      toast('Fresh First-Run Setup Ready', 'Pre-activation KV state cleared. Complete Steps 1–4 cleanly below.', 'ok');
-      render();
-      if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo({ top: 0 });
-    } catch (e) {
-      ONB.busy = false; LOGIN6.busy = false;
-      const msg = e.message || 'Could not reset First-Run setup.';
-      ONB.error = msg; LOGIN6.error = msg;
-      toast('Reset Failed', msg, 'err');
-      render();
-    }
+    return toast('Reset paused', 'Keep online and browser data intact and arrange authorized recovery review.', 'warn');
   },
   'sync-retry': async () => {
     closeModal();
@@ -1011,6 +972,36 @@ Object.assign(ACTIONS, {
     } finally {
       if(typeof SYNC !== 'undefined') SYNC._entryRetryInProgress = false;
     }
+  },
+  /* Takeover is a second, deliberate sign-in carrying the same credentials plus an
+     explicit flag. It never happens as a side effect of a retry. */
+  'login-takeover': async () => {
+    const c = LOGIN6.conflict;
+    if (!c) return;
+    LOGIN6.conflict = null;
+    LOGIN6.takeover = true;
+    LOGIN6.error = '';
+    const btn = $('[data-act="login-takeover"]');
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy','true'); }
+    try {
+      /* Re-post exactly the credentials that were just accepted, adding only the
+         takeover flag. Nothing else about the sign-in changes. */
+      await FORMS.login6({ get: (k) => (k === 'username' ? c.username : k === 'password' ? c.password : '') });
+    } finally { LOGIN6.takeover = false; }
+  },
+  'login-conflict-dismiss': () => { LOGIN6.conflict = null; LOGIN6.error = ''; render(); },
+  /* Sign in from the device's own credential without waiting for a network call
+     to time out first. The password is still required. */
+  'login-offline-now': async () => {
+    LOGIN6.forceOffline = false;
+    return toast('Offline sign-in unavailable','Connect to the shared service. Existing device data has not been removed.','warn');
+  },
+  'forget-offline-device': () => {
+    const u = String(LOGIN6.usernameDraft || '').trim();
+    if(!u) return toast('Nothing to forget','Type the account name first.','warn');
+    OFFLINE_SIGNIN.forget(u);
+    toast('Credential removed','This device will no longer offer an offline sign-in for that account.','ok');
+    render();
   },
   'login-offline-device-mode': async () => {
     if (demoEntryBlocked()) {
@@ -1192,9 +1183,8 @@ Object.assign(ACTIONS, {
     toast('Saved to Workspace Drafts','Open Workspace Drafts in the left navigation at any time to review or send.','ok');
     render();
   },
-  'mj-load': async () => {
-    SYNC.journal = await SYNC.mergeJournal();
-    render();
+  'mj-load': () => {
+    toast('Journal unavailable','Diagnostic access is paused for privacy review. This does not mean there are no conflicts.','warn');
   }
 });
 
@@ -1214,6 +1204,12 @@ Object.assign(FORMS, {
     }
     LOGIN6.error=''; LOGIN6.notice=''; LOGIN6.busy=true; render();
     try{
+      if(LOGIN6.forceOffline){
+        LOGIN6.forceOffline = false;
+        LOGIN6.busy = false;
+        LOGIN6.error = 'Secure offline sign-in is unavailable. Connect to the shared service.';
+        render(); return;
+      }
       const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
       if(!AUTH.user && typeof SYNC !== 'undefined'){
         clearTimeout(SYNC._timer);
@@ -1222,26 +1218,17 @@ Object.assign(FORMS, {
       }
       // Device admission is tied to the server-issued cookie and approval code,
       // not a label typed at sign-in. Do not require staff to name their device.
-      let res = await AUTH.loginOnline(username, password, CLIENT_UI.snapshot());
-      if(!res.ok && !hosted){
-        /* Local PBKDF2/hash sign-in is exclusively an offline/static-file
-           feature.  A Vercel client never turns a failed server login into a
-           device-local account or an automatic demo installation. */
-        const hostUnprovisioned = !APPX.host || !APPX.host.setup;
-        const isGloballyActive = (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
-        const localCandidate = (DB.db && Array.isArray(DB.db.users))
-          ? DB.db.users.find(x => x.username.toLowerCase()===username || String(x.email||'').toLowerCase()===username || ((username==='system.admin'||username==='chief.admin') && x.roleId==='chief'))
-          : null;
-        if((localCandidate && localCandidate.hash && localCandidate.salt) || res.code==='offline' || res.code==='failed' || res.status===0 || hostUnprovisioned){
-          const local = AUTH.login(username, password);
-          res = local.ok
-            ? { ok:true, user:local.user, mustChange:Boolean(local.user.mustChange || local.user.mustChangePassword) }
-            : { ok:false, error: local.msg };
-        }
+      let res = await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+      if(!res.ok){
+        // Never fall back to a cached verifier after *any* server refusal.
+        // Neither local time nor this device establishes a managed offline grant.
+        LOGIN6.error = res.error || res.msg || 'The shared online source could not be reached. Secure offline sign-in is unavailable.';
       }
       LOGIN6.busy = false;
       if(res.ok){
         LOGIN6.usernameDraft = '';
+        LOGIN6.conflict = null;
+        LOGIN6.takeover = false;
         if(typeof ACCOUNT_SWITCHER !== 'undefined' && ACCOUNT_SWITCHER.rememberUsername && AUTH.user){
           ACCOUNT_SWITCHER.rememberUsername(AUTH.user.username);
         }
@@ -1258,8 +1245,29 @@ Object.assign(FORMS, {
         NAVH.reset(); NAVH.push('home',{}); APPX.view='home'; APPX.params={};
         render();
         if(typeof SYNC!=='undefined' && SYNC.sessionToken) SYNC.startPolling();
+        // Legacy device credentials are preserved, but are not created or renewed.
+        /* One live client per account: if this sign-in retired an earlier window,
+           the person who just signed in should know the other window is closed,
+           rather than discovering it there later. */
+        if(res.offline && LOGIN6.offlineNotice && typeof toast==='function'){
+          toast(LOGIN6.offlineNotice.title, LOGIN6.offlineNotice.body, 'warn');
+        }
+        if(!res.offline) LOGIN6.offlineNotice = null;
+        if(res.supersededClient && typeof toast==='function'){
+          toast('Earlier window signed out',
+            'This account is only open here now. The previous browser window was signed out.', 'info');
+        }
+      } else if(res.code === 'session_conflict' && res.canTakeover){
+        /* The account is open on another browser. Say so once, plainly, and offer
+           the takeover rather than a waiting room: the person typing the password
+           may be the one who left the other window open, and fifteen minutes is a
+           long time to be told to come back. */
+        LOGIN6.error = res.error || 'This account is signed in on another browser.';
+        LOGIN6.conflict = { username, password, heldForSeconds: res.heldForSeconds };
+        render();
       } else {
         LOGIN6.error = res.error || res.msg || 'That username and password were not accepted.';
+        LOGIN6.conflict = null;
         render();
       }
     }catch(e){
@@ -1308,9 +1316,15 @@ Object.assign(FORMS, {
            it only with a fresh authorised snapshot after the password commits. */
         if(SYNC._passwordBeforeWorkspace){
           clearTimeout(SYNC._timer); APPX.dirty = false;
+          const workspaceToken=SYNC.sessionToken,workspaceUser=AUTH.user;
           const pulled = await SYNC.pullFull({minRev:r.rev || 0,afterPasswordChange:true});
+          if(SYNC.sessionToken!==workspaceToken || AUTH.user!==workspaceUser){
+            LOGIN6.mustChangeBusy=false;
+            toast('Session changed','The password change may have completed, but the workspace was not opened. Review the current session before continuing.','warn');
+            return;
+          }
           if(!pulled){
-            await SYNC.logout(); AUTH.logout(); LOGIN6.mustChangeBusy = false;
+            await SYNC.logout(); AUTH.logout({persist:false}); LOGIN6.mustChangeBusy = false;
             APPX.screen='login'; LOGIN6.error='Your private password was saved, but the workspace could not load. Sign in again with your new password.';
             return render();
           }

@@ -9,18 +9,44 @@ const CARE_REVIEW = (()=>{
   const button=(act,label,attrs='',primary=false)=>`<button type="button" class="btn btn-sm ${primary?'btn-primary':'btn-ghost'}" data-act="${act}" ${attrs}>${label}</button>`;
   const hidden=(k,v)=>`<input type="hidden" name="${k}" value="${esc(v)}">`;
   const token=()=>`care-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}`;
+  // Open-page containment only: not durable storage, a receipt, or a backup.
+  let pendingDevotion=null,pendingClinical=null;
+  const devotionScope=()=>JSON.stringify([AUTH.user?.id||'',AUTH.user?.username||'',AUTH.user?.roleId||'',AUTH.user?.countyId||'',AUTH.user?.areaIds||[],AUTH.user?.permOverrides||null]);
+  const ownsPending=p=>!!p && !!SYNC.sessionToken && p.token===SYNC.sessionToken && p.session===AUTH.session && p.scope===devotionScope();
+  const ownsPendingDevotion=()=>ownsPending(pendingDevotion);
+  const devotionPending=()=>!!pendingDevotion;
+  const devotionCanRetry=()=>ownsPendingDevotion();
+  const clinicalPending=()=>!!pendingClinical;
+  const clinicalCanRetry=()=>ownsPending(pendingClinical);
+  async function retryClinical(){
+    if(!clinicalCanRetry())return {ok:false,msg:'An earlier clinical action is unconfirmed in another session. Keep this page and browser data and arrange authorized review.'};
+    const saved=JSON.parse(pendingClinical.body);
+    return command(saved.command,saved.payload,saved.requestId);
+  }
+  function clinicalRetryNotice(){
+    if(!clinicalPending())return '';
+    return `<div class="alert warn" role="status">An earlier clinical action is unconfirmed. Keep this page open; do not start another clinical action. ${clinicalCanRetry()?'<button type="button" class="btn btn-xs btn-primary" data-act="care-retry-command">Retry the same action</button>':'Arrange authorized review; the original session is no longer active.'}</div>`;
+  }
+  async function retryDevotion(){
+    if(!ownsPendingDevotion())return {ok:false,msg:'An earlier staff action is unconfirmed in another session. Keep this page and browser data and arrange authorized review.'};
+    const saved=JSON.parse(pendingDevotion.body);
+    return command(saved.command,saved.payload,saved.requestId,'devotion');
+  }
   const sourceFields=()=>`<div class="grid g2">${field('Medical document date','sourceDate','date',{required:true})}${field('Hospital / medical facility','facility','text',{required:true})}</div>${field('New medical document reference / physical file location','reference','text',{required:true,hint:'Cite an actual hospital or medical document. A reference is not a digitally stored scan.'})}`;
   const sourcePayload=d=>({sourceDate:d.get('sourceDate'),facility:d.get('facility'),reference:d.get('reference')});
   const scoped=(user,id)=>(DB.db.patients||[]).find(p=>p.id===id&&W.canSee(user,p))||null;
   const synthetic=()=>!!DB.db?.meta&&(DB.db.meta.demoMode||DB.db.meta.demoSeeded||/synthetic|demonstration/i.test(DB.db.meta.label||''))&&
     (DB.db.patients||[]).every(p=>p.demo===true||p.synthetic===true);
   function localCommand(user,command,payload){
+    if(pendingClinical)return {ok:false,code:'clinical_pending',msg:'An earlier clinical action is unconfirmed. Keep this page and browser data and arrange authorized review.'};
     if(SYNC.sessionToken||!synthetic())return {ok:false,msg:'This clinical decision requires a live, authorized office session. Offline forms do not enrol or authorize sharing.'};
     const r=W.run(DB.db,user,command,payload);
     if(r.ok){W.apply(DB.db,r.patches);AUDIT.append({actor:user.id,action:r.event,entity:'patient',entityId:payload.patientId,detail:'Synthetic preview clinical decision; no live enrolment or transmission.'});DB.save();}
     return r;
   }
   async function command(name,payload,requestId,kind='clinical'){
+    if(!SYNC.sessionToken && (kind==='devotion'?pendingDevotion:pendingClinical))
+      return {ok:false,code:kind==='devotion'?'devotion_pending':'clinical_pending',msg:'An earlier action is unconfirmed. Keep this page and browser data and arrange authorized review.'};
     if(!SYNC.sessionToken){
       if(kind!=='devotion')return localCommand(AUTH.user,name,payload);
       if(!synthetic())return {ok:false,msg:'This staff action requires a live authorized session.'};
@@ -29,18 +55,70 @@ const CARE_REVIEW = (()=>{
       return result;
     }
     if(SYNC._clinicalBusy||SYNC._pulling||SYNC._ticking)return {ok:false,msg:'The shared source is updating. Keep this form open and retry in a moment.'};
+    const commandToken=SYNC.sessionToken,commandSession=AUTH.session,
+      commandUserId=String(AUTH.user?.id||''),commandUsername=String(AUTH.user?.username||'');
+    let commandBody=null,commandSignature=null,commandScopeAtSend=null,wasUncertain=false;
+    const sameSession=()=>Boolean(commandToken && SYNC.sessionToken===commandToken && AUTH.user &&
+      String(AUTH.user.id||'')===commandUserId && String(AUTH.user.username||'')===commandUsername && AUTH.session===commandSession &&
+      devotionScope()===commandScopeAtSend);
+    try{
+      commandSignature=JSON.stringify({command:name,payload});
+      const snapshot=JSON.parse(commandSignature);
+      if(!snapshot || !snapshot.payload || typeof snapshot.payload!=='object' || Array.isArray(snapshot.payload))throw new Error('invalid payload');
+      commandScopeAtSend=devotionScope();
+      const pending=kind==='devotion'?pendingDevotion:pendingClinical;
+      if(pending){
+        if(!ownsPending(pending) || pending.signature!==commandSignature)
+          return {ok:false,code:kind==='devotion'?'devotion_pending':'clinical_pending',msg:'An earlier action is unconfirmed. Retry that exact action from the open page or arrange authorized review; do not start another action.'};
+        wasUncertain=true;commandBody=pending.body;
+      }else commandBody=JSON.stringify({...snapshot,requestId:requestId||token()});
+    }catch(_e){return {ok:false,msg:'The action could not be prepared. Nothing was sent.'};}
+    let commandSent=false;
     // Reserve before the first await: two clicks, a manual refresh, or a
     // polling tick must not slip into the preflight-save / command gap.
     SYNC._clinicalBusy=true;
     try{
-      if(SYNC.heldOutbox())return {ok:false,msg:'Work is held in this account’s outbox. Reconnect and confirm it before an office decision; it has not been discarded.'};
+      if(SYNC.unconfirmedOutbox())return {ok:false,msg:'Browser work is unconfirmed or cannot be checked. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
       await SYNC.push({clinicalPreflight:true});
-      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.heldOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Reconnect / resolve it before an office decision; this form is still open.'};
+      if(!sameSession())return {ok:false,code:'session_changed',msg:'The session changed before this action was sent. Review the current session before continuing.'};
+      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.unconfirmedOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
       const previousRev=SYNC.rev;
-      const r=await SYNC._json(kind==='devotion'?'api/devotions/command':'api/care/command',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({command:name,payload,requestId:requestId||token()})});
-      if(!r?.ok)return {ok:false,msg:r?.body?.error||'The clinical save was not confirmed. Keep the form open and retry with the same values.',code:r?.body?.code};
-      SYNC.applyCommandPatches(r.body.patches||[]);
+      const pending={token:commandToken,session:commandSession,scope:commandScopeAtSend,signature:commandSignature,body:commandBody};
+      if(kind==='devotion'){if(!pendingDevotion)pendingDevotion=pending;}
+      else if(!pendingClinical)pendingClinical=pending;
+      commandSent=true;
+      const r=await SYNC._json(kind==='devotion'?'api/devotions/command':'api/care/command',{method:'POST',headers:{'Content-Type':'application/json'},body:commandBody});
+      if(!sameSession()){
+        SYNC.markTransitionReview();
+        return {ok:false,code:'session_changed',msg:'The session changed while the action was in flight. It may have completed; keep this page and browser data and arrange authorized review.'};
+      }
+      if(!r?.ok){
+        const knownRefusals=kind==='devotion'
+          ? new Set(['devotion_policy_denied','devotion_scope_denied','devotion_assistant_required','devotion_leader_required',
+            'devotion_roster_exists','devotion_conflict','devotion_shared_locked','request_id_required','request_id_conflict'])
+          : new Set(['clinical_policy_denied','clinical_role_required','clinical_scope_denied','clinical_version_conflict','mcm_office_required',
+            'pending_assessment_exists','discharge_authority_required','mcm_required','international_scope_denied','pdca_preparer_required',
+            'scheduled_review_exists','mcm_repreparation_required','caregiver_corrections_required','pdca_review_chain_required',
+            'pdca_mcm_repreparation_required','pdca_authorization_required','pdca_mcm_review_required','monday_secretary_required',
+            'monday_draw_locked','monday_progress_conflict','request_id_required','request_id_conflict']);
+        const definitelyRefused=!wasUncertain && Number.isInteger(r?.status) && r.status>=400 && r.status<500 &&
+          r.status!==408 && r.status!==429 && r.body?.ok===false && knownRefusals.has(r.body.code);
+        if(definitelyRefused){if(kind==='devotion')pendingDevotion=null;else pendingClinical=null;}
+        else return {ok:false,code:kind==='devotion'?'devotion_unconfirmed':'clinical_unconfirmed',msg:'The action may have been saved. Keep this page open and retry the same action; do not start another action. If retry is refused, arrange authorized review.'};
+        return {ok:false,msg:r.body?.error||'The action was refused.',code:r.body?.code};
+      }
+      // A success status alone is not a usable acknowledgement. Validate the
+      // entire patch envelope before mutating any part of the workspace.
+      const ack=r.body,seen=new Set(),forbidden=new Set(['__proto__','constructor','prototype']);
+      const validAck=ack && ack.ok===true && Number.isSafeInteger(ack.rev) && ack.rev>0 && Array.isArray(ack.patches) &&
+        (ack.duplicate===undefined || typeof ack.duplicate==='boolean') &&
+        (!ack.duplicate || ack.refreshRequired===true && ack.patches.length===0) && ack.patches.every(p=>{
+          if(!p || typeof p!=='object' || Array.isArray(p) || typeof p.c!=='string' || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(p.c) || forbidden.has(p.c) ||
+             typeof p.id!=='string' || !p.id || forbidden.has(p.id) || !p.set || typeof p.set!=='object' || Array.isArray(p.set) || p.del)return false;
+          const key=JSON.stringify([p.c,p.id]);if(seen.has(key))return false;seen.add(key);return true;
+        });
+      if(!validAck)return {ok:false,code:'command_response_incomplete',msg:'The action response was incomplete. It may already have been applied; keep this form and browser data and arrange authorized review.'};
+      SYNC.applyCommandPatches(ack.patches);
       // A concurrent client's intervening revisions must still be read. Do
       // not skip the delta range just because our own command returned a rev.
       // A receipt-only replay contains no state. Even a one-revision gap
@@ -50,8 +128,18 @@ const CARE_REVIEW = (()=>{
       if(typeof DB.persistState==='function')DB.persistState();
       SYNC.state='connected';SYNC.message=kind==='devotion'?'Devotion action confirmed by the shared source':'Clinical decision confirmed by the shared source';SYNC.bump();
       if(r.body.duplicate)SYNC.pendingRemote=true;
+      if(kind==='devotion')pendingDevotion=null;else pendingClinical=null;
       return {ok:true,rec:r.body.rec,duplicate:r.body.duplicate,msg:r.body.duplicate?'This action was already saved. Refresh the record.':kind==='devotion'?'Devotion record saved.':'Clinical record and revision saved.'};
-    }catch(e){return {ok:false,msg:'The online save is unconfirmed. No local approval was created. Keep the form open, reconnect and retry; do not start a second assessment.'};}
+    }catch(e){
+      if(!sameSession()){
+        if(commandSent)SYNC.markTransitionReview();
+        return {ok:false,code:'session_changed',msg:commandSent
+          ? 'The session changed while the action was in flight. It may have completed; keep this page and browser data and arrange authorized review.'
+          : 'The session changed before this action was sent. Review the current session before continuing.'};
+      }
+      if(commandSent)return {ok:false,code:kind==='devotion'?'devotion_unconfirmed':'clinical_unconfirmed',msg:'The action may have been saved. Keep this page open and retry the same action; do not start another action. If retry is refused, arrange authorized review.'};
+      return {ok:false,msg:'The action was not sent. Pending browser changes may still be unconfirmed; keep this page open and check the connection.'};
+    }
     finally{SYNC._clinicalBusy=false;}
   }
   function flag(p,at=new Date().toISOString()){
@@ -106,7 +194,7 @@ const CARE_REVIEW = (()=>{
     const rows=(DB.db.careReviews||[]).filter(r=>r.patientId===p.id&&r.cycleId===R.cycleId(p)).sort((a,b)=>b.evaluatedAt.localeCompare(a.evaluatedAt));
     const plan=p.carePlan,admissions=(DB.db.programAdmissions||[]).filter(a=>a.patientId===p.id&&a.confirmedBy);
     const sched=PDCAX.schedule(p);
-    return `<div class="alert info"><div><b>Editable PDCA · supplied three-page format</b><p class="small">An on-demand report can be recorded at any evaluation or home visit. Scheduled milestones stay at days ${R.REVIEW_DAYS.join(', ')}. Actual evaluation date and time are separate from the due date. Blank findings are never invented.</p>
+    return clinicalRetryNotice()+`<div class="alert info"><div><b>Editable PDCA · supplied three-page format</b><p class="small">An on-demand report can be recorded at any evaluation or home visit. Scheduled milestones stay at days ${R.REVIEW_DAYS.join(', ')}. Actual evaluation date and time are separate from the due date. Blank findings are never invented.</p>
       <p class="small">Below 120 days: caregiver / ministry-area coordinator prepares; county MCM reviews before scheduling / Beneficiary Archive. All 120+ reports: MCM comments → caregiver re-edit → resubmit → MCM authorization → international sharing. MCM prepares when foundation-supported hospitalization is recorded, including past admissions.</p></div></div>
       <div class="row care-toolbar">${R.supported(p)&&p.status!=='discharged'?button('care-review-new','On-demand evaluation',`data-patient="${esc(p.id)}"`,true):''}${p.status==='discharged'?button('care-assess-return','Assess for support again',`data-id="${esc(p.id)}"`,true):''}
         ${user.roleId==='mcm'?button('care-admission','Confirm supported hospitalization',`data-patient="${esc(p.id)}"`):''}</div>
@@ -291,7 +379,7 @@ const CARE_REVIEW = (()=>{
     return pageHead('Official CareLink C-DIMS PDCA Register',
       'Editable two-spread reports, fixed day-30 through day-360 milestones and on-demand evaluations. Current and prior support cycles are never combined.',
       button('care-review-new','On-demand PDCA','',true))+
-      card('County MCM · repeat / returning assessment decisions',referrals.map(r=>`<div class="care-referral-row">${flag({...find(r.patientId),status:'active',assessmentKind:r.kind})}<b>${esc(find(r.patientId)?.code)}</b><span>${esc(fmtDateTime(r.evaluatedAt))}</span>${button('care-referral-open','Open office decision report',`data-id="${esc(r.id)}"`)}</div>`).join('')||'<p class="muted">No repeat / returning report awaits an office decision in your scope.</p>')+
+      clinicalRetryNotice()+card('County MCM · repeat / returning assessment decisions',referrals.map(r=>`<div class="care-referral-row">${flag({...find(r.patientId),status:'active',assessmentKind:r.kind})}<b>${esc(find(r.patientId)?.code)}</b><span>${esc(fmtDateTime(r.evaluatedAt))}</span>${button('care-referral-open','Open office decision report',`data-id="${esc(r.id)}"`)}</div>`).join('')||'<p class="muted">No repeat / returning report awaits an office decision in your scope.</p>')+
       card('Clinical reports & Beneficiary Archive',table([
         {label:'Patient / cycle',render:r=>`<b>${esc(find(r.patientId)?.name)}</b><div class="xs">${esc(find(r.patientId)?.code)} · ${esc(r.cycleId)}</div>`},
         {label:'Actual evaluation / due',render:r=>`${esc(fmtDateTime(r.evaluatedAt))}<div class="xs">${r.dueDay?'Day '+r.dueDay+' · due '+esc(r.dueDate):'On demand'}</div>`},
@@ -356,8 +444,8 @@ const CARE_REVIEW = (()=>{
     const d=new FormData(f);if(f.dataset)f.dataset.saving='true';
     const r=await command(name,makePayload(d),d.get('requestId'));
     if(f.dataset)delete f.dataset.saving;
-    if(!r.ok)return toast('Not saved',r.msg,'err');
-    closeModal(true);toast(r.duplicate?'Already saved':'Saved',r.msg,'ok');
+    if(!r.ok)return toast('Not confirmed',r.msg,'err');
+    closeModal(true);toast(r.duplicate?'Earlier action recognized':'Saved',r.msg,r.duplicate?'warn':'ok');
     if(after)after(r);else render();
   }
   function assessmentHint(){
@@ -368,7 +456,7 @@ const CARE_REVIEW = (()=>{
     box.innerHTML=res.matches.length?`<p class="small">A match is a prompt, not an identity decision. Confirm the person; never merge on a shared name or phone.</p>${res.matches.map(p=>`<div class="care-referral-row">${flag(p,at)}<b>${esc(p.name)}</b><span>${esc(p.code)} · ${esc(statusText(p.status))}</span>${p.status==='discharged'?button('care-assess-return','Same person — reassess existing record',`data-id="${esc(p.id)}"`,true):button('pmi-open','Open existing assessment / case',`data-id="${esc(p.id)}"`)}</div>`).join('')}`:
       `<div class="care-referral-row">${flag(null)}<p class="small">No match in your authorized register. This does not certify identity in other scopes; the server also checks exact identifiers. Final enrollment belongs to the county MCM at the office.</p></div>`;
   }
-  return {command,localCommand,scoped,synthetic,flag,history,panel,editor,data,template,reportData,openReport,patientSheet,wordBytes,output,outputReport,
+  return {command,localCommand,devotionPending,devotionCanRetry,retryDevotion,clinicalPending,clinicalCanRetry,retryClinical,clinicalRetryNotice,scoped,synthetic,flag,history,panel,editor,data,template,reportData,openReport,patientSheet,wordBytes,output,outputReport,
     token,hidden,button,sourceFields,sourcePayload,planFields,isoInput,toInstant,submitForm,assessmentHint,statusText,internationalPanel,internationalReview,dossierData,discussion,register};
 })();
 
@@ -389,6 +477,11 @@ Object.assign(ACTIONS,{
         ${groups||'<p>No recorded cycles were available in this account’s scope.</p>'}<h4>Unassigned / ambiguous cycle</h4><p>${counts(r.body.unassigned)}</p>
         <p class="small muted">Dated records are grouped only when exactly one recorded cycle covers the date. Explicit cycle links are used when available; unknown or overlapping dates remain unassigned. This open was recorded by the server; its access-event retention is limited to ${num(r.body.auditRetentionLimit)} entries.</p>`,
       footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
+  'care-retry-command':async()=>{
+    const r=await CARE_REVIEW.retryClinical();
+    if(!r.ok)return toast('Clinical action unconfirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Clinical action confirmed',r.msg,r.duplicate?'warn':'ok');render();
   },
   'care-dossier-open':d=>{
     const data=CARE_REVIEW.dossierData(d.id);if(!data)return;

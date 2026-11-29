@@ -7,141 +7,31 @@
       4-Tier Approval Thresholds / Cheque Maturity & eTIMS)
    ============================================================ */
 
-const FOOD_BAG_COMPOSITIONS = [
-  { code:'BG1', name:'Bag 1 — Standard / Couple Household Food Bag', projKes:1525, avgKes:1313,
-    items:'Maize meal (2kg), Rice (2kg), Beans / Ndengu (1kg), Fortified porridge flour (1kg), Cooking oil (500ml), Omena / Soya protein, Sugar/Iodised salt, Fresh vegetables/fruits' },
-  { code:'BG2', name:'Bag 2 — Supplementary / Family Household Pack', projKes:1190, avgKes:1078,
-    items:'Maize meal (2kg), Beans / Green grams (1kg), Fortified uji flour (1kg), Cooking oil (500ml), Iodised salt & leafy greens' },
-  { code:'INP', name:'Hospital Inpatient Bedside Nutrition Pack', projKes:560, avgKes:520,
-    items:'Long-life / Fresh Milk (4 x 500ml packets) + Fresh Oranges (4 pcs) delivered during hospital inpatient visit' },
-  { code:'SPB', name:'Special Clinical Dietary Bag (DM / Renal / SAM)', projKes:2250, avgKes:1980,
-    items:'Finger millet / sorghum flour, oats, low-sodium pulses, high-protein therapeutic items per MCM prescription' }
-];
-
-const HYGIENE_BEDDING_STANDARDS = [
-  { code:'HP-F', quarter:'Mar · Jun · Sep · Dec', item:'Ladies Quarterly Hygiene Pack', rangeKes:'KES 1,360 – 1,440', avgKes:1400, detail:'Bathing soap, bar laundry soap, sanitary towels (2 packs), petroleum jelly, toothpaste & brush, Water Guard (+ Dec festive gift)' },
-  { code:'HP-M', quarter:'Mar · Jun · Sep · Dec', item:'Men Quarterly Hygiene Pack',    rangeKes:'KES 810 – 910',     avgKes:860,  detail:'Bathing soap, bar laundry soap, petroleum jelly, toothpaste & brush, razor/grooming, Water Guard (+ Dec festive gift)' },
-  { code:'MATT', quarter:'As assessed',           item:'Patient Recovery Mattress',     rangeKes:'KES 3,500 / 4,500', avgKes:3500, detail:'Standard high-density (3,500) or heavy-duty orthopaedic/Mackintosh-paired (4,500) per home assessment' },
-  { code:'BLNK', quarter:'As assessed',           item:'Heavy Patient Blanket',         rangeKes:'KES 600 – 850',     avgKes:750,  detail:'Issued on cold/bedding vulnerability verification during home assessment' },
-  { code:'NET',  quarter:'County Stock First',    item:'Treated Mosquito Net (LLIN)',   rangeKes:'KES 0 (Stock) / 850',avgKes:850, detail:'Mandatory rule: issue from County Ministry of Health / LOMAMO county stock first before external purchase' }
-];
-
-const PROC_TIERS = [
-  { tier:'Tier 1 · Micro Purchase',     band:'Up to KES 5,000',          quotes:'1 verified price check',   channel:'M-Pesa Paybill / Till (no personal hand cash)', approver:'County Admin / Finance Officer', compliance:'Official receipt + patient/office register ref' },
-  { tier:'Tier 2 · Small Value',        band:'KES 5,001 – KES 50,000',   quotes:'Minimum 3 written quotes', channel:'M-Pesa Paybill / Bank EFT / Crossed Cheque',    approver:'Procurement + Finance + County Admin', compliance:'Quote analysis + Purchase Order + KRA eTIMS invoice' },
-  { tier:'Tier 3 · Medium Threshold',   band:'KES 50,001 – KES 250,000', quotes:'3 sealed / formal quotes', channel:'Crossed Cheque (with maturity date) or EFT',    approver:'Country Director + Finance Officer', compliance:'Bid matrix + PO + GRN + Cheque maturity log + eTIMS' },
-  { tier:'Tier 4 · Major Tender',       band:'Above KES 250,000',        quotes:'Open / Restricted Tender', channel:'Dual-signatory Bank EFT / Crossed Cheque',       approver:'Tender Committee + Country Director / Board', compliance:'Signed COI declarations + Contract + GRN + eTIMS' }
-];
-
 const MONDAY_PROC = {
+  // Never populate meeting, requisition or patient figures with examples on
+  // a live database. Retain every existing collection for provenance review.
   ensureStore(){
     if(!DB.db) return;
-    const mondayDate = (()=>{
-      const d = new Date();
-      const day = d.getDay();
-      const diff = day === 0 ? -6 : (1 - day);
-      const m = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff);
-      return m.toISOString().slice(0,10);
-    })();
-    DB.db.mondayAgendas = DB.db.mondayAgendas || [
-      {
-        id:'mon-kisumu-1', countyId:'kisumu', weekOf:mondayDate,
-        title:'Kisumu County Monday Management & Caregiver Case Review',
-        pushedBy:'Kisumu County Admin Assistant', pushedAt:mondayDate+'T07:45:00Z', pushedLive:true,
-        chair:'County Office Administrator · Kisumu',
-        venue:'Kisumu County Office Boardroom & CareLink Live Workspace',
-        items:[
-          { time:'08:00 – 08:20', topic:'Opening devotion, attendance & staff leave/reliever handover check', owner:'County Admin Assistant' },
-          { time:'08:20 – 08:55', topic:'Review of previous week’s hard-copy initial assessments & new intakes across Nyalenda, Kondele, Manyatta & Nairobi Rd', owner:'Ministry Area Coordinators' },
-          { time:'08:55 – 09:30', topic:'Open caregiver patient concerns, SAM/BMI red flags, hospital admissions & 120+ day PDCA escalations', owner:'Medical Case Manager & Caregivers' },
-          { time:'09:30 – 09:50', topic:'Weekly foodbag count reconciliation (Bag 1 / Bag 2 / Inpatient packs) & vehicle field dispatch', owner:'Procurement & Fleet Officer' },
-          { time:'09:50 – 10:05', topic:'Action items, SHA/NHIF follow-ups & week-ahead visit schedule confirmation', owner:'All Departments' }
-        ]
-      },
-      {
-        id:'mon-homabay-1', countyId:'homabay', weekOf:mondayDate,
-        title:'Homa Bay County Monday Management & Field Care Review',
-        pushedBy:'Homa Bay County Admin Assistant', pushedAt:mondayDate+'T07:50:00Z', pushedLive:true,
-        chair:'County Office Administrator · Homa Bay',
-        venue:'Homa Bay County Office & CareLink Live Workspace',
-        items:[
-          { time:'08:00 – 08:20', topic:'Opening devotion, weekly field safety briefing & reliever delegation confirmation', owner:'County Admin Assistant' },
-          { time:'08:20 – 08:55', topic:'Previous week’s physical assessments entered & scanned signature verification', owner:'County Admin Assistant & Coordinators' },
-          { time:'08:55 – 09:30', topic:'Caregiver household concerns, Homa Bay Teaching & Referral inpatient updates & BMI watch', owner:'MCM & Caregivers' },
-          { time:'09:30 – 10:00', topic:'Monday foodbag order calculation, mosquito net county stock & weekly route plan', owner:'Procurement & Coordinators' }
-        ]
-      }
-    ];
-    DB.db.mondayNotes = DB.db.mondayNotes || [
-      {
-        id:'mn-1', countyId:'kisumu', weekOf:mondayDate, authorId:'u-demo', authorName:'Nyalenda Care Team', dept:'ministry',
-        visibility:'team', text:'Confirmed 3 new physical assessments from Nyalenda scanned (4/4 pages) and queued 2 hospital MOPC follow-ups for Wednesday.',
-        actionItem:'Follow up SHA last payment receipt for discharge candidate before Thursday.', actionOwner:'Nyalenda Coordinator', actionDue:mondayDate, status:'open', createdAt:mondayDate+'T09:12:00Z'
-      }
-    ];
-    DB.db.mondayProposals = DB.db.mondayProposals || [
-      {
-        id:'mp-ksm-1', countyId:'kisumu', weekOf:mondayDate, areaName:'Nyalenda', dept:'ministry',
-        proposedBy:'Ministry Area Coordinator · Nyalenda', roleName:'Ministry Area Coordinator',
-        title:'Prioritise 4 SAM/Underweight households for Bag 1 + therapeutic nutrition check',
-        rationale:'Recent home anthropometry identified 4 households requiring joint Caregiver + MCM review this week.',
-        minutesEst:10, priority:'high', status:'included', createdAt:mondayDate+'T07:20:00Z'
-      },
-      {
-        id:'mp-ksm-2', countyId:'kisumu', weekOf:mondayDate, areaName:'Kisumu HQ', dept:'hospital',
-        proposedBy:'Hospital Liaison · JOOTRH Desk', roleName:'Hospital Liaison Officer',
-        title:'Wednesday MOPC & Physiotherapy escort vehicle coordination (5 beneficiaries)',
-        rationale:'Align fleet departure by 07:15 EAT so specialist clinic queue cards are secured early.',
-        minutesEst:8, priority:'normal', status:'proposed', createdAt:mondayDate+'T07:35:00Z'
-      },
-      {
-        id:'mp-hb-1', countyId:'homabay', weekOf:mondayDate, areaName:'Homa Bay Town', dept:'ministry',
-        proposedBy:'Homa Bay Area Coordinator', roleName:'Ministry Area Coordinator',
-        title:'Verify full-page physical discharge scans & LLIN mosquito net stock count',
-        rationale:'Ensure County MoH mosquito net stock is issued first before raising external requisitions.',
-        minutesEst:10, priority:'high', status:'included', createdAt:mondayDate+'T07:30:00Z'
-      }
-    ];
-    DB.db.mondayMinutesLedger = DB.db.mondayMinutesLedger || {};
-    DB.db.mondayMinutesTemplates = DB.db.mondayMinutesTemplates || [];
-    DB.db.mondayProcessedPlans = DB.db.mondayProcessedPlans || {};
-    DB.db.procRequisitions = DB.db.procRequisitions || [
-      {
-        id:'PRQ-2026-104', countyId:'kisumu', date:mondayDate, category:'Weekly Foodbags (Bag 1 & Bag 2)',
-        amountKes:148500, quotesCount:3, tier:'Tier 3 · Medium Threshold',
-        paymentMode:'Crossed Cheque', chequeMaturity:mondayDate, etimsRef:'ETIMS-KRA-88412',
-        coiSigned:true, grnVerified:true, status:'approved'
-      },
-      {
-        id:'PRQ-2026-105', countyId:'homabay', date:mondayDate, category:'Inpatient Milk & Oranges + Emergency Transport',
-        amountKes:4480, quotesCount:1, tier:'Tier 1 · Micro Purchase',
-        paymentMode:'M-Pesa Paybill', chequeMaturity:'Immediate', etimsRef:'MPESA-RCPT-4190',
-        coiSigned:true, grnVerified:true, status:'approved'
-      },
-      {
-        id:'PRQ-2026-106', countyId:'kisumu', date:mondayDate, category:'Q4 Quarterly Hygiene Packs (Ladies & Men)',
-        amountKes:268400, quotesCount:4, tier:'Tier 4 · Major Tender',
-        paymentMode:'Dual-Signatory EFT / Cheque', chequeMaturity:'2026-10-30', etimsRef:'Pending delivery eTIMS',
-        coiSigned:true, grnVerified:false, status:'pending_director'
-      }
-    ];
-    DB.db.foodCalcState = DB.db.foodCalcState || {
-      kisumu:  { lastWeek:118, discharged:4, deceased:0, newIntakes:6, inpatient:5, medOnly:7, stockBg1:9, stockBg2:4 },
-      homabay: { lastWeek:64,  discharged:2, deceased:0, newIntakes:3, inpatient:3, medOnly:4, stockBg1:5, stockBg2:2 }
-    };
+    for(const key of ['mondayAgendas','mondayNotes','mondayProposals','mondayMinutesTemplates','procRequisitions']){
+      if(DB.db[key]==null) DB.db[key]=[];
+    }
+    for(const key of ['mondayMinutesLedger','mondayProcessedPlans','foodCalcState']){
+      if(DB.db[key]==null) DB.db[key]={};
+    }
   },
 
   /* Synthesize structured Master Agenda Pack for Admin Assistants (Monday Meeting Secretaries) */
   buildSecretaryMasterPack(countyId){
     this.ensureStore();
-    const agenda = (DB.db.mondayAgendas||[]).find(a=>a.countyId===countyId) || DB.db.mondayAgendas[0];
+    const agenda = (DB.db.mondayAgendas||[]).find(a=>a.countyId===countyId) || {items:[],weekOf:'',chair:'Not recorded'};
     const proposals = (DB.db.mondayProposals||[]).filter(p=>p.countyId===countyId);
     const notes = (DB.db.mondayNotes||[]).filter(n=>n.countyId===countyId && n.visibility!=='private');
     const cPts = (DB.db.patients||[]).filter(p=>p.countyId===countyId && p.status==='active');
     const cConcerns = (DB.db.concerns||[]).filter(c=>c.status==='open' && cPts.some(p=>p.id===c.patientId));
     const over120 = cPts.filter(p=>PAT.days(p)>=120).length;
-    const foodSt = (DB.db.foodCalcState && DB.db.foodCalcState[countyId]) || DB.db.foodCalcState.kisumu;
-    const foodCalc = this.computeFoodOrder(foodSt);
+    // The legacy food calculator does not follow the requested recipes and
+    // has no approved live weekly prices. Do not generate order directives.
+    const foodCalc = null;
 
     const masterItems = [
       ...(agenda.items||[]).map((it, idx)=>({
@@ -176,123 +66,10 @@ const MONDAY_PROC = {
     };
   },
 
-  /* Post-Close Meeting Processing Engine (System Intelligence + CareLink AI):
-     Processes closed sitting inputs into Weekly Operational Plans, Secretary Master Minutes,
-     Departmental Action Dispatches & Global/County Updates. */
-  runProcessingEngine(countyOrOpts, actor){
-    this.ensureStore();
-    const countyId = (typeof countyOrOpts === 'object' && countyOrOpts !== null)
-      ? String(countyOrOpts.countyId || 'kisumu')
-      : String(countyOrOpts || 'kisumu');
-    const pack = this.buildSecretaryMasterPack(countyId);
-    const agenda = (DB.db.mondayAgendas||[]).find(a=>a.countyId===countyId) || DB.db.mondayAgendas[0];
-    const nowIso = new Date().toISOString();
-    agenda.sittingStatus = 'closed_processed';
-    agenda.closedAt = nowIso;
-    agenda.closedBy = actor ? actor.name.replace(/^Demo - /,'') : 'County Chair';
-
-    /* Promote all pending proposals into processed resolution state */
-    (DB.db.mondayProposals||[]).filter(p=>p.countyId===countyId && p.status==='proposed').forEach(p=>{ p.status = 'processed'; });
-
-    const directives = [
-      {
-        dept:'admin', deptLabel:'County Administration & Meeting Secretary',
-        owner:`${pack.countyLabel} County Admin Assistant`,
-        directive:`Finalise & archive Official Monday Sitting Minutes (${pack.masterItems.length} master agenda items, ${pack.actions.length} tracked action items) and verify full-page scans on all new physical assessments/discharges.`
-      },
-      {
-        dept:'ministry', deptLabel:'Field Ministry & Area Coordinators',
-        owner:`${pack.countyLabel} Ministry Area Coordinators & Caregivers`,
-        directive:`Execute weekly household visit routes, resolve ${pack.openConcernsCount} open beneficiary concern(s), and complete due 30-day PDCA reviews across ${pack.countyLabel} areas.`
-      },
-      {
-        dept:'medical', deptLabel:'Medical Case Management & Nursing',
-        owner:`${pack.countyLabel} Medical Case Manager`,
-        directive:`Review ${pack.over120Count} active 120+ day extended beneficiary dossier(s) using the Official CareLink C-DIMS PDCA Report and clear pending discharge recommendations.`
-      },
-      {
-        dept:'procure', deptLabel:'Procurement & Weekly Foodbag Supply',
-        owner:'Procurement & Store Desk',
-        directive:`Prepare policy-checked order for ${pack.foodCalc.bg1ToOrder} Bag 1 + ${pack.foodCalc.bg2ToOrder} Bag 2 + ${pack.foodCalc.inpPacks} Inpatient bedside packs (projected ceiling ${money(pack.foodCalc.projectedCost)}).`
-      },
-      {
-        dept:'hospital', deptLabel:'Hospital Focal Desk & Fleet Escorts',
-        owner:`${pack.countyLabel} Hospital Liaison & Fleet Officer`,
-        directive:`Coordinate MOPC/GOPC/SOPC/Physiotherapy escorts, confirm bedside nutrition delivery, and reconcile hospital receipts within 48 hours.`
-      }
-    ];
-
-    const plan = {
-      id: 'MPP-' + countyId.toUpperCase() + '-' + pack.weekOf,
-      countyId,
-      countyLabel: pack.countyLabel,
-      weekOf: pack.weekOf,
-      processedAt: nowIso,
-      processedBy: agenda.closedBy,
-      engineLabel: 'CareLink AI + System Intelligence Meeting Processing Engine v6.6',
-      executiveSummary: `${pack.countyLabel} Monday Management Sitting closed & processed: ${pack.masterItems.length} structured agenda blocks, ${pack.proposalsCount} team proposal(s), ${pack.notesCount} deliberation note(s), and ${pack.actions.length} tracked action item(s) converted into live departmental operational plans.`,
-      directives,
-      deptDirectives: directives,
-      actionItems: pack.actions.map((a, i)=>({
-        ref:`ACT-${i+1}`,
-        task:a.actionItem,
-        owner:a.actionOwner || a.authorName,
-        due:a.actionDue || pack.weekOf,
-        status:a.status || 'dispatched'
-      })),
-      metrics:{
-        agendaBlocks: pack.masterItems.length,
-        openConcerns: pack.openConcernsCount,
-        over120Cases: pack.over120Count,
-        netFoodBags: pack.foodCalc.bg1ToOrder + pack.foodCalc.bg2ToOrder,
-        projectedFoodKes: pack.foodCalc.projectedCost
-      }
-    };
-
-    DB.db.mondayProcessedPlans[countyId] = plan;
-
-    /* Pre-populate / enrich Secretary Minutes Ledger for Admin Assistants */
-    const curMin = DB.db.mondayMinutesLedger[countyId] || {};
-    DB.db.mondayMinutesLedger[countyId] = Object.assign({
-      weekOf: pack.weekOf,
-      countyId,
-      secretaryName: curMin.secretaryName || `${pack.countyLabel} County Admin Assistant`,
-      chairName: agenda.chair,
-      attendanceSummary: curMin.attendanceSummary || `All ${pack.countyLabel} Department Leads, Coordinators, Caregivers & Admin Secretary present.`,
-      keyResolutions: directives.map((d,i)=>`${i+1}. [${d.deptLabel}] ${d.directive}`).join('\n'),
-      customNotes: curMin.customNotes || '',
-      templateId: curMin.templateId || 'standard-cdims-minutes',
-      updatedAt: nowIso
-    }, curMin, { lastProcessedAt: nowIso, autoMasterItems: pack.masterItems });
-
-    /* Push operational log entry & notify county accounts */
-    DB.db.workflowActionsLog = DB.db.workflowActionsLog || [];
-    DB.db.workflowActionsLog.unshift({
-      at: nowIso,
-      actor: actor ? actor.name.replace(/^Demo - /,'') : 'System',
-      action: `Monday Sitting Closed & AI-Processed (${pack.countyLabel})`,
-      detail: `${directives.length} departmental operational directives & Secretary Master Agenda Pack dispatched.`
-    });
-
-    const countyStaff = (DB.db.users||[]).filter(u=>u.active && (u.countyId===countyId || ['director','program.admin','program.assistant','chief'].includes(u.roleId)));
-    countyStaff.forEach(u=>{
-      const isSec = ['assistant','program.assistant'].includes(u.roleId);
-      notify(u.id,
-        isSec ? `Processed Master Monday Pack Ready (${pack.countyLabel})` : `${pack.countyLabel} Weekly Operational Plan Dispatched`,
-        isSec ? `All ${pack.masterItems.length} Monday agenda items & deliberations have been structured for your Secretary Minutes Desk.` : plan.executiveSummary,
-        'ok');
-    });
-
-    AUDIT.append({
-      actor: actor ? actor.id : 'system',
-      action: 'monday.sitting.closed_and_processed',
-      entity: 'monday_meeting',
-      entityId: plan.id,
-      detail: plan.executiveSummary
-    });
-    DB.save();
-    return plan;
-  },
+  /* The legacy engine promoted proposals without recorded decisions and
+     manufactured directives/minutes. Preserve prior data; do not run it until
+     authorized decisions, versioned records and recovery are implemented. */
+  runProcessingEngine(){ return null; },
 
   /* ---------------- 1. MONDAY MANAGEMENT MEETING MODULE ---------------- */
   /* Monday reviews use Africa/Nairobi calendar dates, never a rolling seven days. */
@@ -386,7 +163,7 @@ const MONDAY_PROC = {
       ${!drawn?`<button class="btn btn-sm btn-primary" data-act="monday-paper-open" data-county="${esc(county)}" data-week="${esc(period.week)}">Record paper received</button>`:''}
       ${!drawn&&receipts.length?`<button class="btn btn-sm btn-soft" data-act="monday-paper-draw" ${attrs(receipts[0])}>Draw area order &amp; start</button>`:''}
       ${current?`<button class="btn btn-sm btn-primary" data-act="monday-paper-advance" ${attrs(current)}>Mark current discussed &amp; advance</button>`:''}</div>`:'';
-    return card('Confirmed physical submissions · secretary-guided discussion',controls+
+    return card('Confirmed physical submissions · secretary-guided discussion',CARE_REVIEW.clinicalRetryNotice()+controls+
       (receipts.length?table([
         {label:'Order / area',render:r=>`${r.position?`<b>${r.position}.</b> `:''}${esc(areaName(r.areaId)||'Area not recorded')}`},
         {label:'Beneficiary / caregiver',render:r=>{const p=byId.get(r.patientId);return `<button class="linkbtn cellname" data-act="go" data-v="patient" data-id="${esc(p.id)}">${esc(p.name)}</button><div class="xs muted">Caregiver: ${esc(userById(r.caregiverId)?.name||'Not recorded')}</div>`;}},
@@ -394,17 +171,30 @@ const MONDAY_PROC = {
         {label:'System entry time',render:r=>r.enteredAt?esc(new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Nairobi',dateStyle:'medium',timeStyle:'short'}).format(new Date(r.enteredAt))):'Exact entry time not recorded'},
         {label:'Progress',render:r=>badge(titleCase(r.status||'received'),r.status==='discussed'?'b-ok':r.status==='current'?'b-warn':'b-info')}
       ],receipts):emptyState('No confirmed paper receipts','A submitted digital form is not proof of physical submission. The county assistant must record actual receipt.','clipboard')),
-      {sub:`Paper received ${fmtDate(period.start)} – ${fmtDate(period.last)} for the ${fmtDate(period.week)} meeting. Only an assistant can confirm receipt, draw once and advance. After the draw, late receipts cannot be added to this order. Recorded entry times determine order within each drawn area; missing times follow. Visibility remains limited to your patient scope.`});
+      {sub:`Paper received ${fmtDate(period.start)} – ${fmtDate(period.last)} for the ${fmtDate(period.week)} meeting. Only an assistant can confirm receipt, draw once and advance. After the draw, late receipts cannot be added to this order. Preserve the paper and arrange an authorized manual correction; an auditable late-receipt workflow is not yet available. Recorded entry times determine order within each drawn area; missing times follow. Visibility remains limited to your patient scope.`});
+  },
+  devotionRetryNotice(){
+    if(!CARE_REVIEW.devotionPending())return '<p class="small">If a staff action is unconfirmed, keep this page open; retries are not retained after reload.</p>';
+    return `<div class="alert warn" role="status">An earlier staff action is unconfirmed. Keep this page open; do not start another action. ${CARE_REVIEW.devotionCanRetry()?'<button type="button" class="btn btn-xs btn-primary" data-act="devotion-retry">Retry the same action</button>':'Arrange authorized review; the original session is no longer active.'}</div>`;
   },
   devotionPanel(user,county,period,year=Number(period.week.slice(0,4))){
     const roster=(DB.db.devotionRosters||[]).find(r=>r.countyId===county&&r.year===year);
     const secretary=user.roleId==='assistant'&&user.countyId===county;
     const intro=`<p class="small">Provisional roster and minutes template. The assistant generates a randomized, balanced weekday rotation from active county staff; the Country Director is reserved for provisional special days (Ash Wednesday, Good Friday, Easter Monday and Christmas Day when on a weekday). These observances and the official template await confirmation. Generated past assignments are planning entries, not proof that a devotion took place. Changes are recorded with a reason.</p><p class="small">Tuesday–Thursday: 08:30–09:00. Monday and Friday times are not specified. Leaders may prepare verse and prayer notes on Sunday or Monday and explicitly share them. External Bible links require internet, send the reference to the provider and are subject to its terms. Do not enter patient details in staff minutes.</p>`;
-    if(!roster)return card(`Weekday devotions · ${year}`,intro+(secretary?`<button class="btn btn-sm btn-primary" data-act="devotion-generate" data-county="${esc(county)}" data-year="${year}">Generate ${year} roster</button>`:'<p class="muted small">The county assistant has not generated this year’s roster.</p>'));
+    if(!roster)return card(`Weekday devotions · ${year}`,intro+this.devotionRetryNotice()+(secretary?`<button class="btn btn-sm btn-primary" data-act="devotion-generate" data-county="${esc(county)}" data-year="${year}">Generate ${year} roster</button>`:'<p class="muted small">The county assistant has not generated this year’s roster.</p>'));
     const meetings=DB.db.devotionMeetings||[],last=CARE_RULES.addDays(period.week,5);
     const rows=roster.assignments.filter(a=>a.date>=period.week&&a.date<last);
     const person=id=>id?(userById(id)?.name||'Account not available'):'Unassigned — director not uniquely available';
-    const links=ref=>[['NIV','NIV'],['KJV','KJV'],['NKJV','NKJV'],['ESV','ESV'],['NLT','NLT'],['NASB','NASB'],['CSB','CSB']].map(([label,version])=>`<a href="https://www.biblegateway.com/passage/?search=${encodeURIComponent(ref)}&amp;version=${version}" target="_blank" rel="noopener noreferrer">${label}</a>`).join(' · ');
+    /* Seven translations, taken from the scripture registry rather than typed
+       here, so the list cannot drift from what the Foundation actually asked for
+       (KJV, NKJV, NIV, ESV, ASV, WEB, Swahili). The links open the licensed
+       publisher's own page: this system shows the reference, not reproduced text,
+       for every translation whose licence does not permit copying. */
+    const links=ref=>{
+      const list=(typeof SCRIPTURE!=='undefined')?SCRIPTURE.available(DB.db):[];
+      const norm=(typeof SCRIPTURE!=='undefined')?(SCRIPTURE.parse(ref)||{}).reference||ref:ref;
+      return list.map(t=>`<a href="https://www.biblegateway.com/passage/?search=${encodeURIComponent(norm)}&amp;version=${encodeURIComponent(t.short)}" target="_blank" rel="noopener noreferrer" title="${esc(t.note||'')}">${esc(t.short)}</a>`).join(' · ');
+    };
     const renderDay=a=>{
       const m=meetings.find(r=>r.countyId===county&&r.date===a.date),isLeader=a.leaderId===user.id;
       const attrs=`data-county="${esc(county)}" data-date="${esc(a.date)}"`;
@@ -422,7 +212,7 @@ const MONDAY_PROC = {
         ${secretary&&!m?`<button class="btn btn-xs btn-ghost" data-act="devotion-assign" ${attrs} data-version="${roster.version}">Adjust leader</button>`:''}</div></div>`;
     };
     const yearRows=roster.assignments.map(a=>`<tr><td>${esc(a.date)}</td><td>${esc(person(a.leaderId))}</td><td>${esc(a.special||'Weekday')}</td><td>${esc(a.time)}</td></tr>`).join('');
-    return card(`Weekday devotions · ${year}`,intro+`<p class="small">Week of ${esc(fmtDate(period.week))} · roster v${roster.version}</p>`+
+    return card(`Weekday devotions · ${year}`,intro+this.devotionRetryNotice()+`<p class="small">Week of ${esc(fmtDate(period.week))} · roster v${roster.version}</p>`+
       rows.map(renderDay).join('')+`<details><summary>View all ${roster.assignments.length} weekday assignments for ${year}</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Leader</th><th>Observance</th><th>Time</th></tr></thead><tbody>${yearRows}</tbody></table></div></details>`);
   },
   reviewFinance(user, county, period){
@@ -461,7 +251,7 @@ const MONDAY_PROC = {
     const defaultTab = isSecretaryRole ? 'secretary' : 'agenda';
     const tab = params.tab || defaultTab;
 
-    const agenda = (DB.db.mondayAgendas||[]).find(a=>a.countyId===selectedCounty) || DB.db.mondayAgendas[0];
+    const agenda = (DB.db.mondayAgendas||[]).find(a=>a.countyId===selectedCounty) || {items:[],weekOf:'',title:'No agenda recorded',pushedBy:'Not recorded',chair:'Not recorded',venue:'Not recorded',pushedLive:false};
     const isClosed = agenda.sittingStatus === 'closed_processed';
     const processedPlan = (DB.db.mondayProcessedPlans||{})[selectedCounty] || null;
     const secPack = this.buildSecretaryMasterPack(selectedCounty);
@@ -492,11 +282,7 @@ const MONDAY_PROC = {
       { label:'Propose Team Agenda Item', icon:'plus', act:'monday-propose-modal', attrs:`data-county="${esc(selectedCounty)}" data-week="${review.week}"` },
       ...(canManageAgenda ? [
         { label:'Add Official Agenda Block', icon:'clipboard', act:'monday-agenda-modal', attrs:`data-county="${esc(selectedCounty)}" data-week="${review.week}"` },
-        { label:`Broadcast Reminder to ${countyName(selectedCounty)}`, icon:'send', act:'monday-push-notify', attrs:`data-county="${esc(selectedCounty)}" data-week="${review.week}"` },
-        { divider:true },
-        isClosed
-          ? { label:'Reopen Sitting for Addendum', icon:'refresh', act:'monday-reopen-sitting', attrs:`data-county="${esc(selectedCounty)}" data-week="${review.week}"` }
-          : { label:'Close Sitting & Run AI Processing Engine', icon:'sparkles', act:'monday-close-and-process', attrs:`data-county="${esc(selectedCounty)}" data-week="${review.week}"` }
+        { label:`Broadcast Reminder to ${countyName(selectedCounty)}`, icon:'send', act:'monday-push-notify', attrs:`data-county="${esc(selectedCounty)}" data-week="${review.week}"` }
       ] : []),
       { divider:true },
       { label:'Print / Export Sitting Pack', icon:'download', act:'print' }
@@ -508,7 +294,7 @@ const MONDAY_PROC = {
         ${card(`${countyName(selectedCounty)} Official Sitting Agenda & Team Proposals`, `
           <div class="spread small" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
             <span>Secretary: <b>${esc(agenda.pushedBy)}</b> &middot; Chair: <b>${esc(agenda.chair)}</b></span>
-            ${isClosed ? badge('Sitting Closed & AI-Processed','b-ok') : (agenda.pushedLive ? badge('Live County Sitting','b-info') : badge('Preparation Mode','b-warn'))}
+            ${isClosed ? badge('Legacy processed status · review required','b-warn') : (agenda.pushedLive ? badge('Agenda marked live','b-info') : badge('Preparation Mode','b-warn'))}
           </div>
           <div class="xs muted" style="margin-bottom:12px">${ic('calendar',13)} Week of <b>${esc(fmtDate(agenda.weekOf))}</b> &middot; Venue: <b>${esc(agenda.venue)}</b></div>
           <ol class="monday-agenda-list">
@@ -606,6 +392,7 @@ const MONDAY_PROC = {
           ], secPack.masterItems)}
         `, {sub:`Automatically structured across all ${countyName(selectedCounty)} departments & ministry areas.`})}
         ${card('Provisional Minutes Recording Desk', `
+          ${this.devotionRetryNotice()}
           <form id="mondayMinutesForm">
             <input type="hidden" name="countyId" value="${esc(selectedCounty)}">
             <input type="hidden" name="week" value="${esc(review.week)}">
@@ -618,7 +405,7 @@ const MONDAY_PROC = {
               <input class="input" name="attendanceSummary" value="${esc(minRec.attendanceSummary || '')}" placeholder="Record actual attendance; no default is assumed">
             </div>
             <div class="field"><label>Structured Resolutions &amp; Departmental Directives</label>
-              <textarea class="input" name="keyResolutions" rows="4" placeholder="Record numbered sitting resolutions (or click 'Close Sitting & Run AI Engine' to auto-populate from deliberations)...">${esc(minRec.keyResolutions || '')}</textarea>
+              <textarea class="input" name="keyResolutions" rows="4" placeholder="Record actual numbered sitting resolutions; review before saving.">${esc(minRec.keyResolutions || '')}</textarea>
             </div>
             <div class="field"><label>Secretary’s Additional Verbatim Minutes &amp; Follow-Up Notes</label>
               <textarea class="input" name="customNotes" rows="3" placeholder="Capture verbatim discussion highlights, special approvals or next Monday carryover items...">${esc(minRec.customNotes || '')}</textarea>
@@ -636,30 +423,20 @@ const MONDAY_PROC = {
     }
 
     if(tab==='engine'){
-      body = processedPlan ? `<div class="col" style="gap:14px">
-        <div class="alert ok">${ic('sparkles',16)}
-          <div><b>${esc(processedPlan.engineLabel)} &middot; Run ${esc(fmtDateTime(processedPlan.processedAt))}</b>
-            <div class="small" style="margin-top:2px">${esc(processedPlan.executiveSummary)}</div>
-          </div>
-        </div>
-        <div class="grid g2">
-          ${card(`Generated Weekly Operational Directives · ${processedPlan.countyLabel}`, table([
-            {label:'Department', render:d=>`<b>${esc(d.deptLabel)}</b><div class="xs muted">${esc(d.owner)}</div>`},
-            {label:'Weekly Operational Directive Dispatched', render:d=>`<span class="small">${esc(d.directive)}</span>`}
-          ], processedPlan.directives))}
-          ${card(`Dispatched Action Tracker (${processedPlan.actionItems.length})`, processedPlan.actionItems.length ? table([
-            {label:'Ref', cls:'mono', render:a=>`<b>${esc(a.ref)}</b>`},
-            {label:'Action Item', render:a=>esc(a.task)},
-            {label:'Owner', render:a=>esc(a.owner)},
-            {label:'Due', render:a=>esc(fmtDate(a.due))},
-            {label:'State', render:a=>badge(titleCase(a.status),'b-ok',false)}
-          ], processedPlan.actionItems) : emptyState('Zero pending action items','All sitting actions have been cleared or incorporated into standing directives.','check'))}
-        </div>
-      </div>` : card('Meeting Processing Engine Ready',
-        emptyState('Sitting still open for team proposals & notes',
-          `Once the ${countyName(selectedCounty)} Monday Management Sitting concludes, click "Close Sitting & Push to AI Engine" to process all proposed agendas, notes, patient escalations and action items into weekly departmental operational plans and the Admin Assistant's Master Minutes Pack.`,
-          'sparkles',
-          canManageAgenda ? `<button class="btn btn-sm btn-primary" data-act="monday-close-and-process" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('sparkles',14)} Close Sitting &amp; Run AI Processing Engine Now</button>` : ''));
+      const legacyDirectives=Array.isArray(processedPlan?.directives)?processedPlan.directives:[];
+      const legacyActions=Array.isArray(processedPlan?.actionItems)?processedPlan.actionItems:[];
+      body = `<div class="alert warn" role="alert"><div><b>Legacy automatic processing paused</b><span class="small">The previous engine could turn proposals into processed decisions and generate directives without evidence of a meeting decision. Do not treat retained output as approved minutes, decisions or a dispatched plan. Review original records using the authorized process.</span></div></div>`
+        + (processedPlan ? card('Retained legacy output · review required',
+          `<p class="small">${esc(processedPlan.executiveSummary||'No summary recorded.')}</p>`
+          + table([{label:'Department',render:d=>esc(d.deptLabel||d.dept||'Not recorded')},
+            {label:'Legacy generated text',render:d=>esc(d.directive||'Not recorded')}],legacyDirectives,{emptyMsg:'No generated directives recorded.'})
+          + `<h4>Retained action labels · unverified</h4>`
+          + table([{label:'Reference',render:a=>esc(a.ref||'Not recorded')},
+            {label:'Action',render:a=>esc(a.task||'Not recorded')},
+            {label:'Owner',render:a=>esc(a.owner||'Not recorded')},
+            {label:'Due',render:a=>esc(a.due||'Not recorded')},
+            {label:'Stored status',render:a=>esc(a.status||'Not recorded')}],legacyActions,{emptyMsg:'No legacy action labels recorded.'}))
+          : card('No retained processed plan','<p>No legacy output is recorded for this county. This does not establish that all departments submitted updates or that no decisions were made.</p>'));
     }
 
     if(tab==='devotions'){
@@ -742,22 +519,22 @@ const MONDAY_PROC = {
         </details>`;
     }
 
-    return pageHead('Monday Management Meeting & AI Processing Console',
-      `Role- and county-scoped coordination hub (${countyName(selectedCounty)}) — propose agenda items, record deliberations and action items, equip Admin Assistants as Meeting Secretaries, and run the post-close AI Meeting Processing Engine.`,
+    return pageHead('Monday Management Meeting',
+      `County coordination for ${countyName(selectedCounty)} — prepare agendas and record provisional minutes. Automatic processing is paused.`,
       `${countySwitcher}
        <button class="btn btn-sm btn-ghost" data-act="monday-propose-modal" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('plus',14)} Propose Agenda</button>
-       ${canManageAgenda && !isClosed ? `<button class="btn btn-sm btn-primary" data-act="monday-close-and-process" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('sparkles',14)} Close &amp; Process Sitting</button>` : ''}
        ${utilDrop}`)
+    + `<div class="alert warn" role="alert"><div><b>Departmental updates and meeting decisions are not verified here</b><span class="small">The automatic processor is paused. Record actual deliberations in provisional minutes; department submissions, decisions and dispatch require an authorized workflow. Retained legacy output is not proof of a decision.</span></div></div>`
     + `<div class="monday-banner ${isMondayToday?'is-monday':''}">
         <div class="row" style="gap:12px;flex-wrap:wrap">
           <div class="monday-cal-badge"><span>MON</span><b>${esc(agenda.weekOf.slice(8,10))}</b></div>
           <div>
-            <div class="xs bold" style="text-transform:uppercase;letter-spacing:.09em">${isClosed?'SITTING CLOSED · WEEKLY OPERATIONAL PLAN LIVE':(isMondayToday?'LIVE MONDAY SITTING IN PROGRESS':'OPEN FOR AGENDA PROPOSALS, NOTES & PREPARATION')}</div>
+            <div class="xs bold" style="text-transform:uppercase;letter-spacing:.09em">${isClosed?'LEGACY PROCESSED STATUS · REVIEW REQUIRED':'AGENDA PROPOSALS, NOTES & PREPARATION'}</div>
             <b style="font-size:15.5px">${esc(agenda.title)}</b>
             <div class="xs" style="opacity:.9">Office: <b>${esc(countyName(selectedCounty))}</b> &middot; Secretary: <b>${esc(agenda.pushedBy)}</b> &middot; ${secPack.masterItems.length} master agenda items &middot; ${proposals.length} team proposals</div>
           </div>
         </div>
-        <span class="badge ${isClosed?'b-ok':(isMondayToday?'b-info':'b-warn')}">${isClosed?'Processed & Dispatched':(isMondayToday?'Live Sitting':'Open Preparation')}</span>
+        <span class="badge b-warn">${isClosed?'Legacy status · review required':'Preparation'}</span>
       </div>`
     + `<section class="monday-review-period" aria-label="Meeting review period">
         <div><span class="xs muted">PREVIOUS WEEK REVIEW</span><h3>${esc(fmtDate(review.start))} – ${esc(fmtDate(review.last))}</h3><p class="small muted">Monday–Sunday · Africa/Nairobi. Concerns include currently open carryovers; historical statuses are not reconstructed. Reporting dates do not change the county agenda or its sitting actions.</p></div>
@@ -767,12 +544,12 @@ const MONDAY_PROC = {
         ${kpi('Master agenda & proposals', `${(agenda.items||[]).length} + ${proposals.length}`, `${secPack.masterItems.length} compiled for Secretary`, 'info', 'clipboard')}
         ${kpi('Patient concerns & assessments', hasPatientScope?`${openConcerns.length} / ${recentAssessments.length}`:'Role-scoped', hasPatientScope?`${openConcerns.length} review concerns · ${recentAssessments.length} assessment events`:'Protected clinical boundary', openConcerns.length?'warn':'ok', 'alert')}
         ${kpi('Notes & action items', num(visibleNotes.length), `${visibleNotes.filter(n=>n.actionItem).length} tracked action item(s)`, 'ok', 'file')}
-        ${kpi('AI Processing Engine', isClosed?'Dispatched':'Awaiting Close', isClosed?`${processedPlan?.directives?.length||5} dept plans active`:'Runs when sitting closes', isClosed?'ok':'info', 'sparkles')}
+        ${kpi('Automatic processing', 'Paused', 'Decisions and departmental updates require review', 'warn', 'sparkles')}
       </div>`
     + `<div class="tabs">
         <button class="tab ${tab==='agenda'?'active':''}" data-act="go" data-v="monday" data-tab="agenda" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('clipboard',14)} Agenda, Proposals &amp; Notes</button>
         ${(canManageAgenda || isSecretaryRole || user.roleId==='mcm'&&user.countyId===selectedCounty) ? `<button class="tab ${tab==='secretary'?'active':''}" data-act="go" data-v="monday" data-tab="secretary" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('file',14)} Secretary &amp; Minutes Desk (${secPack.masterItems.length})</button>` : ''}
-        <button class="tab ${tab==='engine'?'active':''}" data-act="go" data-v="monday" data-tab="engine" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('sparkles',14)} AI Weekly Plan Engine ${isClosed?'✓':''}</button>
+        <button class="tab ${tab==='engine'?'active':''}" data-act="go" data-v="monday" data-tab="engine" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('sparkles',14)} Legacy processing review</button>
         ${DEVOTION_RULES.inCounty(user,selectedCounty)?`<button class="tab ${tab==='devotions'?'active':''}" data-act="go" data-v="monday" data-tab="devotions" data-county="${esc(selectedCounty)}" data-week="${review.week}">Devotions &amp; roster</button>`:''}
         ${hasPatientScope?`<button class="tab ${tab==='concerns'?'active':''}" data-act="go" data-v="monday" data-tab="concerns" data-county="${esc(selectedCounty)}" data-week="${review.week}">Patient Concerns (${openConcerns.length})</button>
         <button class="tab ${tab==='assessments'?'active':''}" data-act="go" data-v="monday" data-tab="assessments" data-county="${esc(selectedCounty)}" data-week="${review.week}">Patient Assessments (${recentAssessments.length})</button>`:''}
@@ -782,145 +559,36 @@ const MONDAY_PROC = {
   },
 
   /* ---------------- 2. PROJECTED FOOD & HYGIENE BUDGET + PROCUREMENT POLICY ---------------- */
-  computeFoodOrder(st){
-    const totalActive = Math.max(0, Number(st.lastWeek||0) - Number(st.discharged||0) - Number(st.deceased||0) + Number(st.newIntakes||0));
-    const homeEligible = Math.max(0, totalActive - Number(st.inpatient||0) - Number(st.medOnly||0));
-    const bg1Needed = Math.round(homeEligible * 0.68);
-    const bg2Needed = Math.max(0, homeEligible - bg1Needed);
-    const bg1ToOrder = Math.max(0, bg1Needed - Number(st.stockBg1||0));
-    const bg2ToOrder = Math.max(0, bg2Needed - Number(st.stockBg2||0));
-    const inpPacks = Math.max(0, Number(st.inpatient||0));
-    const projectedCost = bg1ToOrder * 1525 + bg2ToOrder * 1190 + inpPacks * 560;
-    const benchmarkCost = bg1ToOrder * 1313 + bg2ToOrder * 1078 + inpPacks * 520;
-    return { totalActive, homeEligible, bg1Needed, bg2Needed, bg1ToOrder, bg2ToOrder, inpPacks, projectedCost, benchmarkCost };
-  },
-
   renderFoodBudget(user, params={}){
     if(!RBAC.has(user,'procurement.view') && !RBAC.has(user,'finance.view')) return deniedPanel('procurement.view');
-    this.ensureStore();
-    const tab = params.tab || 'calculator';
-    const countyId = (isGlobal(user) && params.county) ? params.county : (user.countyId || 'kisumu');
-    const st = DB.db.foodCalcState[countyId] || DB.db.foodCalcState.kisumu;
-    const calc = this.computeFoodOrder(st);
-    const planningMonday=this.reviewPeriod().week;
-    const planningSegments=this.calendarMonthSegments(planningMonday,CARE_RULES.addDays(planningMonday,4));
-    const canManage = RBAC.has(user,'procurement.manage') || RBAC.has(user,'finance.pay') || RBAC.has(user,'finance.budget.manage');
-    const reqs = (DB.db.procRequisitions||[]).filter(r=>isGlobal(user)||!user.countyId||r.countyId===countyId);
-
-    const countyBtns = isGlobal(user) ? `<div class="row" style="gap:6px">
-      ${COUNTIES.map(c=>`<button class="btn btn-xs ${countyId===c.id?'btn-primary':'btn-ghost'}" data-act="go" data-v="foodbudget" data-county="${c.id}" data-tab="${esc(tab)}">${esc(c.name)}</button>`).join('')}
-    </div>` : '';
-
-    let body = '';
-    if(tab==='calculator'){
-      body = `<div class="grid g2" style="margin-bottom:16px">
-        ${card(`Monday Weekly Foodbag Order Formula · ${countyName(countyId)}`, `
-          <form id="foodCalcForm">
-            <input type="hidden" name="countyId" value="${esc(countyId)}">
-            <div class="grid g4">
-              <div class="field"><label>Last week active</label><input class="input" type="number" min="0" name="lastWeek" value="${st.lastWeek}"></div>
-              <div class="field"><label>Discharged (-)</label><input class="input" type="number" min="0" name="discharged" value="${st.discharged}"></div>
-              <div class="field"><label>Deceased (-)</label><input class="input" type="number" min="0" name="deceased" value="${st.deceased}"></div>
-              <div class="field"><label>New intakes (+)</label><input class="input" type="number" min="0" name="newIntakes" value="${st.newIntakes}"></div>
-            </div>
-            <div class="grid g4">
-              <div class="field"><label>Inpatient admitted (-)</label><input class="input" type="number" min="0" name="inpatient" value="${st.inpatient}"></div>
-              <div class="field"><label>Medical-only (-)</label><input class="input" type="number" min="0" name="medOnly" value="${st.medOnly}"></div>
-              <div class="field"><label>Store stock Bag 1</label><input class="input" type="number" min="0" name="stockBg1" value="${st.stockBg1}"></div>
-              <div class="field"><label>Store stock Bag 2</label><input class="input" type="number" min="0" name="stockBg2" value="${st.stockBg2}"></div>
-            </div>
-            <div class="spread" style="margin-top:8px;flex-wrap:wrap;gap:8px">
-              <span class="xs muted">Formula: <code>Total = LastWk - Disch - Dec + New</code> · <code>HomeFood = Total - Inpatient - MedOnly</code> · <code>Order = Needed - Stock</code></span>
-              ${canManage?`<button type="button" class="btn btn-xs btn-primary" data-act="foodcalc-save">${ic('refresh',13)} Recalculate & Save Projection</button>`:''}
-            </div>
-          </form>
-        `)}
-        ${card('Computed Weekly Order & Budget Projection', `
-          <div class="grid g2" style="gap:10px;margin-bottom:12px">
-            <div class="cm"><span class="cm-l">Total Active Caseload</span><b class="cm-v">${num(calc.totalActive)}</b><span class="cm-s">${num(calc.homeEligible)} home-foodbag eligible</span></div>
-            <div class="cm"><span class="cm-l">Net Bags to Procure</span><b class="cm-v">${num(calc.bg1ToOrder + calc.bg2ToOrder)} bags</b><span class="cm-s">Bag 1: ${calc.bg1ToOrder} · Bag 2: ${calc.bg2ToOrder} · Inpatient: ${calc.inpPacks}</span></div>
-            <div class="cm"><span class="cm-l">Projected Budget Ceiling</span><b class="cm-v">${money(calc.projectedCost)}</b><span class="cm-s">Bag 1 @ KES 1,525 · Bag 2 @ KES 1,190</span></div>
-            <div class="cm"><span class="cm-l">Market Benchmark Estimate</span><b class="cm-v">${money(calc.benchmarkCost)}</b><span class="cm-s">Avg Bag 1 @ 1,313 · Avg Bag 2 @ 1,078</span></div>
-          </div>
-          <div class="note">${ic('calendar',14)}<span><b>Current Monday–Friday planning week:</b> ${planningSegments.map(s=>`${esc(s.month)}: ${esc(fmtDate(s.start))} – ${esc(fmtDate(s.end))}`).join(' · ')}. Foodbag purchases should be budgeted in the month of the planned purchase; this weekly projection is not automatically divided or recorded as an expense.</span></div>
-          <div class="note">${ic('info',14)}<span><b>Inpatient Nutrition Rule:</b> Hospitalised patients (${calc.inpPacks}) are deducted from dry home foodbags and receive bedside <b>Milk (x4) + Oranges (x4)</b> during inpatient visits.</span></div>
-        `)}
-      </div>`
-      + card('Standard Foodbag Compositions & Projected Unit Ceilings', table([
-          {label:'Code', cls:'mono', render:r=>`<b>${esc(r.code)}</b>`},
-          {label:'Food Pack Category', render:r=>`<b>${esc(r.name)}</b>`},
-          {label:'Projected Ceiling', cls:'num mono', render:r=>`<b>${money(r.projKes)}</b>`},
-          {label:'Historical Avg', cls:'num mono', render:r=>money(r.avgKes)},
-          {label:'Standardised Basket Contents', render:r=>`<span class="small">${esc(r.items)}</span>`}
-        ], FOOD_BAG_COMPOSITIONS));
-    }
-
-    if(tab==='hygiene'){
-      const activeF = Math.round(calc.totalActive * 0.58), activeM = Math.max(0, calc.totalActive - activeF);
-      const qtrHygieneBudget = activeF * 1400 + activeM * 860;
-      body = `<div class="grid g3" style="margin-bottom:16px">
-        ${kpi('Quarterly Hygiene Schedule', 'Mar · Jun · Sep · Dec', '4 scheduled distributions per year + Dec gift', 'info', 'calendar')}
-        ${kpi('Projected Quarterly Hygiene Cost', money(qtrHygieneBudget), `${activeF} Ladies (@ ~1,400) · ${activeM} Men (@ ~860)`, 'ok', 'package')}
-        ${kpi('Mosquito Net Rule', 'County Stock First', 'Verify county LLIN stock before raising PO', 'warn', 'shield')}
-      </div>`
-      + card('Quarterly Hygiene Packs, Mattresses, Blankets & Mosquito Net Standards', table([
-          {label:'Code', cls:'mono', render:r=>`<b>${esc(r.code)}</b>`},
-          {label:'Cycle', render:r=>badge(r.quarter,'b-info','nodot')},
-          {label:'Item / Pack', render:r=>`<b>${esc(r.item)}</b>`},
-          {label:'Budget Band', cls:'mono', render:r=>`<b>${esc(r.rangeKes)}</b>`},
-          {label:'Specification & Policy Rule', render:r=>`<span class="small">${esc(r.detail)}</span>`}
-        ], HYGIENE_BEDDING_STANDARDS));
-    }
-
-    if(tab==='policy'){
-      body = card('LOMAMO Procurement Policy Framework — 4-Tier Approval, Tendering & eTIMS Matrix', table([
-          {label:'Threshold Tier', render:r=>`<b>${esc(r.tier)}</b><div class="xs muted mono">${esc(r.band)}</div>`},
-          {label:'Quotation Rule', render:r=>esc(r.quotes)},
-          {label:'Permitted Payment Channel', render:r=>`<b>${esc(r.channel)}</b>`},
-          {label:'Approval Authority', render:r=>esc(r.approver)},
-          {label:'Mandatory Audit & Tax Proof', render:r=>`<span class="small">${esc(r.compliance)}</span>`}
-        ], PROC_TIERS), {sub:'Strict zero-personal-cash policy: every disbursement uses M-Pesa Paybill/Till or Crossed Cheque / Dual-Signatory EFT with KRA eTIMS verification.'})
-      + `<div style="margin-top:16px">${card('Active Requisitions · Quote -> Cheque Maturity -> GRN -> KRA eTIMS Register', `
-          <div class="spread" style="margin-bottom:10px">
-            <span class="small muted">Tracks competitive quotes, Conflict-of-Interest (COI) declarations, cheque maturity dates, Goods Received Notes (GRN), and eTIMS tax invoices.</span>
-            ${canManage?`<button class="btn btn-xs btn-primary" data-act="proc-req-modal" data-county="${esc(countyId)}">${ic('plus',13)} New Policy-Checked Requisition</button>`:''}
-          </div>
-          ${table([
-            {label:'Req #', cls:'mono', render:r=>`<b>${esc(r.id)}</b><div class="xs muted">${esc(fmtDate(r.date))}</div>`},
-            {label:'Category & County', render:r=>`<b>${esc(r.category)}</b><div class="xs muted">${esc(countyName(r.countyId))} · ${esc(r.tier)}</div>`},
-            {label:'Amount', cls:'num mono', render:r=>`<b>${money(r.amountKes)}</b><div class="xs muted">${r.quotesCount} quote(s)</div>`},
-            {label:'Payment & Maturity', render:r=>`<b>${esc(r.paymentMode)}</b><div class="xs muted">Maturity: ${esc(r.chequeMaturity)}</div>`},
-            {label:'eTIMS & COI / GRN', render:r=>`<span class="mono xs">${esc(r.etimsRef)}</span><div>${r.coiSigned?badge('COI ✓','b-ok','nodot'):''} ${r.grnVerified?badge('GRN ✓','b-ok','nodot'):badge('Await GRN','b-warn','nodot')}</div>`},
-            {label:'Status', render:r=>badge(r.status==='approved'?'Approved':'Pending Director', r.status==='approved'?'b-ok':'b-warn')}
-          ], reqs)}
-        `)}</div>`;
-    }
-
-    return pageHead('Projected food & hygiene budget + procurement governance',
-      'Integrates the Monday weekly foodbag ordering formula, Bag 1 / Bag 2 / Inpatient / Quarterly Hygiene cost ceilings, and the LOMAMO 4-tier Procurement Policy Framework.',
-      `${countyBtns}
-       <button class="btn btn-sm btn-ghost" data-act="go" data-v="procurement">${ic('package',15)} Purchase Orders</button>
-       ${canManage?`<button class="btn btn-sm btn-primary" data-act="proc-req-modal" data-county="${esc(countyId)}">${ic('plus',15)} Raise Requisition</button>`:''}`)
-    + `<div class="grid g4" style="margin-bottom:14px">
-        ${kpi('Weekly home foodbags needed', num(calc.bg1Needed + calc.bg2Needed), `Net order after stock: ${num(calc.bg1ToOrder + calc.bg2ToOrder)} bags`, 'ok', 'package')}
-        ${kpi('Weekly food projection', money(calc.projectedCost), `Benchmark avg: ${money(calc.benchmarkCost)}`, 'info', 'wallet')}
-        ${kpi('Bag 1 / Bag 2 ceilings', '1,525 / 1,190 KES', 'Working avg: 1,313 / 1,078 KES', '', 'receipt')}
-        ${kpi('Compliance gate', '100% COI + eTIMS', 'Paybill / Cheque maturity enforced', 'ok', 'shieldcheck')}
-      </div>`
-    + `<div class="tabs">
-        <button class="tab ${tab==='calculator'?'active':''}" data-act="go" data-v="foodbudget" data-tab="calculator" data-county="${esc(countyId)}">Weekly Foodbag Calculator & Baskets</button>
-        <button class="tab ${tab==='hygiene'?'active':''}" data-act="go" data-v="foodbudget" data-tab="hygiene" data-county="${esc(countyId)}">Quarterly Hygiene, Bedding & Nets</button>
-        <button class="tab ${tab==='policy'?'active':''}" data-act="go" data-v="foodbudget" data-tab="policy" data-county="${esc(countyId)}">4-Tier Procurement Policy, Cheque & eTIMS</button>
-      </div>`
-    + body;
+    const global=isGlobal(user);
+    const county=global && params.county ? params.county : user.countyId;
+    const rows=(Array.isArray(DB.db.procRequisitions) ? DB.db.procRequisitions : [])
+      .filter(r=>r && (global ? (!county || r.countyId===county) : county && r.countyId===county));
+    return MONDAY_PROTOCOL_UI.render(user,params)
+      + card('Retained requisitions · provenance review',
+        `<p class="small">These are retained legacy records, not independently verified approvals or confirmed costs. Review their source before use.</p>`
+        + table([
+          {label:'Reference',render:r=>esc(r.id||'Not recorded')},
+          {label:'County',render:r=>esc(countyName(r.countyId))},
+          {label:'Date',render:r=>esc(r.date||'Not recorded')},
+          {label:'Category',render:r=>esc(r.category||'Not recorded')},
+          {label:'Stored amount (KES)',render:r=>r.amountKes==null?'Not recorded':esc(String(r.amountKes))},
+          {label:'Stored status',render:r=>esc(r.status||'Not recorded')}
+        ],rows,{emptyMsg:'No retained requisitions available in this scope.'}));
   }
 };
 
 Object.assign(ACTIONS, {
+  'devotion-retry':async()=>{
+    const r=await CARE_REVIEW.retryDevotion();
+    if(!r.ok)return toast('Staff action unconfirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Staff action confirmed',r.msg,r.duplicate?'warn':'ok');render();
+  },
   'devotion-generate': async d=>{
     const r=await CARE_REVIEW.command('generate',{countyId:d.county,year:Number(d.year)},CARE_REVIEW.token(),'devotion');
-    if(!r.ok)return toast('Roster not generated',r.msg,'err');
-    toast('Roster generated','The provisional rotation is saved.','ok');render();
+    if(!r.ok)return toast('Roster not confirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Roster generated',r.duplicate?r.msg:'The provisional rotation is saved.',r.duplicate?'warn':'ok');render();
   },
   'devotion-prepare':d=>{
     const roster=(DB.db.devotionRosters||[]).find(r=>r.countyId===d.county&&r.year===Number(d.date.slice(0,4))),a=roster?.assignments.find(x=>x.date===d.date);
@@ -928,7 +596,11 @@ Object.assign(ACTIONS, {
     if(!a||a.leaderId!==AUTH.user.id||m?.status==='shared')return;
     openModal({title:'Provisional devotion minutes · '+d.date,sub:'Prepare verse and prayer notes; save privately before choosing Share.',
       body:`<form id="devotionForm">${CARE_REVIEW.hidden('kind','save')}${CARE_REVIEW.hidden('countyId',d.county)}${CARE_REVIEW.hidden('date',d.date)}${CARE_REVIEW.hidden('version',m?.version||0)}${CARE_REVIEW.hidden('requestId',CARE_REVIEW.token())}
-      ${field('Bible reference','reference','text',{value:m?.reference||'',required:true})}${field('Prayer and verse notes','prayerNotes','textarea',{value:m?.prayerNotes||'',required:true})}
+      ${field('Bible reference','reference','text',{value:m?.reference||'',required:true,placeholder:'Book chapter:verse, for example John 3:16'})}
+      <div class="field"><label>Translation to read from</label><select class="input" name="translation">${(typeof SCRIPTURE!=='undefined'?SCRIPTURE.available(DB.db):[]).map(t=>`<option value="${esc(t.id)}" ${(m?.translation||'niv')===t.id?'selected':''}>${esc(t.name)} (${esc(t.short)})${t.showText?'':" — reference only"}</option>`).join('')}</select>
+      <div class="hint">The seven translations the system offers. Where a publisher's licence does not allow copying, the reference opens at the publisher and the text is not stored here.</div></div>
+      ${field('Prayer and verse notes','prayerNotes','textarea',{value:m?.prayerNotes||'',required:true})}
+      ${m?.scripture?`<p class="small">Recorded as <b>${esc(m.scripture.reference||'')}</b> ${esc(m.scripture.translation||'')} · ${m.scripture.verification==='verified'?'checked against the printed text by '+esc(m.scripture.verifiedBy||'a reviewer'):'not yet checked against the printed text'}.</p>`:''}
       ${field('Discussion','discussion','textarea',{value:m?.discussion||''})}${field('Follow-up actions','actions','textarea',{value:m?.actions||''})}
       <p class="small">Do not include patient details. The provisional template is not the organization’s final approved format.</p></form>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="devotion-save">Save private preparation</button>`});
@@ -953,13 +625,14 @@ Object.assign(ACTIONS, {
   'devotion-save':async()=>{
     const form=document.querySelector('#devotionForm');if(!form||form.dataset?.saving||form.reportValidity&&!form.reportValidity())return;
     const fd=new FormData(form),kind=String(fd.get('kind')||''),payload={countyId:String(fd.get('countyId')),date:String(fd.get('date')),version:Number(fd.get('version'))};
+    if(kind==='save')payload.translation=String(fd.get('translation')||'niv');
     for(const key of kind==='save'?['reference','prayerNotes','discussion','actions']:kind==='assign'?['leaderId','reason']:['closingId'])payload[key]=String(fd.get(key)||'');
     if(form.dataset)form.dataset.saving='true';const r=await CARE_REVIEW.command(kind,payload,String(fd.get('requestId')),'devotion');if(form.dataset)delete form.dataset.saving;
-    if(!r.ok)return toast('Not saved',r.msg,'err');closeModal(true);toast('Devotion saved',r.msg,'ok');render();
+    if(!r.ok)return toast('Devotion not confirmed',r.msg,'err');closeModal(true);toast(r.duplicate?'Earlier action recognized':'Devotion saved',r.msg,r.duplicate?'warn':'ok');render();
   },
   'devotion-share':async d=>{
     const r=await CARE_REVIEW.command('share',{countyId:d.county,date:d.date,version:Number(d.version)},CARE_REVIEW.token(),'devotion');
-    if(!r.ok)return toast('Not shared',r.msg,'err');toast('Devotion shared','Minutes are available to the scoped staff team.','ok');render();
+    if(!r.ok)return toast('Share not confirmed',r.msg,'err');toast(r.duplicate?'Earlier action recognized':'Devotion shared',r.duplicate?r.msg:'Minutes are available to the scoped staff team.',r.duplicate?'warn':'ok');render();
   },
   'monday-paper-open': d=>{
     if(AUTH.user.roleId!=='assistant'||AUTH.user.countyId!==d.county)return toast('Not permitted','The county assistant records physical receipt.','err');
@@ -984,18 +657,18 @@ Object.assign(ACTIONS, {
     if(form.dataset)form.dataset.saving='true';
     const result=await CARE_REVIEW.command('monday_receipt',{patientId:source.patientId,sourceType,sourceId,week:String(data.get('week')),receivedDate:String(data.get('receivedDate')),physicalConfirmed:data.get('confirmed')==='on'},String(data.get('requestId')));
     if(form.dataset)delete form.dataset.saving;
-    if(!result.ok)return toast('Not saved',result.msg,'err');
-    closeModal(true);toast('Physical receipt recorded',result.msg,'ok');render();
+    if(!result.ok)return toast('Receipt not confirmed',result.msg,'err');
+    closeModal(true);toast(result.duplicate?'Earlier action recognized':'Physical receipt recorded',result.msg,result.duplicate?'warn':'ok');render();
   },
   'monday-paper-draw': async d=>{
     const result=await CARE_REVIEW.command('monday_draw',{patientId:d.patient,id:d.id,week:d.week},CARE_REVIEW.token());
-    if(!result.ok)return toast('Order not drawn',result.msg,'err');
-    toast('Area order drawn','The secretary can now guide each presentation.','ok');render();
+    if(!result.ok)return toast('Order not confirmed',result.msg,'err');
+    toast(result.duplicate?'Earlier action recognized':'Area order drawn',result.duplicate?result.msg:'The secretary can now guide each presentation.',result.duplicate?'warn':'ok');render();
   },
   'monday-paper-advance': async d=>{
     const result=await CARE_REVIEW.command('monday_advance',{patientId:d.patient,id:d.id,week:d.week,version:Number(d.version)},CARE_REVIEW.token());
-    if(!result.ok)return toast('Not advanced',result.msg,'err');
-    toast('Presentation recorded','The next assessment is now current, if any.','ok');render();
+    if(!result.ok)return toast('Advance not confirmed',result.msg,'err');
+    toast(result.duplicate?'Earlier action recognized':'Presentation recorded',result.duplicate?result.msg:'The next assessment is now current, if any.',result.duplicate?'warn':'ok');render();
   },
   'monday-note-save': () => {
     const f = document.querySelector('#mondayNoteForm');
@@ -1040,7 +713,7 @@ Object.assign(ACTIONS, {
     const defaultArea = (AUTH.user.areaIds && AUTH.user.areaIds[0]) ? areaName(AUTH.user.areaIds[0]) : (countyAreas[0]?countyAreas[0].name:countyName(countyId));
     openModal({
       title:`Propose Agenda Item · ${countyName(countyId)} Monday Sitting`,
-      sub:'Forwarded directly to the County Admin Assistant (Meeting Secretary) and Post-Close AI Processing Engine.',
+      sub:'A proposal is not a recorded decision. Automatic meeting processing is paused.',
       wide:false,
       body:`<form id="monProposeForm">
         <input type="hidden" name="countyId" value="${esc(countyId)}">
@@ -1145,22 +818,8 @@ Object.assign(ACTIONS, {
     go('monday', { tab:'agenda', county:countyId });
   },
 
-  'monday-close-and-process': (d={}) => {
-    const countyId = d.county || AUTH.user.countyId || 'kisumu';
-    const plan = MONDAY_PROC.runProcessingEngine(countyId, AUTH.user);
-    toast('Sitting Closed & AI-Processed', `${plan.countyLabel} Weekly Operational Plan & Secretary Master Pack generated.`, 'ok');
-    go('monday', { tab:'engine', county:countyId });
-  },
-
-  'monday-reopen-sitting': (d={}) => {
-    MONDAY_PROC.ensureStore();
-    const countyId = d.county || AUTH.user.countyId || 'kisumu';
-    const ag = (DB.db.mondayAgendas||[]).find(a=>a.countyId===countyId);
-    if(ag) ag.sittingStatus = 'open';
-    DB.save();
-    toast('Sitting Reopened', `${countyName(countyId)} Monday sitting reopened for addendum notes.`, 'info');
-    render();
-  },
+  'monday-close-and-process': () => toast('Automatic processing paused','No proposals, minutes or plans were changed. Record actual decisions in provisional minutes using the authorized process.','warn'),
+  'monday-reopen-sitting': () => toast('Legacy status preserved','Use the authorized process for corrections. No historical sitting status was changed.','warn'),
 
   'monday-minutes-save': async () => {
     const f=document.querySelector('#mondayMinutesForm');
@@ -1170,8 +829,8 @@ Object.assign(ACTIONS, {
     if(f.dataset)f.dataset.saving='true';
     const r=await CARE_REVIEW.command('monday_minutes',payload,String(fd.get('requestId')),'devotion');
     if(f.dataset)delete f.dataset.saving;
-    if(!r.ok)return toast('Minutes not saved',r.msg,'err');
-    toast('Provisional minutes saved',r.msg,'ok');render();
+    if(!r.ok)return toast('Minutes not confirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Provisional minutes saved',r.msg,r.duplicate?'warn':'ok');render();
   },
 
   'monday-minutes-word': (d={}) => {
@@ -1283,94 +942,13 @@ Object.assign(ACTIONS, {
     toast('Agenda broadcast sent', `Notified ${recipients.length} ${countyName(countyId)} staff accounts.`, 'ok');
   },
 
-  'foodcalc-save': () => {
-    const f = document.querySelector('#foodCalcForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const countyId = fd.get('countyId') || 'kisumu';
-    MONDAY_PROC.ensureStore();
-    DB.db.foodCalcState[countyId] = {
-      lastWeek: Number(fd.get('lastWeek')||0),
-      discharged: Number(fd.get('discharged')||0),
-      deceased: Number(fd.get('deceased')||0),
-      newIntakes: Number(fd.get('newIntakes')||0),
-      inpatient: Number(fd.get('inpatient')||0),
-      medOnly: Number(fd.get('medOnly')||0),
-      stockBg1: Number(fd.get('stockBg1')||0),
-      stockBg2: Number(fd.get('stockBg2')||0)
-    };
-    const c = MONDAY_PROC.computeFoodOrder(DB.db.foodCalcState[countyId]);
-    AUDIT.append({ actor:AUTH.user.id, action:'foodbudget.recalculated', entity:'food_budget', entityId:countyId,
-      detail:`${countyName(countyId)}: Bag1=${c.bg1ToOrder}, Bag2=${c.bg2ToOrder}, Inp=${c.inpPacks} -> ${money(c.projectedCost)}` });
-    DB.save();
-    toast('Weekly food projection updated', `Net order: ${c.bg1ToOrder} Bag 1 + ${c.bg2ToOrder} Bag 2 (${money(c.projectedCost)}).`, 'ok');
-    render();
-  },
+  'foodcalc-save': () => toast('Legacy planning paused','The old calculator does not match the requested bag policy. No planning data was changed.','warn'),
 
-  'proc-req-modal': (d={}) => {
-    const countyId = d.county || AUTH.user.countyId || 'kisumu';
-    openModal({
-      title:'Raise Policy-Checked Procurement Requisition',
-      sub:'Automatically determines quotation count, approval tier, payment channel & COI/eTIMS requirements.',
-      wide:false,
-      body:`<form id="procReqForm">
-        <input type="hidden" name="countyId" value="${esc(countyId)}">
-        <div class="field"><label>Procurement item / basket category *</label>
-          <input class="input" name="category" value="Weekly Foodbags (Bag 1 & Bag 2) — ${esc(countyName(countyId))}" required>
-        </div>
-        <div class="grid g2">
-          <div class="field"><label>Estimated total (KES) *</label><input class="input" type="number" min="100" name="amountKes" value="48500" required></div>
-          <div class="field"><label>Quotations attached *</label><input class="input" type="number" min="1" max="10" name="quotesCount" value="3" required></div>
-        </div>
-        <div class="grid g2">
-          <div class="field"><label>Payment channel *</label>
-            <select class="input" name="paymentMode">
-              <option value="Crossed Cheque">Crossed Cheque (with maturity date)</option>
-              <option value="M-Pesa Paybill">M-Pesa Official Paybill / Till</option>
-              <option value="Dual-Signatory EFT">Dual-Signatory Bank EFT</option>
-            </select>
-          </div>
-          <div class="field"><label>Cheque maturity / value date</label><input class="input" type="date" name="chequeMaturity" value="${esc(todayISO().slice(0,10))}"></div>
-        </div>
-        <div class="field"><label>KRA eTIMS / Proforma reference</label><input class="input" name="etimsRef" placeholder="e.g. ETIMS-KRA-90214"></div>
-        <label class="check"><input type="checkbox" name="coiSigned" checked> I confirm zero Conflict of Interest (COI) with the quoted suppliers per LOMAMO Procurement Policy.</label>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="proc-req-save">${ic('check',14)} Validate Policy Tier & Submit</button>`
-    });
-  },
+  // Stale links must not manufacture approved requisitions with default
+  // amounts, prechecked declarations or unverified policy tiers.
+  'proc-req-modal': () => toast('Legacy requisition paused','Use the authorized manual process. Existing requisitions are preserved for review.','warn'),
+  'proc-req-save': () => toast('Legacy requisition paused','No requisition or approval was created.','warn')
 
-  'proc-req-save': () => {
-    const f = document.querySelector('#procReqForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const amt = Number(fd.get('amountKes')||0);
-    const quotes = Number(fd.get('quotesCount')||0);
-    if(amt > 5000 && quotes < 3) return toast('Policy gate: 3 quotations required', 'Purchases above KES 5,000 require at least 3 competitive supplier quotations.', 'err');
-    if(!fd.get('coiSigned')) return toast('Conflict-of-Interest declaration required', 'Confirm the COI declaration before submitting.', 'err');
-    const tier = amt <= 5000 ? 'Tier 1 · Micro Purchase' : amt <= 50000 ? 'Tier 2 · Small Value' : amt <= 250000 ? 'Tier 3 · Medium Threshold' : 'Tier 4 · Major Tender';
-    MONDAY_PROC.ensureStore();
-    DB.db.procRequisitions.unshift({
-      id: 'PRQ-2026-' + (110 + DB.db.procRequisitions.length),
-      countyId: fd.get('countyId') || 'kisumu',
-      date: todayISO().slice(0,10),
-      category: String(fd.get('category')||'Programme Supplies').trim(),
-      amountKes: amt,
-      quotesCount: quotes,
-      tier,
-      paymentMode: fd.get('paymentMode') || 'Crossed Cheque',
-      chequeMaturity: fd.get('chequeMaturity') || todayISO().slice(0,10),
-      etimsRef: String(fd.get('etimsRef')||'Pending supplier eTIMS').trim(),
-      coiSigned: true,
-      grnVerified: false,
-      status: amt > 50000 ? 'pending_director' : 'approved'
-    });
-    AUDIT.append({ actor:AUTH.user.id, action:'procurement.requisition.created', entity:'procurement', entityId:tier, detail:`${money(amt)} (${quotes} quotes) · ${tier}` });
-    DB.save();
-    closeModal(true);
-    toast('Requisition validated & logged', `${tier} applied (${quotes} quote(s), COI signed).`, 'ok');
-    render();
-  }
 });
 
 Object.assign(FORMS, {

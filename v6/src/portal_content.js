@@ -74,11 +74,18 @@ const PORTAL_CONTENT = {
 
   /* Verified 2018-2026 cumulative impact from the County Government of Kisumu (CGK)
      & LOMAMO Foundation Partnership Brief. Zero individual patient PII appears. */
+  /* These are the Foundation's own cumulative programme totals, as published by
+     the Foundation. They are NOT counted from the operational register, and the
+     public page says so on every card. Live aggregates come from
+     `/api/public/statistics`, which computes them on the server, suppresses any
+     figure backed by fewer than five people, and refuses to mark a figure
+     publishable until a named official has reviewed it. Keeping the two apart is
+     the point: a marketing number must never be mistaken for a register count. */
   stats:[
-    { label:'Patients discharged healthy', value:'2,012', icon:'heart', note:'Cumulative 2018-2026 verified discharges across Kisumu & Homa Bay' },
-    { label:'Orphans prevented', value:'3,722', icon:'users', note:'Children kept safely in family care' },
-    { label:'Food bags delivered', value:'29,010', icon:'package', note:'Weekly Bag 1, Bag 2 & Special nutrition support' },
-    { label:'Recovery rate', value:'89%', icon:'activity', note:'Patients restored to clinical & nutritional stability' }
+    { key:'patientsDischargedHealthy', label:'Patients discharged healthy', value:'2,012', icon:'heart', note:'Cumulative 2018-2026 verified discharges, reported by the Foundation' },
+    { label:'Orphans prevented', value:'3,722', icon:'users', note:'Cumulative children kept safely in family care' },
+    { label:'Food bags delivered', value:'29,010', icon:'package', note:'Cumulative weekly Bag 1, Bag 2 & special nutrition support' },
+    { label:'Recovery rate', value:'89%', icon:'activity', note:'Cumulative patients restored to clinical & nutritional stability' }
   ],
 
   /* Additional verified cumulative household dignity & spiritual care counters (2018-2026). */
@@ -115,7 +122,7 @@ const PORTAL_CONTENT = {
     pillars:[
       { title:'1 · Bidirectional CCC / PSC Referral Synchronisation', body:'Facility Clinical Officers, Nurses and CHPs refer defaulting, malnourished or bedridden PLHIV/TB patients directly into CareLink; LOMAMO returns monthly Master Referral outcomes to the originating CCC/PSC desk.' },
       { title:'2 · Joint Community Health Promoter (CHP) Household Support', body:'Weekly home-based nutrition (Bag 1 / Bag 2), DOT adherence checks, BMI recovery monitoring and SHA registration prevent hospital readmissions and orphanhood.' },
-      { title:'3 · Privacy-Safe Data Governance (Kenya DPA 2019)', body:'County and National Government oversight accounts view verified sub-county aggregates, recovery rates and facility referral outcomes with strict k>=5 cell suppression and zero patient PII exposure.' },
+      { title:'3 · Data Governance', body:'Aggregate reporting and access controls require source verification and privacy review. Small-cell suppression alone cannot guarantee confidentiality, and CareLink does not claim statutory reporting compliance.' },
       { title:'4 · Last-Mile Health System Strengthening', body:'Emergency inpatient/outpatient cost support, Friday hospital escort transport, 10-day pyridoxine/TB stock reconciliation and 120+ day specialist PDCA clinical reviews.' }
     ]
   },
@@ -268,6 +275,52 @@ const PORTAL_CONTENT = {
 };
 
 /* ---------------- portal service ---------------- */
+/* Public aggregate release is paused pending a reviewed publication design.
+   Legacy static figures are retained as source material, not publication proof. */
+const PORTAL_STATS_LIVE = {
+  data: null,
+  loading: false,
+  error: '',
+  async load(force = false) {
+    if (this.loading) return this.data;
+    if (this.data && !force) return this.data;
+    this.loading = true;
+    try {
+      const base = (typeof SYNC !== 'undefined' && SYNC.resolveApiUrl) ? SYNC.resolveApiUrl('api/') : 'api/';
+      const res = await fetch(base + 'public/statistics', { headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const body = await res.json();
+      this.data = body && body.ok ? body : null;
+      this.error = this.data ? '' : 'Statistics unavailable';
+    } catch (e) {
+      this.error = 'Statistics unavailable';
+      this.data = null;
+    } finally {
+      this.loading = false;
+    }
+    return this.data;
+  },
+  /* The figures the page is allowed to print, keyed by the card they belong to. */
+  publishable() {
+    const figs = (this.data && this.data.figures) || {};
+    const out = {};
+    for (const [key, f] of Object.entries(figs)) {
+      if (!f || f.value === null || f.suppressed) continue;
+      if (!f.publishable) continue;
+      out[key] = f;
+    }
+    return out;
+  },
+  /* How the page describes the source of what it is showing. */
+  provenance() {
+    if (!this.data) return 'Public figures unavailable pending review';
+    const cleared = Object.keys(this.publishable()).length;
+    return cleared
+      ? 'Public figure metadata returned by the service; verify before use'
+      : 'Public figures unavailable pending review';
+  }
+};
+
 const PORTALX = {
   content(){ return PORTAL_CONTENT; },
 

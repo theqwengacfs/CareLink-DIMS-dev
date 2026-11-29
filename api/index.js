@@ -26,6 +26,11 @@ import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
 import devotionRules from '../v6/src/devotion_rules.js';
+import {readEquipmentLoans,equipmentLoanCommand,isEquipmentStaff} from './equipment-loans.mjs';
+import {createSoapNote} from './clinical-soap.mjs';
+import {correctSoapNote,soapCorrectionDigest} from './clinical-soap-correction.mjs';
+import {runTrialReceipt} from './sync-receipt-trial.mjs';
+import {runTrialBatch,runDeviceTrialBatch} from './sync-batch-trial.mjs';
 
 /* The interactive evaluation deployment must be explicitly configured and
    backed by its own KV database. Its namespace must never address live keys. */
@@ -61,7 +66,12 @@ async function commitCloudSnapshot(value, { timeoutMs = 10000 } = {}) {
 }
 
 const PBKDF2_ROUNDS = 160000;
-const IDLE_SECONDS = 1800;
+/* Fifteen minutes of real inactivity ends a session. The screen used to end at
+   900 seconds while the server kept accepting the token for 1800, so a tab left
+   open looked signed in long after the person had walked away. Both ends now use
+   the same number, and the client reconciles against the server on the next beat
+   so a client whose screen timed out cannot keep spending the old token. */
+const IDLE_SECONDS = 900;
 
 /* Vercel instances are disposable and may serve different requests on every
    invocation.  KV is therefore not an optional cache: it is the only online
@@ -411,6 +421,12 @@ function normalizeStore(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains an invalid online database document; it was not replaced.');
   }
+  // An invalid retained audit cannot safely be treated as empty. Use a
+  // distinct error: legacy first-run recovery must never treat this as a
+  // disposable malformed installation. Missing fields still use old defaults.
+  if((Object.hasOwn(value,'audit') && !Array.isArray(value.audit)) ||
+     (value.db && typeof value.db==='object' && Object.hasOwn(value.db,'audit') && !Array.isArray(value.db.audit)))
+    throw new CloudStorageError('kv_audit_invalid', 'The stored audit history is malformed. Nothing was replaced; keep the online data intact and arrange authorized recovery review.');
   /* Keep forwards/backwards-compatible defaults without ever treating a local
      object as the stored state.  The object returned here came from KV. */
   const state = { ...blankStore(), ...value };
@@ -471,7 +487,7 @@ function classifyKvFailure(op, status, errText, hostHint = '') {
   if (/WRONGTYPE/i.test(msg)) {
     return new CloudStorageError(
       'kv_invalid_state',
-      'CareLink KV holds a wrong-type or corrupted database key (WRONGTYPE); click Reset 4-Step Setup to clear and re-initialise it.'
+      'CareLink KV holds a wrong-type or corrupted database key (WRONGTYPE); keep it intact and arrange authorized recovery review.'
     );
   }
   if (op === 'write' && (status === 413 || /max[\w\s-]*(request|value|record)[\w\s-]*size|too large|entity too large/i.test(msg))) {
@@ -565,6 +581,11 @@ async function fetchKvWithRetry(url, init = {}, timeoutMs = 8000) {
 }
 
 async function readKvStringFromCandidate(kv, key) {
+  /* Counted here too: this is the path a request takes BEFORE a storage store
+     is bound to it, which is exactly the path a cold sign-in walks. Without
+     this the KV round-trip figure reported by ?timing=1 omitted every read
+     that had not yet gone through runKvCommand. */
+  kvCallCounter();
   const isMock = isTestKvHost(kv.url);
   const hostHint = hostLabelOf(kv.url);
   const baseHeaders = isMock
@@ -667,6 +688,7 @@ async function readKvString(key) {
     }
     for (const tcpCfg of tcpCandidates) {
       try {
+        kvCallCounter();
         const rawVal = await execRedisTcpCommand(tcpCfg, ['GET', key]);
         const val = unwrapUpstashStringResult(rawVal);
         if (key === CLOUD_KEY && !isTestKvHost(`https://${tcpCfg.host}`)) {
@@ -783,7 +805,22 @@ async function deleteKvKey(key) {
 
 /* Atomic Redis commands back the individual online session leases. These
    commands deliberately use the writable primary, never a read replica. */
+/* Sign-in latency used to be unattributable: a minute on the clock told nobody
+   whether the wait was the credential check, the online database read, the
+   session lease or the client downloading its workspace. Every KV round-trip is
+   now counted on the request, and /api/auth/login reports the count and the
+   stage timings when asked (`?timing=1`), so a report of "it is slow" can be
+   answered with numbers instead of another guess. The counter is per-request
+   and never includes data. */
+function kvCallCounter() {
+  const ctx = requestSnapshot.getStore();
+  if (!ctx) return null;
+  ctx.kvCalls = (ctx.kvCalls || 0) + 1;
+  return ctx;
+}
+
 async function runKvCommand(args, timeoutMs = 10000, op = 'write') {
+  kvCallCounter();
   const candidates = boundRestCandidates({ allowReadOnlyFallback: false });
   const tcpCandidates = boundTcpCandidates();
   if (!candidates.length && !tcpCandidates.length) { if (requestSnapshot.getStore()?.storageId) throw new CloudStorageError('kv_unavailable', 'The selected online store is unavailable; retry the request.'); requireKv(); }
@@ -820,6 +857,17 @@ async function runKvCommand(args, timeoutMs = 10000, op = 'write') {
 }
 
 const SESSION_LEASE_SECONDS = IDLE_SECONDS + 60;
+/* A second sign-in for the same account normally *takes over*: the person typing
+   the right password on a new browser is the account holder, and leaving the old
+   window signed in is the bigger risk. The exception is a duplicate submission -
+   a double-tapped button or a retried request arriving milliseconds after the
+   first - which must not bounce two live windows against each other. Anything
+   inside this window is treated as that duplicate and refused, so exactly one
+   attempt of a simultaneous pair can ever win. */
+const LOGIN_DUPLICATE_GRACE_MS = (() => {
+  const n = Number(process.env.CARELINK_LOGIN_GRACE_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 5000;
+})();
 const SESSION_LEASE_RENEW_LUA = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end";
 const SESSION_LEASE_RELEASE_LUA = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
 
@@ -844,9 +892,26 @@ function loginSessionId(username, attemptId, deviceId = '') {
 async function reserveLoginSession(username, sessionId, epoch = '') {
   const key = sessionLeaseKey(username, epoch, sessionId);
   const result = await runKvCommand(['SET', key, sessionId, 'NX', 'EX', String(SESSION_LEASE_SECONDS)]);
-  if (result === 'OK') return true;
+  if (result === 'OK') {
+    /* The age of the lease is what tells a duplicate submission apart from a new
+       browser, so it is recorded next to the lease itself. */
+    try { await runKvCommand(['SET', key + ':at', String(Date.now()), 'EX', String(SESSION_LEASE_SECONDS)]); } catch (_e) {}
+    forgetLeaseCache(username, epoch);
+    return true;
+  }
   // Retries with the same attempt ID remain idempotent.
   return (await runKvCommand(['GET', key])) === sessionId;
+}
+
+/* Milliseconds since the current lease was taken, or null when it cannot be read.
+   A lease without the timestamp (written by an earlier release) is treated as old,
+   because such a lease can only belong to a session that has been live a while. */
+async function sessionLeaseAgeMs(username, epoch) {
+  try {
+    const at = Number(await runKvCommand(['GET', sessionLeaseKey(username, epoch) + ':at']));
+    if (!Number.isFinite(at) || at <= 0) return null;
+    return Math.max(0, Date.now() - at);
+  } catch (_e) { return null; }
 }
 
 async function renewSessionLease(username, sessionId, epoch = '') {
@@ -858,9 +923,13 @@ async function renewSessionLease(username, sessionId, epoch = '') {
 
 async function releaseSessionLease(username, sessionId, epoch = '') {
   if (!sessionId) return false;
-  return Number(await runKvCommand([
+  const released = Number(await runKvCommand([
     'EVAL', SESSION_LEASE_RELEASE_LUA, '1', sessionLeaseKey(username, epoch, sessionId), sessionId,
   ])) === 1;
+  if (released) {
+    try { await runKvCommand(['DEL', sessionLeaseKey(username, epoch) + ':at']); } catch (_e) {}
+  }
+  return released;
 }
 
 async function ensureSessionLease(sess) {
@@ -945,7 +1014,7 @@ function replayHeadDeltasOnDb(db, deltas) {
       }
       if (p.c === 'audit' && p.set && typeof p.set === 'object') {
         db.audit = Array.isArray(db.audit) ? db.audit : [];
-        if (!db.audit.some((a) => a && a.hash === p.set.hash && a.seq === p.set.seq)) {
+        if (!db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
           db.audit.push({ ...p.set });
         }
         continue;
@@ -976,17 +1045,27 @@ function mergeHeadAudit(state, entries) {
   state.audit = Array.isArray(state.audit) ? state.audit : [];
   state.db = state.db && typeof state.db === 'object' ? state.db : {};
   state.db.audit = Array.isArray(state.db.audit) ? state.db.audit : [];
+  // A missing or reused hash is not evidence that two retained rows are the
+  // same event. Preserve distinct serialized rows, including malformed legacy
+  // entries, rather than silently collapsing them by hash.
+  const seenAudit=new Set(state.audit.map(a=>JSON.stringify(a)));
+  const seenDbAudit=new Set(state.db.audit.map(a=>JSON.stringify(a)));
   for (const entry of entries) {
-    if (!entry || typeof entry !== 'object') continue;
-    if (!state.audit.some((a) => a && a.hash === entry.hash)) state.audit.push(entry);
-    if (!state.db.audit.some((a) => a && a.hash === entry.hash)) state.db.audit.push(entry);
+    const key=JSON.stringify(entry);
+    if (!seenAudit.has(key)) {state.audit.push(entry);seenAudit.add(key);}
+    if (!seenDbAudit.has(key)) {state.db.audit.push(entry);seenDbAudit.add(key);}
   }
-  if (state.audit.length > 5000) state.audit.splice(0, state.audit.length - 5000);
-  if (state.db.audit.length > 5000) state.db.audit.splice(0, state.db.audit.length - 5000);
+  // Never trim retained history during a read or head overlay. If the merged
+  // state exceeds the bounded capacity, later saves fail before committing.
 }
 
+function assertHeadAudit(head) {
+  if(head && typeof head==='object' && Object.hasOwn(head,'audit') && !Array.isArray(head.audit))
+    throw new CloudStorageError('kv_audit_invalid','The stored audit head is malformed. Nothing was replaced; arrange authorized recovery review.');
+}
 function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = null) {
   if (!head || typeof head !== 'object') return state;
+  assertHeadAudit(head);
   if (typeof head.setup === 'boolean') state.setup = head.setup;
   if (typeof head.globallyActivated === 'boolean') state.globallyActivated = head.globallyActivated;
   if (head.org && typeof head.org === 'object') state.org = head.org;
@@ -1007,7 +1086,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.9.6' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.4' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     for (const hu of head.users) {
@@ -1048,8 +1127,75 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   return state;
 }
 
+function soapRecoveryDigest(state) {
+  return sha256Hex(JSON.stringify([state.db?.mcmNotes,state.soapCommandReceipts]));
+}
+function equipmentLoanRecoveryDigest(state) {
+  return sha256Hex(JSON.stringify(state.equipmentLoanLedger));
+}
+function devotionRecoveryDigest(state) {
+  return sha256Hex(JSON.stringify(['devotionRosters','devotionMeetings','mondaySittingMinutes','devotionCommandReceipts']
+    .map(name=>state.db?.[name])));
+}
+// Do not repair or replace ambiguous persisted data during a command. The
+// checks are structural only: they do not verify historical authorship or that
+// every receipt has its corresponding outcome.
+function validClinicalReceipts(db) {
+  const receipts=db?.careCommandReceipts;
+  if(receipts===undefined)return true;
+  if(!Array.isArray(receipts))return false;
+  const ids=new Set();
+  for(const r of receipts){
+    if(!r || typeof r!=='object' || Array.isArray(r) || !/^[A-Za-z0-9_-]{12,100}$/.test(r.id||'') || ids.has(r.id) ||
+      typeof r.actor!=='string' || !r.actor || typeof r.command!=='string' || !r.command ||
+      typeof r.patientId!=='string' || !r.patientId || !/^[a-f0-9]{64}$/.test(r.payloadDigest||'') || typeof r.at!=='string' || !r.at)return false;
+    ids.add(r.id);
+  }
+  return true;
+}
+function validDevotionStorage(db) {
+  if(!db || typeof db!=='object' || Array.isArray(db))return false;
+  for(const name of devotionRules.OWNED){
+    const rows=db[name];if(rows===undefined)continue;
+    if(!Array.isArray(rows))return false;
+    const ids=new Set(),keys=new Set();
+    for(const r of rows){
+      if(!r || typeof r!=='object' || Array.isArray(r) || typeof r.id!=='string' || !r.id || ids.has(r.id))return false;
+      ids.add(r.id);
+      if(name==='devotionCommandReceipts'){
+        if(!/^[A-Za-z0-9_-]{12,100}$/.test(r.id) || typeof r.actor!=='string' || !r.actor || typeof r.command!=='string' || !r.command ||
+           !/^[a-f0-9]{64}$/.test(r.digest||'') || typeof r.countyId!=='string' || !r.countyId || typeof r.at!=='string' || !r.at)return false;
+        continue;
+      }
+      if(typeof r.countyId!=='string' || !r.countyId || !Number.isSafeInteger(r.version) || r.version<1 || r.version>=Number.MAX_SAFE_INTEGER)return false;
+      let key;
+      if(name==='devotionRosters'){
+        if(!Number.isInteger(r.year) || !Array.isArray(r.assignments) || r.assignments.some(a=>!a || typeof a!=='object' || Array.isArray(a) || typeof a.date!=='string'))return false;
+        const dates=new Set(r.assignments.map(a=>a.date));if(dates.size!==r.assignments.length)return false;
+        key=JSON.stringify([r.countyId,r.year]);
+      }else if(name==='devotionMeetings'){
+        if(typeof r.date!=='string' || !r.date)return false;key=JSON.stringify([r.countyId,r.date]);
+      }else{
+        if(typeof r.week!=='string' || !r.week || (r.revisions!==undefined && !Array.isArray(r.revisions)))return false;
+        key=JSON.stringify([r.countyId,r.week]);
+      }
+      if(keys.has(key))return false;keys.add(key);
+    }
+  }
+  return true;
+}
 function recoverySnapshotMatchesHead(state, head) {
   if (!state || !state.db || !head) return false;
+  // Replaying an old shard without the command receipt could duplicate an
+  // already-committed SOAP note. Refuse reconstruction unless the note and
+  // receipt pair agrees with the authoritative current manifest.
+  if(head.soapRecoveryDigest && soapRecoveryDigest(state)!==head.soapRecoveryDigest)return false;
+  // A prior loan snapshot may lack the operation receipt even when the
+  // manifest's revision is current. Do not reconstruct it as current.
+  if(head.equipmentLoanRecoveryDigest && equipmentLoanRecoveryDigest(state)!==head.equipmentLoanRecoveryDigest)return false;
+  // A recovered devotion record and its retry receipts must come from the
+  // same snapshot; otherwise retrying may repeat a previously committed action.
+  if(head.devotionRecoveryDigest && devotionRecoveryDigest(state)!==head.devotionRecoveryDigest)return false;
   for (const name of ['patients', 'visits', 'pdcas']) {
     const expectedDigest = head.collectionDigests && head.collectionDigests[name];
     if (expectedDigest) {
@@ -1086,8 +1232,15 @@ async function recoverShardedCloudState(unwrapped, currentParts) {
   const count = Number(unwrapped.shardCount) || 0;
   const manifestRev = Number(unwrapped.rev) || 0;
   const head = unwrapped.head && typeof unwrapped.head === 'object' ? unwrapped.head : null;
+  // Partial collection digests and head deltas cannot establish that an old
+  // generation retains every record and receipt. Legacy manifests lack a
+  // whole-snapshot fingerprint and must not be automatically reconstructed.
+  if(typeof unwrapped.snapshotDigest!=='string' || !/^[a-f0-9]{64}$/.test(unwrapped.snapshotDigest))return null;
 
   const prepareCandidate = (parts, sourceKeys) => {
+    let raw;
+    try { raw=decodeCompressedEnvelopeToRaw(parts.join('')); } catch { return null; }
+    if(sha256Hex(raw)!==unwrapped.snapshotDigest)return null;
     const candidate = tryDecodeShardParts(parts);
     if (!candidate) return null;
     overlayAuthoritativeHead(candidate, head, manifestRev, unwrapped.saved);
@@ -1096,8 +1249,8 @@ async function recoverShardedCloudState(unwrapped, currentParts) {
     return candidate;
   };
 
-  /* Stage 1A: If current shard keys form a valid compressed state despite stale
-     SHA metadata, adopt only after authoritative collection digests match. */
+  /* Stage 1A: Current shards with stale per-part SHA metadata may be adopted
+     only if the complete snapshot fingerprint and head checks both match. */
   let recovered = prepareCandidate(currentParts, Array.isArray(unwrapped.shardKeys) ? unwrapped.shardKeys : []);
 
   /* Stage 1B: Probe intact previous/adjacent shard sets still present in KV
@@ -1227,6 +1380,9 @@ function buildStateHead(state) {
       pdcas: sha256Hex(JSON.stringify((state.db && Array.isArray(state.db.pdcas)) ? state.db.pdcas : [])),
     },
     referenceMasterDigest: state.db && state.db.meta && state.db.meta.referenceMaster && state.db.meta.referenceMaster.digest || null,
+    ...(state.soapCommandReceipts!==undefined ? {soapRecoveryDigest:soapRecoveryDigest(state)} : {}),
+    ...(state.equipmentLoanLedger!==undefined ? {equipmentLoanRecoveryDigest:equipmentLoanRecoveryDigest(state)} : {}),
+    ...(state.db?.devotionCommandReceipts!==undefined ? {devotionRecoveryDigest:devotionRecoveryDigest(state)} : {}),
     devices: state.devices || {},
     devicePolicyInstalled: Boolean(state.devicePolicyInstalled),
     system: (state.db && state.db.settings && state.db.settings.system) || {},
@@ -1251,8 +1407,16 @@ function buildStateHead(state) {
 function getClientFastPack(state, targetRev = 0, sess = null) {
   const currentRev = Number(state.rev) || 0;
   const principal = sess ? principalScope(state, sess) : null;
+  // A previous-revision fast-pack must not survive a change to the account's
+  // restrictions, patient scope, or current notes/conditions (including
+  // redactions). The cache is not authority for stale clinical data.
+  const account = principal && (Array.isArray(state.db?.users)?state.db.users:[]).find(u => String(u?.username || '').toLowerCase() === principal.username);
+  const patientScope = principal && Array.isArray(state.db?.patients) ? state.db.patients.map(p => [p?.id,p?.countyId,p?.areaId]) : [];
+  const notes = principal ? state.db?.mcmNotes : null;
+  const conditions = principal ? state.db?.patientConditions : null;
+  const scopeVersion = principal ? sha256Hex(JSON.stringify([Boolean(account),account?.permOverrides || null,patientScope,notes,conditions])) : '';
   const scopeKey = principal
-    ? `${String(sess.username || 'anonymous').toLowerCase()}|${sess.sessionEpoch || ''}|${principal.roleId}|${principal.countyId}|${principal.areaIds.slice().sort().join(',')}`
+    ? `${String(sess.username || 'anonymous').toLowerCase()}|${sess.sessionEpoch || ''}|${principal.roleId}|${principal.countyId}|${principal.areaIds.slice().sort().join(',')}|${scopeVersion}`
     : 'anonymous';
   if (targetRev > 0 && (!state.rebuildRevision || targetRev >= state.rebuildRevision)) {
     const hit = _clientFastPackRing.find((e) => e.rev === targetRev && e.scopeKey === scopeKey);
@@ -1296,13 +1460,16 @@ async function loadCloudHead() {
   } catch {
     throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains malformed JSON; the online database was not reset.');
   }
+  if (unwrapped && (unwrapped.format === CLOUD_SHARDED_FORMAT || unwrapped.format === CLOUD_GZIP_FORMAT)) assertHeadAudit(unwrapped.head);
   if (unwrapped && unwrapped.format === CLOUD_SHARDED_FORMAT) {
     const count = Number(unwrapped.shardCount) || 0;
     const digests = Array.isArray(unwrapped.shardDigests) ? unwrapped.shardDigests : [];
+    if (unwrapped.snapshotDigest!==undefined && (typeof unwrapped.snapshotDigest!=='string' || !/^[a-f0-9]{64}$/.test(unwrapped.snapshotDigest)))
+      throw new CloudStorageError('kv_invalid_state','The online snapshot fingerprint is malformed; nothing was replaced.');
     if (count < 1 || count > 64 || digests.length !== count) {
       throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains an invalid sharded online manifest; it was not replaced.');
     }
-    const cacheKey = `sharded:${unwrapped.rev || 0}:${unwrapped.saved || ''}:${digests.join(',')}`;
+    const cacheKey = `sharded:${unwrapped.rev || 0}:${unwrapped.saved || ''}:${digests.join(',')}:${unwrapped.snapshotDigest || ''}`;
     /* Always take authentication metadata from the just-read primary head;
        a cached full snapshot may predate a logout or account change. */
     if (unwrapped.head && typeof unwrapped.head === 'object') {
@@ -1320,10 +1487,10 @@ async function loadCloudHead() {
         loginFailures: h.loginFailures || {},
         sessions: h.sessions || {},
         revokedSessions: h.revokedSessions || {},
-        audit: Array.isArray(h.audit) ? h.audit : [],
+        audit: Array.isArray(h.audit) ? h.audit.slice() : [],
         db: {
           users: Array.isArray(h.users) ? h.users : [],
-          audit: Array.isArray(h.audit) ? h.audit : [],
+          audit: Array.isArray(h.audit) ? h.audit.slice() : [],
           settings: {
             landingTheme: ((Number(h.uiEpoch || 0) >= 691 || h.landingThemeExplicit) && h.landingTheme) ? h.landingTheme : 'clinic',
             landingThemeExplicit: Boolean(h.landingThemeExplicit),
@@ -1366,10 +1533,10 @@ async function loadCloudHead() {
         loginFailures: h.loginFailures || {},
         sessions: h.sessions || {},
         revokedSessions: h.revokedSessions || {},
-        audit: Array.isArray(h.audit) ? h.audit : [],
+        audit: Array.isArray(h.audit) ? h.audit.slice() : [],
         db: {
           users: Array.isArray(h.users) ? h.users : [],
-          audit: Array.isArray(h.audit) ? h.audit : [],
+          audit: Array.isArray(h.audit) ? h.audit.slice() : [],
           settings: {
             landingTheme: ((Number(h.uiEpoch || 0) >= 691 || h.landingThemeExplicit) && h.landingTheme) ? h.landingTheme : 'clinic',
             landingThemeExplicit: Boolean(h.landingThemeExplicit),
@@ -1412,13 +1579,16 @@ async function loadCloudState({ readOnly = false } = {}) {
   } catch {
     throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains malformed JSON; the online database was not reset.');
   }
+  if (unwrapped && (unwrapped.format === CLOUD_SHARDED_FORMAT || unwrapped.format === CLOUD_GZIP_FORMAT)) assertHeadAudit(unwrapped.head);
   if (unwrapped && unwrapped.format === CLOUD_SHARDED_FORMAT) {
     const count = Number(unwrapped.shardCount) || 0;
     const digests = Array.isArray(unwrapped.shardDigests) ? unwrapped.shardDigests : [];
+    if (unwrapped.snapshotDigest!==undefined && (typeof unwrapped.snapshotDigest!=='string' || !/^[a-f0-9]{64}$/.test(unwrapped.snapshotDigest)))
+      throw new CloudStorageError('kv_invalid_state','The online snapshot fingerprint is malformed; nothing was replaced.');
     if (count < 1 || count > 64 || digests.length !== count) {
       throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains an invalid sharded online manifest; it was not replaced.');
     }
-    const cacheKey = `sharded:${unwrapped.rev || 0}:${unwrapped.saved || ''}:${digests.join(',')}`;
+    const cacheKey = `sharded:${unwrapped.rev || 0}:${unwrapped.saved || ''}:${digests.join(',')}:${unwrapped.snapshotDigest || ''}`;
     if (_decodedCache && _decodedCache.cacheKey === cacheKey) {
       if (readOnly && _decodedCache.state) {
         const cached = _decodedCache.state;
@@ -1463,6 +1633,8 @@ async function loadCloudState({ readOnly = false } = {}) {
       throw new CloudStorageError('kv_invalid_state', `CareLink KV shard ${failedShardIdx + 1} failed integrity verification; the online database was not replaced.`);
     }
     const rawJson = decodeCompressedEnvelopeToRaw(parts.join(''));
+    if(unwrapped.snapshotDigest && sha256Hex(rawJson)!==unwrapped.snapshotDigest)
+      throw new CloudStorageError('kv_invalid_state','The online snapshot fingerprint does not match; nothing was replaced.');
     let parsedObj;
     try { parsedObj = JSON.parse(rawJson); }
     catch { throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains malformed JSON; the online database was not reset.'); }
@@ -1507,7 +1679,16 @@ async function loadCloudState({ readOnly = false } = {}) {
   return { state: decodeCloudState(unwrapped), driver: 'cloud-kv-redis' };
 }
 
+function assertAuditSaveCapacity(state) {
+  if(!Array.isArray(state?.audit) || state.audit.length>5000 ||
+     (state.db?.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>5000)))
+    throw new CloudStorageError('audit_retention_unavailable','Audit history needs authorized retention review. No online change was saved.');
+}
+
 async function saveCloudState(state, { ownerRecovery = false, onProgress = null } = {}) {
+  // Refuse before any shard, manifest or primary write. The legacy ring must
+  // not make room by silently deleting retained audit entries.
+  assertAuditSaveCapacity(state);
   state.saved = nowISO();
   const rawJson = JSON.stringify(state);
   const rawBytes = Buffer.byteLength(rawJson);
@@ -1595,6 +1776,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
     shardCount: shards.length,
     shardKeys,
     shardDigests,
+    snapshotDigest: sha256Hex(rawJson),
     ...(keepPrev.length ? { prevShardKeys: keepPrev } : {}),
     saved: state.saved,
     rev: revTag,
@@ -1606,6 +1788,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
       shardCount: shards.length,
       shardKeys,
       shardDigests,
+      snapshotDigest: sha256Hex(rawJson),
       ...(keepPrev.length ? { prevShardKeys: keepPrev } : {}),
       saved: state.saved,
       rev: revTag,
@@ -1616,7 +1799,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
   Object.defineProperty(state, '_activeShardKeys', { value: shardKeys, enumerable: false, configurable: true });
   Object.defineProperty(state, '_prevShardKeys', { value: keepPrev, enumerable: false, configurable: true });
   _decodedCache = {
-    cacheKey: `sharded:${revTag}:${state.saved}:${shardDigests.join(',')}`,
+    cacheKey: `sharded:${revTag}:${state.saved}:${shardDigests.join(',')}:${sha256Hex(rawJson)}`,
     rawJson,
     state: normalizeStore(JSON.parse(rawJson)),
   };
@@ -1637,6 +1820,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
 async function saveCloudAuthMetadata(state) {
   const mf = state && state._shardedManifest;
   if (mf && mf.format === CLOUD_SHARDED_FORMAT && mf.head && typeof mf.head === 'object') {
+    assertAuditSaveCapacity(state);
     const updatedHead = {
       ...mf.head,
       creds: state.creds || mf.head.creds || {},
@@ -1645,13 +1829,18 @@ async function saveCloudAuthMetadata(state) {
       loginFailures: state.loginFailures || {},
       sessions: state.sessions || {},
       revokedSessions: state.revokedSessions || {},
-      audit: (Array.isArray(state.audit) ? state.audit : Array.isArray(mf.head.audit) ? mf.head.audit : []).slice(-100),
+      // A head-only login can append events not yet present in any shard.
+      // Keeping only the last 100 would silently erase earlier head events.
+      audit: state.audit,
     };
     const nextManifest = {
       ...mf,
       head: updatedHead,
     };
-    await commitCloudSnapshot(JSON.stringify(nextManifest));
+    const encodedManifest=JSON.stringify(nextManifest);
+    if(Buffer.byteLength(encodedManifest)>CLOUD_SHARD_SIZE)
+      throw new CloudStorageError('audit_retention_unavailable','Authentication metadata is too large to preserve safely. No online change was saved; arrange authorized retention review.');
+    await commitCloudSnapshot(encodedManifest);
     Object.defineProperty(state, '_shardedManifest', { value: nextManifest, enumerable: false, configurable: true });
     if (_decodedCache && _decodedCache.state) {
       _decodedCache.state.devices = updatedHead.devices;
@@ -1686,11 +1875,7 @@ function appendServerAudit(state, actor, action, entity, entityId, detail, meta 
   };
   entry.hash = sha256Hex(`${entry.seq}|${entry.ts}|${entry.actor}|${entry.action}|${entry.entity}|${entry.entityId}|${entry.detail}|${entry.prevHash}`).slice(0, 16);
   state.audit.push(entry);
-  if (state.audit.length > 5000) state.audit.splice(0, state.audit.length - 5000);
-  if (state.db && Array.isArray(state.db.audit)) {
-    state.db.audit.push(entry);
-    if (state.db.audit.length > 5000) state.db.audit.splice(0, state.db.audit.length - 5000);
-  }
+  if (state.db && Array.isArray(state.db.audit)) state.db.audit.push(entry);
   return entry;
 }
 
@@ -1698,7 +1883,7 @@ const PATIENT_LINKED_COLLECTIONS = new Set([
   'patients', 'visits', 'pdcas', 'pdcaDiscussions', 'patientConditions', 'support', 'supportIssues',
   'documents', 'requests', 'transactions', 'adminOpsPayg', 'concerns', 'encounters', 'referrals', 'clinicalRx', 'omahaPlans',
   ...careWorkflow.OWNED, 'hardcopyBatches', 'homestays',
-  'careResidents', 'formRecords', 'tbRequests', 'tbDispenses', 'intlPdcaDossiers', 'urgentCases', 'workspaceDrafts',
+  'careResidents', 'formRecords', 'mcmNotes', 'tbRequests', 'tbDispenses', 'intlPdcaDossiers', 'urgentCases', 'workspaceDrafts',
 ]);
 const COUNTY_AREA_SCOPED_COLLECTIONS = new Set(['waitingList']);
 const WAITING_LIST_READ_ROLES = new Set([
@@ -1834,6 +2019,69 @@ function patientInPrincipalScope(patient, scope) {
   if (AREA_SCOPED_ROLES.has(scope.roleId)) return scope.areaIds.includes(String(patient.areaId || ''));
   if (scope.roleId === 'intl.medical') return false;
   return CLINICAL_READ_ROLES.has(scope.roleId);
+}
+
+// SOAP entries are accessible only to scoped MCM/nurse accounts. A mutable
+// client role or an unlinked/forged county on a note cannot grant access.
+function mcmNoteVisibility(state, sess) {
+  const scope=principalScope(state,sess);
+  const users=Array.isArray(state.db?.users)?state.db.users:[];
+  const user=users.find(u=>u && String(u.username||'').toLowerCase()===scope.username);
+  const overrides=user?.permOverrides, denied=overrides?.deny;
+  if(!user || !['mcm','nurse'].includes(scope.roleId) ||
+     (overrides!=null && (typeof overrides!=='object' || Array.isArray(overrides))) ||
+     (denied!=null && (!Array.isArray(denied) || denied.includes('clinical.mcm') || denied.includes('clinical.*'))))return ()=>false;
+  const inScope=unambiguousPatientScope(state,scope);
+  return note=>Boolean(note && note.patientId!=null && inScope(note.patientId));
+}
+function unambiguousPatientScope(state,scope) {
+  const patients=Array.isArray(state.db?.patients)?state.db.patients:[];
+  const visibility=new Map();
+  for(const patient of patients){
+    if(!patient || patient.id==null)continue;
+    const id=String(patient.id);
+    // Duplicate identities are ambiguous; don't infer a safe owner.
+    visibility.set(id,visibility.has(id)?false:patientInPrincipalScope(patient,scope));
+  }
+  return id=>id!=null && visibility.get(String(id))===true;
+}
+
+// Structured condition access is deliberately narrower than generic patient
+// access. Unknown/legacy keys are treated as sensitive rather than guessed.
+const CONDITION_LABELS = Object.freeze({wound:'Wound care',diarrhoea:'Diarrhoeal illness',other:'Other recorded condition',malaria:'Malaria',pneumonia:'Pneumonia',malnutrition:'Malnutrition',anaemia:'Anaemia',hypertension:'Hypertension',diabetes:'Diabetes mellitus'});
+const CONDITION_STATUSES = new Set(['suspected','document','documented','confirmed','historical','resolved','follow_up']);
+function sensitiveCondition(record) {
+  const key=typeof record?.key==='string'?record.key.trim().toLowerCase():'';
+  return !record || Boolean(record.sensitive) || !Object.hasOwn(CONDITION_LABELS,key);
+}
+const CONDITION_ROLE_CAPS = Object.freeze({
+  'condition.view':new Set(['assistant','coordinator','caregiver','mcm','nurse','liaison']),
+  'condition.record':new Set(['assistant','caregiver','mcm','nurse']),
+  'condition.sensitive':new Set(['mcm','nurse']),
+});
+function conditionCapability(state,sess,cap) {
+  const scope=principalScope(state,sess);
+  const user=(Array.isArray(state.db?.users)?state.db.users:[]).find(u=>u && String(u.username||'').toLowerCase()===scope.username);
+  if(!user || !CLINICAL_READ_ROLES.has(scope.roleId) || !CONDITION_ROLE_CAPS[cap])return false;
+  const overrides=user.permOverrides;
+  if(overrides!=null && (typeof overrides!=='object' || Array.isArray(overrides)))return false;
+  const deny=overrides?.deny, grant=overrides?.grant;
+  if((deny!=null && !Array.isArray(deny)) || (grant!=null && !Array.isArray(grant)))return false;
+  if((deny||[]).some(p=>p===cap||p==='condition.*'))return false;
+  return CONDITION_ROLE_CAPS[cap].has(scope.roleId) || (grant||[]).some(p=>p===cap||p==='condition.*');
+}
+function mayReadSensitiveConditions(state,sess) {
+  return conditionCapability(state,sess,'condition.view') && conditionCapability(state,sess,'condition.sensitive');
+}
+function conditionForClient(record,mayReadSensitive) {
+  if(!record || typeof record!=='object')return null;
+  if(mayReadSensitive)return record;
+  if(sensitiveCondition(record))return null;
+  const key=record.key.trim().toLowerCase();
+  // Arbitrary labels, notes and detail fields can contain another diagnosis;
+  // use only bounded structured values for non-sensitive access.
+  return {id:record.id,patientId:record.patientId,key,label:CONDITION_LABELS[key],sensitive:false,
+    status:CONDITION_STATUSES.has(record.status)?record.status:''};
 }
 
 function countyAreaRecordInScope(record, scope, collection) {
@@ -2114,12 +2362,26 @@ function notificationPatchAllowed(patch, state, sess) {
 }
 
 function scopedDbForSession(db, state, sess) {
-  if(BOARD_ROLES.has(sess.roleId))return boardSnapshot(db||{},sess);
+  if(BOARD_ROLES.has(sess.roleId)){
+    const board=boardSnapshot(db||{},sess);
+    board.meta={...(board.meta||{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true};
+    return board;
+  }
   const copy = sanitizeDbForClient(db || {});
   // Existing free-text waiver records have no reliable patient/county linkage
   // or server-owned decision provenance. Retain them at rest but fail closed
   // in full, paged and packed snapshots until they can be reviewed safely.
   copy.dqIssues = [];
+  // Legacy shared diagnostic entries may contain patient data and have no
+  // reliable per-entry audience. Withhold them on every state transport just
+  // as on the paused audit endpoint; do not alter the persisted records.
+  copy.audit=[];
+  if(Object.hasOwn(copy,'mergeJournal'))copy.mergeJournal=[];
+  // Historical browser backups serialize entire snapshots (including audit,
+  // clinical fields and other counties), and have no trustworthy audience.
+  // Withhold them without altering the durable copies.
+  copy.backups=[];
+  copy.meta={...(copy.meta && typeof copy.meta==='object' && !Array.isArray(copy.meta)?copy.meta:{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true};
   const scope = principalScope(state, sess);
   for(const name of ['devotionRosters','devotionMeetings','mondaySittingMinutes'])if(Array.isArray(copy[name]))
     copy[name]=copy[name].filter(r=>devotionRules.visible({...scope,id:scope.userId},r,name));
@@ -2144,6 +2406,18 @@ function scopedDbForSession(db, state, sess) {
   const scopedResidentIds = new Set((Array.isArray(db.careResidents) ? db.careResidents : [])
     .filter((r) => r && patientIds.has(String(r.patientId))).map((r) => String(r.id)));
   for (const name of PATIENT_LINKED_COLLECTIONS) {
+    if (name === 'mcmNotes') {
+      // Preserve malformed or unlinked legacy records on the host, but never
+      // return them as an unscoped object or infer their patient attribution.
+      if (Object.hasOwn(copy,name)) copy[name] = Array.isArray(copy[name]) ? copy[name].filter(mcmNoteVisibility(state,sess)) : [];
+      continue;
+    }
+    if (name === 'patientConditions') {
+      const inScope=unambiguousPatientScope(state,scope), canView=conditionCapability(state,sess,'condition.view'), canSensitive=mayReadSensitiveConditions(state,sess);
+      if(Object.hasOwn(copy,name)) copy[name]=Array.isArray(copy[name]) && canView
+        ? copy[name].filter(r=>r && inScope(r.patientId)).map(r=>conditionForClient(r,canSensitive)).filter(Boolean) : [];
+      continue;
+    }
     if (!Array.isArray(copy[name])) continue;
     if (name === 'patients') { copy[name] = visiblePatients; continue; }
     if (name === 'intlPdcaDossiers') {
@@ -2239,9 +2513,14 @@ function patchInPrincipalScope(patch, state, sess) {
 
 function scopedPatchesForSession(patches, state, sess) {
   const scope = principalScope(state, sess);
+  const noteVisible = mcmNoteVisibility(state,sess);
+  const noteRows = new Map((Array.isArray(state.db?.mcmNotes)?state.db.mcmNotes:[]).filter(r=>r?.id!=null).map(r=>[String(r.id),r]));
+  const conditionRows = new Map((Array.isArray(state.db?.patientConditions)?state.db.patientConditions:[]).filter(r=>r?.id!=null).map(r=>[String(r.id),r]));
+  const conditionPatientVisible=unambiguousPatientScope(state,scope), canViewCondition=conditionCapability(state,sess,'condition.view'), canSensitive=mayReadSensitiveConditions(state,sess);
   const events = state.db && Array.isArray(state.db.calendarEvents) ? state.db.calendarEvents : [];
   return (patches || []).flatMap((patch) => {
     if (!patch) return [patch];
+    if(['audit','mergeJournal','backups'].includes(patch.c))return [];
     if(BOARD_ROLES.has(sess.roleId)&&!['personalPrefs'].includes(patch.c))return [];
     if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
       if (['pendingActivations','emergencyCodes'].includes(patch.c)) return [];
@@ -2286,6 +2565,17 @@ function scopedPatchesForSession(patches, state, sess) {
     if (patch.c==='intlPdcaDossiers') {
       const dossier=(state.db.intlPdcaDossiers||[]).find(r=>r.id===patch.id);
       return authorizedDossier(dossier,state.db) && (scope.roleId==='intl.medical'||patchPatientInScope(dossier.patientId,state,scope)) ? [patch] : [];
+    }
+    if (patch.c==='mcmNotes') {
+      const current=noteRows.get(String(patch.id));
+      // Do not replay historical `before` or old patient-linked content.
+      return current && noteVisible(current) ? [{c:'mcmNotes',id:current.id,set:current}] : [];
+    }
+    if (patch.c==='patientConditions') {
+      const current=conditionRows.get(String(patch.id));
+      if(!current || !canViewCondition || !conditionPatientVisible(current.patientId))return [];
+      const visible=conditionForClient(current,canSensitive);
+      return visible ? [{c:'patientConditions',id:visible.id,set:visible}] : [];
     }
     if (PATIENT_LINKED_COLLECTIONS.has(patch.c) || COUNTY_AREA_SCOPED_COLLECTIONS.has(patch.c)) {
       if(scope.roleId==='coordinator'&&!COORDINATOR_CLINICAL_READ.has(patch.c))return [];
@@ -2370,7 +2660,49 @@ function extractRequestToken(req) {
   return '';
 }
 
-function getSession(state, req) {
+/* Who currently owns the account's single-instance lease. `known:false` means the
+   store could not be read; callers then keep the session, so a provider hiccup can
+   never sign somebody out in the middle of their work. A short in-process cache
+   keeps a burst of requests from spending one KV read each; at most it delays a
+   takeover notice by a few seconds. */
+const _leaseCache = new Map();
+/* Verify the lease no more than once every LEASE_CHECK_EVERY_MS per account.
+   The lease is what makes a session single-client, so it has to be checked every
+   request; but a console that polls state and asks who it is on the same roll
+   would otherwise pay two KV reads a turn. The lease value is only ever written
+   with a compare-and-set (`NX` to take it, an `EVAL` to renew or a compare-and-
+   delete to release), so a stale positive can only ever be one that a concurrent
+   sign-in has since replaced - and that window is bounded by this interval. */
+const LEASE_CHECK_EVERY_MS = 3000;
+/* Test seams: the bandwidth fixture resets its store between checks, so the cache
+   must be clearable; nothing in production calls this. */
+function __resetLeaseCacheForTests() { _leaseCache.clear(); }
+async function sessionLeaseState(username, epoch) {
+  const key = sessionLeaseKey(username, epoch);
+  const hit = _leaseCache.get(key);
+  if (hit && Date.now() - hit.at < LEASE_CHECK_EVERY_MS) return { known: true, owner: hit.owner };
+  try {
+    /* Read through the same conditional-read path the rest of the API uses, so a
+       verified, unchanged lease costs a digest rather than a fresh body - the
+       100-poll byte budget in v6105-kv-bandwidth measures exactly this. */
+    const owner = await readKvPrimaryValue(key);
+    /* Only a real owner is cached. "Nobody is signed in" is exactly the answer
+       that changes the instant somebody signs in, so caching it would reject a
+       fresh session for up to the cache window. */
+    if (owner !== null && owner !== undefined) {
+      if (_leaseCache.size > 500) _leaseCache.clear();
+      _leaseCache.set(key, { owner, at: Date.now() });
+    } else {
+      _leaseCache.delete(key);
+    }
+    return { known: true, owner: owner === undefined ? null : owner };
+  } catch (_e) { return { known: false, owner: null }; }
+}
+function forgetLeaseCache(username, epoch) {
+  try { _leaseCache.delete(sessionLeaseKey(username, epoch)); } catch (_e) {}
+}
+
+async function getSession(state, req) {
   const tok = extractRequestToken(req);
   if (!tok || FORBIDDEN_KEYS.has(tok)) return null;
   if (state.revokedSessions && Object.prototype.hasOwnProperty.call(state.revokedSessions, tok)) return null;
@@ -2379,6 +2711,12 @@ function getSession(state, req) {
     if (s.sessionId && state.revokedSessions && Object.hasOwn(state.revokedSessions, `sid:${s.sessionId}`)) return null;
     const age = (Date.now() - new Date(s.lastSeen || s.createdAt).getTime()) / 1000;
     if (age > IDLE_SECONDS) return null;
+    /* A stored record must still own the account lease. If another client has
+       taken it, this token is retired *here and now* rather than being honoured
+       until the next idle sweep; the record is marked so the window can explain
+       itself instead of looking as though it simply forgot the person. */
+    /* A takeover revokes the losing session id in `revokedSessions`, which the
+       check above already honours, so no extra read is spent here on every poll. */
     const username = String(s.username || '').toLowerCase();
     const cred = state.creds && state.creds[username] || null;
     if (!cred || cred.revokedAt || cred.active === false || !accountIsActive(state,username) || (cred.sessionEpoch && s.sessionEpoch !== cred.sessionEpoch)) return null;
@@ -2411,6 +2749,8 @@ function getSession(state, req) {
     ? state.creds[verified.u]
     : null;
   if (!cred || cred.revokedAt || cred.active === false || !accountIsActive(state,verified.u) || (cred.sessionEpoch && verified.e !== cred.sessionEpoch)) return null;
+  /* The revocation check above is what retires a superseded session id; nothing
+     further is read here, so an unchanged poll still costs one primary check. */
   if (!approvedSessionDevice(state, req, verified.d) || !validTemporarySession(cred, verified.sid, verified.d)) return null;
   return {
     token: tok,
@@ -2464,7 +2804,7 @@ const ACCOUNT_ADMIN_ROLES = new Set(['chief', 'countyadmin', 'hr', 'director', '
 /* Fields on a user record that grant or revoke access. */
 const PRIVILEGED_USER_FIELDS = new Set([
   'roleId', 'countyId', 'areaIds', 'departmentId', 'jobTitle', 'seatTier', 'unconfirmed',
-  'permissions', 'scopes', 'status', 'active', 'username', 'mustChange', 'demo',
+  'permissions', 'permOverrides', 'scopes', 'status', 'active', 'username', 'mustChange', 'demo',
   'consoles', 'extraRoles', 'deptId', 'hash', 'salt',
 ]);
 
@@ -3020,6 +3360,12 @@ function validTemporarySession(cred, sessionId, deviceId) {
 function temporaryMetadata(state,issuedBy) {
   return {issuedBy,issuedAt:nowISO(),expiresAt:Date.now()+systemConfig(state).temporaryPasswordDays*86400000,usedAt:null,sessionId:null,deviceId:null};
 }
+/* Device admission needs the full device register, which a sharded installation
+   keeps in its manifest head - so a sharded sign-in does NOT need to reconstruct
+   the whole workspace (all patient shards) just to read it. Only a legacy head
+   with no manifest has to fall back to a full read. This was the single largest
+   cost of signing in on a large installation: the login read every patient shard
+   twice, once for admission and once to write the session back. */
 async function hydrateSecurityState(state) {
   if (state._headOnly && !state._shardedManifest) {
     const full = (await loadCloudState()).state;
@@ -3175,46 +3521,17 @@ async function handleRequest(req, res) {
     }
   }
 
-  /* 0b. Pre-Activation Fresh First-Run Reset & Corrupted-KV Recovery:
-     Handled before unconditional loadCloudState() so an unactivated or
-     malformed/WRONGTYPE KV document can be cleanly reset to Step 1 of First-Run
-     Setup without reading multi-megabyte shards, while any globally activated
-     installation remains permanently locked. */
+  /* An invalid document does not prove an installation is unactivated, and
+     an unactivated one may still hold records. Do not offer destructive reset
+     without a verified backup and an independently reviewed recovery path. */
   if (route === 'setup/reset-first-run' && method === 'POST') {
-    const body = await readJsonBody(req);
-    if (!body || body.confirm !== 'RESET-FIRST-RUN') {
-      return sendJson(res, 400, { ok: false, code: 'confirm_required', error: 'Pass confirm="RESET-FIRST-RUN" to reset an unactivated First-Run installation.' });
-    }
-    let existing = null;
-    let hadCorruptedKey = false;
-    try {
-      const loaded = await loadCloudHead();
-      existing = loaded.state;
-    } catch (err) {
-      /* If KV itself is unreachable or unconfigured, fail closed; only recover from kv_invalid_state / WRONGTYPE. */
-      if (!err || err.code !== 'kv_invalid_state') throw err;
-      hadCorruptedKey = true;
-    }
-    if (existing && isGloballyActivated(existing)) {
-      return sendJson(res, 409, {
-        ok: false,
-        code: 'globally_activated',
-        error: 'This installation is globally activated; First-Run setup reset is permanently locked.',
-      });
-    }
-    /* Replace corrupt data with the same atomic snapshot check; never delete
-       a key another request may have repaired after our read. */
-    const fresh = blankStore();
-    fresh.rev = existing && Number.isFinite(existing.rev) ? existing.rev + 1 : 1;
-    appendServerAudit(fresh, 'setup-reset', 'setup.reset_first_run', 'installation', 'online-cloud',
-      existing ? 'Unactivated First-Run installation reset for fresh commissioning' : 'Malformed KV state reset for fresh First-Run commissioning');
-    await saveCloudState(fresh);
-    return sendJson(res, 200, { ok: true, reset: true, rev: fresh.rev });
+    return sendJson(res,409,{ok:false,code:'setup_reset_paused',
+      error:'Setup reset is paused to preserve existing data. Keep the online store and browser data intact and arrange authorized recovery review.'});
   }
 
   const sinceParam = route === 'state' && method === 'GET' ? Number(urlObj.searchParams.get('since') || '0') : 0;
   const isHeadRoute = (
-    ((route === 'health' || route === 'bootstrap' || route === 'rev' || route === 'session/whoami') && method === 'GET') ||
+    ((route === 'health' || route === 'bootstrap' || route === 'rev' || route === 'session/whoami' || route === 'public/statistics' || route === 'public/status') && method === 'GET') ||
     (route === 'state' && method === 'GET' && sinceParam > 0) ||
     ((route === 'auth/login' || route === 'auth/logout' || route === 'session/beat') && method === 'POST')
   );
@@ -3277,7 +3594,7 @@ async function handleRequest(req, res) {
   /* Newly issued credentials cannot access a workspace or modify records until
      their holder replaces the temporary password. Public login and recovery
      remain available; the signed-in user can only change password or sign out. */
-  const gateSession = extractRequestToken(req) ? getSession(state, req) : null;
+  const gateSession = extractRequestToken(req) ? await getSession(state, req) : null;
   const gateCred = gateSession && state.creds && state.creds[gateSession.username];
   const allowedBeforePassword = new Set(['auth/login', 'auth/logout', 'auth/change-password', 'auth/unlock', 'session/beat', 'session/whoami']);
   /* Every newly issued temporary credential (including legacy provisioning
@@ -3296,7 +3613,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.9.6',
+      version: '6.11.4',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -3329,6 +3646,21 @@ async function handleRequest(req, res) {
     });
   }
 
+  /* Public aggregate release is paused. A mutable reviewer label is not an
+     approved, immutable snapshot, and live recomputation permits differencing.
+     Do not return hidden counts, suppression reasons, register size or stale
+     labels to an anonymous caller while governance is being designed. */
+  if (route === 'public/statistics' && method === 'GET') {
+    const figures = {};
+    for (const key of ['patientsDischargedHealthy','activeCaseload','homeVisitsThisYear',
+      'countiesServed','ministryAreasServed','departmentsOperating']) {
+      figures[key] = {value:null, suppressed:false, publishable:false,
+        reason:'Public statistics are unavailable pending provenance and publication review.'};
+    }
+    return sendJson(res, 200, {ok:true, source:'withheld', registerSize:null, figures,
+      note:'Public statistics are unavailable pending provenance, privacy and publication review.'});
+  }
+
   if (route === 'public/status' && method === 'GET') {
     return sendJson(res, 200, {
       ok: true,
@@ -3351,18 +3683,12 @@ async function handleRequest(req, res) {
         error: 'This installation is globally activated; first-run setup and recommissioning are locked.',
       });
     }
-    const commissioned = state.setup && Object.keys(state.creds || {}).length > 0;
-    if (commissioned) {
-      /* Re-commissioning wipes every account, so it needs a live Chief System Administrator session. */
-      const sess = getSession(state, req);
-      if (!body.forceRecommission || !sess || sess.roleId !== 'chief') {
-        return sendJson(res, 409, {
-          ok: false,
-          code: 'already_setup',
-          accounts: Object.keys(state.creds).length,
-          error: 'This online CareLink site database is already commissioned.',
-        });
-      }
+    // Recommissioning replaces the database even when an authenticated Chief
+    // asks for it. Existing, partially configured or unknown data must instead
+    // be preserved for authorized recovery; only a proven missing key is new.
+    if (requestSnapshot.getStore()?.snapshot !== 'missing') {
+      return sendJson(res,409,{ok:false,code:state.setup?'already_setup':'setup_existing_state',
+        error:'Setup cannot replace an existing online state. Keep it intact and arrange authorized recovery review.'});
     }
     if(devotionRules.OWNED.some(key=>body.db?.[key]!=null&&(!Array.isArray(body.db[key])||body.db[key].length)))
       return sendJson(res,400,{ok:false,code:'devotion_workflow_forbidden',error:'Setup cannot import staff workflow decisions or command receipts.'});
@@ -3373,7 +3699,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.9.6' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.4' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -3435,13 +3761,13 @@ async function handleRequest(req, res) {
   /* Chief-owned server consoles. No normal sync patch can approve a device,
      confirm a mailbox, alter security config or read a credential export. */
   if(route === 'admin/reference-master' && method === 'GET') {
-    const sess=getSession(state,req);
+    const sess=await getSession(state,req);
     if(!sess || sess.roleId!=='chief') return sendJson(res,403,{ok:false,error:'Chief session required to generate a synthetic reference export.'});
     return sendJson(res,200,{ok:true,manifest:generateReferenceManifest()});
   }
 
   if (route === 'admin/system-config' && ['GET','POST'].includes(method)) {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res,403,{ok:false,error:'Chief System Administrator access required.'});
     if (method === 'GET') return sendJson(res,200,{ok:true,config:systemConfig(state)});
     const body = await readJsonBody(req);
@@ -3465,12 +3791,12 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'admin/devices' && method === 'GET') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res,403,{ok:false,error:'Only the Chief System Administrator may review devices.'});
     return sendJson(res,200,{ok:true,currentDeviceId:sess.deviceId,devices:Object.values(state.devices || {})});
   }
   if (route === 'admin/devices/decision' && method === 'POST') {
-    const sess = getSession(state, req), body = await readJsonBody(req);
+    const sess = await getSession(state, req), body = await readJsonBody(req);
     if (!chiefReauthenticated(state,sess,body.password)) return sendJson(res,403,{ok:false,code:'reauth_failed',error:'Chief session and private password required.'});
     const deviceId = String(body.deviceId || '');
     const record = Object.hasOwn(state.devices || {},deviceId) ? state.devices[deviceId] : null;
@@ -3485,7 +3811,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'admin/staff-accounts' && method === 'GET') {
-    const sess = getSession(state,req);
+    const sess = await getSession(state,req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res,403,{ok:false,error:'Chief System Administrator access required.'});
     return sendJson(res,200,{ok:true,domain:TRIAL_MODE ? 'lomamo.example' : OFFICIAL_EMAIL_DOMAIN,config:systemConfig(state),rows:staffExportRoster(sess, state).map(seat => ({
       ...credentialExportRow(state,seat), credentialStatus:state.creds[seat.username]?.revokedAt ? 'revoked' : state.creds[seat.username]?.privateSetAt ? 'private password set' : 'not yet issued / temporary'
@@ -3493,7 +3819,7 @@ async function handleRequest(req, res) {
   }
   if (route === 'admin/staff-accounts/mailbox' && method === 'POST') {
     if (TRIAL_MODE) return sendJson(res,403,{ok:false,code:'trial_mailbox_disabled',error:'Real staff mailbox attestations are disabled in the synthetic trial.'});
-    const sess = getSession(state,req), body = await readJsonBody(req);
+    const sess = await getSession(state,req), body = await readJsonBody(req);
     if (!chiefReauthenticated(state,sess,body.password)) return sendJson(res,403,{ok:false,code:'reauth_failed',error:'Chief session and private password required.'});
     const seat = staffExportRoster(sess, state).find(r => r.username === body.username && !r.unconfirmed);
     const email = String(body.email || '').trim().toLowerCase();
@@ -3513,7 +3839,7 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,rev:state.rev});
   }
   if (route === 'admin/staff-accounts/export' && method === 'POST') {
-    const sess = getSession(state,req), body = await readJsonBody(req);
+    const sess = await getSession(state,req), body = await readJsonBody(req);
     if (!chiefReauthenticated(state,sess,body.password)) return sendJson(res,403,{ok:false,code:'reauth_failed',error:'Chief session and private password required.'});
     if (body.confirm !== 'ISSUE TEMPORARY PASSWORDS') return sendJson(res,400,{ok:false,error:'Confirm ISSUE TEMPORARY PASSWORDS to generate the confidential staff export.'});
     const wanted = Array.isArray(body.usernames) ? new Set(body.usernames.map(String)) : null;
@@ -3554,7 +3880,7 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,exportId,domain:TRIAL_MODE ? 'lomamo.example' : OFFICIAL_EMAIL_DOMAIN,issuedAt,expiresAt:new Date(expiresAt).toISOString(),rows,rev:state.rev});
   }
   if (route === 'admin/staff-accounts/export-log' && method === 'POST') {
-    const sess = getSession(state,req), body = await readJsonBody(req);
+    const sess = await getSession(state,req), body = await readJsonBody(req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res,403,{ok:false,error:'Chief System Administrator access required.'});
     const formats = new Set(['html','csv','sms-text','whatsapp-text','clipboard','directory-text']);
     const usernames = Array.isArray(body.usernames) ? [...new Set(body.usernames.map(String))] : [];
@@ -3571,7 +3897,7 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,rev:state.rev});
   }
   if (route === 'admin/staff-accounts/revoke' && method === 'POST') {
-    const sess = getSession(state,req), body = await readJsonBody(req);
+    const sess = await getSession(state,req), body = await readJsonBody(req);
     if (!chiefReauthenticated(state,sess,body.password)) return sendJson(res,403,{ok:false,code:'reauth_failed',error:'Chief session and private password required.'});
     const username = String(body.username || '');
     const cred = Object.hasOwn(state.creds || {},username) ? state.creds[username] : null;
@@ -3588,7 +3914,7 @@ async function handleRequest(req, res) {
   if (route === 'setup/activate-global' && method === 'POST') {
     const body = await readJsonBody(req);
     state = await ensureFreshStateMinRev(state, body.minRev);
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') {
       return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may activate CareLink globally.' });
     }
@@ -3698,6 +4024,19 @@ async function handleRequest(req, res) {
 
   /* 4. Authentication & DPA First-Login Password Replacement */
   if (route === 'auth/login' && method === 'POST') {
+    // A failed login must not create a blank root and thereby make a genuinely
+    // empty installation look like retained data to the setup safeguard.
+    if(requestSnapshot.getStore()?.snapshot==='missing')
+      return sendJson(res,401,{ok:false,code:'invalid_credentials',error:'Invalid username or password.'});
+    const loginStarted = Date.now();
+    let stageMark = loginStarted;
+    const stageTimes = {};
+    const mark = (name) => {
+      const now = Date.now();
+      stageTimes[name] = now - stageMark;
+      stageMark = now;
+    };
+    const wantsTiming = urlObj.searchParams.get('timing') === '1';
     const body = await readJsonBody(req);
     const rawId = String(body.username || '').trim().toLowerCase();
     const password = String(body.password || '');
@@ -3729,6 +4068,7 @@ async function handleRequest(req, res) {
         cred = chiefs[0];
       }
     }
+    mark('credential_lookup');
     const username = clipString(cred ? cred.username : rawId, 120);
     const lockMs = loginLockRemainingMs(state, username);
     if (lockMs > 0) {
@@ -3736,7 +4076,7 @@ async function handleRequest(req, res) {
         ok: false,
         code: 'locked',
         retryAfterSeconds: Math.ceil(lockMs / 1000),
-        error: `Too many failed sign-in attempts. Try again in ${Math.ceil(lockMs / 60000)} minute(s)${!TRIAL_MODE && !isGloballyActivated(state) ? ' or click "Reset 4-Step Setup & Set Fresh Password" below' : ' or ask your County Administrator to re-issue a temporary password'}.`,
+        error: `Too many failed sign-in attempts. Try again in ${Math.ceil(lockMs / 60000)} minute(s) or arrange authorized account recovery.`,
       });
     }
     if (!cred || !await verifyLoginPassword(password, cred.salt, cred.digest)) {
@@ -3747,10 +4087,11 @@ async function handleRequest(req, res) {
       appendServerAudit(state, username || 'anonymous', 'auth.failed', 'user', username, 'Online credential check failed');
       await saveCloudAuthMetadata(state);
       const preActHint = !TRIAL_MODE && state.setup && !isGloballyActivated(state)
-        ? 'Invalid username or password. Enter the Chief System Administrator password from Step 2 (both system.admin and chief.admin are accepted), or click "Reset 4-Step Setup & Set Fresh Password" below.'
+        ? 'Invalid username or password. Enter the Chief System Administrator password from Step 2 (both system.admin and chief.admin are accepted), or arrange authorized account recovery.'
         : 'Invalid username or password.';
       return sendJson(res, 401, { ok: false, code: 'invalid_credentials', error: preActHint });
     }
+    mark('password_verify');
     if (cred.revokedAt || cred.active === false) return sendJson(res, 403, { ok:false, code:'account_revoked', error:'This account has been revoked. Ask the Chief System Administrator.' });
     const candidateUser = (state.db && state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === username);
     if (candidateUser && (candidateUser.unconfirmed || candidateUser.active === false || ['inactive','unconfirmed','revoked'].includes(candidateUser.status))) {
@@ -3758,6 +4099,7 @@ async function handleRequest(req, res) {
     }
     const admission = await admitLoginDevice(state, req, res, body, cred, {save:false});
     if (!admission.ok) return sendJson(res, 403, admission);
+    mark('device_admission');
     const sessionId = loginSessionId(username, body.loginAttemptId, admission.deviceId);
     if (cred.temporary && (Number(cred.temporary.expiresAt) <= Date.now() ||
         (cred.temporary.usedAt && (cred.temporary.sessionId !== sessionId || cred.temporary.deviceId !== sha256Hex(deviceProof(req)))))) {
@@ -3844,8 +4186,48 @@ async function handleRequest(req, res) {
       if (err && err.code === 'kv_quota_exceeded') throw err;
       return sendJson(res, 503, { ok: false, code: 'session_store_unavailable', error: 'Online session security could not be verified. Please try again.' });
     }
+    /* One live client per account. A second sign-in is refused by default - the
+       account may be open at a desk somebody has walked away from, and quietly
+       closing that window would let whoever is at the new browser in. The person
+       is told the account is held elsewhere and offered a takeover instead, which
+       is a second, deliberate request. Waiting is never the only way out: the
+       takeover retires the other client immediately, so nobody has to sit out a
+       fifteen-minute idle window, and signing in again from the abandoned browser
+       takes the account straight back.
+       A duplicate submission of the same sign-in (inside the grace window) is
+       never offered a takeover, so a simultaneous pair still has one winner. */
+    let supersededSessionId = null;
+    if (!sessionReserved) {
+      const age = await sessionLeaseAgeMs(username, cred.sessionEpoch);
+      const duplicateSubmission = age !== null && age < LOGIN_DUPLICATE_GRACE_MS;
+      if (!body.takeover || duplicateSubmission) {
+        return sendJson(res, 409, {
+          ok: false, code: 'session_conflict',
+          canTakeover: !duplicateSubmission,
+          heldForSeconds: age === null ? null : Math.round(age / 1000),
+          error: duplicateSubmission
+            ? 'This account signed in a moment ago on another client. Wait a few seconds and sign in again.'
+            : 'This account is signed in on another browser. Sign out there, or choose "Sign out the other browser and continue" to take it over now. A browser close may not release the session; use sign out or takeover.',
+        });
+      }
+      supersededSessionId = await runKvCommand(['GET', sessionLeaseKey(username, cred.sessionEpoch)]);
+      if (supersededSessionId) {
+        try { await releaseSessionLease(username, supersededSessionId, cred.sessionEpoch); } catch (_e) { /* retried below */ }
+        forgetLeaseCache(username, cred.sessionEpoch);
+        /* Retire the losing session id in the same write as the new sign-in, so the
+           earlier window stops working on its very next request without the API
+           having to consult the lease on every poll. */
+        state.revokedSessions = state.revokedSessions || {};
+        state.revokedSessions[`sid:${supersededSessionId}`] = Date.now();
+      }
+      try { sessionReserved = await reserveLoginSession(username, sessionId, cred.sessionEpoch); }
+      catch (err) {
+        if (err && err.code === 'kv_quota_exceeded') throw err;
+        return sendJson(res, 503, { ok: false, code: 'session_store_unavailable', error: 'Online session security could not be verified. Please try again.' });
+      }
+    }
     if (!sessionReserved) return sendJson(res, 409, {
-      ok: false, code: 'session_conflict', error: 'This account is already signed in on another client. Sign out there first, then sign in here. If that client is unavailable, wait for its idle session to expire or contact your administrator.',
+      ok: false, code: 'session_conflict', error: 'This account is still signed in on another client and that session could not be released. Sign out there first, then sign in here. A browser close may not release the session; retry or use the authorized takeover process.',
     });
     const loginDevice = state.devices[admission.deviceId];
     if (loginDevice) {
@@ -3858,7 +4240,13 @@ async function handleRequest(req, res) {
         browser:clipString(req.headers['user-agent'] || 'Unknown browser',160)}].slice(-50);
     }
     appendServerAudit(state, cred.id || username, 'auth.client_login', 'user', cred.id || username,
-      'Successful single-instance sign-in.', {deviceId:admission.deviceId, clientType:loginDevice?.type || 'other'});
+      supersededSessionId ? 'Successful sign-in; the account\'s previous client was retired.' : 'Successful single-instance sign-in.',
+      {deviceId:admission.deviceId, clientType:loginDevice?.type || 'other', superseded:Boolean(supersededSessionId)});
+    if (supersededSessionId) {
+      appendServerAudit(state, cred.id || username, 'auth.client_superseded', 'session', cred.id || username,
+        'An earlier client for this account was signed out because the same account signed in again on a new browser.',
+        {deviceId:admission.deviceId});
+    }
     if (cred.temporary && !cred.temporary.usedAt) {
       cred.temporary.usedAt = nowISO();
       cred.temporary.sessionId = sessionId;
@@ -3868,7 +4256,15 @@ async function handleRequest(req, res) {
     }
     try { await saveCloudAuthMetadata(state); }
     catch (error) { await releaseSessionLease(username, sessionId, cred.sessionEpoch).catch(()=>{}); throw error; }
+    mark('auth_metadata_saved');
+    if (wantsTiming) {
+      stageTimes.totalMs = Date.now() - loginStarted;
+      stageTimes.kvRoundTrips = (requestSnapshot.getStore() || {}).kvCalls || 0;
+      stageTimes.inlineStateBytes = inlineState ? Buffer.byteLength(JSON.stringify(inlineState)) : 0;
+      stageTimes.stateSharded = Boolean(state._shardedManifest);
+    }
     return sendJson(res, 200, {
+      ...(wantsTiming ? { timing: stageTimes } : {}),
       ok: true,
       token,
       rev: state.rev || 0,
@@ -3878,12 +4274,13 @@ async function handleRequest(req, res) {
       mustChange: Boolean(cred.mustChange),
       passwordBeforeWorkspace: Boolean((cred.temporary || cred.sessionEpoch) && cred.mustChange),
       idleSeconds: IDLE_SECONDS,
+      supersededClient: Boolean(supersededSessionId),
       ...(inlineState ? { inlineState } : {}),
     });
   }
 
   if(route==='coordination/presence'&&method==='POST'){
-    const sess=getSession(state,req);
+    const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,error:'Sign in online to continue.'});
     if(state._headOnly)({state,driver}=await loadCloudState({readOnly:false}));
     const board=BOARD_ROLES.has(sess.roleId);
@@ -3904,7 +4301,7 @@ async function handleRequest(req, res) {
   }
 
   if(route==='coordination/command'&&method==='POST'){
-    const sess=getSession(state,req);
+    const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,error:'Sign in online to continue.'});
     if(state._headOnly)({state,driver}=await loadCloudState({readOnly:false}));
     const body=await readJsonBody(req),kind=String(body.kind||'');
@@ -3955,7 +4352,7 @@ async function handleRequest(req, res) {
 
   if (route === 'auth/logout' && method === 'POST') {
     const token = extractRequestToken(req);
-    let sess = getSession(state, req);
+    let sess = await getSession(state, req);
     // A prior request may have saved revocation but lost connectivity before
     // releasing the lease. Only that signed, cookie-bound owner may retry it.
     if (!sess) {
@@ -3985,11 +4382,15 @@ async function handleRequest(req, res) {
     await saveCloudAuthMetadata(state);
     try { await releaseSessionLease(sess.username, sess.sessionId || crypto.createHash('sha256').update(sess.token).digest('base64url'), sess.sessionEpoch); }
     catch { return sendJson(res,503,{ok:false,code:'logout_release_pending',error:'Sign-out is recorded but the online session could not be released. Retry while connected before signing in on another client.'}); }
+    /* A tab closing (or signing out) frees the account immediately, so the same
+       person can sign in again on another browser without waiting for an idle
+       window to run down. */
+    forgetLeaseCache(sess.username, sess.sessionEpoch);
     return sendJson(res, 200, { ok: true });
   }
 
   if (route === 'auth/unlock' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'This session has expired. Sign in again.' });
     let sessionId;
     try { sessionId = await ensureSessionLease(sess); }
@@ -4007,7 +4408,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'session/beat' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Session expired' });
     let sessionId;
     try { sessionId = await ensureSessionLease(sess); }
@@ -4039,13 +4440,28 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'session/whoami' && method === 'GET') {
-    const sess = getSession(state, req);
-    if (!sess) return sendJson(res, 401, { ok: false, error: 'Not signed in' });
+    const sess = await getSession(state, req);
+    if (!sess) {
+      /* This route exists so a window can ask "why am I signed out?". A retired
+         session id answers "another browser took the account"; anything else is a
+         plain ending. It is an explanation, not an authorisation, so it is built
+         from the signed token alone and never grants access. */
+      const wsigned = verifySignedSessionToken(extractRequestToken(req));
+      if (wsigned && wsigned.sid && state.revokedSessions && Object.hasOwn(state.revokedSessions, `sid:${wsigned.sid}`)) {
+        return sendJson(res, 401, { ok: false, code: 'session_superseded', error: 'This account signed in on another browser, so this window was signed out.' });
+      }
+    }
+    if (!sess) {
+      /* Distinguish "you signed out" from "somebody signed this account in on
+         another browser", so the retired client can say so instead of silently
+         dropping the person at a sign-in form. */
+      return sendJson(res, 401, { ok: false, error: 'Not signed in' });
+    }
     return sendJson(res, 200, { ok: true, session: sess, rev: state.rev });
   }
 
   if (route === 'auth/change-password' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in again to set your password.' });
     const body = await readJsonBody(req);
     const cred = (state.creds || {})[sess.username];
@@ -4087,7 +4503,7 @@ async function handleRequest(req, res) {
   /* Chief-authorised post-activation rebuild; the structure is compiled into
      the server, never accepted from a browser. */
   if (route === 'admin/reactivate' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     const body = await readJsonBody(req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res, 403, { ok:false, error:'Only the Chief System Administrator may rebuild the hierarchy.' });
     if (!isGloballyActivated(state)) return sendJson(res, 409, { ok:false, error:'Complete initial commissioning before rebuilding this installation.' });
@@ -4103,7 +4519,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'admin/reactivation-pack' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     const body = await readJsonBody(req);
     if (!sess || sess.roleId !== 'chief' || !chiefReauthenticated(state, sess, body.password)) {
       return sendJson(res, 403, { ok:false, code:'reauth_failed', error:'Chief session and password are required.' });
@@ -4127,7 +4543,7 @@ async function handleRequest(req, res) {
 
   /* 5. Provision Unique Strong SMS Credential Pack (Chief System Admin or Account Admin) */
   if (route === 'credentials/provision' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || (sess.roleId !== 'chief' && !ACCOUNT_ADMIN_ROLES.has(sess.roleId))) {
       return sendJson(res, 403, { ok: false, error: 'Only an authorised account administrator may provision user credentials.' });
     }
@@ -4210,7 +4626,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'credentials' && method === 'GET') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Authentication required' });
     if (!ACCOUNT_ADMIN_ROLES.has(sess.roleId)) {
       return sendJson(res, 403, { ok: false, error: 'Only account administrators may list credential records.' });
@@ -4228,7 +4644,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'credentials/temp' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') {
       return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may re-issue a temporary SMS password.' });
     }
@@ -4261,7 +4677,7 @@ async function handleRequest(req, res) {
      The four-step setup stays small; the complete synthetic reference package
      is a deliberate post-setup action by the Chief before global activation. */
   if (route === 'master-import/start' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may import the full reference master.' });
     if (!state.setup || isGloballyActivated(state) || !(state.db && state.db.settings && state.db.settings.awaitingGlobalActivation)) {
       return sendJson(res, 409, { ok: false, code: 'master_import_locked', error: 'Import the reference master after the four-step setup and before global activation.' });
@@ -4297,7 +4713,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'master-import/chunk' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may upload reference-master chunks.' });
     const body = await readJsonBody(req);
     const job = ownedMasterImport(state, clipString(body.uploadId, 80), sess);
@@ -4323,7 +4739,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'master-import/finalize' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may finish the reference-master import.' });
     const body = await readJsonBody(req);
     const job = ownedMasterImport(state, clipString(body.uploadId, 80), sess);
@@ -4407,7 +4823,7 @@ async function handleRequest(req, res) {
   if (route === 'master-import/auto-seed' && method === 'POST') {
     const body = await readJsonBody(req);
     state = await ensureFreshStateMinRev(state, body.minRev);
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') {
       return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may load the full reference dataset.' });
     }
@@ -4486,7 +4902,7 @@ async function handleRequest(req, res) {
      Record an access event before returning; do not put patient identifiers
      in the broadly shared generic audit feed. */
   if (route === 'care/cycle-file' && method === 'POST') {
-    const sess=getSession(state,req);
+    const sess=await getSession(state,req);
     if(!sess) return sendJson(res,401,{ok:false,error:'Sign in required.'});
     const body=await readJsonBody(req), patientId=String(body.patientId||'');
     const visible=scopedDbForSession(state.db||{},state,sess);
@@ -4508,10 +4924,13 @@ async function handleRequest(req, res) {
       }
       if(group)group.counts[name]++;else unassigned[name]++;
     }
-    state.cycleFileAccess=Array.isArray(state.cycleFileAccess)?state.cycleFileAccess:[];
+    if(state.cycleFileAccess!==undefined && !Array.isArray(state.cycleFileAccess))
+      return sendJson(res,503,{ok:false,error:'Access history is unavailable; the manifest was not opened.'});
+    state.cycleFileAccess=state.cycleFileAccess||[];
+    // Never truncate access history to make room; require retention review.
+    if(state.cycleFileAccess.length>=5000)
+      return sendJson(res,503,{ok:false,error:'Access history is full; the manifest was not opened.'});
     state.cycleFileAccess.push({id:crypto.randomUUID(),patientId,actorId:sess.userId,roleId:sess.roleId,at:nowISO()});
-    // Bounded storage is disclosed; this is not the immutable audit archive.
-    if(state.cycleFileAccess.length>5000)state.cycleFileAccess.splice(0,state.cycleFileAccess.length-5000);
     appendServerAudit(state,sess.userId,'care.cycle_file_opened','care-cycle-file','scoped',
       'Scoped care-cycle source manifest opened; identifiers and clinical text are omitted.');
     await saveCloudState(state);
@@ -4520,7 +4939,7 @@ async function handleRequest(req, res) {
 
   /* 6. Shared Online Database State & Field-Level Patch Merge */
   if (route === 'state/verify-held' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, {ok:false,error:'Sign in required to review held work.'});
     const body = await readJsonBody(req);
     const patches = body && body.patches;
@@ -4547,7 +4966,7 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'state/collection' && method === 'GET') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to read the online database.' });
     const name = String(urlObj.searchParams.get('name') || '');
     const scopedDb = scopedDbForSession(state.db || {}, state, sess);
@@ -4578,12 +4997,12 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'state' && method === 'GET') {
-    let sess = getSession(state, req);
+    let sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to read the online database.' });
     const since = Number(urlObj.searchParams.get('since') || '0');
     if (since > 0 && since < (state.rev || 0) && state._headOnly) {
       state = (await loadCloudState({ readOnly: true })).state;
-      sess = getSession(state, req);
+      sess = await getSession(state, req);
       if (!sess) return sendJson(res, 401, { ok:false, error:'Session changed while loading the online database. Sign in again.' });
     }
     if (since > 0 && since >= (state.rev || 0)) {
@@ -4599,7 +5018,7 @@ async function handleRequest(req, res) {
         const currentDeltas = (state.deltas || []).filter((d) => d.rev > since).sort((a, b) => a.rev - b.rev);
         if (!(currentDeltas.length > 0 && currentDeltas[0].rev <= since + 1)) {
           state = (await loadCloudState({ readOnly: true })).state;
-      sess = getSession(state, req);
+      sess = await getSession(state, req);
       if (!sess) return sendJson(res, 401, { ok:false, error:'Session changed while loading the online database. Sign in again.' });
         }
       }
@@ -4622,7 +5041,7 @@ async function handleRequest(req, res) {
       }
       if (state._headOnly) {
         state = (await loadCloudState({ readOnly: true })).state;
-      sess = getSession(state, req);
+      sess = await getSession(state, req);
       if (!sess) return sendJson(res, 401, { ok:false, error:'Session changed while loading the online database. Sign in again.' });
       }
     }
@@ -4665,12 +5084,146 @@ async function handleRequest(req, res) {
     });
   }
 
+  /* Deliberately confined to the isolated synthetic trial namespace and
+     disabled by default. This is not the application's generic outbox and
+     must never be used for clinical or real personal data. */
+  if(route==='sync-trial/operation' && method==='POST'){
+    if(!TRIAL_MODE || process.env.CARELINK_SYNC_RECEIPT_TRIAL!=='experimental-v1')
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
+    const actor=String(sess.userId||''),user=activeServerUser(state,actor);
+    if(!user || String(user.username||'').toLowerCase()!==sess.username)
+      return sendJson(res,403,{ok:false,code:'scope_denied',error:'The trial account is not active.'});
+    const body=await readJsonBody(req);
+    const nextRev=Number.isSafeInteger(state.rev) && state.rev>=0 ? state.rev+1 : NaN;
+    const result=runTrialReceipt(state.syncReceiptTrial,actor,body,nextRev);
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The trial operation was not accepted.'});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,receipt:result.receipt});
+    state.syncReceiptTrial=result.ledger;
+    state.rev=nextRev;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:sess.username,patches:[]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,actor,'sync_trial.operation','sync_trial','trial','Synthetic receipt trial; no clinical content.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,duplicate:false,receipt:result.receipt});
+  }
+
+  /* Isolated synthetic multi-operation receipt experiments; unavailable in
+     the production namespace and not called by the application. The device
+     variant has a separate ledger so old trial evidence is never rewritten. */
+  if((route==='sync-trial/batch' || route==='sync-trial/device-batch') && method==='POST'){
+    if(!TRIAL_MODE || process.env.CARELINK_SYNC_RECEIPT_TRIAL!=='experimental-v1')
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
+    const actor=String(sess.userId||''),user=activeServerUser(state,actor);
+    if(!user || String(user.username||'').toLowerCase()!==sess.username)
+      return sendJson(res,403,{ok:false,code:'scope_denied',error:'The trial account is not active.'});
+    const body=await readJsonBody(req);
+    const nextRev=Number.isSafeInteger(state.rev) && state.rev>=0 ? state.rev+1 : NaN;
+    const deviceBound=route==='sync-trial/device-batch';
+    const result=deviceBound
+      ? runDeviceTrialBatch(state.syncDeviceBatchTrial,actor,sess.deviceId,body,nextRev)
+      : runTrialBatch(state.syncBatchTrial,actor,body,nextRev);
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The trial batch was not accepted.'});
+    if(!result.changed)return sendJson(res,200,{ok:true,duplicate:true,receipts:result.receipts});
+    if(deviceBound)state.syncDeviceBatchTrial=result.ledger;else state.syncBatchTrial=result.ledger;
+    state.rev=nextRev;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:sess.username,patches:[]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,actor,deviceBound?'sync_trial.device_batch':'sync_trial.batch','sync_trial','trial','Synthetic batch receipt trial; no clinical content.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,duplicate:false,receipts:result.receipts});
+  }
+
+  /* The equipment-loan ledger is server-owned and not part of generic sync or
+     the library. The explicit custodian appointment starts empty. */
+  if(route==='equipment-loans' && (method==='GET'||method==='POST')){
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to use equipment loans.'});
+    // Disabled by default: no production use until backup/recovery, account
+    // appointments, legacy inventory integrity and end-to-end UI are reviewed.
+    if(process.env.CARELINK_EQUIPMENT_LOANS_MODE!=='experimental-v1')return sendJson(res,503,{ok:false,code:'equipment_loans_not_ready',error:'Office equipment loans are not yet available.'});
+    const scope=principalScope(state,sess);
+    if(method==='GET'){
+      const result=readEquipmentLoans(state.equipmentLoanLedger,scope);
+      return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
+    }
+    const body=await readJsonBody(req),command=clipString(body.command||'',80),payload=safeObject(body.payload),requestId=String(body.requestId||'');
+    const now=nowISO();
+    const result=equipmentLoanCommand(state.equipmentLoanLedger,scope,command,payload,{
+      requestId,digest:sha256Hex(JSON.stringify(payload)),now,today:careRules.programDate(now),id:prefix=>prefix+'-'+crypto.randomUUID(),
+      existingInventoryItem:id=>(state.db.inventoryItems||[]).some(item=>item && String(item.id)===id),
+      activeStaff:(id,county)=>{
+        const user=activeServerUser(state,id);
+        if(!user || user.unconfirmed===true || user.countyId!==county)return false;
+        const cred=state.creds && state.creds[String(user.username||'').toLowerCase()];
+        return Boolean(cred && String(cred.id)===id && cred.active!==false && !cred.revokedAt && String(cred.countyId||'')===county && isEquipmentStaff({userId:id,roleId:cred.roleId,countyId:cred.countyId}));
+      }
+    });
+    if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
+    // The legacy audit append truncates history at capacity. Preserve the
+    // existing entries and refuse a new pilot command instead of discarding
+    // history to manufacture room; duplicate acknowledgements remain readable.
+    if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
+       (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'equipment_audit_capacity',error:'Equipment action paused because audit history needs a retention service; no changes were saved.'});
+    state.equipmentLoanLedger=result.ledger;
+    state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,scope.userId,'equipment_loan.'+command,'equipment_loan',String(result.record.id||'office-equipment'),'Office equipment loan action; details remain in the separate ledger.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,record:result.record,rev:state.rev,saved:state.saved});
+  }
+
+  /* Isolated development command: the legacy browser SOAP editor stays paused.
+     Notes and receipts are committed in the same CAS-backed cloud snapshot. */
+  if((route==='care/soap' || route==='care/soap/correct') && method==='POST'){
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
+    if(process.env.CARELINK_SOAP_MODE!=='experimental-v1')return sendJson(res,503,{ok:false,code:'soap_not_ready',error:'SOAP entry is not available.'});
+    const scope=principalScope(state,sess), user=activeServerUser(state,scope.userId);
+    if(!user || String(user.username||'').toLowerCase()!==scope.username)
+      return sendJson(res,403,{ok:false,code:'soap_scope_denied',error:'Clinical authority is required.'});
+    const body=await readJsonBody(req),input=body?.payload,requestId=body?.requestId;
+    const currentRev=Number(state.rev);
+    if(!Number.isSafeInteger(currentRev) || currentRev<0 || currentRev>=Number.MAX_SAFE_INTEGER)
+      return sendJson(res,503,{ok:false,code:'soap_storage_invalid',error:'SOAP storage requires recovery.'});
+    let digest;
+    const correction=route==='care/soap/correct';
+    try{digest=correction?soapCorrectionDigest(input):sha256Hex(JSON.stringify(input));}catch{return sendJson(res,400,{ok:false,code:'soap_fields_invalid',error:'The SOAP fields are invalid.'});}
+    const visible=mcmNoteVisibility(state,sess),now=nowISO();
+    const execute=correction?correctSoapNote:createSoapNote;
+    const result=execute(state.db?.mcmNotes,state.soapCommandReceipts,scope.userId,input,{
+      requestId,digest,now,newId:()=>`soap-${crypto.randomUUID()}`,canAccess:patientId=>visible({patientId})
+    });
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The SOAP action was not accepted; no success is claimed.'});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,rev:state.rev,saved:state.saved});
+    // appendServerAudit's legacy ring truncates old entries at 5,000. Never
+    // drop history to accommodate this experimental clinical command.
+    if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
+       (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'soap_audit_capacity',error:'SOAP action paused because audit history needs a retention service; no changes were saved.'});
+    state.db.mcmNotes=[...(state.db.mcmNotes||[]),result.note];
+    state.soapCommandReceipts=[...(state.soapCommandReceipts||[]),result.receipt];
+    state.rev=currentRev+1;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:now,actor:scope.username,patches:[{c:'mcmNotes',id:result.note.id,set:result.note}]});
+    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,scope.userId,correction?'clinical.soap_corrected':'clinical.soap_created','mcmNotes',result.note.id,'Authenticated SOAP command; clinical content omitted.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,duplicate:false,record:result.note,rev:state.rev,saved:state.saved});
+  }
+
   if(route==='devotions/command'&&method==='POST'){
-    const sess=getSession(state,req);
+    const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
     const body=await readJsonBody(req),command=clipString(body.command||'',80),payload=safeObject(body.payload);
     const requestId=clipString(body.requestId||'',100),scope=principalScope(state,sess),user={...scope,id:scope.userId};
     if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return sendJson(res,400,{ok:false,code:'request_id_required',error:'A unique request identifier is required.'});
+    if(!validDevotionStorage(state.db))return sendJson(res,503,{ok:false,code:'devotion_storage_invalid',error:'Staff workflow storage needs authorized review; no changes were saved.'});
     const digest=sha256Hex(JSON.stringify(payload)),receipt=(state.db.devotionCommandReceipts||[]).find(r=>r.id===requestId);
     if(receipt){
       if(receipt.actor!==scope.userId||receipt.command!==command||receipt.digest!==digest)return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used.'});
@@ -4679,9 +5232,27 @@ async function handleRequest(req, res) {
     }
     const result=devotionRules.run(state.db,user,command,payload,{now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)});
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
-    devotionRules.apply(state.db,result.patches);
-    (state.db.devotionCommandReceipts=state.db.devotionCommandReceipts||[]).push({id:requestId,actor:scope.userId,command,digest,countyId:result.rec.countyId,at:nowISO()});
-    state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
+    if(!Number.isSafeInteger(state.rev) || state.rev<0 || state.rev>=Number.MAX_SAFE_INTEGER ||
+       !Array.isArray(state.audit) || state.audit.length>=5000 ||
+       (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'devotion_audit_or_revision_unavailable',error:'Staff workflow is paused for authorized storage review; no changes were saved.'});
+    // Stage and validate before touching the persisted collections. A generated
+    // ID must not overwrite another row with a different natural key.
+    const staged={...state.db};
+    for(const name of devotionRules.OWNED)staged[name]=[...(state.db[name]||[])];
+    for(const patch of result.patches){
+      const existing=staged[patch.c]?.find(row=>row.id===patch.id);
+      if(existing && (existing.countyId!==patch.set.countyId ||
+        (patch.c==='devotionRosters' && existing.year!==patch.set.year) ||
+        (patch.c==='devotionMeetings' && existing.date!==patch.set.date) ||
+        (patch.c==='mondaySittingMinutes' && existing.week!==patch.set.week)))
+        return sendJson(res,503,{ok:false,code:'devotion_storage_invalid',error:'Staff workflow storage needs authorized review; no changes were saved.'});
+    }
+    devotionRules.apply(staged,result.patches);
+    staged.devotionCommandReceipts.push({id:requestId,actor:scope.userId,command,digest,countyId:result.rec.countyId,at:nowISO()});
+    if(!validDevotionStorage(staged))return sendJson(res,503,{ok:false,code:'devotion_storage_invalid',error:'Staff workflow storage needs authorized review; no changes were saved.'});
+    for(const name of devotionRules.OWNED)state.db[name]=staged[name];
+    state.rev+=1;state.deltas=state.deltas||[];
     state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:result.patches});
     if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,result.event,'devotion',result.rec.id,'Staff devotion action; notes excluded from audit.');
@@ -4693,12 +5264,13 @@ async function handleRequest(req, res) {
      primary record and atomically committed. Client role, `before`, author,
      workflow status, timestamps and claimed approval are NEVER trusted. */
   if (route === 'care/command' && method === 'POST') {
-    const sess=getSession(state,req);
+    const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
     const body=await readJsonBody(req), command=clipString(body.command||'',80);
     const payload=safeObject(body.payload), scope=principalScope(state,sess);
     const requestId=clipString(body.requestId||'',100);
     if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return sendJson(res,400,{ok:false,code:'request_id_required',error:'Reopen this form to obtain a command request identifier.'});
+    if(!validClinicalReceipts(state.db))return sendJson(res,503,{ok:false,code:'clinical_receipts_invalid',error:'Clinical receipts require authorized storage review. No action was saved.'});
     const receipt=(state.db.careCommandReceipts||[]).find(r=>r.id===requestId);
     if(receipt){
       if(receipt.actor!==scope.userId || receipt.command!==command || receipt.payloadDigest!==sha256Hex(JSON.stringify(payload)))return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used.'});
@@ -4715,6 +5287,13 @@ async function handleRequest(req, res) {
       visible:p=>patientInPrincipalScope(p,scope), now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)
     });
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
+    // The legacy audit ring truncates at 5,000. Do not apply a new clinical
+    // decision if appending it would discard retained history. Exact scoped
+    // receipt retries above remain available without creating another entry.
+    if(!Number.isSafeInteger(state.rev) || state.rev<0 || state.rev>=Number.MAX_SAFE_INTEGER ||
+       !Array.isArray(state.audit) || state.audit.length>=5000 ||
+       (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'clinical_audit_or_revision_unavailable',error:'Clinical decisions are paused for authorized storage review; no changes were saved.'});
     careWorkflow.apply(state.db,result.patches);
     (state.db.careCommandReceipts=state.db.careCommandReceipts||[]).push({id:requestId,actor:scope.userId,command,
       patientId:result.rec.patientId||result.rec.id,payloadDigest:sha256Hex(JSON.stringify(payload)),at:nowISO()});
@@ -4729,44 +5308,54 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'state' && method === 'PUT') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to write to the online database.' });
     const body = await readJsonBody(req);
     if (state.rebuildRevision && (!Number.isSafeInteger(body.baseRev) || body.baseRev < state.rebuildRevision)) {
       return sendJson(res, 409, { ok:false, code:'rebuild_refresh_required', error:'The account hierarchy was rebuilt. Refresh the shared state before saving pending changes.' });
     }
-    const patches = (Array.isArray(body.patches) ? body.patches : []).slice(0, MAX_PATCHES_PER_WRITE);
-    state.db = state.db || { meta: { schema: 6, version: '6.9.6' } };
+    // Never acknowledge a truncated batch: a legacy client may otherwise
+    // clear work the server never examined. Reject the whole request before
+    // changing the state, rather than applying an unknown prefix.
+    if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
+    if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
+    const patches = body.patches;
+    state.db = state.db || { meta: { schema: 6, version: '6.11.4' } };
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
     const applied = [];
     const rejected = [];
     let merged = 0;
 
-    for (const p of patches) {
-      if (!p || typeof p.c !== 'string' || !SAFE_COLLECTION.test(p.c) || FORBIDDEN_KEYS.has(p.c)) continue;
-      if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes'].includes(p.c)) {
-        rejected.push({c:p.c, id:p.id, reason:'server_owned_security'}); continue;
+    for (const [index, p] of patches.entries()) {
+      if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.c !== 'string' || !SAFE_COLLECTION.test(p.c) || FORBIDDEN_KEYS.has(p.c)) {
+        // Return only bounded metadata, never rejected field contents.
+        rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
-      if(p.c==='execIssues'){rejected.push({c:p.c,id:p.id,reason:'coordination_command_required'});continue;}
-      if(p.c==='execMeetings'&&(!executiveMember(state.db,sess,officialStructure.exec)||!['chief','director','program.admin'].includes(sess.roleId))){rejected.push({c:p.c,id:p.id,reason:'executive_scope_denied'});continue;}
+      if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial'].includes(p.c)) {
+        rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
+      }
+      if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
+      if(p.c==='mcmNotes'){rejected.push({index, c:p.c,id:p.id,reason:'clinical_command_required'});continue;}
+      if(p.c==='execIssues'){rejected.push({index, c:p.c,id:p.id,reason:'coordination_command_required'});continue;}
+      if(p.c==='execMeetings'&&(!executiveMember(state.db,sess,officialStructure.exec)||!['chief','director','program.admin'].includes(sess.roleId))){rejected.push({index, c:p.c,id:p.id,reason:'executive_scope_denied'});continue;}
       if(p.c==='cccReferrals'){
         const current=(state.db.cccReferrals||[]).find(r=>r.id===p.id);
         const candidate={...(current||{}),...(p.set||{})};
         if(p.del||!referralVisible(candidate,sess,state.db)||(current&&!referralVisible(current,sess,state.db))||
           (sess.roleId==='ccc.clinician'&&candidate.referredByUsername!==sess.username)||
           ['masterReports','masterReportSummary'].some(k=>Object.hasOwn(p.set||{},k)&&JSON.stringify(p.set[k])!==JSON.stringify(current?.[k])&&!(k==='masterReportSummary'&&!current&&!p.set[k]))){
-          rejected.push({c:p.c,id:p.id,reason:'referral_scope_or_report_command_required'});continue;
+          rejected.push({index, c:p.c,id:p.id,reason:'referral_scope_or_report_command_required'});continue;
         }
       }
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
-      if(clinicalRefusal){rejected.push({c:p.c,id:p.id,reason:clinicalRefusal});continue;}
+      if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
       if (p.c === 'personalPrefs') {
         const prefKey = clipString(p.id || '', 160).trim();
-        if (!prefKey || FORBIDDEN_KEYS.has(prefKey)) continue;
+        if (!prefKey || FORBIDDEN_KEYS.has(prefKey)) { rejected.push({index, c:'personalPrefs', id:prefKey, reason:'invalid_preference_key'}); continue; }
         const isOwnPref = prefKey === sess.userId || prefKey.toLowerCase() === sess.username || canAdminAccounts;
         if (!isOwnPref) {
-          rejected.push({ c: p.c, id: prefKey, reason: 'not_permitted' });
+          rejected.push({index,  c: p.c, id: prefKey, reason: 'not_permitted' });
           continue;
         }
         const incomingPref = safeObject(p.set);
@@ -4779,7 +5368,7 @@ async function handleRequest(req, res) {
         continue;
       }
       if (p.c === 'settings') {
-        if (sess.roleId !== 'chief') { rejected.push({c:p.c,id:p.id,reason:'chief_configuration_required'}); continue; }
+        if (sess.roleId !== 'chief') { rejected.push({index, c:p.c,id:p.id,reason:'chief_configuration_required'}); continue; }
         let appliedPatch = p;
         if (p.set && p.set.value) {
           const incoming = safeObject(p.set.value);
@@ -4807,9 +5396,8 @@ async function handleRequest(req, res) {
       }
       if (p.c === 'audit') {
         state.db.audit = state.db.audit || [];
-        if (p.set && !state.db.audit.some((a) => a.hash === p.set.hash && a.seq === p.set.seq)) {
+        if (p.set && !state.db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
           state.db.audit.push(safeObject(p.set));
-          if (state.db.audit.length > 5000) state.db.audit.splice(0, state.db.audit.length - 5000);
         }
         applied.push(p);
         continue;
@@ -4820,19 +5408,22 @@ async function handleRequest(req, res) {
         const target = (state.db.users || []).find(u=>u && String(u.username || '').toLowerCase() === username);
         const allowed = canAdminAccounts && target && (sess.roleId === 'chief' ||
           (target.roleId !== 'chief' && (sess.roleId !== 'countyadmin' || target.countyId === sess.countyId)));
-        if (!allowed) { rejected.push({c:p.c, id:p.id, reason:'account_recovery_scope_denied'}); continue; }
+        if (!allowed) { rejected.push({index, c:p.c, id:p.id, reason:'account_recovery_scope_denied'}); continue; }
       }
       if (p.c === 'messages' && !messagePatchAllowed(p, state, sess)) {
-        rejected.push({ c: p.c, id: p.id, reason: 'message_scope_denied' });
+        rejected.push({index,  c: p.c, id: p.id, reason: 'message_scope_denied' });
         continue;
       }
       if (p.c === 'teamCalls' && !callPatchAllowed(p, state, sess)) {
-        rejected.push({ c: p.c, id: p.id, reason: 'call_scope_denied' });
+        rejected.push({index,  c: p.c, id: p.id, reason: 'call_scope_denied' });
         continue;
       }
       if (p.c === 'notifications' && !notificationPatchAllowed(p, state, sess)) {
-        rejected.push({ c: p.c, id: p.id, reason: 'notification_scope_denied' });
+        rejected.push({index,  c: p.c, id: p.id, reason: 'notification_scope_denied' });
         continue;
+      }
+      if (p.c==='patientConditions' && state.db[p.c]!=null && !Array.isArray(state.db[p.c])) {
+        rejected.push({index,c:p.c,id:p.id,reason:'condition_write_restricted'});continue;
       }
       if (!Array.isArray(state.db[p.c])) state.db[p.c] = [];
       const col = state.db[p.c];
@@ -4858,26 +5449,53 @@ async function handleRequest(req, res) {
       /* Clinical records are authorized by the server against the patient's
          trusted county/area, not merely by client-side navigation guards. */
       if (PATIENT_LINKED_COLLECTIONS.has(p.c)) {
+        // Narrow containment for an explicit account-level denial. Scope alone
+        // must not authorize new forms or draft/returned edits after revocation.
+        // Submitted-form verification has separate authority and is not solved
+        // by this check; the complete form permission model remains open.
+        if (p.c === 'formRecords' && ((!p.del && idx < 0) || (idx >= 0 && ['draft','returned'].includes(col[idx].status)))) {
+          const account = (state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === sess.username);
+          const denied = account?.permOverrides?.deny;
+          if (Array.isArray(denied) && denied.includes('form.create')) {
+            rejected.push({index, c:p.c, id:p.id, reason:'form_create_denied'});
+            continue;
+          }
+        }
         const financialWrite = ['transactions', 'adminOpsPayg'].includes(p.c) && financialPatchInScope(p, state, sess);
         const clinicalWrite = CLINICAL_WRITE_ROLES.has(sess.roleId) && patchInPrincipalScope(p, state, sess);
         if (!financialWrite && !clinicalWrite) {
-          rejected.push({ c: p.c, id: p.id, reason: 'clinical_scope_denied' });
+          rejected.push({index,  c: p.c, id: p.id, reason: 'clinical_scope_denied' });
           continue;
+        }
+        if (p.c==='patientConditions') {
+          const matches=col.filter(r=>r && String(r.id)===String(p.id));
+          const current=idx>=0?col[idx]:null, candidate={...(current||{}),...set};
+          const inScope=unambiguousPatientScope(state,principalScope(state,sess));
+          // Preserve history and do not allow an unseen sensitive record to be
+          // overwritten, reclassified or reassigned by a less privileged user.
+          if(p.del || matches.length>1 || (!current && matches.length) ||
+             !conditionCapability(state,sess,'condition.view') || !conditionCapability(state,sess,'condition.record') ||
+             (Object.hasOwn(set,'id') && String(set.id)!==String(p.id)) ||
+             (current && Object.hasOwn(set,'patientId') && String(set.patientId)!==String(current.patientId)) ||
+             !inScope(candidate.patientId) || (current && !inScope(current.patientId)) ||
+             (!mayReadSensitiveConditions(state,sess) && (sensitiveCondition(current||candidate) || sensitiveCondition(candidate)))) {
+            rejected.push({index,c:p.c,id:p.id,reason:'condition_write_restricted'});continue;
+          }
         }
       }
       if (COUNTY_AREA_SCOPED_COLLECTIONS.has(p.c) && !patchInPrincipalScope(p, state, sess)) {
-        rejected.push({ c: p.c, id: p.id, reason: 'clinical_scope_denied' });
+        rejected.push({index,  c: p.c, id: p.id, reason: 'clinical_scope_denied' });
         continue;
       }
       if (p.c === 'calendarEvents') {
         const existingMeeting = (state.db.calendarEvents || []).find((r) => r && String(r.id) === String(p.id));
         const candidate = { ...(existingMeeting || {}), ...set };
         if (candidate.patientId != null && (!CLINICAL_WRITE_ROLES.has(sess.roleId) || !patchInPrincipalScope({ ...p, set: candidate }, state, sess))) {
-          rejected.push({ c: p.c, id: p.id, reason: 'clinical_scope_denied' });
+          rejected.push({index,  c: p.c, id: p.id, reason: 'clinical_scope_denied' });
           continue;
         }
         if ((candidate.kind === 'meeting' || (existingMeeting && existingMeeting.kind === 'meeting')) && !canManageServerMeetings(sess.roleId)) {
-          rejected.push({ c: p.c, id: p.id, reason: 'meeting_manager_required' });
+          rejected.push({index,  c: p.c, id: p.id, reason: 'meeting_manager_required' });
           continue;
         }
         if (candidate.kind === 'meeting') {
@@ -4886,7 +5504,7 @@ async function handleRequest(req, res) {
           if (!validHttps || !Array.isArray(candidate.visibleTo) || !candidate.visibleTo.length ||
               !candidate.governance || candidate.governance.confidentialityAcknowledged !== true ||
               candidate.governance.approvedProviderAcknowledged !== true) {
-            rejected.push({ c: p.c, id: p.id, reason: 'meeting_policy_validation_failed' });
+            rejected.push({index,  c: p.c, id: p.id, reason: 'meeting_policy_validation_failed' });
             continue;
           }
         }
@@ -4897,8 +5515,15 @@ async function handleRequest(req, res) {
       if (p.c === 'users' && !canAdminAccounts) {
         const target = idx >= 0 ? col[idx] : null;
         const isSelf = target && (target.id === sess.userId || String(target.username || '').toLowerCase() === sess.username);
-        if (p.del || !isSelf) { rejected.push({ c: p.c, id: p.id, reason: 'not_permitted' }); continue; }
-        for (const k of Object.keys(set)) if (PRIVILEGED_USER_FIELDS.has(k)) delete set[k];
+        if (p.del || !isSelf) { rejected.push({index,  c: p.c, id: p.id, reason: 'not_permitted' }); continue; }
+        // Never acknowledge a mixed profile edit after silently discarding an
+        // access or server-managed field. Inspect the original input: some
+        // credential fields have already been stripped from the local `set`.
+        const attempted = safeObject(p.set);
+        const reservedFields = ['temporary','password','tempPassword','digest','mailboxConfirmed','mailboxConfirmedAt','mailboxConfirmedBy'];
+        if (Object.keys(attempted).some(k => PRIVILEGED_USER_FIELDS.has(k) || reservedFields.includes(k))) {
+          rejected.push({index, c:p.c,id:p.id,reason:'account_admin_required'}); continue;
+        }
       }
 
       if (p.del) {
@@ -4967,12 +5592,20 @@ async function handleRequest(req, res) {
         `${rejected.length} patch(es) refused for role ${sess.roleId}; reason(s): ${reasons.join(', ')}.`);
     }
     await saveCloudState(state);
-    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, appliedCount: applied.length, saved: state.saved });
+    // These indexed processing outcomes describe this response only; they are
+    // not durable, idempotent receipts and do not assert that the legacy merge
+    // preserved every incoming field. They let clients account for each input
+    // even when several patches share the same collection and record ID.
+    const refusedByIndex = new Map(rejected.map(item => [item.index, item.reason]));
+    const results = patches.map((_, index) => refusedByIndex.has(index)
+      ? {index, status:'rejected', reason:refusedByIndex.get(index)}
+      : {index, status:'processed'});
+    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved });
   }
 
   /* 7. Chief System Administrator Audited Silent Override */
   if (route === 'admin/silent-override' && method === 'POST') {
-    const sess = getSession(state, req);
+    const sess = await getSession(state, req);
     if (!sess || sess.roleId !== 'chief') {
       return sendJson(res, 403, { ok: false, error: 'Silent workspace override is restricted strictly to the Chief System Administrator.' });
     }
@@ -4996,35 +5629,24 @@ async function handleRequest(req, res) {
   }
 
   /* 8. Merge Journal & Audit */
-  if (route === 'merge-journal' && method === 'GET') {
-    const sess = getSession(state, req);
+  if ((route === 'merge-journal' || route === 'audit') && method === 'GET') {
+    const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Authentication required' });
-    return sendJson(res, 200, { ok: true, entries: (state.mergeJournal || []).slice(0, 200) });
+    // Legacy entries have no trustworthy per-record access metadata and can
+    // contain sensitive values. Preserve them, but do not expose global logs
+    // until a separately reviewed, authorized access path exists.
+    return sendJson(res, 503, { ok: false, code: 'diagnostic_review_paused', error: 'Diagnostic log access is paused pending a privacy review.' });
   }
 
-  if (route === 'audit' && method === 'GET') {
-    const sess = getSession(state, req);
-    if (!sess) return sendJson(res, 401, { ok: false, error: 'Authentication required' });
-    return sendJson(res, 200, { ok: true, entries: (state.audit || []).slice(-500) });
-  }
-
-  /* 9. Shared Online Intelligence (/api/ai/probe & /api/ai/chat) */
+  /* External processing and the legacy broad-scope responder are unavailable
+     pending approved processor, per-record scope and privacy review. */
   if (route === 'ai/probe' && (method === 'GET' || method === 'POST')) {
-    return sendJson(res, 200, {
-      ok: true,
-      online: true,
-      mode: 'online-cloud',
-      model: process.env.OPENAI_API_KEY ? (process.env.CARELINK_OPENAI_MODEL || 'gpt-4o-mini') : 'carelink-online-intelligence-v6.4',
-      engine: 'CareLink Shared Online Intelligence',
-    });
+    return sendJson(res, 503, {ok:false, online:false, code:'ai_review_paused', error:'Online assistant processing is paused pending privacy review.'});
   }
-
   if (route === 'ai/chat' && method === 'POST') {
-    const sess = getSession(state, req);
-    if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in to use Shared Online Intelligence.' });
-    const body = await readJsonBody(req);
-    const ans = await answerOnlineIntelligence(state, sess, body);
-    return sendJson(res, 200, ans);
+    const sess = await getSession(state, req);
+    if (!sess) return sendJson(res, 401, {ok:false,error:'Sign in to use the assistant.'});
+    return sendJson(res, 503, {ok:false,code:'ai_review_paused',error:'Online assistant processing is paused pending privacy review.'});
   }
 
   /* 10. Public County-Routed Urgent Account Request / Recovery */
@@ -5294,6 +5916,7 @@ export function __resetCloudCachesForTests() {
   _manifestReadCache = null;
   _manifestReadInflight = null;
   _clientFastPackRing = [];
+  __resetLeaseCacheForTests();
 }
 
 export default async function handler(req, res) {

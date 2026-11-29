@@ -3,7 +3,7 @@ const {dispatchWithDeviceCookie}=require('./device-cookies.cjs');
 const requireCrypto = require('node:crypto');
 /* End-to-end verification of:
    1. Real Upstash REST verbatim-body KV behavior (double-JSON-string prevention & healing)
-   2. Pre-activation First-Run Reset (`POST /api/setup/reset-first-run`) + permanent post-activation 409 lock
+   2. Non-destructive refusal of First-Run Reset and preservation of malformed state
    3. Zero-local-drive Cloud Auto-Feed of the 100%-complete 4,000-patient dataset (`POST /api/master-import/auto-seed`)
    4. Automatic Upstash Free-Tier (<1 MB per command) sharded KV fallback & paged Tablet reconstruction
    5. Intact manual CSV Master Import (`IMPORTER`) after Cloud Auto-Feed */
@@ -152,16 +152,21 @@ global.fetch = async (input, init = {}) => {
   const brokenBody = await brokenHealth.json();
   assert.equal(brokenBody.code, 'kv_invalid_state');
 
-  /* 2. Repair & reset via UI action `reset-first-run-fresh` -> `POST /api/setup/reset-first-run` */
-  const pc = client();
-  pc.run('SYNC.queue = () => {}; LOGIN6.error = "CareLink KV contains an invalid online database document; it was not replaced.";');
+  /* 2. A damaged value is not proof that the installation is disposable. */
+  const pc = client(),brokenRoot=kv.get('carelink_cloud_v66');
+  pc.run(`SYNC.queue=()=>{};LOGIN6.error='CareLink KV contains an invalid online database document; it was not replaced.';
+    DB.db=DB.blank();DB.db.meta.syntheticPending='preserve';localStorage.setItem(DB.KEY,'synthetic-held-data');SYNC.sessionToken='synthetic-held-session';`);
   const brokenLoginHtml = pc.run('renderLogin6()');
-  assert.ok(/data-act="reset-first-run-fresh"/.test(brokenLoginHtml), 'Sign-In must surface 1-click KV repair button when pre-activation KV error occurs');
-
+  assert.doesNotMatch(brokenLoginHtml,/data-act="reset-first-run-fresh"/,'do not offer a destructive repair');
   await pc.run(`ACTIONS['reset-first-run-fresh']()`);
-  assert.equal(pc.run('APPX.screen'), 'onboard', 'Resetting pre-activation KV must bring user cleanly to Step 1 of First-Run Setup');
-  assert.equal(pc.run('ONB.step'), 1);
-  assert.equal(pc.run('APPX.host.setup'), false);
+  assert.equal(pc.run('DB.db.meta.syntheticPending'),'preserve');assert.equal(pc.run('localStorage.getItem(DB.KEY)'),'synthetic-held-data');
+  assert.equal(pc.run('SYNC.sessionToken'),'synthetic-held-session');
+  const refusedReset=await apiFetch('api/setup/reset-first-run',{method:'POST',body:{confirm:'RESET-FIRST-RUN'}});
+  assert.equal(refusedReset.status,409);assert.equal((await refusedReset.json()).code,'setup_reset_paused');assert.equal(kv.get('carelink_cloud_v66'),brokenRoot);
+  // The fixture now starts a separate, explicitly empty installation; this
+  // map deletion is test setup, not an app recovery operation.
+  kv.delete('carelink_cloud_v66');__resetCloudCachesForTests();
+  pc.run(`SYNC.sessionToken=null;DB.db=DB.blank();APPX.host={setup:false,globallyActivated:false};ONB.host=APPX.host;ONB.step=1;`);
 
   /* 3. Enforce Upstash Free-Tier 1 MB single-key cap + Upstash Global Read-Replica Lag
         while commissioning `system.admin` + auto-feeding the 4,000-patient register! */
@@ -199,8 +204,13 @@ global.fetch = async (input, init = {}) => {
   assert.equal(pc.run('REPORTS.dataQuality(AUTH.user).length'), 0);
   assert.ok(maxShardWriteBytes > 0 && maxShardWriteBytes <= 1024 * 1024, `Every Free-Tier KV shard write stayed <= 1 MiB (max ${maxShardWriteBytes})`);
 
-  /* 4. Verify manual CSV Master Import (`IMPORTER`) still works cleanly alongside the 4,000-patient dataset */
-  pc.run(`(()=>{
+  /* 4. Exercise the legacy CSV importer on an isolated synthetic copy. Its
+     patient create is not accepted by the hosted enrolment boundary, so it
+     must not be represented as saved or mixed into the activation session. */
+  const importer=client();
+  importer.ctx.__fixture=pc.run('JSON.stringify(DB.db)');
+  importer.run(`DB.db=JSON.parse(__fixture);AUTH.user=DB.db.users.find(u=>u.roleId==='chief');SYNC.queue=()=>{};`);
+  importer.run(`(()=>{
     const csv = 'Patient Name,File Number,Ministry Area,CCC Number,Phone,Sex,Age,Intake Date,Status,Referral Source,Caregiver,Weight (kg),Diagnosis,Household Children,Discharge Date\\n"Jane Atieno Test","LOM-IMP-9999","Nyalenda","CCC/999999","0700109999","F",36,"2026-04-10","Active","JOOTRH","Caregiver Nyalenda",60,"HIV - on ART",2,""';
     const parsed = IMPORTER.parseCSV(csv);
     IMPORTER.reset();
@@ -211,7 +221,11 @@ global.fetch = async (input, init = {}) => {
     IMPORTER.validate();
     IMPORTER.commit();
   })()`);
-  assert.equal(pc.run('DB.db.patients.length'), 4001, 'Manual CSV Master Import must still create incremental patient records cleanly');
+  assert.equal(importer.run('DB.db.patients.length'), 4001, 'legacy CSV importer creates an unsaved record in the isolated synthetic copy');
+  assert.equal(pc.run('SYNC.hasPendingLocal()'), false, 'activation session contains no pending import');
+  const expectedPatientIds = JSON.parse(pc.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi' && !String(p.id).startsWith('imp')).map(p=>p.id))`));
+  const expectedVisitCount = Number(pc.run(`DB.db.visits.filter(v=>${JSON.stringify(expectedPatientIds)}.includes(String(v.patientId))).length`));
+  const secondAreaPatientIds = JSON.parse(pc.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && ['nairobird','nyahera'].includes(p.areaId)).map(p=>p.id))`));
 
   /* 5. Activate System Globally and verify permanent First-Run Reset lock + fresh Tablet reconstruction */
   const pack = await pc.run('PROD_SETUP.activateSystemGlobally({})');
@@ -228,9 +242,8 @@ global.fetch = async (input, init = {}) => {
   simulateReadReplicaLag = false;
   const staff = pack.rows.find((r) => r.username === 'caregiver.ombeyi');
   assert.ok(staff, 'a ministry-area clinical account must be available for scoped reconstruction');
-  const expectedPatientIds = JSON.parse(pc.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi' && !String(p.id).startsWith('imp')).map(p=>p.id))`));
+  assert.equal(pc.run('DB.db.patients.length'), 0, 'the refreshed Chief projection withholds clinical records');
   assert.ok(expectedPatientIds.length > 0 && expectedPatientIds.length < 3334, 'caregiver receives a scoped subset, not the full database');
-  const expectedVisitCount = Number(pc.run(`DB.db.visits.filter(v=>${JSON.stringify(expectedPatientIds)}.includes(String(v.patientId))).length`));
   const tablet = client();
   tablet.run('SYNC.queue = () => {}; DB.load();');
   const health = await tablet.run('hostProbe()');
@@ -247,8 +260,8 @@ global.fetch = async (input, init = {}) => {
   assert.equal(tablet.run('DB.db.visits.length'), expectedVisitCount, 'only assigned-area visit records are reconstructed');
   assert.equal(shardWritesWithTtl, 0, 'New immutable shard writes must not use Redis TTLs that can expire/evict active records');
 
-  /* Corrupt the active shard 2, then verify recovery from the retained prior
-     complete shard snapshot, preserving every real cloud record and repairing KV. */
+  /* A previous generation can be valid gzip yet omit other collections or
+     receipts. A damaged current generation must not promote a stale one. */
   simulateReadReplicaLag = false;
   const activeManifestRaw = kv.get('carelink_cloud_v66');
   const activeManifest = JSON.parse(activeManifestRaw);
@@ -256,20 +269,16 @@ global.fetch = async (input, init = {}) => {
     'Each sharded manifest retains its previous immutable snapshot for safe recovery');
   const activeShard2Key = activeManifest.shardKeys[1];
   assert.ok(activeShard2Key, 'Large CareLink data set must have a second active shard');
+  const intactShard=kv.get(activeShard2Key);
   kv.set(activeShard2Key, 'corrupted-shard-2');
   __resetCloudCachesForTests(); /* emulate a fresh serverless instance with no trusted in-memory snapshot */
   const repairedRead = await apiFetch('api/state', {
     headers: { Authorization: `Bearer ${tablet.run('SYNC.sessionToken')}` },
   });
-  assert.equal(repairedRead.status, 200, 'A valid previous full snapshot must automatically recover a corrupted active shard');
-  const repairedManifest = JSON.parse(kv.get('carelink_cloud_v66'));
-  assert.notEqual(repairedManifest.shardKeys[1], activeShard2Key, 'Recovery must publish fresh immutable shard keys');
-  assert.equal(repairedManifest.head.globallyActivated, true, 'Recovery must preserve Global System Activation from authoritative head metadata');
-  assert.equal(repairedManifest.head.hasLargeCollections, true, 'Recovery must preserve large live database metadata');
-  const repairedShard = JSON.parse(kv.get(repairedManifest.shardKeys[1]));
-  assert.equal(crypto.createHash('sha256').update(repairedShard).digest('hex'), repairedManifest.shardDigests[1],
-    'Repaired shard 2 must match its committed SHA-256 digest');
-  assert.equal(tablet.run('DB.db.patients.length'), expectedPatientIds.length, 'Shard repair leaves the already-authorized patient subset intact on the tablet');
+  assert.equal(repairedRead.status, 503, 'A different prior generation must not be promoted');
+  assert.equal(kv.get('carelink_cloud_v66'),activeManifestRaw,'failed reconstruction leaves the manifest untouched');
+  assert.equal(tablet.run('DB.db.patients.length'), expectedPatientIds.length, 'Failed reconstruction leaves the tablet workspace intact');
+  kv.set(activeShard2Key,intactShard);__resetCloudCachesForTests();
 
 
   /* 6. Regression proof for "Verifying..." hang prevention:
@@ -300,7 +309,6 @@ global.fetch = async (input, init = {}) => {
 
   const secondStaff = pack.rows.find((r) => r.username === 'caregiver.nairobird');
   assert.ok(secondStaff, 'Activation must issue a second, distinct scoped caregiver for isolated login tests');
-  const secondAreaPatientIds = JSON.parse(pc.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && ['nairobird','nyahera'].includes(p.areaId)).map(p=>p.id))`));
   const setsBeforeLogin = kvSetCounter;
   const bufferLogin = await (async () => {
     const req = {
@@ -480,7 +488,7 @@ global.fetch = async (input, init = {}) => {
     'Unrecoverable integrity failure must leave the original online manifest untouched');
 
 
-  console.log('kv-recovery-and-autofeed: real Upstash verbatim KV + reset-first-run + 4,000-patient zero-file Cloud Auto-Feed + Free-Tier <1 MiB KV sharding + Verifying-hang prevention + 0ms boot/alias/path fixes + intact Master Import passed');
+  console.log('kv-recovery-and-autofeed: simulated Upstash KV + reset-first-run + synthetic auto-feed and sharding + login recovery + isolated unsaved CSV import passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -75,6 +75,19 @@ function renderLiaison(user){
   const done = mine.filter(r=>r.status==='completed');
   const feedbackItems = mine.filter(r=>r.postFollowUp);
   const unacked = feedbackItems.filter(r=>!r.postFollowUp.hospitalAck);
+  // A form describes a recorded encounter, not a confirmed current admission.
+  // Restrict the panel to patients in this focal person's assignments and the
+  // existing form visibility policy; never infer an outpatient from missing data.
+  const assignedPatientIds=new Set(mine.map(r=>r.patientId).filter(Boolean));
+  const forms=(typeof FORMSX!=='undefined' ? FORMSX.records(user) : [])
+    .filter(r=>assignedPatientIds.has(r.patientId) && ['submitted','verified'].includes(r.status));
+  const hospitalForms=kind=>forms.filter(r=>r.kind===kind);
+  const formSection=(kind,title)=>card(title,table([
+    {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||'Patient not available')},
+    {label:'Recorded visit date',render:r=>r.visitDate?esc(fmtDate(r.visitDate)):'Not recorded'},
+    {label:'Form status',render:r=>esc(titleCase(r.status))},
+    {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="open-form" data-id="${esc(r.id)}">Open form</button>`}
+  ],hospitalForms(kind),{emptyMsg:'No accessible submitted or verified forms of this type.'}));
   return pageHead('Focal person assignments','Only assignments made to you are visible, plus live post-visit caregiver clinic feedback (MOPC, GOPC, SOPC, Physiotherapy, Facility Referral).',
     '')
   + `<div class="grid g4" style="margin-bottom:16px">
@@ -82,6 +95,11 @@ function renderLiaison(user){
       ${kpi('Evidence to submit', num(done.length),'Receipts & clinical report',done.length?'warn':'ok','receipt')}
       ${kpi('Caregiver clinic feedback', num(unacked.length), `${feedbackItems.length} total MOPC/GOPC/Physio notes`, unacked.length?'info':'ok','send')}
       ${kpi('Completed', num(mine.filter(r=>['reconciled','closed'].includes(r.status)).length),'Reconciled or closed','ok','check')}
+    </div>
+    <div class="alert warn" role="alert" style="margin-bottom:14px">${ic('info',15)}<div><b>Current admission status unavailable</b><span class="small">Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types, not confirmation of current admission or discharge. The same patient may appear in both. Check the current facility record before providing inpatient-only support.</span></div></div>
+    <div class="grid g2" style="margin-bottom:16px">
+      ${formSection('hospital_inpatient','Recorded inpatient forms')}
+      ${formSection('hospital_outpatient','Recorded outpatient forms')}
     </div>
     ${feedbackItems.length ? card('Caregiver Post-Visit Clinic & Referral Feedback Queue', table([
       {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
@@ -148,18 +166,19 @@ function renderFinance(user, params){
       <button class="btn btn-sm btn-ghost" data-act="export-finance">${ic('download',14)} CSV</button>
       <button class="btn btn-sm btn-primary" data-act="generate" data-type="expenditure">${ic('file',14)} Generate report</button>
     </div>`)
+  + `<div class="alert warn" role="alert"><div><b>Unverified financial estimates</b><span class="small">The figures below are derived from legacy client records, not a server-owned approved ledger. Status and receipt fields do not verify payment or evidence. Do not rely on these figures for authorization, reconciliation or commitments.</span></div></div>`
   + `<div class="grid g5" style="margin-bottom:16px">
       ${kpi('Budgeted', money(e.tot.budget), e.period.label,'','layers')}
-      ${kpi('Committed', money(e.tot.committed),'Authorised, unpaid','info','clock')}
+      ${kpi('Committed', money(e.tot.committed),'Recorded, not verified','info','clock')}
       ${kpi('Paid', money(e.tot.paid),`${pct(e.tot.paid,e.tot.budget)}% of budget`,'','wallet')}
-      ${kpi('Reconciled', money(e.tot.reconciled),'Evidence verified','ok','check')}
-      ${kpi('Remaining available', money(e.tot.remaining), e.tot.remaining<0?'Overspent':'Available to commit',e.tot.remaining<0?'crit':'ok','layers')}
+      ${kpi('Reconciled', money(e.tot.reconciled),'Recorded status only','ok','check')}
+      ${kpi('Remaining available', money(e.tot.remaining), e.tot.remaining<0?'Overspent':'Calculated, not authorized',e.tot.remaining<0?'crit':'ok','layers')}
     </div>`
-  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Expenditure Against Approved Budget — Executive Clarity Board',
+  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Legacy expenditure comparison · unverified',
       budgetVsActualBoard(activeRows.map((r,i)=>({
         label:r.cat.name, sub:r.cat.group, budget:r.budget, spent:r.paid, committed:r.committed, color:colours[i%colours.length]
       })), { totalBudget:e.tot.budget, totalSpent:e.tot.paid, showCommitted:true, periodLabel:e.period.label }),
-      {sub:'Crystal-clear comparison of Approved Budget, Paid, Committed, Remaining Headroom & % Utilisation across every line.'})}</div>` : '')
+      {sub:'Client-derived categories and statuses require independent review.'})}</div>` : '')
   + `<div class="grid g2" style="margin-bottom:16px">
       ${card('Paid expenditure mix by category', chartDonut(
         activeRows.filter(r=>r.paid>0).map((r,i)=>({ label:r.cat.name.split(' (')[0], value:Math.round(r.paid), color:colours[i%colours.length] })),
@@ -173,7 +192,7 @@ function renderFinance(user, params){
           { label:'Committed', values:activeRows.slice(0,8).map(r=>Math.round(r.committed)), color:CHART_PALETTE[1] }
         ],
         fmt:v=>money(v), title:'Budget vs paid and committed', labelHead:'Budget category', height:236
-      }), {sub:'Paid and committed compared symmetrically against approved budget lines.'})}
+      }), {sub:'Recorded amounts compared with legacy budget entries; not verified.'})}
     </div>`
   + `<div class="grid g2" style="margin-bottom:16px">
       ${card('Budget utilisation by category', activeRows.filter(r=>r.budget).map(r=>`
@@ -182,7 +201,7 @@ function renderFinance(user, params){
             <span class="xs mono muted">${money(r.paid)} / ${money(r.budget)} (${r.usedPct}%)</span></div>
           <div class="progress ${r.usedPct>95?'crit':r.usedPct>80?'warn':'ok'}"><i style="width:${clamp(r.usedPct,0,100)}%"></i></div>
         </div>`).join('') || emptyState('No budget lines configured','Add versioned budget lines to track utilisation.','layers'),
-        {sub:'Paid and committed against the current budget version'})}
+        {sub:'Recorded amounts compared with the stored budget label; not verified'})}
       ${card('Month-end projection & Operational cadence', `<div class="dl">
           <dt>Days elapsed</dt><dd class="mono">${e.daysElapsed} of ${e.daysInMonth}</dd>
           <dt>Spend to date</dt><dd class="mono">${money(e.tot.paid+e.tot.committed)}</dd>
@@ -221,10 +240,11 @@ function renderFinance(user, params){
 function renderBudget(user){
   const rows = repo.budget(user);   /* scoped: a county administrator sees only their own county */
   const e = REPORTS.expenditure(user, {});
-  return pageHead('Budget lines & expenditure against budget','Versioned monthly & annual budget ceilings paired with live actual expenditure and remaining headroom.',
+  return pageHead('Budget lines & expenditure against budget','Legacy budget entries and client-derived comparisons; amounts and versions require independent review.',
     `<div class="row" style="gap:8px">${RBAC.has(user,'admin.ops')?`<button class="btn btn-sm btn-ghost" data-act="go" data-v="adminops" data-tab="annual">${ic('calendar',14)} Annual Budgeting & Societies</button>`:''}
     ${RBAC.has(user,'finance.budget.manage')?`<button class="btn btn-sm btn-primary" data-act="edit-budget">${ic('plus',15)} New budget version</button>`:''}</div>`)
-  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Live Expenditure Against Approved Budget Lines',
+  + `<div class="alert warn" role="alert"><div><b>Legacy budget figures are unverified</b><span class="small">These client-derived amounts are not a server-owned approved ledger or verified live spend. Versions, approvals, reconciliation and historical period integrity are not established. Do not use this view to authorize commitments.</span></div></div>`
+  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Legacy budget comparison · unverified',
       budgetVsActualBoard(e.rows.filter(r=>r.budget>0||r.paid>0||r.committed>0).map(r=>({
         label:r.cat.name, sub:r.cat.group, budget:r.budget, spent:r.paid, committed:r.committed
       })), { totalBudget:e.tot.budget, totalSpent:e.tot.paid, showCommitted:true, periodLabel:e.period.label }))}</div>` : '')
@@ -237,7 +257,7 @@ function renderBudget(user){
       {label:'Effective from',render:b=>fmtDate(b.effectiveFrom)},
       {label:'Set by',render:b=>`<span class="small">${esc(userName(b.setBy).replace(/^Demo - /,''))}</span>`}
     ], rows),
-    {foot:'<span>Budget changes are audited. Historical reports retain the target and budget version used at generation time.</span>'});
+    {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'});
 }
 function renderProcurement(user){
   const suppliers = (typeof ADMIN_OPS!=='undefined') ? ADMIN_OPS.scopedList(user, 'adminOpsSuppliers') : [];
@@ -406,14 +426,39 @@ function reportCountyForUser(user, requested){
   return requested&&requested!=='all'?requested:(scope.geo==='global'?'all':user.countyId);
 }
 
+/* Which reports are filed by work week and which by calendar month or quarter.
+   A weekly report that still says "7 days to ..." cannot be reconciled against
+   the 52-week planning year, so the weekly family is labelled in the same form
+   the Monday meeting uses: week number, working year, and the Mon-Fri span. */
+const WEEKLY_REPORT_TYPES = ['weekly_indicators','patient_figures','patient_days','home_visits'];
+/* Expenditure is committed by calendar month, and the leadership summaries by
+   quarter, so neither may borrow the weekly label. */
+const MONTHLY_REPORT_TYPES = ['expenditure','referral','quality','hospital_ops','condition_summary'];
+const QUARTERLY_REPORT_TYPES = ['executive','donor'];
+function reportPeriodLabel(type){
+  if(WEEKLY_REPORT_TYPES.includes(type)) return PERIOD.lastCompletedWorkWeek().label;
+  if(QUARTERLY_REPORT_TYPES.includes(type)) return PERIOD.quarter().label;
+  if(MONTHLY_REPORT_TYPES.includes(type)) return PERIOD.month().label;
+  return PERIOD.week().label;
+}
+
 function buildReportDoc(type, params, user){
   const countyId = reportCountyForUser(user,params.countyId);
+  /* The department that owns the document, taken from the org chart rather than
+     typed into each report, so a printed report always states who issued it. */
+  const deptName = (()=>{
+    try{
+      const role = roleObj(user.roleId) || {};
+      const dept = (typeof deptObj==='function' && deptObj(role.dept)) || null;
+      return dept ? dept.name : '';
+    }catch(e){ return ''; }
+  })();
   const metaBase = (extra=[])=>[
-    { k:'Reporting period', v: extra.period||PERIOD.week().label },
+    { k:'Reporting period', v: extra.period || reportPeriodLabel(type) },
     { k:'Cut-off', v: fmtDate(new Date())+' 23:59 EAT' },
     { k:'County office', v: countyId==='all'?'All authorised counties':countyName(countyId) },
     { k:'Generated', v: fmtDateTime(new Date()) },
-    { k:'Generated by', v: user.name||'Scheduled automation' },
+    { k:'Generated by', v: (user.name||'Scheduled automation') + (deptName? ' · '+deptName : '') },
     { k:'Data source', v:'LOMAMO C-DIMS operational database' },
     ...extra.filter(e=>!e.period)
   ];
@@ -431,15 +476,15 @@ function buildReportDoc(type, params, user){
       ['Discharged month to date', f.dischargedMonth.length, 'discharged_month'],
       ['Requiring follow-up', f.followup.length, null],
       ['Not found at home (7 days)', f.notFound.length, null],
-      ['Inpatients', 0, null],
-      ['Outpatients (tracked)', DB.db.encounters.length, null],
-      ['Foodbags issued', f.support['Foodbag']||0, null],
-      ['Bibles issued', f.support['Bible']||0, null],
-      ['Mosquito nets issued', f.support['Mosquito net']||0, null],
-      ['Mattresses issued', f.support['Mattress']||0, null],
-      ['Blankets issued', f.support['Blanket']||0, null],
-      ['Special bags / other support', f.support['Special bag']||0, null],
-      ['Children in orphan-prevention outcome', f.orphans, null],
+      ['Inpatients', null, 'inpatient'],
+      ['Outpatients (tracked)', null, 'outpatient'],
+      ['Foodbag support records', f.support['Foodbag']||0, null],
+      ['Bible support records', f.support['Bible']||0, null],
+      ['Mosquito net support records', f.support['Mosquito net']||0, null],
+      ['Mattress support records', f.support['Mattress']||0, null],
+      ['Blanket support records', f.support['Blanket']||0, null],
+      ['Special bag support records', f.support['Special bag']||0, null],
+      ['Children recorded as supported in households (unverified)', f.orphans, null],
       ['Hospital requests submitted', f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
       ['Hospital requests approved', f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
       ['Hospital requests completed', f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
@@ -460,7 +505,7 @@ function buildReportDoc(type, params, user){
     const body = `
       <h4>1. Programme indicators</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Definition source</th></tr></thead><tbody>
-        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
+        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[1]===null?'Verified hospital episode data not available':esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
       </tbody></table>
 
       <h4>2. Caseload calculation</h4>
@@ -520,14 +565,14 @@ function buildReportDoc(type, params, user){
 
       <h4>5. Notes and limitations</h4>
       <ul>
-        <li>Inpatient and outpatient figures reflect hospital encounters recorded in the DDMS; facilities that do not yet submit structured returns will under-report.</li>
-        <li>Children in orphan-prevention work are counted only where the approved outcome definition is evidenced - not every child in an enrolled household.</li>
+        <li>Inpatient and outpatient figures are unavailable until verified hospital episode data and definitions are in place. Recorded requests and forms do not establish current admission or discharge.</li>
+        <li>Household child-support values are recorded counts, not independently verified orphan-prevention outcomes.</li>
         <li>Reported faith engagement is a restricted field and is excluded from this report.</li>
-        <li>Support items are physical distributions evidenced by field records, not monetary transfers.</li>
+        <li>Support counts are recorded labels, not independently verified distributions; they may include duplicates and are not reconciled issuance totals.</li>
         <li>Where source documents remain unverified, figures are provisional and marked as such.</li>
       </ul>`;
-    return reportShell({ title:'Patient Figures Report', sub:`${f.period.label} · ${countyId==='all'?'All authorised counties':countyName(countyId)}`,
-      meta: metaBase([{k:'Report version',v:'v1'},{k:'Target version',v:(tgt('active_caseload')?.version? 'v'+tgt('active_caseload').version:'none')},{k:'Period key',v:f.period.label}]),
+    return reportShell({ title:'Patient Figures Report', sub:`${reportPeriodLabel('patient_figures')} · ${countyId==='all'?'All authorised counties':countyName(countyId)}`,
+      meta: metaBase([{k:'Report version',v:'v1'},{k:'Target version',v:(tgt('active_caseload')?.version? 'v'+tgt('active_caseload').version:'none')},{k:'Period key',v:reportPeriodLabel('patient_figures')}]),
       body, footerNote:'Indicator definitions are held in the DDMS indicator dictionary and are not editable by report authors.' });
   }
 
@@ -552,18 +597,17 @@ function buildReportDoc(type, params, user){
         ${row('Deceased patients', w.deceased, 'Recorded on the patient record')}
       </tbody></table>
 
-      <h4>2. Food bags, by type and by bag number</h4>
-      <table><thead><tr><th>Code</th><th>Type</th><th style="text-align:right">Issued this week</th></tr></thead><tbody>
-        <tr><td>BG1</td><td>Bag 1 - normal and couple households</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag1)}</b></td></tr>
-        <tr><td>BG2</td><td>Bag 2 - family</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag2)}</b></td></tr>
-        <tr><td>SPB</td><td>Special dietary bag</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.special)}</b></td></tr>
-        <tr style="font-weight:700"><td colspan="2">Total food bags issued</td><td class="tnum" style="text-align:right">${num(w.foodBags.total)}</td></tr>
-        <tr><td colspan="2">Couple households</td><td class="tnum" style="text-align:right"><span style="font-weight:400">not separable</span></td></tr>
+      <h4>2. Legacy food bag labels on visits</h4>
+      <table><thead><tr><th>Code</th><th style="text-align:right">Visit records with label</th></tr></thead><tbody>
+        <tr><td>BG1</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag1)}</b></td></tr>
+        <tr><td>BG2</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag2)}</b></td></tr>
+        <tr><td>SPB</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.special)}</b></td></tr>
+        <tr><td>Verified issue total and household-type split</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
       </tbody></table>
-      <p style="font-size:11px;color:#5F6B7A">${esc(w.foodBags.coupleNote)} Bags standing against the register (all periods): <b>${num(w.foodBags.assignedInRegister)}</b>. The register holds ${num(w.foodBags.hygienePacks)} hygiene pack(s) issued this week; the four-way type split the trial report asks for cannot be read from bag codes alone, so the three real codes are shown instead of an invented split.</p>
+      <p style="font-size:11px;color:#5F6B7A">${esc(w.foodBags.coupleNote)} These labels may be duplicated or historical and must not be used as a procurement or reconciliation total.</p>
 
-      <h4>3. Support issued this week</h4>
-      <table><thead><tr><th>Item</th><th style="text-align:right">Issued</th></tr></thead><tbody>
+      <h4>3. Support records this week</h4>
+      <table><thead><tr><th>Recorded item label</th><th style="text-align:right">Records</th></tr></thead><tbody>
         <tr><td>Mattresses</td><td class="tnum" style="text-align:right">${num(w.mattresses)}</td></tr>
         <tr><td>Blankets</td><td class="tnum" style="text-align:right">${num(w.blankets)}</td></tr>
         <tr><td>Bibles</td><td class="tnum" style="text-align:right">${num(w.bibles)}</td></tr>
@@ -571,17 +615,19 @@ function buildReportDoc(type, params, user){
         <tr><td>Mosquito nets</td><td class="tnum" style="text-align:right">${num(w.mosquitoNets)}</td></tr>
         <tr><td>Special bags</td><td class="tnum" style="text-align:right">${num(w.specialBags)}</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">Recorded labels may include duplicates and do not independently verify physical issue or usage.</p>
 
       <h4>4. Home visits, weights and hospital activity</h4>
       <table><tbody>
         <tr><td>Visits recorded</td><td class="tnum" style="text-align:right">${num(w.visitsRecorded)}</td></tr>
         <tr><td>Patients seen at home</td><td class="tnum" style="text-align:right">${num(w.visitsSeen)}</td></tr>
         <tr><td>Patients not found at home</td><td class="tnum" style="text-align:right">${num(w.notFoundAtHome)}</td></tr>
-        <tr><td>Weight measurements taken (three-weekly schedule)</td><td class="tnum" style="text-align:right">${num(w.weightsTaken)}</td></tr>
+        <tr><td>Visit records with weight (source unverified)</td><td class="tnum" style="text-align:right">${num(w.weightsTaken)}</td></tr>
         <tr><td>Hospital requests in the period</td><td class="tnum" style="text-align:right">${num(w.hospitalRequests)}</td></tr>
-        <tr><td>Inpatient activity</td><td class="tnum" style="text-align:right">${num(w.inpatient)}</td></tr>
-        <tr><td>Outpatient activity</td><td class="tnum" style="text-align:right">${num(w.outpatient)}</td></tr>
+        <tr><td>Inpatient activity</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
+        <tr><td>Outpatient activity</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">Hospital activity figures require verified episode data; request labels and completion do not establish admission or outpatient status.</p>
 
       <h4>5. Recorded decisions</h4>
       <table><tbody>
@@ -794,7 +840,7 @@ function buildReportDoc(type, params, user){
       ${q.map(i=>`<tr><td>${esc(titleCase(i.level))}</td><td>${esc(i.text)}</td><td>${i.level==='crit'?'Responsible department':'Data officer'}</td></tr>`).join('')||'<tr><td colspan="3">No findings</td></tr>'}
       </tbody></table>
       <h4>Audit trail integrity</h4>
-      <p style="font-size:12px">${(()=>{const v=AUDIT.verify(); return `${v.entries} entries · hash chain ${v.ok?'intact':'BROKEN at '+v.broken.join(', ')}`;})()}</p>`;
+      <p style="font-size:12px">${(()=>{const v=AUDIT.verify(); return v.unavailable?'Shared audit history withheld; integrity not verified.':`${v.entries} entries · hash chain ${v.ok?'intact':'BROKEN at '+v.broken.join(', ')}`;})()}</p>`;
     return reportShell({ title:'Data Quality & Integrity Report', sub:'Validation, duplicate detection and reconciliation gaps', meta: metaBase(), body, classification:'Restricted departmental' });
   }
 

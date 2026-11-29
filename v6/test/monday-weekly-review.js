@@ -76,7 +76,7 @@ run(`AUTH.user=DB.db.users.find(u=>u.roleId==='finance'&&u.countyId==='kisumu');
 let html=run(`MONDAY_PROC.render(AUTH.user,{tab:'expenditures',week:'2026-11-23'})`);
 assert(html.includes('Weekly Expenditures'));assert(html.includes('Previous week paid'));assert(html.includes('Monthly budget comparison'));assert(html.includes('Previous week by calendar month'));assert(!html.includes('Fictional weekly patient'));
 html=run(`MONDAY_PROC.renderFoodBudget(AUTH.user,{tab:'calculator'})`);
-assert(html.includes('Current Monday–Friday planning week'));assert(html.includes('not automatically divided or recorded as an expense'));
+assert(html.includes('Retained requisitions · provenance review'));assert(html.includes('not independently verified approvals or confirmed costs'));
 run(`AUTH.user=DB.db.users.find(u=>u.roleId==='chief');DB.db.concerns=[
  {id:'last-week',patientId:'weekly-fixture',opened:'2026-11-17',status:'closed',title:'Resolved weekly fixture'},
  {id:'carry',patientId:'weekly-fixture',opened:'2026-11-01',status:'open',title:'Carryover fixture'},
@@ -92,7 +92,7 @@ assert.equal(run('DB.db.mondayProposals.length'),run('beforeProposals'));
 run(`AUTH.user=DB.db.users.find(u=>u.roleId==='assistant'&&u.countyId==='kisumu');
  DB.db.mondayAssessmentReceipts=[{id:'receipt-test',patientId:'weekly-fixture',countyId:'kisumu',areaId:'nairobird',week:'2026-11-23',receivedDate:'2026-11-20',receivedAt:'2026-11-20T10:00:00Z',status:'current',position:1,drawnAt:'2026-11-23T07:00:00Z',version:2}];`);
 html=run(`MONDAY_PROC.render(AUTH.user,{tab:'assessments',week:'2026-11-23'})`);
-assert(html.includes('Confirmed physical submissions'));assert(html.includes('Fictional weekly patient'));assert(html.includes('monday-paper-advance'));assert(!html.includes('monday-paper-draw'));
+assert(html.includes('Confirmed physical submissions'));assert(html.includes('authorized manual correction'));assert(html.includes('late-receipt workflow is not yet available'));assert(html.includes('Fictional weekly patient'));assert(html.includes('monday-paper-advance'));assert(!html.includes('monday-paper-draw'));
 run(`AUTH.user=DB.db.users.find(u=>u.roleId==='finance'&&u.countyId==='kisumu');`);
 html=run(`MONDAY_PROC.render(AUTH.user,{tab:'assessments',week:'2026-11-23'})`);
 assert(!html.includes('Fictional weekly patient'));assert(!html.includes('monday-paper-advance'));

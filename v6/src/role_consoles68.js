@@ -124,12 +124,12 @@ const ROLE_CONSOLES_68 = {
             { v:'devconsole', icon:'flow', title:'CareLink Development Console', sub:'Cloud shards, Redis health & SMS packs', count:'LIVE', tone:'ok' },
             { v:'users', icon:'userplus', title:'Seat Directory & Silent View', sub:`${num(usersCount)} configured accounts`, count:num(usersCount) },
             { v:'dualcheck', icon:'key', title:'Dual-Control Approvals', sub:'Exports, restores & 4-officer resets', count:num(approvals), tone:approvals ? 'warn' : 'ok' },
-            { v:'history', icon:'shieldcheck', title:'SHA-256 Audit Ledger', sub:auditVerify.ok ? 'Hash chain verified' : 'Check chain', count:auditVerify.ok ? 'OK' : '!', tone:auditVerify.ok ? 'ok' : 'crit' }
+            { v:'history', icon:'shieldcheck', title:'Audit history', sub:auditVerify.unavailable?'Shared history withheld':auditVerify.ok?'Local chain checked':'Check chain', count:auditVerify.unavailable?'—':auditVerify.ok?'OK':'!', tone:auditVerify.unavailable?'warn':auditVerify.ok?'ok':'crit' }
           ],
           workbenchTitle: 'System Control Matrix · Kisumu HQ & Homa Bay Cloud Topology',
           workbenchHtml: `<div class="rc68-stat-strip">
             <div class="rc68-stat-cell"><small>Authorised Seats</small><b>${num(usersCount)}</b><span>29 RBAC role templates</span></div>
-            <div class="rc68-stat-cell"><small>Audit Integrity</small><b>${auditVerify.ok ? '100% Intact' : 'Alert'}</b><span>${num(auditVerify.entries || (db.audit || []).length)} chained events</span></div>
+            <div class="rc68-stat-cell"><small>Audit Integrity</small><b>${auditVerify.unavailable?'Unavailable':auditVerify.ok?'Local check':'Alert'}</b><span>${auditVerify.unavailable?'Shared history withheld':`${num(auditVerify.entries || (db.audit || []).length)} local events`}</span></div>
             <div class="rc68-stat-cell"><small>Dual Signatures</small><b>${num(approvals)}</b><span>Pending second officer</span></div>
             <div class="rc68-stat-cell"><small>Privacy Engine</small><b>Enforced</b><span>DPA-2019 non-bypassable</span></div>
           </div>`
@@ -546,11 +546,11 @@ const ROLE_CONSOLES_68 = {
           color: '#92400E',
           code: 'INDEPENDENT INTERNAL AUDIT & ASSURANCE (READ-ONLY)',
           headline: 'Cryptographic Audit Trail, Three-Way Reconciliation & Anti-Fraud Controls',
-          summary: 'Strictly read-only assurance seat: verifies SHA-256 log integrity, inspects PAYG/eTIMS receipt exceptions, monitors RBAC access denials, and runs automated security self-tests.',
+          summary: integrity.unavailable?'Shared audit history is withheld pending privacy review; the absence of visible entries does not verify integrity or rule out denials.':'Read-only assurance workspace with local audit and reconciliation views.',
           tiles: [
             { v:'audit', icon:'shieldcheck', title:'Audit Findings Register', sub:'Receipt, stock & data exceptions' },
-            { v:'history', icon:'lock', title:'SHA-256 Hash Chain', sub:`${num(integrity.entries)} append-only entries`, count:integrity.ok ? 'INTACT' : 'BROKEN', tone:integrity.ok ? 'ok' : 'crit' },
-            { act:'run-security-test', icon:'shield', title:'Run Security Self-Test', sub:`${num(denied)} denied-access events logged` },
+            { v:'history', icon:'lock', title:'Audit history', sub:integrity.unavailable?'Shared history withheld':`${num(integrity.entries)} local entries`, count:integrity.unavailable?'—':integrity.ok?'INTACT':'BROKEN', tone:integrity.unavailable?'warn':integrity.ok?'ok':'crit' },
+            { act:'run-security-test', icon:'shield', title:'Run Security Self-Test', sub:integrity.unavailable?'Denial history unavailable':`${num(denied)} local denied-access events` },
             { v:'costing', tab:'overview', icon:'receipt', title:'Expenditure Attribution Audit', sub:'Verify receipts vs unit standards' }
           ]
         };
@@ -682,11 +682,11 @@ const ROLE_CONSOLES_68 = {
         const agency = user.agency || `${cname} Department of Health`;
         return {
           color: '#14532D',
-          code: 'GOVERNMENT & MOH PARTNERSHIP DESK (ZERO PII · k ≥ 5)',
+          code: 'GOVERNMENT & MOH PARTNERSHIP DESK',
           headline: `County Health Partnership & KHIS Aggregate Oversight — ${agency}`,
-          summary: 'Read-only statutory partnership console: displays de-identified county health outcomes with k ≥ 5 small-cell suppression aligned with KAISF & SHA.',
+          summary: 'Internal aggregate review; source validation, disclosure and hosted privacy safeguards require further review. This is not a statutory report.',
           tiles: [
-            { v:'govpartner', icon:'globe', title:'Partnership Impact Dashboard', sub:'k ≥ 5 suppressed county aggregates', count:'ZERO PII', tone:'ok' },
+            { v:'govpartner', icon:'globe', title:'Partnership Impact Dashboard', sub:'Recorded aggregates require disclosure review', count:'REVIEW', tone:'warn' },
             { v:'messages', icon:'send', title:'Liaison with Country Director', sub:'Joint MOH / county coordination' }
           ]
         };

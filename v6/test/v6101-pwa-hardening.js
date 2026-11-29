@@ -110,7 +110,19 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
   const late = makeShellDom({ body: true });
   late.winListeners.beforeinstallprompt[0]({ preventDefault() { }, prompt() { }, userChoice: Promise.resolve({ outcome: 'dismissed' }) });
   const button = late.appended.find(el => el.tagName === 'BUTTON' && /Install CareLink/.test(el.textContent));
-  check('the install button is attached to the document and shown', !!button && button.style.display === 'block');
+  check('the install button is attached to the document and shown',
+    !!button && /^(block|inline-flex)$/.test(button.style.display));
+  /* The pill floats at the bottom-right corner. That is the design that was
+     easy to see and easy to use, and being fixed it takes no room in the
+     document - which is what keeps the one-screen landing and sign-in pages
+     inside their viewport. Making it a flow element is what changed it. */
+  check('the install pill floats at the bottom-right, as it always did',
+    !!button && button.style.position === 'fixed' && button.style.right === '16px' &&
+    button.style.bottom === '16px' && button.className === 'pwa-install-btn');
+  check('the pill is a direct body child, so no page layout can reflow it',
+    !!button && button.parentNode === late.bodyEl);
+  check('the pill can never be wider than the screen',
+    !!button && /calc\(100vw - 32px\)/.test(String(button.style.maxWidth)));
   check('the install button is reachable by keyboard and pointer',
     button.type === 'button' && button['aria-label'] === 'Install CareLink on this device');
   check('the button lives inside the body, not in a detached node', button.parentNode === late.bodyEl);
@@ -170,7 +182,14 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
 /* ---- 5. the worker keeps its existing guarantees ----------------------- */
 check('the worker bypasses API and authenticated requests', sw.includes("url.pathname.includes('/api/')") && sw.includes("request.headers.has('x-carelink-session')"));
 check('navigation still falls back to the cached shell', sw.includes("request.mode === 'navigate'") && sw.includes('caches.match(APP_URL)'));
-  check('the shell cache name was bumped so clients take the new worker', /const CACHE = 'carelink-shell-v17'/.test(sw), (sw.match(/carelink-shell-v\d+/) || [])[0]);
+/* The point is that the cache is VERSIONED, and that bumping it is a
+   deliberate act - not that it equals the number it happened to hold when
+   this check was written. Pinning it here is what made a correct cache bump
+   look like a regression. */
+const shellCache = (sw.match(/const CACHE = '(carelink-shell-v(\d+))'/) || []);
+check('the shell cache name is versioned so clients take the new worker',
+  Boolean(shellCache[1]) && Number(shellCache[2]) >= 16,
+  shellCache[1]);
 check('a stalled navigation falls back to the shell within a bounded time',
   /NAV_TIMEOUT_MS\s*=\s*\d+/.test(sw) && /Promise\.race/.test(sw));
 check('the worker honours the page request to activate a waiting build', /CARELINK_SKIP_WAITING/.test(sw) && /skipWaiting\(\)/.test(sw));

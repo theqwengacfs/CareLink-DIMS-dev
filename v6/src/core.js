@@ -45,7 +45,9 @@ function leadMcmClinicalCounty(user, countyId){
     ['kisumu','homabay'].includes(String(countyId||''));
 }
 function leadMcmClinicalCap(cap){
-  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|report\.(patient_days|patient_figures|referral))/.test(cap);
+  // Paper clinical forms follow the lead MCM's existing two-county clinical
+  // reach; this does not grant the capabilities or change any other role.
+  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|form\.(view|create|verify)$|report\.(patient_days|patient_figures|referral))/.test(cap);
 }
 /* True when the signed-in role spans more than one county. */
 function isGlobal(user){
@@ -68,7 +70,14 @@ const Store = (()=>{
   catch(e){ durable = false; }
   return {
     get durable(){ return durable; },
-    get(k){ if(durable){ try{ return localStorage.getItem(k); }catch(e){ durable=false; } } return k in mem ? mem[k] : null; },
+    get(k){ if(durable){ try{ return localStorage.getItem(k); }catch(e){} } return k in mem ? mem[k] : null; },
+    // Unlike get(), this does not mistake an inaccessible persistent store for
+    // an absent value. Used by the legacy outbox before warning or writing.
+    getChecked(k){
+      if(!durable) return {ok:false};
+      try{ return {ok:true, value:localStorage.getItem(k)}; }
+      catch(e){ return {ok:false}; }
+    },
     set(k,v){ if(durable){ try{ localStorage.setItem(k,v); return true; }catch(e){ durable=false; } } mem[k]=v; return false; },
     del(k){ if(durable){ try{ localStorage.removeItem(k); }catch(e){} } delete mem[k]; },
     bytes(){ try{ return new Blob([JSON.stringify(mem)]).size; }catch(e){ return 0; } }
@@ -375,6 +384,10 @@ const AUDIT = {
     return e;
   },
   verify(){
+    // A scoped hosted snapshot intentionally omits the shared audit history.
+    // Verifying the remaining local events cannot establish global integrity.
+    if(DB.db && DB.db.meta && DB.db.meta.auditHistoryUnavailable)
+      return {ok:false,unavailable:true,entries:0,broken:[]};
     const log = DB.db.audit; let broken=[];
     for(let i=0;i<log.length;i++){
       const e=log[i], prev = i? log[i-1].hash : 'GENESIS';
@@ -415,18 +428,24 @@ const AUTH = {
     /* Held in memory only: the host needs it once, to open the server
        session. It is never written to the database or to storage. */
     this._pw = String(password);
-    this.user = u;
+    this.user = u; this.online = false;
     this.mustChange = Boolean(u.mustChange || u.mustChangePassword);
     this.session = { started:todayISO(), last:Date.now(), token:uidNum()+uidNum() };
     AUDIT.append({actor:u.id,action:'auth.login',entity:'user',entityId:u.id,detail:'Signed in',meta:{role:u.roleId}});
     DB.save(); this.emit();
     return {ok:true,user:u};
   },
-  logout(){
+  logout(opts={}){
+    // Search results are outside the app root and otherwise survive account changes.
+    try{ const panel=document.querySelector('#searchPanel'); if(panel) panel.remove(); }catch(_e){}
     if(this.user) AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(typeof ENTRY_ADMIN !== 'undefined') ENTRY_ADMIN.clear();
-    this._pw=null; this.mustChange=false; this.user=null; this.session=null; DB.save(); this.emit();
+    this._pw=null; this.mustChange=false; this.user=null; this.session=null; this.online=false;
+    // Hosted sign-out callers can avoid writing an unencrypted workspace
+    // snapshot after the session token has already been removed.
+    if(opts.persist!==false) DB.save();
+    this.emit();
   },
   touch(){ if(this.session) this.session.last = Date.now(); },
   idleMs(){ return this.session? Date.now()-this.session.last : 0; },
@@ -500,14 +519,14 @@ const AUTH = {
   online:false,
   mustChange:false,
 
-  async loginOnline(username, password, device){
+  async loginOnline(username, password, device, opts={}){
     const raw = String(username||'').trim();
     const name = raw;
     if(typeof SYNC === 'undefined' || !SYNC.available()){
       return {ok:false, code:'offline', error:'No network'};
     }
     let r;
-    try{ r = await SYNC.login(name, password, device); }
+    try{ r = await SYNC.login(name, password, device, opts); }
     catch(e){ return {ok:false, code:'offline', error:'The shared online source could not be reached. Sign-in was not completed locally.'}; }
     if(!r.ok) return r;
     const resolvedName = String(r.username||name).toLowerCase();
@@ -604,14 +623,7 @@ const RBAC = {
       if(p.endsWith('.*')){ const pre=p.slice(0,-1); Object.keys(CAPS).forEach(c=>{ if(c.startsWith(pre)) set.add(c); }); }
       else set.add(p);
     });
-    /* Time-boxed delegation. A delegation can only narrow, never widen:
-       the grant is intersected with what the delegator still holds. */
-    this.activeDelegations(user).forEach(d=>{
-      const from = this.expandedPerms(d.fromRoleId||'');
-      (d.caps||[]).forEach(c=>{
-        if(CAPS[c] && (from.includes(c) || (d.capsAtIssue||[]).includes(c)) && !(ov.deny||[]).includes(c)) set.add(c);
-      });
-    });
+    // Retained client-side delegation records are not server-approved grants.
     // Clinical policy changes also apply to installations retaining older
     // role definitions; a delegation cannot turn a field role into the MCM.
     if(user.roleId==='mcm')set.add('patient.enrol');else set.delete('patient.enrol');
@@ -620,12 +632,8 @@ const RBAC = {
   },
 
   activeDelegations(user){
-    if(!user || !DB.db) return [];
-    const now = Date.now();
-    return (DB.db.delegations||[]).filter(d=>
-      d.delegateId===user.id && d.status==='active' &&
-      new Date(d.from).getTime() <= now && new Date(d.to).getTime() >= now
-    );
+    // A client clock and mutable local flags cannot establish delegated authority.
+    return [];
   },
 
   delegationFor(user, cap){
@@ -778,6 +786,7 @@ const repo = {
   },
   auditLog(user){
     if(!RBAC.has(user,'system.audit') && !RBAC.has(user,'audit.view')){ AUDIT.deny(user,'system.audit',{},'no audit capability'); return []; }
+    if(DB.db.meta?.auditHistoryUnavailable)return [];
     return DB.db.audit.slice().reverse();
   },
 

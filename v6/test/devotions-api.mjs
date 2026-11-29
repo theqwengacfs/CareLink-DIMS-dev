@@ -1,5 +1,7 @@
 /* Authenticated synthetic fixture only; never contacts a real provider. */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import {clinicalFixture} from './clinical-api-fixture.mjs';
 import D from '../src/devotion_rules.js';
 const f=await clinicalFixture(),assistant='synthetic-assistant.localtest',cg='caregiver.nairobird',mcm='mcm.kisumu',other='synthetic-homa-assistant.localtest';
@@ -51,4 +53,80 @@ view=await f.call('state',{token:f.tokens[mcm]});assert.equal(view.body.db.monda
 view=await f.call('state',{token:f.tokens[cg]});assert.equal(view.body.db.mondaySittingMinutes?.length||0,0);
 view=await f.call('state',{token:f.tokens[other]});assert.equal(view.body.db.mondaySittingMinutes?.length||0,0);
 const badMinutes=await f.call('state',{method:'PUT',token:f.tokens[assistant],body:{patches:[{c:'mondaySittingMinutes',id:mon.id,set:{customNotes:'forged'}}]}});assert.equal(badMinutes.body.rejected[0].reason,'devotion_command_required');
-console.log('Devotions and Monday minutes: balanced roster, special days, private drafts, scope, sharing, closing, revisions, audit, idempotency and forged writes passed.');
+// A lost provider response can follow a successful commit. The same request
+// must return its receipt rather than append another revision.
+const lostId='synthetic-minutes-lost-response',lostPayload={...minutes,version:mon.version,keyResolutions:'Synthetic third resolution'};
+f.loseNextCommitResponse();assert.equal((await cmd(assistant,'monday_minutes',lostPayload,lostId)).status,503);
+const committed=f.state();assert.equal(committed.db.mondaySittingMinutes[0].version,3);
+assert.equal((await cmd(assistant,'monday_minutes',lostPayload,lostId)).body.duplicate,true);
+assert.deepEqual(f.state().db.mondaySittingMinutes,committed.db.mondaySittingMinutes);
+assert.equal((await cmd(assistant,'monday_minutes',{...lostPayload,keyResolutions:'Synthetic altered'},lostId)).body.code,'request_id_conflict');
+f.onCommit(()=>f.change(s=>{s.db.meta.syntheticDevotionConcurrent='preserved';}));
+const conflict=await cmd(assistant,'monday_minutes',{...minutes,version:3},'synthetic-minutes-cas-conflict');
+assert.equal(conflict.status,409);assert.equal(f.state().db.meta.syntheticDevotionConcurrent,'preserved');
+assert(!f.state().db.devotionCommandReceipts.some(r=>r.id==='synthetic-minutes-cas-conflict'));
+
+// Duplicate receipts remain available at capacity; no new command may truncate
+// either audit array, and stored workflow data stays unchanged.
+for(const field of ['audit','db.audit']){
+ const original=f.state(),large=Array.from({length:5000},(_,i)=>({id:'synthetic-audit-'+i}));
+ f.change(s=>{if(field==='audit')s.audit=large;else s.db.audit=large;});
+ const before=f.state();assert.equal((await cmd(assistant,'monday_minutes',lostPayload,lostId)).body.duplicate,true);
+ const blocked=await cmd(assistant,'monday_minutes',{...minutes,version:3},'synthetic-minutes-capacity-'+field.replace('.','-'));
+ assert.equal(blocked.status,503);assert.equal(blocked.body.code,'devotion_audit_or_revision_unavailable');
+ assert.deepEqual(f.state().db.mondaySittingMinutes,before.db.mondaySittingMinutes);
+ assert.deepEqual(f.state().db.devotionCommandReceipts,before.db.devotionCommandReceipts);
+ assert.deepEqual(field==='audit'?f.state().audit:f.state().db.audit,large);
+ f.change(s=>{s.audit=original.audit;s.db.audit=original.db.audit;});
+}
+
+// Refuse ambiguous or malformed structures without rewriting their contents.
+const clean=f.state();
+for(const mutate of [
+ db=>{db.devotionCommandReceipts.push({...db.devotionCommandReceipts[0]});},
+ db=>{db.devotionCommandReceipts[0].digest='broken';},
+ db=>{db.devotionRosters.push({...db.devotionRosters[0]});},
+ db=>{db.devotionMeetings.push({...db.devotionMeetings[0],id:'synthetic-other-id'});},
+ db=>{db.mondaySittingMinutes[0].revisions={broken:true};},
+ db=>{db.devotionRosters[0].assignments.push({...db.devotionRosters[0].assignments[0]});},
+ db=>{db.devotionMeetings={broken:true};}
+]){
+ f.change(s=>{for(const key of D.OWNED)s.db[key]=structuredClone(clean.db[key]);mutate(s.db);});
+ const before=f.kv.get('carelink_cloud_v66');const r=await cmd(assistant,'monday_minutes',{...minutes,version:3});
+ assert.equal(r.status,503);assert.equal(r.body.code,'devotion_storage_invalid');
+ assert.equal(f.kv.get('carelink_cloud_v66'),before,'malformed data must remain intact');
+}
+f.change(s=>{for(const key of D.OWNED)s.db[key]=structuredClone(clean.db[key]);
+ s.db.mondaySittingMinutes[0].countyId='synthetic-other-county';});
+const collisionBefore=f.kv.get('carelink_cloud_v66');
+const idCollision=await cmd(assistant,'monday_minutes',minutes,'synthetic-minutes-id-collision');
+assert.equal(idCollision.status,503);assert.equal(idCollision.body.code,'devotion_storage_invalid');
+assert.equal(f.kv.get('carelink_cloud_v66'),collisionBefore,'an ID collision must not overwrite an unrelated row');
+f.change(s=>{for(const key of D.OWNED)s.db[key]=structuredClone(clean.db[key]);});
+
+// The real compressed head binds all three workflow collections and receipts.
+// A current head must not accept a prior shard missing the latest revision.
+f.change(s=>{s.db.meta.syntheticPadding='x'.repeat(140000);});
+const previous=f.state();
+assert.equal((await cmd(assistant,'monday_minutes',{...minutes,version:3,keyResolutions:'Synthetic fourth resolution'},'synthetic-minutes-recovery')).status,200);
+const newer=f.state(),liveRoot=f.kv.get('carelink_cloud_v66');
+const digest=crypto.createHash('sha256').update(JSON.stringify(D.OWNED.map(name=>newer.db[name]))).digest('hex');
+assert.equal(JSON.parse(liveRoot).head.devotionRecoveryDigest,digest);
+f.kv.set('synthetic-devotion-old-shard',zlib.gzipSync(Buffer.from(JSON.stringify(previous))).toString('base64'));
+const brokenRoot=JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:newer.rev,saved:newer.saved,shardCount:1,shardKeys:['synthetic-devotion-missing-shard'],shardDigests:['bad'],prevShardKeys:['synthetic-devotion-old-shard'],head:{rev:newer.rev,devotionRecoveryDigest:digest}});
+const {__resetCloudCachesForTests}=await import('../../api/index.js');
+f.kv.set('carelink_cloud_v66',brokenRoot);__resetCloudCachesForTests();
+try{
+ assert.equal((await f.call('state',{token:f.tokens.chief})).status,503);
+ assert.equal(f.kv.get('carelink_cloud_v66'),brokenRoot,'failed recovery must preserve the manifest');
+}finally{f.kv.set('carelink_cloud_v66',liveRoot);__resetCloudCachesForTests();}
+// Each bound collection matters even when the other three match.
+for(const name of D.OWNED){
+ const altered=structuredClone(newer);altered.db[name].pop();
+ const key='synthetic-devotion-altered-shard';f.kv.set(key,zlib.gzipSync(Buffer.from(JSON.stringify(altered))).toString('base64'));
+ const manifest=JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:newer.rev,saved:newer.saved,shardCount:1,shardKeys:[key],shardDigests:['bad'],head:{rev:newer.rev,devotionRecoveryDigest:digest}});
+ f.kv.set('carelink_cloud_v66',manifest);__resetCloudCachesForTests();
+ try{assert.equal((await f.call('state',{token:f.tokens.chief})).status,503,`${name} mismatch must block recovery`);assert.equal(f.kv.get('carelink_cloud_v66'),manifest);}
+ finally{f.kv.set('carelink_cloud_v66',liveRoot);__resetCloudCachesForTests();}
+}
+console.log('Devotions and Monday minutes: scope, revision, idempotency, corruption, audit capacity and stale-shard preservation passed.');

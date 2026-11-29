@@ -108,11 +108,10 @@ try{
   localStorage.setItem('carelink.sync.outbox',JSON.stringify({username:AUTH.user.username,needsReview:true,patches:[{c:'patients',id:'return',set:{status:'active'}}]}));
   openSyncModal();
  });
- await cg.locator('[data-act="sync-review-held"]').click();await cg.locator('[data-act="sync-check-held"]').click();
- await cg.locator('.modal').filter({hasText:'Review held work'}).getByText('Matches shared record').waitFor();
- assert.equal((await cg.locator('.modal').innerText()).includes('Synthetic clinical case return'),false);
- await cg.locator('[data-act="sync-release-held"]').click();await cg.locator('[data-act="confirm-yes"]').click();
- await cg.waitForFunction(()=>SYNC.heldOutbox()===0);await cg.evaluate(()=>closeAllModals());
+ assert.equal(await cg.locator('[data-act="sync-release-held"]').count(),0,'held queues cannot be cleared by a point-in-time match');
+ assert.equal(await cg.evaluate(()=>SYNC.heldOutbox()),1,'synthetic held work is retained');
+ // Isolated test cleanup only; never clear real browser work to bypass recovery.
+ await cg.evaluate(()=>{localStorage.removeItem('carelink.sync.outbox');closeAllModals();});
  const short=await newReview('short',30);await step(cg,short,'submit_review');await open(mcm,short);await step(mcm,short,'review_report',{comment:'Synthetic county MCM comments for scheduled review'});
  await step(mcm,short,'schedule_review',{nextReviewAt:new Date(Date.now()+86400000).toISOString().slice(0,16)});
  assert.equal(f.state().db.careReviews.find(r=>r.id===short).status,'scheduled');assert.equal(f.state().db.calendarEvents.length,1);

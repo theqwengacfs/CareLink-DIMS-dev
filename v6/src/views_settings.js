@@ -161,7 +161,7 @@ function settingsSystem(user){
   const counts = [
     ['Patients', DB.db.patients.length], ['Visits', DB.db.visits.length],
     ['Hospital requests', DB.db.requests.length], ['Reports issued', DB.db.reports.length],
-    ['Accounts', DB.db.users.length], ['Audit entries', DB.db.audit.length]
+    ['Accounts', DB.db.users.length], ['Audit entries', meta.auditHistoryUnavailable?null:DB.db.audit.length]
   ];
   return `${card('Application', `
     <div class="sync-row"><span>Product</span><b>LOMAMO C-DIMS</b></div>
@@ -172,7 +172,7 @@ function settingsSystem(user){
     <div class="sync-row"><span>Dataset</span><b>${esc(meta.label||'-')}${meta.demoSeeded?' · synthetic':''}</b></div>`)}
     ${card('What this installation holds', `<div class="grid g3">${counts.map(([l,v])=>
       `<div><div class="xs muted" style="letter-spacing:.1em;text-transform:uppercase">${esc(l)}</div>
-      <div style="font-size:24px;font-weight:700">${num(v)}</div></div>`).join('')}</div>
+      <div style="font-size:24px;font-weight:700">${v===null?'Unavailable':num(v)}</div></div>`).join('')}</div>
       <div class="note" style="margin-top:14px">${ic('info',14)}<span>Demonstration data is synthetic and prefixed DEMO. It is never mixed with real records and can be replaced in full from the sign-in page.</span></div>`)}
     ${card('Data handling statement', `
       <p class="small">LOMAMO C-DIMS runs on this computer. It makes no request to any internet service. The only optional external connection is to a local model endpoint that an administrator configures, and the server refuses any endpoint outside the organisation's private network.</p>
@@ -345,7 +345,9 @@ function settingsSecurity(user, may){
     ${settingRow('Lock the session after inactivity','The person must enter their own password to continue.',
       toggleControl('security.sessionLock', s.sessionLock))}
     ${settingRow('Failed attempts before lockout','A lockout is recorded and shown to the auditor.',
-      `<input class="input" type="number" min="3" max="10" data-setting="security.loginAttempts" value="${s.loginAttempts}">`)}`
+      `<input class="input" type="number" min="3" max="10" data-setting="security.loginAttempts" value="${s.loginAttempts}">`)}
+    ${settingRow('Allow offline sign-in','A device that was explicitly told to remember an account can sign in without a network. The device holds its own separate credential, never the server digest.', toggleControl('security.offlineSignIn', s.offlineSignIn !== false))}
+    ${settingRow('Offline credential expires after','Days an offline credential survives without a successful online sign-in.', `<input class="input" type="number" min="1" max="60" data-setting="security.offlineSignInDays" value="${Number(s.offlineSignInDays) || 14}">`)}`
     : note('Only the Chief System Administrator may change security policy.'))}
     ${card('Controls verified in this build', `
       <div class="row" style="flex-wrap:wrap;gap:8px">
@@ -365,7 +367,7 @@ function settingsBackup(user){
     <div class="sync-row"><span>Restore</span><b>Requires two independent approvals</b></div>
     <div class="row" style="margin-top:12px"><button class="btn btn-sm btn-ghost" data-act="go" data-v="backup">${ic('database',14)} Open backup & restore</button></div>`)}
     ${card('Integrity of the audit trail', `
-      <p class="small">The audit trail is a hash chain. Removing or altering an entry breaks every later link and is detected by verification.</p>
+      <p class="small">${AUDIT.verify().unavailable?'Shared audit history is withheld pending privacy review, so this workspace cannot verify its integrity.':'The local audit chain can be checked for inconsistencies; this is not independent proof of the shared history.'}</p>
       <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('shieldcheck',14)} Verify the chain</button></div>`)}`;
 }
 
@@ -404,23 +406,60 @@ function settingsNetwork(user){
 /* ---------------- 13. Appearance ---------------- */
 /* A faithful miniature of the console in each theme: pane, bar, two cards and
    the action colour, drawn from the theme's own tokens. */
+/* A faithful miniature of the console in each theme: the navigation block with
+   its coloured corner tab, the head with its coloured rail, a greeting banner
+   carrying two metric cards, and the status row. Every colour is a token from
+   that theme, so the miniature cannot flatter a palette the real console does
+   not deliver. The two metric cards deliberately use the SOLVED fill/ink pair,
+   which is what makes the shelf show at a glance whether a theme is legible. */
 function wtPreview(t){
   const k = t.t;
+  const cs = (typeof consoleSchemeColors==='function') ? consoleSchemeColors('department', {c1:k.chrome, c2:k.action, c3:k.ok}) : {c1:k.chrome};
+  const c1 = Array.isArray(cs) ? cs[0] : (cs && cs.c1) || k.chrome;
+  const c2 = Array.isArray(cs) ? (cs[1]||c1) : (cs && cs.c2) || k.action;
   return `<div class="wt-prev" style="background:${k.bg}">
-    <i class="wt-pane" style="background:${k.chrome}"><b style="background:${k.chromeMuted}"></b><b style="background:${k.chromeMuted}"></b><b style="background:${k.chromeInk}"></b></i>
+    <i class="wt-pane" style="background:${k.chrome}">
+      <u class="wt-corr" style="background:${c1}"></u>
+      <b style="background:${k.chromeMuted}"></b><b style="background:${k.chromeMuted}"></b>
+      <b style="background:${k.chromeInk}"></b><b style="background:${k.chromeMuted}"></b>
+    </i>
     <div class="wt-main">
       <i class="wt-bar" style="background:${k.bar};border-color:${k.line}"></i>
+      <i class="wt-rail" style="background:linear-gradient(90deg,${c1},${c2})"></i>
+      <div class="wt-banner" style="background:linear-gradient(118deg,${k.chrome},${c2})">
+        <s class="wt-greet" style="background:${k.chromeInk}"></s>
+        <div class="wt-metrics">
+          <em style="background:${k.surface};border-top-color:${c1}"><u style="background:${k.ink}"></u><u style="background:${k.muted}"></u></em>
+          <em style="background:${k.surface};border-top-color:${c2}"><u style="background:${k.ink}"></u><u style="background:${k.muted}"></u></em>
+        </div>
+      </div>
       <div class="wt-cards"><i style="background:${k.surface};border-color:${k.line}"><u style="background:${k.ink}"></u><u style="background:${k.muted}"></u></i>
         <i style="background:${k.surface};border-color:${k.line}"><u style="background:${k.ink}"></u><u style="background:${k.muted}"></u></i></div>
-      <div class="wt-chips"><span style="background:${k.action}"></span><span style="background:${k.okBg};border-color:${k.ok}"></span><span style="background:${k.warnBg};border-color:${k.warn}"></span><span style="background:${k.critBg};border-color:${k.crit}"></span></div>
+      <div class="wt-chips"><span style="background:${k.action}"></span><span style="background:${k.okBg};border-color:${k.ok}"></span><span style="background:${k.warnBg};border-color:${k.warn}"></span><span style="background:${k.critBg};border-color:${k.crit}"></span><span style="background:${k.infoBg};border-color:${k.info}"></span></div>
     </div></div>`;
+}
+/* Each theme states three things a chooser needs: which family it belongs to,
+   whether it is a day or night palette, and whether it is the one in use. */
+function wtFamily(t){
+  const m = /^#(..)(..)(..)$/.exec((t.t && t.t.bg) || '#FFFFFF');
+  if (t.mode === 'dark') return 'Night';
+  if (!m) return 'Daylight';
+  const r = parseInt(m[1], 16), g = parseInt(m[2], 16), b = parseInt(m[3], 16);
+  const warm = r >= g && g >= b;
+  const cool = b >= g && g >= r;
+  const spread = Math.max(r, g, b) - Math.min(r, g, b);
+  if (spread < 12) return 'Neutral';
+  if (warm) return 'Warm';
+  if (cool) return 'Cool';
+  return 'Botanical';
 }
 function wtCard(t, current, act, extra){
   const on = t.id===current;
+  const glyph = t.mode==='dark' ? 'moonstar' : 'sunrise';
   return `<button class="wt-card ${on?'on':''}" data-act="${act}" data-id="${esc(t.id)}" aria-pressed="${on}" ${extra||''}>
     ${wtPreview(t)}
-    <span class="wt-meta"><b>${esc(t.name)}</b><span>${esc(t.blurb)}</span>
-      <em class="wt-tag">${t.mode==='dark'?'Dark':'Light'}${on?' · In use':''}</em></span></button>`;
+    <span class="wt-meta"><b>${ic(glyph,13)} ${esc(t.name)}</b><span>${esc(t.blurb)}</span>
+      <em class="wt-tag">${wtFamily(t)} · ${t.mode==='dark'?'Night':'Daylight'}${on?' · In use':''}</em></span></button>`;
 }
 function wtAutoCard(current, act){
   const on = current===WT_AUTO;
@@ -513,7 +552,7 @@ function studioHtml(user){
   const dots = `<div class="st-sw" role="group" aria-label="Accent colour">${STUDIO.accentPick.opts.map(o=>
     `<button class="st-dot ${o.v===''?'none':''} ${st.accentPick===o.v?'on':''}" ${o.v?`style="background:${o.v}"`:''} data-act="studio-set" data-key="accentPick" data-value="${esc(o.v)}" aria-pressed="${st.accentPick===o.v}" aria-label="${esc(o.l)}" title="${esc(o.l)}">${st.accentPick===o.v?'\u2713':''}</button>`).join('')}</div>`;
   const schemeChoices = `<div class="console-scheme-grid" role="group" aria-label="Console colour schemes">${CONSOLE_COLOR_SCHEMES.map(s=>{
-    const colors = consoleSchemeColors(s.id, deptPaletteFor(user));
+    const colors = consoleSchemeColors(s.id, accountSignaturePalette(user,deptPaletteFor(user)));
     const selected = st.colorScheme === s.id;
     return `<button type="button" class="console-scheme-choice ${selected?'is-selected':''}" data-act="studio-set" data-key="colorScheme" data-value="${s.id}" aria-pressed="${selected}" aria-label="${esc(s.name)} colour scheme">
       <span class="console-scheme-swatches" aria-hidden="true">${colors.map(c=>`<i style="--swatch:${c}"></i>`).join('')}</span>

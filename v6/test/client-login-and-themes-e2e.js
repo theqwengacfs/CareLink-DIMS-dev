@@ -207,12 +207,15 @@ global.fetch = async (input, init = {}) => {
   assert.equal((await (await apiFetch('api/health')).json()).landingTheme,'clinic','audited config save is authoritative before activation');
   await pcAdmin.run('SYNC.push()');
 
+  // Capture the synthetic caregiver subset before activation refreshes the
+  // Chief's deliberately non-clinical projection.
+  const nyalendaPatientIds = JSON.parse(pcAdmin.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id))`));
   /* Activate System Globally */
   const actPack = await pcAdmin.run('PROD_SETUP.activateSystemGlobally(AUTH.user)');
   assert.ok(actPack && actPack.count > 0 && Array.isArray(actPack.rows), 'Global activation must succeed');
   const nyalendaEntry = actPack.rows.find(e => e.username === 'caregiver.ombeyi');
   assert.ok(nyalendaEntry && nyalendaEntry.tempPassword, 'Credential issued for caregiver.ombeyi');
-  const nyalendaPatientIds = JSON.parse(pcAdmin.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id))`));
+  assert.equal(pcAdmin.run('DB.db.patients.length'), 0, 'Chief refresh withholds clinical records');
 
   /* Provision a new county staff account with official email via /api/credentials/provision */
   let customTempPw = 'Temp#Seed9876!Ab';

@@ -114,21 +114,13 @@ test('5. CGK Partnership Presentation metrics & Public/Private Governed Portal',
 
 /* 6. BMI Nutritional Status Intelligence & Medical Case Manager v2.5.0 (#4, #17) */
 test('6. WHO BMI classification, plausibility checks & MCM v2.5.0 6-tab console', ()=>{
-  const bands = J(`[
-    BMI_CLINICAL.classify(15.2).id,
-    BMI_CLINICAL.classify(16.5).id,
-    BMI_CLINICAL.classify(17.8).id,
-    BMI_CLINICAL.classify(21.4).id,
-    BMI_CLINICAL.classify(27.2).id,
-    BMI_CLINICAL.classify(32.1).id
-  ]`);
-  ok('WHO BMI classifies severe thinness through obesity accurately',
-    bands[0]!==bands[3] && /normal/i.test(bands[3]) && bands.every(Boolean), bands.join(','));
+  ok('BMI classifications are paused pending clinical validation',
+    run(`BMI_CLINICAL.classify(21.4).id`) === 'unknown' && run(`BMI_CLINICAL.classifyPediatricBmi(15, 4).id`) === 'unknown');
   const implausible = J(`BMI_CLINICAL.plausibilityCheck(280, 90, 60, 30)`);
   ok('Plausibility check flags impossible anthropometrics', implausible.needsVerification===true && implausible.issues.length>0);
   as('caregiver.nairobird');
   const bmiCg = String(run(`contentFor('bmiboard',{},AUTH.user)`));
-  ok('Caregiver opens BMI Nutritional Status board', /BMI/i.test(bmiCg) && bmiCg.includes('bmi-pill'));
+  ok('Caregiver opens the source-measurements board with a clinical safety notice', /BMI/i.test(bmiCg) && /nutrition classification/i.test(bmiCg) && /Not recorded|Recorded BMI/.test(bmiCg));
   as('mcm.kisumu');
   ['triage','assistant','soap','regimens','hospital','pdca120'].forEach(tb=>{
     const mcmHtml = String(run(`contentFor('clinicalmcm',{tab:'${tb}'},AUTH.user)`));
@@ -207,7 +199,7 @@ test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column l
   as('coord.nyalenda');
   const hoHtml = String(run(`contentFor('handover',{},AUTH.user)`));
   ok('Coordinator opens Delegation & Role Handover console with Scoped Reliever plans',
-    /Delegation|Handover/i.test(hoHtml) && hoHtml.includes('handover-new-modal'));
+    /Handover creation and acceptance paused/i.test(hoHtml) && !hoHtml.includes('data-act="handover-new-modal"'));
   as('hr.officer');
   const lvHtml = String(run(`contentFor('leave',{},AUTH.user)`));
   ok('HR Leave console renders EPPH v2.2 6-Column Leave Balance Ledger & >=14d annual notice rule',
@@ -220,21 +212,12 @@ test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column l
 
 /* 11. Financial & Procurement Workflow + Projected Food & Hygiene Budget (#20) */
 test('11. Projected Food & Hygiene Budget calculator & 4-Tier Procurement Policy', ()=>{
-  const calc = J(`MONDAY_PROC.computeFoodOrder({
-    lastWeek:84, discharged:4, deceased:1, newIntakes:6,
-    inpatient:3, medOnly:5, stockBg1:10, stockBg2:6
-  })`);
-  /* Total = 84 - 4 - 1 + 6 = 85; HomeFood = 85 - 3 - 5 = 77 */
-  ok('Monday census formula computes Total = LastWk - Disch - Dec + New accurately', calc.totalActive===85, String(calc.totalActive));
-  ok('Home food recipients = Total - Inpatients - MedOnly', calc.homeEligible===77, String(calc.homeEligible));
-  ok('Stock on hand deducted before ordering Bag 1 & Bag 2',
-    calc.bg1ToOrder === Math.max(0, calc.bg1Needed - 10) && calc.bg2ToOrder === Math.max(0, calc.bg2Needed - 6));
-  ok('Bag 1 (KES 1,525 proj / 1,313 avg) & Bag 2 (KES 1,190 proj / 1,078 avg) priced accurately',
-    calc.projectedCost === calc.bg1ToOrder*1525 + calc.bg2ToOrder*1190 + 3*560);
+  ok('No legacy fixed-price food calculation is exposed as an active order',
+    run(`typeof MONDAY_PROC.computeFoodOrder`) === 'undefined');
   as('procurement');
   ['calculator','hygiene','policy'].forEach(tb=>{
     const fbHtml = String(run(`contentFor('foodbudget',{tab:'${tb}'},AUTH.user)`));
-    ok(`Projected Food & Procurement tab '${tb}' renders cleanly`, fbHtml.length > 700 && !fbHtml.includes('Access denied'));
+    ok(`Food policy reference '${tb}' warns the legacy calculator is paused`, fbHtml.includes('Legacy calculator paused') && !fbHtml.includes('Access denied'));
   });
   return true;
 });

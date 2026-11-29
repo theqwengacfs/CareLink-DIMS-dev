@@ -98,8 +98,8 @@ function cccClinicianHome(user, st){
     kpi('Facility-linked patients', num(ps.length), user.facility || countyName(user.countyId), 'info', 'users'),
     kpi('Open CCC / referral cases', num(openReqs.length), 'Bidirectional feedback queue', openReqs.length ? 'warn' : 'ok', 'hospital'),
     kpi('Active on home follow-up', num(st.active || ps.filter(p=>p.status==='active').length), 'Joint adherence continuum', 'ok', 'heart'),
-    kpi('DPA-2019 Safeguard', 'Enforced', 'HIV/CCC records scoped strictly to facility', 'ok', 'shield'),
-    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Review facility-linked home-based care referrals, ART/TB adherence notes, and hospital return feedback under Kenya Data Protection Act (2019) §44–46 safeguards.</p>
+    kpi('Clinical privacy', 'Review needed', 'Hosted sensitive-field isolation unverified', 'warn', 'shield'),
+    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Review recorded referrals and feedback only within authorized duties. Hosted sensitive-field isolation and facility scope require further verification; this screen is not a privacy guarantee.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="cccdesk">${ic('hospital',14)} Open CCC / PSC Referral Desk</button>
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="requests">${ic('clipboard',14)} Referral Requests (${num(openReqs.length)})</button>
@@ -113,11 +113,11 @@ function govPartnerHome(user){
   const activeCount = cPatients.filter(p => p.status === 'active').length;
   const gradCount = cPatients.filter(p => p.status === 'discharged').length;
   return [
-    kpi('County active households', activeCount >= 5 ? num(activeCount) : '<5', cname + ' aggregate (k ≥ 5)', 'info', 'users'),
-    kpi('Healthy graduations', gradCount >= 5 ? num(gradCount) : '<5', 'Completed recovery cycles', 'ok', 'check'),
-    kpi('Privacy & DPA-2019', 'Zero PII', 'Aggregate county health metrics only', 'ok', 'shield'),
+    kpi('Patients recorded active', activeCount >= 5 ? num(activeCount) : '<5', cname + ' local register; unverified', 'info', 'users'),
+    kpi('Patients recorded discharged', gradCount >= 5 ? num(gradCount) : '<5', 'Not verified recovery outcomes', 'info', 'check'),
+    kpi('Privacy review', 'Required', 'Small-cell suppression is not anonymity', 'warn', 'shield'),
     kpi('Health Strategy Alignment', 'KAISF / SHA', '2025–2030 Partnership Framework', 'info', 'target'),
-    card('County Health Partnership & Aggregate Oversight', `<p class="small">Welcome to the ${esc(cname)} Government &amp; MOH Partnership Desk. All indicators are de-identified with <code>k &ge; 5</code> small-cell suppression in full compliance with the Kenya Data Protection Act (2019).</p>
+    card('County Health Partnership & Aggregate Oversight', `<p class="small">Welcome to the ${esc(cname)} Government &amp; MOH Partnership Desk. These locally calculated counts require source and disclosure review. Small-cell suppression alone does not prevent inference or establish privacy-law compliance; do not publish without authorization.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="govpartner">${ic('globe',14)} Open Partnership Analytics</button>
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="interop">${ic('layers',14)} KHIS / DHIS2 Verification</button>
@@ -132,7 +132,7 @@ function intlMedicalHome(user, st){
     kpi('120+ Day Specialist Queue', num(over120.length), 'Awaiting international clinical concurrence', over120.length ? 'warn' : 'ok', 'activity'),
     kpi('Active clinical caseload', num(st.active || ps.filter(p=>p.status==='active').length), 'Cross-county clinical scope', 'info', 'users'),
     kpi('Open PDCA cycles', num((DB.db.pdcas||[]).filter(x=>x.status==='open').length), 'Structured Plan-Do-Check-Act', '', 'refresh'),
-    kpi('DPA-2019 §48 Safeguard', 'Active', 'Audited clinical review scope', 'ok', 'lock'),
+    kpi('Clinical privacy', 'Review needed', 'Hosted sensitive-field isolation unverified', 'warn', 'lock'),
     card('International Medical Specialist Review Board', `<p class="small">Conduct structured 120+ day clinical extension reviews, complex HIV/TB/malnutrition case concurrences, and PDCA recommendations alongside the Kenya Medical Case Management team.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="intlmedical">${ic('activity',14)} Open 120+ Day Review Queue</button>
@@ -513,8 +513,8 @@ function auditorHome(user){
   const integrity = AUDIT.verify();
   return [
     kpi('Open findings', num(q.length), 'Detected from scoped records','warn','shieldcheck'),
-    kpi('Audit trail entries', num(DB.db.audit.length), 'Hash-chained, append-only','info','history'),
-    kpi('Chain integrity', integrity.ok?'Intact':'Broken', integrity.ok?`${integrity.entries} entries verified`:`Broken at sequence ${integrity.broken.join(', ')}`, integrity.ok?'ok':'crit','lock'),
+    kpi('Audit trail entries', integrity.unavailable?'Unavailable':num(DB.db.audit.length), integrity.unavailable?'Shared history withheld':'Local entries','info','history'),
+    kpi('Chain integrity', integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', integrity.unavailable?'Shared history withheld':integrity.ok?`${integrity.entries} entries verified`:`Broken at sequence ${integrity.broken.join(', ')}`, integrity.unavailable?'warn':integrity.ok?'ok':'crit','lock'),
     kpi('Last security test', last?`${last.passed}/${last.total}`:'-', last?fmtDate(last.at):'Not yet run', last&&last.passed===last.total?'ok':'warn','shield'),
     card('Audit findings requiring action', table([
       {label:'Severity',render:i=>badge(titleCase(i.level),i.level==='crit'?'b-crit':i.level==='warn'?'b-warn':'b-info')},
@@ -523,11 +523,11 @@ function auditorHome(user){
     ], q.slice(0,9), {empty:emptyState('No findings','No discrepancies detected in the current data.','check')}),
       {foot:'<span>Auditors are read-only. Corrections are made by the responsible department with a recorded reason.</span>'}),
     card('Integrity verification', `<div class="dl">
-        <dt>Audit chain</dt><dd>${integrity.ok?badge('Verified','b-ok'):badge('Broken','b-crit')}</dd>
-        <dt>Entries</dt><dd>${num(integrity.entries)}</dd>
-        <dt>Last verification</dt><dd>${fmtDateTime(new Date())}</dd>
-        <dt>Denied access events</dt><dd>${num(DB.db.audit.filter(a=>a.action==='access.denied').length)}</dd>
-      </div><div class="divider"></div>${note('Every authorisation denial is recorded. A pattern of denials is an early indicator of misconfigured access or of an attempted breach.')}`,
+        <dt>Audit chain</dt><dd>${integrity.unavailable?badge('Unavailable','b-warn'):integrity.ok?badge('Verified','b-ok'):badge('Broken','b-crit')}</dd>
+        <dt>Entries</dt><dd>${integrity.unavailable?'Unavailable':num(integrity.entries)}</dd>
+        <dt>Last verification</dt><dd>${integrity.unavailable?'Not verified':fmtDateTime(new Date())}</dd>
+        <dt>Denied access events</dt><dd>${integrity.unavailable?'Unavailable':num(DB.db.audit.filter(a=>a.action==='access.denied').length)}</dd>
+      </div><div class="divider"></div>${note(integrity.unavailable?'Shared audit history is withheld pending privacy review; no absence or integrity conclusion can be drawn.':'A pattern of recorded denials can indicate misconfigured access or an attempted breach.')}`,
       {actions:`<button class="btn btn-xs btn-primary" data-act="run-security-test">${ic('lock',12)} Run self-test</button>`})
   ];
 }
@@ -746,14 +746,14 @@ function renderPatient(user, params){
   ].filter(([k])=>k!=='clinical'||clinical);
   const tabIcons={overview:'home',clinical:'activity',visits:'calendar',pdca:'repeat',hospital:'hospital',documents:'file',timeline:'history',cycles:'refresh',discharge:'clipboard'};
 
-  const header = `<div class="card" style="margin-bottom:16px"><div class="card-b">
-    <div class="spread" style="align-items:flex-start;flex-wrap:wrap">
-      <div class="row" style="gap:14px;align-items:flex-start">
+  const header = `<div class="card patient-record-header" style="margin-bottom:16px"><div class="card-b">
+    <div class="spread" style="align-items:flex-start;flex-wrap:wrap;gap:12px">
+      <div class="row patient-identity" style="gap:14px;align-items:flex-start">
         <div class="avatar-img" style="width:52px;height:52px;font-size:16px">${initials(p.name)}</div>
-        <div>
-          <div class="row" style="gap:9px"><h2 style="font-size:20px">${esc(p.name)}</h2>${pBadge(p.status)}${CARE_REVIEW.flag(p)}</div>
+        <div class="patient-identity-copy">
+          <div class="row patient-identity-name" style="gap:9px"><h2 style="font-size:20px">${esc(p.name)}</h2>${pBadge(p.status)}${CARE_REVIEW.flag(p)}</div>
           <div class="small muted" style="margin-top:3px">${esc(p.code)} · ${esc(areaName(p.areaId))} · ${esc(countyName(p.countyId))} · ${p.sex==='F'?'Female':p.sex==='M'?'Male':'Sex not recorded'}, ${p.age!=null&&p.age!==''?esc(p.age)+'y':'Age not recorded'}</div>
-          <div class="row" style="margin-top:9px;gap:8px">
+          <div class="row patient-identity-chips" style="margin-top:9px;gap:8px">
             <span class="chip">${ic('clock',13)} ${days} days in programme</span>
             <span class="chip">${ic('activity',13)} ${lastVisit? 'Last visit '+fmtDate(lastVisit.date):'No visit recorded'}</span>
             <span class="chip">${ic('userplus',13)} ${esc(userName(p.caregiverId).replace(/^Demo - /,''))}</span>
@@ -782,12 +782,16 @@ function renderPatient(user, params){
     : '';
 
   const list = repo.patientList(user,{}).map(x=>({id:x.id,label:x.name}));
-  return `<div class="spread" style="margin-bottom:12px;flex-wrap:wrap;gap:8px"><button class="btn btn-xs btn-ghost" data-act="go" data-v="patients">${ic("back",12)} Patient register</button>${PAGER.record(list,p.id,'patient','id',`data-tab="${esc(tab)}"`,'Patient')}</div>`+header+body+PAGER.tabs(tabs,tab,'patient-tab',`data-id="${p.id}"`);
+  return `<div class="spread" style="margin-bottom:12px;flex-wrap:wrap;gap:8px"><button class="btn btn-xs btn-ghost" data-act="go" data-v="patients">${ic("back",12)} Patient register</button>${PAGER.record(list,p.id,'patient','id',`data-tab="${esc(tab)}"`,'Patient')}</div>`+header+`<section id="patient-section-content" aria-label="${esc((tabs.find(([k])=>k===tab)||['','Patient'])[1])} section">${body}</section>`+PAGER.tabs(tabs,tab,'patient-tab',`data-id="${p.id}"`);
 }
 function patientOverview(user,p){
   const days=PAT.days(p), lv=PAT.lastVisit(p), req=PAT.openRequest(p);
   const pVisits = DB.visitsFor ? DB.visitsFor(p.id) : DB.db.visits.filter(v=>v.patientId===p.id);
   const milestone = days>=180?'180+':days>=120?'120+':days>=100?'100+':days>=60?'60+':'Under 60';
+  const gps=p.gps;
+  const hasGps=gps && gps.lat!=null && gps.lat!=='' && gps.lon!=null && gps.lon!=='' && Number.isFinite(Number(gps.lat)) && Number.isFinite(Number(gps.lon));
+  const accuracy=gps && gps.accuracyM!=null && gps.accuracyM!=='' && Number.isFinite(Number(gps.accuracyM)) && Number(gps.accuracyM)>=0 ? ` (±${esc(gps.accuracyM)}m)` : '';
+  const gpsLabel=hasGps?`${Number(gps.lat).toFixed(5)}, ${Number(gps.lon).toFixed(5)}${accuracy}`:'Not shared';
   return `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Days in programme', days, `Milestone band ${milestone}`,'',"clock")}
       ${kpi('Visits recorded', pVisits.length, lv?`Last ${fmtDate(lv.date)}`:'-','info','activity')}
@@ -795,16 +799,16 @@ function patientOverview(user,p){
       ${kpi('Hospital request', req?titleCase(req.status):'None', req?req.no:'No open request', req?'warn':'','hospital')}
     </div>
     <div class="grid g2">
-      ${card('Beneficiary Enrolment, Anthropometry & Geolocation Metadata', `<dl class="dl">
+      ${card('Beneficiary Enrolment, Anthropometry & Geolocation Metadata', `<dl class="dl patient-metadata">
         <dt>Beneficiary code</dt><dd class="mono">${esc(p.code)}</dd>
         <dt>National ID / Birth Cert</dt><dd class="mono">${esc(p.nationalId||'-')}</dd>
-        <dt>Verified telephone</dt><dd class="mono"><b>${esc(p.phone||'-')}</b></dd>
+        <dt>Telephone</dt><dd class="mono"><b>${esc(p.phone||'-')}</b></dd>
         <dt>SHA / Health cover</dt><dd class="mono">${esc(p.sha||'-')}</dd>
-        <dt>Weight · Height · BMI · MUAC</dt><dd class="mono"><b>${p.clinical?.weightKg||'-'} kg</b> · <b>${p.clinical?.heightCm||'-'} cm</b> · BMI <b>${p.clinical?.bmi||'-'}</b>${p.clinical?.muacCm?` · MUAC <b>${p.clinical.muacCm} cm</b>`:''}</dd>
+        <dt>Weight · Height · BMI · MUAC</dt><dd class="mono"><b>${esc(p.clinical?.weightKg??'-')} kg</b> · <b>${esc(p.clinical?.heightCm??'-')} cm</b> · BMI <b>${esc(p.clinical?.bmi??'-')}</b>${p.clinical?.muacCm!=null?` · MUAC <b>${esc(p.clinical.muacCm)} cm</b>`:''}</dd>
         <dt>Ministry area &amp; county</dt><dd>${esc(areaName(p.areaId))} · ${esc(countyName(p.countyId))}</dd>
         <dt>Village &amp; ward</dt><dd>${esc(p.location?.village||p.village||'-')}${p.location?.ward?' · '+esc(p.location.ward):''}</dd>
-        <dt>Field landmark</dt><dd>${esc(p.location?.landmark||'Recorded on household intake sheet')}</dd>
-        <dt>Household GPS coordinates</dt><dd class="mono">${p.gps?`${(+p.gps.lat).toFixed(5)}, ${(+p.gps.lon).toFixed(5)} (±${p.gps.accuracyM||8}m)`:'Not shared'}</dd>
+        <dt>Field landmark</dt><dd>${esc(p.location?.landmark||'Not recorded')}</dd>
+        <dt>Household GPS coordinates</dt><dd class="mono">${gpsLabel}</dd>
         <dt>Intake date</dt><dd>${fmtDate(p.intake)}</dd>
         <dt>Referral facility</dt><dd>${esc(DB.db.referralEntities.find(e=>e.id===p.referralEntityId)?.name||'Not recorded')}</dd>
         <dt>Assigned caregiver</dt><dd>${esc(userName(p.caregiverId).replace(/^Demo - /,''))}</dd>
@@ -812,7 +816,7 @@ function patientOverview(user,p){
         <dt>Informed consent</dt><dd>${badge(titleCase(p.consent?.status||'not requested'), p.consent?.status==='granted'?'b-ok':'b-warn')}</dd>
         ${masterRegistryRows(p)}
       </dl>`,
-        {foot:'<span>100% beneficiary metadata completeness: verified identity, telephone, anthropometry, household GPS coordinates and Administration master workbook columns.</span>'})}
+        {cls:'patient-metadata-card', foot:'<span>Values reflect the current record. Missing fields are shown as not recorded; this display does not certify completeness or verification.</span>'})}
       ${card('Discharge readiness', `<div class="row" style="gap:10px;margin-bottom:12px">${badge(milestone+' day band', days>=180?'b-crit':days>=120?'b-warn':'b-neutral','nodot')}</div>
         <p class="small muted">${days>=180?'This patient has passed 180 days. An approved discharge evaluation with supporting evidence is required - duration alone does not discharge a patient.' : days>=120?'Extension review required. Record the documented reason for continued enrolment.' : 'Within the planned programme duration.'}</p>
         ${p.dischargeRecommendation?`<div class="alert info" style="margin-top:10px">${ic('info',17)}<div><b>Recommendation on file</b><span class="small">${esc(p.dischargeRecommendation.reason||'')} - ${esc(userName(p.dischargeRecommendation.by))}, ${fmtDate(p.dischargeRecommendation.at)}</span></div></div>`:''}
@@ -868,13 +872,14 @@ function patientClinical(user,p){
   return `${allergies.length
       ? `<div class="alert crit" style="margin-bottom:14px">${ic('alert',17)}<div><b>Recorded allergies: ${esc(allergies.join(', '))}</b><span class="small">A medicine matching a recorded allergy cannot be prescribed, on this screen or any other. Record any reaction in the visit notes.</span></div></div>`
       : `<div class="alert info" style="margin-bottom:14px">${ic('info',15)}<div><span class="small">No medication allergy recorded. That is not the same as no allergy: ask at every visit and record the answer.</span></div></div>`}
+    ${typeof nutritionSafetyNotice==='function' ? nutritionSafetyNotice() : ''}
     <div class="grid g4" style="margin-bottom:16px">
-      ${kpi('Weight & Height', c.weightKg?`${c.weightKg} kg · ${c.heightCm||'-'} cm`:'-', bi?`Baseline ${bi.baselineWeightKg} kg (${bi.weightDeltaKg>=0?'+':''}${bi.weightDeltaKg} kg)`:'Most recently recorded','','activity')}
-      ${kpi(p.age<18?'WHO BMI-for-Age':'Adult BMI', bi?`${bi.bmi} kg/m²`:'-', bi?bi.band.short:'Nutritional band','info','heart')}
-      ${kpi('MUAC Arm Tape', bi?`${bi.muacCm} cm (${bi.muacMm} mm)`:'-', bi?bi.muacBand.short:'Arm circumference', bi&&bi.muacBand.id==='sam'?'crit':(bi&&bi.muacBand.id==='mam'?'warn':'ok'),'shield')}
+      ${kpi('Recorded weight & height', `${bi?.weightKg != null ? bi.weightKg+' kg' : 'Weight not recorded'} · ${bi?.heightCm != null ? bi.heightCm+' cm' : 'Height not recorded'}`, 'Verify dates and source','','activity')}
+      ${kpi('Recorded BMI', bi?.bmi != null ? `${bi.bmi} kg/m²` : 'Not recorded', 'Not classified','info','heart')}
+      ${kpi('Recorded MUAC', bi?.muacMm != null ? `${bi.muacMm} mm` : 'Not recorded', 'Not classified','','shield')}
       ${kpi('Adherence', c.adherence||'-','Self-reported at visit','',"check")}
     </div>
-    ${typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.renderPatientGrowthCharts ? `<div style="margin-bottom:16px">${card(p.age<18?`Child Weight, BMI-for-Age & MUAC Growth Charts (${p.age} yrs)`:'Longitudinal Weight, BMI & MUAC Surveillance', BMI_CLINICAL.renderPatientGrowthCharts(p), {sub:'Plotted across all recorded Home, Hospital & Homestay visits.'})}</div>` : ''}
+    ${typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.renderPatientGrowthCharts ? `<div style="margin-bottom:16px">${card('Recorded visit measurements', BMI_CLINICAL.renderPatientGrowthCharts(p), {sub:'Reference curves are paused pending validation.'})}</div>` : ''}
     <div class="grid g3">
       ${card('Clinical summary', `<dl class="dl">
         <dt>Primary diagnosis</dt><dd>${esc(c.diagnosis||'-')}</dd>
@@ -949,7 +954,7 @@ function patientVisits(user,p,params={}){
   const hsN = vs.filter(v=>v.type==='homestay').length;
   const shown = !vtype ? vs : vs.filter(v=>vtype==='home' ? (v.type==='home'||v.type==='clinical') : v.type===vtype);
   const growthPanel = (typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.renderPatientGrowthCharts && (p.age < 18 || RBAC.has(user,'patient.view.clinical') || RBAC.has(user,'visit.create')))
-    ? `<div style="margin-bottom:16px">${card(p.age<18?`Child Growth Curves — Weight, BMI-for-Age & MUAC (${p.age} yrs)`:'Anthropometric Growth Trajectory Across Visits', BMI_CLINICAL.renderPatientGrowthCharts(p))}</div>`
+    ? `<div style="margin-bottom:16px">${card('Recorded visit measurements', BMI_CLINICAL.renderPatientGrowthCharts(p))}</div>`
     : '';
   return `<div class="grid g4" style="margin-bottom:14px">
       ${kpi('Total visits recorded', num(vs.length), 'Longitudinal care continuum','info','activity')}
@@ -999,14 +1004,14 @@ function patientDocuments(user,p){
     {label:'Uploaded',render:d=>`${fmtDate(d.uploadedAt)}<span class="xs muted"> ${esc(userName(d.uploadedBy).replace(/^Demo - /,''))}</span>`},
     {label:'Consent',render:d=>badge(titleCase(d.consent||p.consent.status), (d.consent||p.consent.status)==='granted'?'b-ok':'b-warn')},
     {label:'Publication',render:d=>badge(titleCase(d.publication), d.publication==='approved'?'b-ok':d.publication==='rejected'?'b-crit':'b-neutral')},
-    {label:'File',render:d=>d.fileStored?badge('Stored','b-ok'):badge('No file','b-warn')},
+    {label:'File',render:d=>d.fileStored?badge('Legacy reference','b-warn'):badge('No file recorded','b-warn')},
     {label:'',cls:'act',render:d=>d.restricted?badge('Restricted','b-dark'):`<button class="btn btn-xs btn-ghost" data-act="view-doc" data-id="${d.id}">View</button>`}
   ], docs, {empty:emptyState('No documents','Upload the signed form, CCC card or supporting evidence.','upload')}),
     {foot:`<span>${ic('shield',13)} Document access is classified. A clinical record is not automatically a media asset.</span>`,
      actions:RBAC.has(user,'media.upload')?`<button class="btn btn-xs btn-primary" data-act="upload-doc" data-patient="${p.id}">${ic('upload',12)} Upload</button>`:''});
 }
 function patientTimeline(user,p){
-  const ev = DB.db.audit.filter(a=>a.entityId===p.id||a.detail?.includes(p.code)).slice(-12).reverse();
+  const ev = AUDIT.verify().unavailable?[]:DB.db.audit.filter(a=>a.entityId===p.id||a.detail?.includes(p.code)).slice(-12).reverse();
   const rows = (DB.visitsFor ? DB.visitsFor(p.id) : DB.db.visits.filter(v=>v.patientId===p.id)).map(v=>({at:v.date,t:'Home visit',d:titleCase(v.outcome)+' - '+v.notes,by:v.caregiverId}))
     .concat(DB.db.requests.filter(r=>r.patientId===p.id).map(r=>({at:r.submittedAt,t:'Hospital request '+r.no,d:r.reason,by:r.requestedBy})))
     .concat(ev.map(e=>({at:e.ts,t:e.action,d:e.detail,by:e.actor})))
@@ -1014,7 +1019,7 @@ function patientTimeline(user,p){
   return card('Record history', `<div class="timeline">${rows.map(r=>`<div class="tl-item"><div class="t">${esc(titleCase(r.t))}</div>
       <div class="m">${fmtDateTime(r.at)} · ${esc(userName(r.by).replace(/^Demo - /,''))}</div>
       <div class="small muted" style="margin-top:3px">${esc(r.d)}</div></div>`).join('')}</div>`,
-    {sub:'Append-only. Clinical, financial and administrative events are interleaved chronologically.'});
+    {sub:AUDIT.verify().unavailable?'Shared audit history is withheld; this timeline is incomplete.':'Clinical, financial and administrative events shown from the local workspace.'});
 }
 
 /* ---------------- Workflow action buttons ---------------- */

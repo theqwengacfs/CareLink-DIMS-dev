@@ -25,8 +25,9 @@ const APP = {
   shortName: 'CareLink',
   formerName: 'LOMAMO C-DIMS',
   full: 'CareLink — LOMAMO Foundation Unified Operating System (CareLink C-DIMS)',
-  version: '6.9.6',
-  build: '2026.10.29',
+  /* APP_VERSION - the single source of truth for the version number. */
+  version: '6.11.4',
+  build: '2026.11.28',
   schema: 6,
   org: 'LOMAMO Foundation Kenya',
   motto: 'Love Matters Most',
@@ -153,7 +154,7 @@ const CAPS = {
 
   /* CareLink v6.3 strict departmental, clinical & partner capabilities */
   'pmi.check':        { g:'Patients', l:'Check returning-patient history & discharge advisories' },
-  /* v6.9.6 — the weekly planning page counts recorded decisions but not their
+  /* v6.9.7 — the weekly planning page counts recorded decisions but not their
      content. Only a ministry or leadership role may read who was recorded, so
      the aggregate is gated by the same capability rather than being inferred
      from holding a reporting capability. */
@@ -290,7 +291,7 @@ const ROLES = [
     scope:{ geo:'county', records:'county' },
     perms:['patient.list','patient.view.basic','patient.view.clinical','patient.assess.create','visit.create','visit.view','pdca.create','pdca.review','media.upload','report.departmental','ai.use', 'condition.view', 'condition.record', 'condition.confirm', 'condition.sensitive', 'care.view', 'care.log', 'care.incident'] },
 
-  { id:'mediahead', name:'Media & Information Governance Head', dept:'media', accent:'#7C3AED', consoleTitle:'Media & Governance',
+  { id:'mediahead', name:'Media & Information Governance Head', dept:'media', accent:'#7C3AED', consoleTitle:'Media & Information Governance',
     scope:{ geo:'global', records:'global', crossCounty:true },
     perms:['media.view','media.consent.manage','media.publish','media.library.manage','policy.manage','kb.manage',
       'patient.list','patient.view.basic','report.departmental','ai.use','system.backup','system.audit'] },

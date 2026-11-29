@@ -32,6 +32,15 @@ try{
   </section>`;
   document.body.appendChild(host);
  });
+ // Untrusted labels and formatter text must not break out into HTML or attributes.
+ const escaped=await page.evaluate(()=>{
+  const hostile='" data-injected="yes <svg onload=alert(1)>';
+  const markup=[chartDonut([{label:hostile,value:42}],{fmt:()=>hostile}),chartShare([{label:hostile,value:42}],{fmt:()=>hostile}),chartStacked({labels:['One'],series:[{label:'Synthetic',values:[42]}],fmt:()=>hostile}),chartGrouped({labels:['One'],series:[{label:'Synthetic',values:[42]}],fmt:()=>hostile}),chartGauge(42,100,{fmt:()=>hostile}),chartWaterfall([{label:'Synthetic',value:42}],{fmt:()=>hostile})].join('');
+  const host=document.createElement('section');host.innerHTML=markup;
+  return {injected:host.querySelectorAll('[data-injected],svg[onload]').length,visible:host.textContent.includes(hostile),donutLabel:host.querySelector('.donut-block svg').getAttribute('aria-label')};
+ });
+ assert.equal(escaped.injected,0,'untrusted text cannot introduce attributes or elements');
+ assert.ok(escaped.visible&&escaped.donutLabel.includes('data-injected'),'escaped labels remain available as text');
  assert.equal(await page.locator('#audit-card .cost-chart-panel').count(),2,'actual department card renders both charts');
  for(const [viewport,cardWidth,zoom] of [[1440,1100,1],[1440,680,1],[1440,420,1],[1024,600,1],[720,440,1],[390,350,1],[320,288,1],[1440,420,2]]){
   await page.setViewportSize({width:viewport,height:900});
@@ -62,6 +71,12 @@ try{
  assert.equal(await page.locator('#audit-shared .chart-scroll-hint').first().isVisible(),true);
  for(let i=0;i<6;i++)await page.keyboard.press('ArrowRight');
  await page.waitForFunction(()=>document.querySelector('#audit-shared .chart-plot').scrollLeft>0);
+ // The narrow-screen scrolling treatment must not crop the plot in print media.
+ await page.emulateMedia({media:'print'});
+ const printStyle=await page.locator('#audit-shared .chart-plot').first().evaluate(plot=>({overflow:getComputedStyle(plot).overflowX,minWidth:getComputedStyle(plot.querySelector('svg')).minWidth}));
+ assert.equal(printStyle.overflow,'visible');assert.equal(printStyle.minWidth,'0px');
+ const pdf=await page.pdf({format:'A4',printBackground:true});assert.ok(pdf.length>1000&&pdf.subarray(0,5).toString()==='%PDF-');
+ await page.emulateMedia({media:'screen'});
  if(process.env.CHART_AUDIT_SCREENSHOT){
   await page.setViewportSize({width:1000,height:1000});
   await page.evaluate(()=>{document.querySelector('#audit-card').style.width='680px';document.querySelector('#audit-card').style.zoom='1';document.querySelector('#chart-audit').scrollTop=0;});

@@ -6,14 +6,10 @@
    rescued, deceased patients, orphaned children, food bags by type and by bag
    number, recorded decisions, patients not found at home, inpatient and
    outpatient activity, mattresses, blankets, Bibles, hygiene packages and
-   mosquito nets, and the weights taken so the three-weekly weighing schedule
-   can be overseen - at organisation, ministry-area and console level, split
-   into villages and slums, and drawn from published records only.
-
-   Two rules are tested as rules, not as numbers:
-     * every figure is counted from a record that exists;
-     * a household with no recorded decision is reported as *not recorded* and
-       is never counted as a decision.
+   mosquito nets, and weights at organisation, ministry-area and console level.
+   These synthetic tests do not validate the underlying data, clinical schedules,
+   physical issues or real-world reporting standards. Unknown figures remain
+   unavailable rather than being inferred from unrelated records.
    ============================================================================ */
 const assert = require('node:assert/strict');
 const { makeCtx } = require('./dom');
@@ -57,6 +53,11 @@ check('weekly archive key covers the same period and remains explicitly ISO pend
     c.run(`REPORTS.generate('weekly_indicators',{date:'2026-11-18'},AUTH.user).params.date`) === '2026-11-16');
   check('document metadata states the same working period',
     /Monday 16 Nov 2026.*Friday 20 Nov 2026/.test(c.run(`buildReportDoc('weekly_indicators',{date:'2026-11-18'},AUTH.user)`)));
+  c.run(`DB.db.requests=[{id:'synthetic-labelled',patientId:patient.id,countyId:patient.countyId,submittedAt:'2026-11-17',status:'admitted',serviceType:'inpatient'},
+    {id:'synthetic-complete',patientId:patient.id,countyId:patient.countyId,submittedAt:'2026-11-17',serviceCompletedAt:'2026-11-18'}];
+    DB.db.encounters=[{id:'synthetic-other',patientId:'synthetic-not-in-scope',type:'outpatient'}];`);
+  check('request status and completed service do not establish inpatient or outpatient episodes',
+    c.run(`(()=>{const w=REPORTS.weeklyIndicators(AUTH.user,{date:'2026-11-18'});return w.hospitalRequests===2 && w.inpatient===null && w.outpatient===null})()`));
 }
 const chief = weeklyOf('chief', { countyId: 'all' });
 
@@ -68,20 +69,19 @@ const missing = named.filter(k => chief[k] === undefined);
 check('every indicator the trial report names is reported', missing.length === 0, missing.join(', '));
 check('the page states the period it covers, so a meeting can cite it',
   typeof chief.period.start === 'string' && typeof chief.period.end === 'string');
-check('the page states the basis of every figure on its face',
-  typeof chief.basis === 'string' && /verified|published/i.test(chief.basis), chief.basis);
+check('the page acknowledges the need to verify source records',
+  typeof chief.basis === 'string' && /require verification/i.test(chief.basis), chief.basis);
 
 /* ---- food bags: the three real codes, and why the four-way split is not invented */
 check('food bags are reported by the register\u2019s own codes (Bag 1, Bag 2, Special)',
   typeof chief.foodBags.byBag1 === 'number' && typeof chief.foodBags.byBag2 === 'number' && typeof chief.foodBags.special === 'number',
   JSON.stringify(chief.foodBags));
-check('the bag total is Bag 1 + Bag 2, so it reconciles against a budget',
-  chief.foodBags.total === chief.foodBags.byBag1 + chief.foodBags.byBag2,
-  `${chief.foodBags.total} vs ${chief.foodBags.byBag1}+${chief.foodBags.byBag2}`);
+check('unverified visit labels do not become a verified issue or budget total',
+  chief.foodBags.total === null);
 check('the register\u2019s own bag standing is shown beside the week\u2019s issues',
   chief.foodBags.assignedInRegister > 0, String(chief.foodBags.assignedInRegister));
-check('the couple category is reported as unreadable rather than guessed as a number',
-  chief.foodBags.byType.couple === null && /Bag 1 is issued to normal and couple/i.test(chief.foodBags.coupleNote),
+check('household types are unavailable rather than inferred from bag labels',
+  Object.values(chief.foodBags.byType).every(v=>v===null) && /do not establish household type/i.test(chief.foodBags.coupleNote),
   JSON.stringify(chief.foodBags.byType));
 
 /* ---- the support items the report lists by name ------------------------- */
@@ -117,14 +117,11 @@ check('home visits, patients seen and patients not found at home are counted sep
   chief.visitsRecorded >= chief.visitsSeen && chief.notFoundAtHome >= 0 &&
   chief.visitsRecorded === chief.visitsSeen + chief.notFoundAtHome + (chief.visitsRecorded - chief.visitsSeen - chief.notFoundAtHome),
   JSON.stringify({ recorded: chief.visitsRecorded, seen: chief.visitsSeen, notFound: chief.notFoundAtHome }));
-check('weight measurements are visible so the three-weekly schedule can be overseen',
+check('visit records with weights are counted without asserting a clinical schedule',
   chief.weightsTaken > 0 && chief.weightsTaken <= chief.visitsRecorded, `${chief.weightsTaken}/${chief.visitsRecorded}`);
-check('inpatient and outpatient activity are counted from hospital records, not typed',
-  typeof chief.inpatient === 'number' && typeof chief.outpatient === 'number',
+check('hospital activity is unavailable until verified episode data exists',
+  chief.inpatient === null && chief.outpatient === null,
   `in=${chief.inpatient} out=${chief.outpatient}`);
-check('inpatient and outpatient never exceed the hospital requests in the period',
-  chief.inpatient + chief.outpatient <= chief.hospitalRequests,
-  `${chief.inpatient}+${chief.outpatient} vs ${chief.hospitalRequests}`);
 
 /* ---- ministry areas, villages and slums -------------------------------- */
 check('patient numbers are reported by ministry area', Array.isArray(chief.byArea) && chief.byArea.length === 10, `${chief.byArea.length} areas`);
@@ -186,11 +183,17 @@ check('a role that may not read the report cannot find it in the archive',
 /* ---- the printed document ---------------------------------------------- */
 const doc = run(`buildReportDoc('weekly_indicators',{countyId:'all'},DB.db.users.find(u=>u.roleId==='chief'))`);
 check('the printed document renders every one of its six sections',
-  ['1. Programme position', '2. Food bags', '3. Support issued', '4. Home visits', '5. Recorded decisions', '6. Ministry areas']
-    .every(h => doc.includes(h)), ['1. Programme position', '2. Food bags', '3. Support issued', '4. Home visits', '5. Recorded decisions', '6. Ministry areas'].filter(h => !doc.includes(h)).join(', '));
+  ['1. Programme position', '2. Legacy food bag labels', '3. Support records', '4. Home visits', '5. Recorded decisions', '6. Ministry areas']
+    .every(h => doc.includes(h)), ['1. Programme position', '2. Legacy food bag labels', '3. Support records', '4. Home visits', '5. Recorded decisions', '6. Ministry areas'].filter(h => !doc.includes(h)).join(', '));
 check('the printed document states the reporting period exactly once',
   (doc.match(/Reporting period/gi) || []).length === 1, String((doc.match(/Reporting period/gi) || []).length));
-check('the printed document explains why the couple bag is not split out', /Bag 1 is issued to normal and couple households/.test(doc));
+check('the printed document does not misrepresent legacy labels as issues or household types',
+  /labels do not establish household type, actual issuance or a reconciled total/.test(doc) && /Verified issue total and household-type split<\/td><td[^>]*>Unavailable/.test(doc));
+check('weekly report explicitly withholds inpatient and outpatient figures',
+  /Inpatient activity<\/td><td[^>]*>Unavailable/.test(doc) && /Outpatient activity<\/td><td[^>]*>Unavailable/.test(doc) && !/three-weekly schedule/.test(doc));
+const patientDoc = run(`buildReportDoc('patient_figures',{countyId:'all'},DB.db.users.find(u=>u.roleId==='chief'))`);
+check('patient figures do not report a fabricated zero or global encounters as hospital status',
+  /Inpatients<\/td><td[^>]*><b>Unavailable<\/b>/.test(patientDoc) && /Outpatients \(tracked\)<\/td><td[^>]*><b>Unavailable<\/b>/.test(patientDoc) && /Verified hospital episode data not available/.test(patientDoc));
 check('the printed document shows the restricted-decisions wording to a role that may not read them',
   /restricted|Restricted/.test(run(`buildReportDoc('weekly_indicators',{countyId:'all'},DB.db.users.find(u=>u.roleId==='caregiver'))`)));
 check('the printed document names every ministry area with its category',
