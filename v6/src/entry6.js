@@ -526,25 +526,7 @@ function renderLogin6(){
         <div class="pw-wrap"><input class="input" id="lg-p" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
       <p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>
       <label class="lg-check"><input type="checkbox" name="remember" checked> Keep session active on this device while in active use</label>
-      ${(() => {
-        const typedName = String(LOGIN6.usernameDraft || '').trim();
-        const held = typedName ? OFFLINE_SIGNIN.availability(typedName, DB.db) : { ok:false, reason:'' };
-        return held.ok ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin:2px 0 8px">
-          <button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-now">${ic('laptop',12)} Sign in offline with this device's credential</button>
-          <span class="xs muted">Valid for ${held.daysLeft} more day${held.daysLeft===1?'':'s'} · no network needed</span></div>` : '';
-      })()}
-      ${(() => {
-        /* Offline sign-in is offered only when this browser already holds a
-           credential for the account named above, or when the person is being
-           invited to create one. It is never offered speculatively. */
-        const typed = String(LOGIN6.usernameDraft || '').trim();
-        const avail = typed ? OFFLINE_SIGNIN.availability(typed, DB.db) : { ok: false };
-        if (avail.ok) {
-          return `<label class="lg-check" style="align-items:flex-start"><input type="checkbox" name="rememberDevice" value="1">
-            <span class="small">Remember this device, so I can sign in here without a network. Stored as a separate credential on this device only, and it expires after ${OFFLINE_SIGNIN.policy(DB.db).maxDays} days without an online sign-in.</span></label>`;
-        }
-        return '';
-      })()}
+      <p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>
       <button class="btn btn-primary btn-block" type="submit" ${LOGIN6.busy?'disabled':''}>${LOGIN6.busy?'Verifying...':'Sign In to CareLink C-DIMS'} ${ic('chevron',16)}</button>
     </form>
     <div class="lg-links">
@@ -1064,11 +1046,8 @@ Object.assign(ACTIONS, {
   /* Sign in from the device's own credential without waiting for a network call
      to time out first. The password is still required. */
   'login-offline-now': async () => {
-    const u = (($('#lg-u') || {}).value || LOGIN6.usernameDraft || '').trim();
-    const p = (($('#lg-p') || {}).value || '');
-    if(!u || !p) return toast('Enter your password','Type your password, then choose the offline sign-in button.','warn');
-    LOGIN6.forceOffline = true;
-    await FORMS.login6({ get: (k) => (k === 'username' ? u : k === 'password' ? p : '') });
+    LOGIN6.forceOffline = false;
+    return toast('Offline sign-in unavailable','Connect to the shared service. Existing device data has not been removed.','warn');
   },
   'forget-offline-device': () => {
     const u = String(LOGIN6.usernameDraft || '').trim();
@@ -1271,10 +1250,6 @@ Object.assign(FORMS, {
     const rawPass = d && typeof d.get === 'function' ? d.get('password') : '';
     const domPass = f && typeof f.querySelector === 'function' ? (f.querySelector('[name="password"]')||{}).value : '';
     const password = String(rawPass || domPass || '');
-    /* "Remember this device" is read from the submitted form; the takeover path
-       re-posts the same credentials and must not create a credential as a side
-       effect, so it says nothing here and nothing is remembered. */
-    const passwordRemembered = Boolean(d && typeof d.get === 'function' && d.get('rememberDevice'));
     LOGIN6.usernameDraft = username;
     if(!username || !password){
       LOGIN6.error = 'Enter both your username (or official email) and password.';
@@ -1282,25 +1257,11 @@ Object.assign(FORMS, {
     }
     LOGIN6.error=''; LOGIN6.notice=''; LOGIN6.busy=true; render();
     try{
-      /* An explicit offline sign-in, decided before anything is sent: if the
-         device holds a live credential for this account the person should not have
-         to fail an online attempt first when they already know there is no network. */
       if(LOGIN6.forceOffline){
         LOGIN6.forceOffline = false;
-        const off = await OFFLINE_SIGNIN.attempt(username, password, { db: DB.db });
         LOGIN6.busy = false;
-        if(!off.ok){ LOGIN6.error = off.msg; render(); return; }
-        LOGIN6.offlineNotice = OFFLINE_SIGNIN.banner(off.daysLeft);
-        if(typeof SYNC !== 'undefined'){ SYNC.deviceOnlyOverride = true; SYNC.state = 'device'; SYNC.message = 'Offline session — records are held on this device'; SYNC.bump(); }
-        const u = DB.db.users.find(x => x.id === off.user.id) || off.user;
-        AUTH.user = u; AUTH.mustChange = false;
-        AUTH.session = { started: todayISO(), last: Date.now(), token: 'offline-' + Date.now() };
-        APPX.screen = 'app'; APPX.view = 'home'; APPX.params = {};
-        try{ sessionStorage.setItem('carelink.lastUser', username); }catch(_e){}
-        SESSION.last = Date.now();
-        applyTheme(); NAVH.reset(); NAVH.push('home',{}); render();
-        toast(LOGIN6.offlineNotice.title, LOGIN6.offlineNotice.body, 'warn');
-        return;
+        LOGIN6.error = 'Secure offline sign-in is unavailable. Connect to the shared service.';
+        render(); return;
       }
       const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
       if(!AUTH.user && typeof SYNC !== 'undefined'){
@@ -1312,34 +1273,9 @@ Object.assign(FORMS, {
       // not a label typed at sign-in. Do not require staff to name their device.
       let res = await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
       if(!res.ok){
-        /* When online login fails (offline, network error, host unreachable),
-           attempt offline sign-in via stored PBKDF2 device credentials,
-           falling back to local database account verifiers. */
-        const off = await OFFLINE_SIGNIN.attempt(username, password, { db: DB.db });
-        if (off.ok) {
-          res = { ok: true, offline: true, user: off.user, mustChange: false, daysLeft: off.daysLeft };
-          LOGIN6.offlineNotice = OFFLINE_SIGNIN.banner(off.daysLeft);
-          if (typeof SYNC !== 'undefined') {
-            SYNC.deviceOnlyOverride = true;
-            SYNC.state = 'device';
-            SYNC.message = 'Offline session — records are held on this device';
-            SYNC.bump();
-          }
-        } else {
-          const local = AUTH.login(username, password);
-          if (local.ok) {
-            res = { ok: true, offline: true, user: local.user, mustChange: Boolean(local.user.mustChange || local.user.mustChangePassword) };
-            LOGIN6.offlineNotice = { title: 'Offline session', body: 'Signed in using local database credentials.', tone: 'warn' };
-            if (typeof SYNC !== 'undefined') {
-              SYNC.deviceOnlyOverride = true;
-              SYNC.state = 'device';
-              SYNC.message = 'Offline session — records are held on this device';
-              SYNC.bump();
-            }
-          } else {
-            LOGIN6.error = local.msg || off.msg || res.error || 'The shared online source could not be reached.';
-          }
-        }
+        // Never fall back to a cached verifier after *any* server refusal.
+        // Neither local time nor this device establishes a managed offline grant.
+        LOGIN6.error = res.error || res.msg || 'The shared online source could not be reached. Secure offline sign-in is unavailable.';
       }
       LOGIN6.busy = false;
       if(res.ok){
@@ -1362,18 +1298,7 @@ Object.assign(FORMS, {
         NAVH.reset(); NAVH.push('home',{}); APPX.view='home'; APPX.params={};
         render();
         if(typeof SYNC!=='undefined' && SYNC.sessionToken) SYNC.startPolling();
-        /* The offline credential is created here - after the server has verified
-           the password while online - and nowhere else. */
-        if(!res.offline && AUTH.user && (passwordRemembered || OFFLINE_SIGNIN.recordFor(AUTH.user.username))){
-          if(passwordRemembered){
-            OFFLINE_SIGNIN.remember(AUTH.user, password, { db: DB.db }).then(r=>{
-              if(r.ok && typeof toast==='function') toast('Device remembered','You can sign in on this device without a network for the next '+OFFLINE_SIGNIN.policy(DB.db).maxDays+' days.','ok');
-              else if(!r.ok && typeof toast==='function') toast('Not remembered', r.msg || 'This browser refused to keep the credential.','warn');
-            }).catch(()=>{});
-          } else {
-            OFFLINE_SIGNIN.touch(AUTH.user.username);
-          }
-        }
+        // Legacy device credentials are preserved, but are not created or renewed.
         /* One live client per account: if this sign-in retired an earlier window,
            the person who just signed in should know the other window is closed,
            rather than discovering it there later. */

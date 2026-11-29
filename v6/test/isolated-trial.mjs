@@ -2,9 +2,14 @@ import {isSnapshotRead} from './kv-primary-read.cjs';
 import {dispatchWithDeviceCookie} from './device-cookies.cjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import {indexedDB} from 'fake-indexeddb';
+import {openExperimentalStore,createVault,unlockVault} from '../experimental/encrypted-queue-store.mjs';
+import {emptyExperimentalJournal,appendExperimentalOperation,markExperimentalAttempt,recordExperimentalMockReceipt,appendExperimentalTrialRecord,markExperimentalBatchAttempt,buildExperimentalTrialBatch,recordExperimentalBatchMockReceipts} from '../experimental/operation-journal.mjs';
 
 // No network or production KV: all commands are intercepted by this fixture.
 const kv = new Map();
+let failCas=false,competeCas=false,loseCasResponse=false;
 const answer=(body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body});
 globalThis.fetch=async(input,init={})=>{
   const url=new URL(String(input));
@@ -26,9 +31,13 @@ globalThis.fetch=async(input,init={})=>{
     }
     if(script==="return redis.call('GET', KEYS[1])")return answer({result:kv.get(key)??null});
     if(script.includes('redis.sha1hex')){
+      if(failCas)return answer({error:'Synthetic quota exceeded'},429);
+      if(competeCas){competeCas=false;kv.set(key,kv.get(key)+' ');}
       const old=kv.get(key),digest=old===undefined?'missing':crypto.createHash('sha1').update(old).digest('hex');
       if(digest!==args[0])return answer({result:old===args[1]?2:0});
-      kv.set(key,args[1]);return answer({result:1});
+      kv.set(key,args[1]);
+      if(loseCasResponse){loseCasResponse=false;return answer({error:'Synthetic quota exceeded after commit'},429);}
+      return answer({result:1});
     }
     if(kv.get(key)!==String(args[0]))return answer({result:0});
     if(script.includes('DEL')){kv.delete(key);return answer({result:1});}
@@ -120,5 +129,159 @@ r=await other.call('state',{method:'PUT',token:otherToken,body:{patches:[{c:'pat
 assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.rejected.length,0,JSON.stringify(r.body.rejected));
 r=await staff.call('state/collection?name=patients',{token:staffToken});assert.equal(r.status,200);
 assert.equal(r.body.records.find(p=>p.id===patient.id)?.trialNote,'Synthetic shared-edit test','second account sees the shared saved update');
+// Narrow server receipt protocol: synthetic boolean only, no production route
+// or real queue integration. This exercises actual authenticated handler + CAS.
+const operation=(client,token,body)=>client.call('sync-trial/operation',{method:'POST',token,body});
+const firstOp={requestId:'a'.repeat(32),expectedVersion:0,value:true};
+assert.equal((await operation(staff,staffToken,firstOp)).status,404,'trial receipt experiment is off by default');
+const batchOperation=(client,token,body)=>client.call('sync-trial/batch',{method:'POST',token,body});
+const deviceBatch=(client,token,body)=>client.call('sync-trial/device-batch',{method:'POST',token,body});
+assert.equal((await batchOperation(staff,staffToken,{operations:[]})).status,404,'trial batch is off by default');
+assert.equal((await deviceBatch(staff,staffToken,{operations:[]})).status,404,'device-bound trial is off by default');
+process.env.CARELINK_SYNC_RECEIPT_TRIAL='experimental-v1';
+assert.equal((await operation(stranger,'',firstOp)).status,401);
+assert.equal((await operation(stranger,staffToken,firstOp)).status,401,'receipt endpoint respects device/session binding');
+assert.equal((await operation(staff,staffToken,{...firstOp,clinical:'not allowed'})).status,400);
+const first=await operation(staff,staffToken,firstOp);
+assert.equal(first.status,200,JSON.stringify(first.body));assert.equal(first.body.duplicate,false);
+assert.equal(first.body.receipt.id,firstOp.requestId);assert.match(first.body.receipt.digest,/^[0-9a-f]{64}$/);assert.equal(first.body.receipt.resultVersion,1);
+const afterFirst=kv.get('carelink_trial_cloud_v1');
+const retry=await operation(staff,staffToken,firstOp); // Simulates losing the first response.
+assert.equal(retry.status,200);assert.equal(retry.body.duplicate,true);assert.deepEqual(retry.body.receipt,first.body.receipt);
+assert.equal(kv.get('carelink_trial_cloud_v1'),afterFirst,'receipt replay does not cause another commit');
+assert.equal((await operation(staff,staffToken,{...firstOp,value:false})).body.code,'request_id_conflict');
+assert.equal((await operation(other,otherToken,firstOp)).body.code,'request_id_conflict','another account cannot use the ID to read a receipt');
+assert.equal((await operation(staff,staffToken,{requestId:'b'.repeat(32),expectedVersion:0,value:false})).body.code,'version_conflict');
+let second={requestId:'b'.repeat(32),expectedVersion:1,value:false};
+failCas=true;const beforeFailure=kv.get('carelink_trial_cloud_v1');
+assert.equal((await operation(staff,staffToken,second)).status,503);failCas=false;
+assert.equal(kv.get('carelink_trial_cloud_v1'),beforeFailure,'failed CAS commits neither data nor receipt');
+competeCas=true;
+assert.equal((await operation(staff,staffToken,second)).body.code,'state_conflict','competing primary snapshot refuses the whole commit');
+const savedSecond=await operation(staff,staffToken,second);assert.equal(savedSecond.status,200,JSON.stringify(savedSecond.body));assert.equal(savedSecond.body.receipt.resultVersion,2);
+const lateRetry=await operation(staff,staffToken,firstOp);assert.deepEqual(lateRetry.body.receipt,first.body.receipt,'a later change does not alter the first durable receipt');
+const third={requestId:'c'.repeat(32),expectedVersion:2,value:true};
+loseCasResponse=true;
+assert.equal((await operation(staff,staffToken,third)).status,503,'an unacknowledged provider response is not a success');
+const afterUnknown=kv.get('carelink_trial_cloud_v1');
+const recovered=await operation(staff,staffToken,third);
+assert.equal(recovered.status,200,JSON.stringify(recovered.body));assert.equal(recovered.body.duplicate,true);
+assert.equal(recovered.body.receipt.resultVersion,3);
+assert.equal(kv.get('carelink_trial_cloud_v1'),afterUnknown,'a committed write with a lost provider response is not applied twice');
+// End-to-end synthetic exercise only: persist a trial operation and its
+// unknown state before sending; lose the response, reload, then compare the
+// server receipt against the exact trial payload before recording a mock result.
+const vaultDb=await openExperimentalStore(indexedDB,'synthetic-trial-receipt-journal');
+const identity={installationId:'synthetic-trial',accountId:'synthetic-other-account',deviceId:'synthetic-device'};
+const phrase='Synthetic trial vault phrase!';
+const created=await createVault(vaultDb,crypto.webcrypto,identity,phrase,emptyExperimentalJournal());
+let journal=await unlockVault(vaultDb,crypto.webcrypto,created.id,identity,phrase);
+const queued=await appendExperimentalOperation(vaultDb,crypto.webcrypto,journal,'trial.boolean',{expectedVersion:0,value:true});
+journal=await markExperimentalAttempt(vaultDb,crypto.webcrypto,queued.handle,queued.id);
+let item=journal.payload.operations[0];assert.equal(item.state,'unknown');
+const request={requestId:item.id,...item.body};
+assert.equal((await operation(other,otherToken,request)).status,200); // response deliberately dropped by the test
+journal=await unlockVault(vaultDb,crypto.webcrypto,created.id,identity,phrase);item=journal.payload.operations[0];
+assert.equal(item.state,'unknown');
+const response=await operation(other,otherToken,request);assert.equal(response.body.duplicate,true);
+const expectedDigest=crypto.createHash('sha256').update(JSON.stringify({version:1,...item.body})).digest('hex');
+assert.equal(response.body.receipt.id,item.id);assert.equal(response.body.receipt.digest,expectedDigest);
+journal=await recordExperimentalMockReceipt(vaultDb,crypto.webcrypto,journal,{id:item.id,digest:item.digest,outcome:'accepted'});
+assert.equal(journal.payload.operations[0].state,'accepted');assert.deepEqual(journal.payload.operations[0].body,{expectedVersion:0,value:true});
+// The expanded synthetic batch path commits per-operation outcomes in one CAS.
+// Its shared digest is identical to the encrypted journal's canonical digest.
+const batchIds=[];
+for(const body of [{recordId:'d'.repeat(32),expectedVersion:0,value:true},{recordId:'d'.repeat(32),expectedVersion:0,value:false},{recordId:'e'.repeat(32),expectedVersion:0,value:true}]){
+ const added=await appendExperimentalTrialRecord(vaultDb,crypto.webcrypto,journal,body);journal=added.handle;batchIds.push(added.id);
+}
+journal=await markExperimentalBatchAttempt(vaultDb,crypto.webcrypto,journal,batchIds);
+const batchRequest=await buildExperimentalTrialBatch(crypto.webcrypto,journal,batchIds);
+assert.equal((await batchOperation(stranger,otherToken,batchRequest)).status,401);
+assert.equal((await batchOperation(other,otherToken,{operations:[]})).status,400);
+loseCasResponse=true;
+assert.equal((await batchOperation(other,otherToken,batchRequest)).status,503,'post-commit transport failure remains unknown');
+const committedBatch=kv.get('carelink_trial_cloud_v1');
+journal=await unlockVault(vaultDb,crypto.webcrypto,created.id,identity,phrase);
+const batchRetry=await batchOperation(other,otherToken,await buildExperimentalTrialBatch(crypto.webcrypto,journal,batchIds));
+assert.equal(batchRetry.status,200,JSON.stringify(batchRetry.body));assert.equal(batchRetry.body.duplicate,true);
+assert.deepEqual(batchRetry.body.receipts.map(x=>x.outcome),['applied','conflict','applied']);
+assert.equal(kv.get('carelink_trial_cloud_v1'),committedBatch,'retry returns receipts without applying any operation again');
+assert.equal((await batchOperation(staff,staffToken,batchRequest)).body.code,'request_id_conflict','other accounts cannot replay a receipt');
+await assert.rejects(recordExperimentalBatchMockReceipts(vaultDb,crypto.webcrypto,journal,batchIds,batchRetry.body.receipts.slice(0,2)),e=>e.code==='invalid_receipt');
+assert.ok(journal.payload.operations.filter(x=>batchIds.includes(x.id)).every(x=>x.state==='unknown'));
+journal=await recordExperimentalBatchMockReceipts(vaultDb,crypto.webcrypto,journal,batchIds,batchRetry.body.receipts);
+assert.deepEqual(journal.payload.operations.filter(x=>batchIds.includes(x.id)).map(x=>x.state),['accepted','conflict','accepted']);
+const batchFail={operations:[{id:'f'.repeat(32),recordId:'f'.repeat(32),expectedVersion:0,value:true}]};
+failCas=true;const beforeBatchFailure=kv.get('carelink_trial_cloud_v1');
+assert.equal((await batchOperation(other,otherToken,batchFail)).status,503);failCas=false;
+assert.equal(kv.get('carelink_trial_cloud_v1'),beforeBatchFailure);
+competeCas=true;assert.equal((await batchOperation(other,otherToken,batchFail)).body.code,'state_conflict');
+assert.equal((await batchOperation(other,otherToken,batchFail)).status,200);
+vaultDb.close();
+const rogue=await other.call('state',{method:'PUT',token:otherToken,body:{patches:[{c:'syncReceiptTrial',id:'forged',set:{value:true}}]}});
+assert.equal(rogue.body.rejected[0].reason,'server_owned_security');
+const rogueBatch=await other.call('state',{method:'PUT',token:otherToken,body:{patches:[{c:'syncBatchTrial',id:'forged',set:{value:true}}]}});
+assert.equal(rogueBatch.body.rejected[0].reason,'server_owned_security');
+const scoped=await other.call('state',{token:otherToken});assert.equal(scoped.body.db.syncReceiptTrial,undefined,'the root trial ledger is not exposed in a normal snapshot');
+assert.equal(scoped.body.db.syncBatchTrial,undefined,'batch receipts are not exposed through a generic snapshot');
+assert.equal(JSON.stringify(scoped.body.db).includes(firstOp.requestId),false,'receipt IDs are not copied into the generic snapshot');
+
+// A second trial ledger binds each synthetic receipt to the server-derived
+// approved browser as well as the account. No client-supplied device is used.
+const deviceOp={operations:[{id:'1'.repeat(32),recordId:'2'.repeat(32),expectedVersion:0,value:true}]};
+assert.equal((await deviceBatch(stranger,staffToken,deviceOp)).status,401);
+assert.equal((await deviceBatch(staff,staffToken,{...deviceOp,deviceId:'forged'})).status,400);
+loseCasResponse=true;
+assert.equal((await deviceBatch(staff,staffToken,deviceOp)).status,503);
+const committedDevice=kv.get('carelink_trial_cloud_v1');
+const deviceReceipt=await deviceBatch(staff,staffToken,deviceOp);
+assert.equal(deviceReceipt.status,200,JSON.stringify(deviceReceipt.body));assert.equal(deviceReceipt.body.duplicate,true);
+assert.equal(kv.get('carelink_trial_cloud_v1'),committedDevice,'response-loss retry does not reapply the synthetic device operation');
+assert.equal((await deviceBatch(other,otherToken,deviceOp)).body.code,'request_id_conflict');
+const deviceFail={operations:[{id:'5'.repeat(32),recordId:'6'.repeat(32),expectedVersion:0,value:true}]};
+failCas=true;const beforeDeviceFailure=kv.get('carelink_trial_cloud_v1');
+assert.equal((await deviceBatch(staff,staffToken,deviceFail)).status,503);failCas=false;
+assert.equal(kv.get('carelink_trial_cloud_v1'),beforeDeviceFailure,'device batch failed CAS saves neither value nor receipt');
+competeCas=true;
+assert.equal((await deviceBatch(staff,staffToken,deviceFail)).body.code,'state_conflict');
+assert.deepEqual(JSON.parse(kv.get('carelink_trial_cloud_v1')),JSON.parse(beforeDeviceFailure),'device batch CAS race saves neither value nor receipt');
+const savedDeviceFail=await deviceBatch(staff,staffToken,deviceFail);
+assert.equal(savedDeviceFail.status,200);assert.equal(savedDeviceFail.body.receipts[0].outcome,'applied');
+const blockedDeviceLedger=await other.call('state',{method:'PUT',token:otherToken,body:{patches:[{c:'syncDeviceBatchTrial',id:'forged',set:{value:true}}]}});
+assert.equal(blockedDeviceLedger.body.rejected[0].reason,'server_owned_security');
+const scopedAgain=await other.call('state',{token:otherToken});assert.equal(scopedAgain.body.db.syncDeviceBatchTrial,undefined);
+assert.equal((await staff.call('auth/logout',{method:'POST',token:staffToken})).status,200);
+const staffDeviceB=browser();
+r=await staffDeviceB.call('auth/login',{method:'POST',body:{username:account.username,password:'Trial#Private2028!',loginAttemptId:'synthetic-second-device'}});
+assert.equal(r.status,200,JSON.stringify(r.body));const secondDeviceToken=r.body.token;
+const crossDevice=await deviceBatch(staffDeviceB,secondDeviceToken,deviceOp);
+assert.equal(crossDevice.status,409);assert.equal(crossDevice.body.code,'request_id_conflict');assert.equal(crossDevice.body.receipts,undefined);
+const fromSecond={operations:[{id:'3'.repeat(32),recordId:'2'.repeat(32),expectedVersion:0,value:false},
+ {id:'4'.repeat(32),recordId:'2'.repeat(32),expectedVersion:1,value:false}]};
+const resultSecond=await deviceBatch(staffDeviceB,secondDeviceToken,fromSecond);
+assert.equal(resultSecond.status,200,JSON.stringify(resultSecond.body));
+assert.deepEqual(resultSecond.body.receipts.map(x=>x.outcome),['conflict','applied'],'two devices share a version-checked account record');
+const deviceProof=staffDeviceB.jar.cookie.split('=')[1];
+const secondDeviceId=crypto.createHash('sha256').update(deviceProof).digest('hex');
+r=await chief.call('admin/devices/decision',{method:'POST',token:chiefToken,body:{password:admin.password,deviceId:secondDeviceId,decision:'revoked'}});
+assert.equal(r.status,200,JSON.stringify(r.body));
+assert.equal((await deviceBatch(staffDeviceB,secondDeviceToken,fromSecond)).status,401,'revocation blocks even an exact receipt retry');
+r=await chief.call('admin/devices/decision',{method:'POST',token:chiefToken,body:{password:admin.password,deviceId:secondDeviceId,decision:'approved'}});
+assert.equal(r.status,200,JSON.stringify(r.body));
+assert.equal((await deviceBatch(staffDeviceB,secondDeviceToken,fromSecond)).body.duplicate,true);
+assert.equal((await staffDeviceB.call('auth/logout',{method:'POST',token:secondDeviceToken})).status,200);
+r=await staff.call('auth/login',{method:'POST',body:{username:account.username,password:'Trial#Private2028!',loginAttemptId:'synthetic-return-first-device'}});
+assert.equal(r.status,200,JSON.stringify(r.body));const restoredStaffToken=r.body.token;
+const returned=await deviceBatch(staff,restoredStaffToken,deviceOp);
+assert.equal(returned.status,200);assert.deepEqual(returned.body.receipts,deviceReceipt.body.receipts);
+assert.equal((await deviceBatch(staff,restoredStaffToken,fromSecond)).body.code,'request_id_conflict');
+// Retiring an account is rechecked before even a duplicate receipt is returned.
+const raw=JSON.parse(kv.get('carelink_trial_cloud_v1'));
+const trialState=raw.format==='carelink-cloud-gzip-v1'?JSON.parse(zlib.gunzipSync(Buffer.from(raw.data,'base64'))):raw;
+trialState.creds[account.username].active=false;kv.set('carelink_trial_cloud_v1',JSON.stringify(trialState));__resetCloudCachesForTests();
+assert.equal((await operation(staff,restoredStaffToken,firstOp)).status,401,'a revoked account cannot read an old receipt');
+assert.equal((await batchOperation(staff,restoredStaffToken,batchRequest)).status,401,'a revoked account cannot retry a batch');
+assert.equal((await deviceBatch(staff,restoredStaffToken,deviceOp)).status,401,'a revoked account cannot retry its device-bound receipt');
 assert.ok([...kv.keys()].every(key=>key.startsWith('carelink_trial_')),'all writes stay in the trial namespace');
-console.log('Trial: 4,000 synthetic patients, scoped role accounts, shared edits, single-use setup, cookie-bound sessions and automatic browser enrolment passed.');
+delete process.env.CARELINK_SYNC_RECEIPT_TRIAL;
+console.log('Trial: isolated synthetic receipt, lost-response replay, CAS failure/conflict, revocation and namespace tests passed.');

@@ -59,6 +59,36 @@ test('meeting and procurement initialization never invents agendas, notes, reque
  assert.equal(r(`MONDAY_PROC.runProcessingEngine('kisumu',AUTH.user)`),null);
  assert.equal(r(`DB.db.mondayAgendas[0].id`),'synthetic-homa-only');
 });
+test('stale requisition shortcuts cannot create or approve a legacy purchase',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();AUTH.user={id:'synthetic-proc',roleId:'procurement',countyId:'kisumu',status:'active'};
+ DB.db.procRequisitions=[{id:'synthetic-old',countyId:'kisumu',status:'approved',amountKes:100}];
+ globalThis.messages=[];toast=(...args)=>messages.push(args);`);
+ const before=r('JSON.stringify(DB.db)');
+ r(`ACTIONS['proc-req-modal']({county:'kisumu'});ACTIONS['proc-req-save']()`);
+ assert.equal(r('JSON.stringify(DB.db)'),before);
+ assert.match(r('messages[0][0]'),/paused/i);assert.match(r('messages[1][1]'),/No requisition or approval was created/);
+});
+test('legacy meeting processing and reopen retain proposals, minutes and prior outputs unchanged',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();AUTH.user={id:'synthetic-secretary',name:'Synthetic secretary',roleId:'assistant',countyId:'kisumu',status:'active'};APPX.params={};
+ DB.db.mondayAgendas=[{id:'synthetic-agenda',countyId:'kisumu',weekOf:'2028-02-07',title:'Synthetic agenda',chair:'Synthetic chair',pushedBy:'Synthetic secretary',venue:'Synthetic office',items:[],sittingStatus:'closed_processed'}];
+ DB.db.mondayProposals=[{id:'synthetic-proposal',countyId:'kisumu',status:'proposed',title:'Synthetic proposal'}];
+ DB.db.mondayProcessedPlans={kisumu:{executiveSummary:'Synthetic retained plan',directives:[{deptLabel:'Synthetic department',directive:'<img src=x onerror=alert(1)>'}],actionItems:[{ref:'SYN-ACTION',task:'Synthetic retained action',owner:'Synthetic owner',due:'2028-02-09',status:'dispatched'}]}};
+ DB.db.mondayMinutesLedger={kisumu:{keyResolutions:'Synthetic prior minutes'}};MONDAY_PROC.ensureStore();
+ globalThis.messages=[];toast=(...args)=>messages.push(args);DB.save=()=>{throw Error('No save permitted')};`);
+ const before=r('JSON.stringify(DB.db)');
+ assert.equal(r(`MONDAY_PROC.runProcessingEngine('kisumu',AUTH.user)`),null);
+ r(`ACTIONS['monday-close-and-process']({county:'kisumu'});ACTIONS['monday-reopen-sitting']({county:'kisumu'})`);
+ assert.equal(r('JSON.stringify(DB.db)'),before,'legacy action paths do not alter retained history');
+ assert.match(r('messages[0][0]'),/paused/i);
+ const html=r(`MONDAY_PROC.render(AUTH.user,{tab:'engine',county:'kisumu'})`);
+ assert.match(html,/Legacy automatic processing paused/);assert.match(html,/Synthetic retained plan/);
+ assert.match(html,/Synthetic retained action/);assert.match(html,/Synthetic owner/);assert.match(html,/unverified/);
+ assert.match(html,/&lt;img src=x onerror=alert\(1\)&gt;/);assert.doesNotMatch(html,/<img src=x onerror=alert\(1\)>/);
+ assert.doesNotMatch(html,/data-act="monday-close-and-process"|Processed &amp; Dispatched/);
+ assert.equal(r('JSON.stringify(DB.db)'),before);
+});
 test('retained requisitions remain accessible only in the client county scope',()=>{
  run(`AUTH.user={id:'synthetic-proc',username:'procurement',roleId:'procurement',countyId:'kisumu',status:'active'};
  DB.db.procRequisitions=[{id:'synthetic-retained-ksm',countyId:'kisumu',category:'Synthetic retained record',amountKes:100},

@@ -200,6 +200,11 @@ async function tryResumeSession(){
   return true;
 }
 
+function releaseSessionOnPageHide(event){
+  if(event && event.persisted) return;
+  if(typeof SYNC!=='undefined' && AUTH.user) SYNC.releaseOnExit();
+}
+
 let _booted = false;
 async function boot(){
   if(_booted) return;
@@ -212,12 +217,10 @@ async function boot(){
      submitting a form works immediately even while /api/health is loading. */
   AUTH.listeners.push(()=>render());
   window.addEventListener('hashchange', ()=>{ parseHash(); render(); const land=landingTarget(APPX.view); if(AUTH.user){ if(land) revealLanding(land); revealWorkspace(APPX.view, land); } });
-  /* Closing the tab, closing the window or navigating away gives up this
-     account's single-instance lease straight away, so the next sign-in does not
-     wait out a fifteen-minute idle window and a shared tablet is not left holding
-     an open session. `pagehide` fires on both close and the back/forward cache, and
-     `visibilitychange` covers a phone being backgrounded and then killed. */
-  window.addEventListener('pagehide', ()=>{ if(typeof SYNC!=='undefined' && AUTH.user) SYNC.releaseOnExit(); });
+  // pagehide also fires when the browser puts a page in the back/forward
+  // cache. Do not revoke a session on a preserved page. Other exits are
+  // best-effort only; browsers may never deliver a close callback.
+  window.addEventListener('pagehide', releaseSessionOnPageHide);
   document.addEventListener('visibilitychange', ()=>{
     if(document.visibilityState!=='hidden') return;
     if(typeof SYNC!=='undefined' && AUTH.user && typeof SESSION!=='undefined' && SESSION.idleSeconds && SESSION.idleSeconds()>SESSION.END_AT) SYNC.releaseOnExit();
@@ -234,10 +237,9 @@ async function boot(){
   ['pointerdown','keydown','touchstart','wheel'].forEach(ev=>
     document.addEventListener(ev, ()=>{ if(AUTH.user) SESSION.touch(); }, {passive:true}));
   window.addEventListener('hashchange', ()=>{ if(AUTH.user) SESSION.touch(); });
-  /* The installed-app shell (pwa-install.html) reports the device's own network
-     state. A visit typed while the link is down must go to the shared record the
-     moment it comes back, not at the next poll; and a lost link must be visible
-     in the status chip without waiting for a failed request to time out. */
+  /* The installed-app shell (pwa-install.html) reports the device's network
+     state. Reconnection may prompt a normal sync attempt, but legacy held work
+     is not replayed and network availability is not proof of a shared save. */
   window.addEventListener('carelink:network-online', ()=>{
     try{ if(AUTH.user && typeof SYNC!=='undefined') SYNC.retryNow(); }catch(e){}
   });
@@ -251,12 +253,12 @@ async function boot(){
         if(SYNC.deviceOnlyOverride){
           SYNC.deviceOnlyOverride = false;
         }
-        const held = typeof SYNC.heldOutbox === 'function' ? SYNC.heldOutbox() : 0;
+        const unconfirmed = typeof SYNC.unconfirmedOutbox !== 'function' || SYNC.unconfirmedOutbox();
         if(typeof toast === 'function'){
-          if(held > 0){
-            toast('Network Connection Restored', 'Pending browser work is not proof of shared receipt. Verify each change on the shared source; browser storage is not a secure clinical vault.', 'warn');
+          if(unconfirmed){
+            toast('Network Connection Restored', 'Browser work is unconfirmed or cannot be checked. Keep this browser data and contact an authorized administrator; storage is not a secure clinical vault.', 'warn');
           } else {
-            toast('Network Connection Restored', 'Online connection resumed. Shared online sync active.', 'ok');
+            toast('Network Connection Restored', 'Network connection resumed. Check the sync status before relying on a shared save.', 'warn');
           }
         }
         if(typeof SYNC.attemptOutbox === 'function') SYNC.attemptOutbox();
@@ -1394,9 +1396,8 @@ const ACTIONS = {
   'care-incident-close':(d)=>openCareIncidentClose(d.id),
   'condition-record':(d)=>openConditionRecord(d.id),
   'condition-confirm':(d)=>{ const r=COND.confirm(AUTH.user,d.id); toast(r.ok?'Diagnosis confirmed':'Cannot confirm', r.ok?'The confirmation is recorded against your name.':r.msg, r.ok?'ok':'err'); render(); },
-  'delegation-issue':()=>openDelegationIssue(),
-  'delegation-revoke':(d)=>confirmDialog('Revoke this delegation?','The colleague loses the delegated capabilities immediately. The record stays in the audit trail.',
-      ()=>{ const r=DELEGATION.revoke(AUTH.user,d.id,'Revoked by the delegating officer'); toast(r.ok?'Delegation revoked':r.msg, r.ok?'The authority has ended.':'', r.ok?'ok':'err'); render(); },'Revoke',true),
+  'delegation-issue':()=>toast('Delegation paused','Use the authorized manual process; no grant was issued.','warn'),
+  'delegation-revoke':()=>toast('Revocation unavailable','Contact the authorized administrator; this does not change server access.','warn'),
   'pdca-complete':(d)=>openPdcaComplete(d.id, d.day),
   'pdca-extension':(d)=>openPdcaExtension(d.id),
   'ai-probe':()=>probeAI(),
@@ -1597,19 +1598,27 @@ const ACTIONS = {
     const opts = { passive: false };
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button > 0) return;
+      if (!INK_PAD.down(id, e, canvas)) return;
       e.preventDefault();
       try { el.setPointerCapture(e.pointerId); } catch (_e) {}
-      INK_PAD.down(id, e, canvas);
+      updateMarks(id);
     }, opts);
     el.addEventListener('pointermove', (e) => {
       if (!INK_PAD.move(id, e, canvas)) return;
       e.preventDefault();
       INK_PAD.repaint(id, canvas);
+      updateMarks(id);
     }, opts);
     const finish = (e) => { if (INK_PAD.up(id, e, canvas)) { updateMarks(id); } };
+    const cancel = (e) => { if (INK_PAD.cancel(id, e, canvas)) { updateMarks(id); } };
     el.addEventListener('pointerup', finish, opts);
-    el.addEventListener('pointercancel', finish, opts);
-    el.addEventListener('pointerleave', (e) => { if (e.buttons) finish(e); }, opts);
+    el.addEventListener('pointercancel', cancel, opts);
+    el.addEventListener('lostpointercapture', cancel, opts);
+    // With capture, leaving the canvas is normal; without it, do not save an
+    // incomplete stroke if its pointer-up might occur outside this element.
+    el.addEventListener('pointerleave', (e) => {
+      if (!(el.hasPointerCapture && el.hasPointerCapture(e.pointerId))) cancel(e);
+    }, opts);
     /* A stylus hover tells us which input the tablet actually has, so the label
        is right before the first stroke rather than after it. */
     el.addEventListener('pointerover', (e) => {
@@ -1885,16 +1894,9 @@ function workflowActionsUI(){ return {
   'pdca-review-comment':(d)=>{
     const x=(DB.db.pdcas||[]).find(y=>y.id===d.id);
     if(!x || !PDCAX.canReviewDiscussion(AUTH.user,x)) return toast('Not permitted','Only the scoped Medical Case Manager may review this caregiver PDCA.','err');
-    /* The review engine reads this cycle against what a finished cycle looks like
-       in this register. It is a second pair of eyes, not a substitute for the
-       reviewer's own judgement, and it is labelled that way on screen. */
-    const model = PDCA_REVIEW.train(DB.db);
-    const advice = PDCA_REVIEW.review(x, model);
-    const adviceHtml = advice.findings.length ? `<div class="alert warn" style="margin-bottom:12px">${ic('alert',15)}<div>
-        <b>Pattern check against ${model.closedCount} closed cycles</b>
-        <div class="small" style="margin-top:4px;white-space:pre-wrap">${esc(PDCA_REVIEW.summary(advice))}</div>
-        <div class="xs muted" style="margin-top:6px">${esc(advice.recommendation)} Each finding names the evidence behind it, so you can disagree with any of them.</div>
-      </div></div>` : '';
+    // Legacy pattern estimates use unreviewed historical cycles and a word-count
+    // heuristic. They are not a validated clinical model or scope-safe benchmark.
+    const adviceHtml = `<div class="alert warn" role="status"><div><b>Pattern review unavailable</b><span class="small">Historical records and the heuristic have not been independently reviewed. The clinician must review the source and make their own decision.</span></div></div>`;
     openModal({title:'Review caregiver PDCA',sub:'Your clinical review and comment will open a formal, audited correction thread with this caregiver.',body:`
       ${adviceHtml}
       <form data-form="pdca-review" id="pdcaReviewForm"><input type="hidden" name="pdcaId" value="${esc(x.id)}">
@@ -2111,7 +2113,7 @@ function clinicalActions(){ return {
     openModal({title:'Discharge recommendations', body: ps.length? table([
       {label:'Patient',render:p=>`<div class="cellname">${esc(p.name)}<span class="sm">${esc(p.code)} · ${PAT.days(p)} days</span></div>`},
       {label:'Reason',render:p=>`<span class="small">${esc(p.dischargeRecommendation?.reason||'')}</span>`},
-      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${p.id}">Review</button>`}
+      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${esc(p.id)}">Review</button>`}
     ], ps) : emptyState('No pending recommendations','','check'), footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   }
 };}
@@ -2888,7 +2890,7 @@ function systemActions(){ return {
   },
   'probe-ai':async()=>{
     const ok=await AI.ollamaProbe();
-    toast(ok?'Local model reachable':'Local model not reachable', ok?'Ollama responded at the configured endpoint.':'Start Ollama locally, or continue with the built-in rule-based assistant.','info');
+    toast('Online processing paused','Local rule responses are unverified and need review.','warn');
   },
   /* ---- scoped announcements (D21) ------------------------------------- */
   'notice-new':()=>{
@@ -2899,7 +2901,7 @@ function systemActions(){ return {
     openModal({ title:'Publish a scoped notice', wide:true,
       body:`<form id="noticeForm">
         <div class="alert info"><b>Address the people who need it, not everybody.</b>
-          <span class="small">A notice goes only to the audience you choose. You can publish to everyone only if your role covers the whole organisation.</span></div>
+          <span class="small">County-scoped authors can select their own county only. Audience rules and delivery are not server-verified; do not include confidential patient details.</span></div>
         <div class="grid g2">
           <div class="field"><label>Title *</label><input class="input" name="title" maxlength="160" required placeholder="e.g. Pharmacy stock-take on Friday"></div>
           <div class="field"><label>Severity</label><select class="input" name="severity">
@@ -2943,18 +2945,19 @@ function systemActions(){ return {
     AUDIT.append({ actor:AUTH.user.id, action:'notice.published', entity:'announcement', entityId:res.rec.id,
       detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} people)` });
     DB.save(); closeModal(true); render();
-    toast('Notice published', `${res.rec.resolvedCount} ${res.rec.resolvedCount===1?'person':'people'} · ${res.rec.audienceLabel}.`, 'ok');
+    toast('Notice entered', `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}. Shared save and delivery are not confirmed; this entry may not be retained.`, 'warn');
   },
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
-    if(!rec) return;
+    if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
     ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id);
     const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
+    const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
     openModal({ title: rec.title, wide:true,
-      body:`<div class="alert ${ANNOUNCEMENTS.SEVERITY[rec.severity].tone}"><b>${esc(ANNOUNCEMENTS.SEVERITY[rec.severity].label)}</b>
+      body:`<div class="alert ${severity.tone}"><b>${esc(severity.label)}</b>
           <span class="small"> · ${esc(rec.audienceLabel)} · published ${fmtDateTime(rec.publishedAt)} by ${esc(rec.authorName)}</span></div>
         <p class="small" style="white-space:pre-wrap">${esc(rec.body)}</p>
-        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Reached ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}`:''}. This is a live count: the audience is re-evaluated each time it is read.</div>` : ''}`,
+        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Current audience ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}`:''}. Local audience and open/acknowledgement fields are not verified delivery receipts; the audience is re-evaluated on read.</div>` : ''}`,
       footer:`${rec.authorId===AUTH.user.id?`<button class="btn btn-ghost" data-act="notice-withdraw" data-id="${esc(rec.id)}">Withdraw</button>`:''}
         ${rec.needsAcknowledgement && rec.authorId!==AUTH.user.id ? `<button class="btn btn-primary" data-act="notice-ack" data-id="${esc(rec.id)}">${ic('check',14)} I have read this</button>` : ''}
         <button class="btn btn-ghost" data-act="close-modal">Close</button>` });
@@ -2964,7 +2967,7 @@ function systemActions(){ return {
     if(!res.ok) return toast('Not recorded', res.msg, 'err');
     AUDIT.append({ actor:AUTH.user.id, action:'notice.acknowledged', entity:'announcement', entityId:d.id, detail:res.rec.title });
     DB.save(); closeModal(true); render();
-    toast('Acknowledgement recorded','Your name is now on the record for this notice.','ok');
+    toast('Acknowledgement entered','A shared save or delivery receipt is not confirmed; this entry may not be retained.','warn');
   },
   'notice-withdraw':(d)=>{
     const res=ANNOUNCEMENTS.withdraw(DB.db, AUTH.user, d.id, 'Withdrawn by the author');
@@ -3057,27 +3060,9 @@ function aiActions(){ return {
     AI.busy=true; renderAIDock();
     const ok = await AI.ollamaProbe();
     AI.busy=false; renderAIDock();
-    toast(ok ? 'Local Ollama connected' : 'Offline Verified Engine active',
-      ok ? `Connected via ${AI.status.via} (${AI.status.activeModel||'llama3.2'}).`
-         : 'No local Ollama instance responded at the configured URL; using verified offline engine.',
-      ok ? 'ok' : 'info');
+    toast('Online processing paused','Local rule responses are unverified and need review.','warn');
   },
-  'ai-save-cfg':async ()=>{
-    if(AUTH.user?.roleId!=='chief' || !RBAC.has(AUTH.user,'system.config'))
-      return toast('Not changed','Shared AI configuration belongs to the Chief System Administrator.','err');
-    const cfg = AI.cfg();
-    const urlEl = $('#aiCfgUrl'), modEl = $('#aiCfgModel'), modeEl = $('#aiCfgMode');
-    if(urlEl) cfg.ollama = String(urlEl.value||'/api/ai').trim();
-    if(modEl) cfg.model = String(modEl.value||'carelink-online-v6.4').trim();
-    if(modeEl) cfg.mode = String(modeEl.value||'auto').trim();
-    DB.db.settings.ai = cfg;
-    AUDIT.append({actor:AUTH.user.id,action:'settings.changed',entity:'setting',entityId:'ai',detail:'Shared AI configuration explicitly updated'});
-    DB.save();
-    AI.settingsOpen = false;
-    await AI.ollamaProbe();
-    renderAIDock();
-    toast('AI connection saved', AI.status.online ? `Connected to ${AI.status.activeModel} via ${AI.status.via}.` : `Mode: ${cfg.mode} (${cfg.ollama}).`, 'ok');
-  },
+  'ai-save-cfg':()=>toast('Configuration paused','Existing settings were preserved; online processing is paused pending review.','warn'),
   'ai-send':async ()=>{
     const inp=$('#aiInput'); if(!inp||!inp.value.trim()) return;
     const q=inp.value.trim(); inp.value='';
@@ -3304,7 +3289,6 @@ function renderAIDock(){
   if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; return; }
   const prof = AI.profileFor ? AI.profileFor(AUTH.user, APPX.view) : { title:'LOMAMO C-DIMS Assistant', badge:'Console AI', summary:'', chips:[] };
   const cfg = AI.cfg ? AI.cfg() : { mode:'auto', ollama:'/api/ai', model:'carelink-online-v6.4' };
-  const mayConfigure = AUTH.user.roleId==='chief' && RBAC.has(AUTH.user,'system.config');
   const chipList = (prof.chips && prof.chips.length ? prof.chips : [
     'What is my caseload this week?',
     'Which patients need attention?',
@@ -3314,8 +3298,8 @@ function renderAIDock(){
   ]).slice(0,5);
   const connLabel = AI.status && AI.status.online
     ? `Ollama Live · ${esc(AI.status.activeModel||cfg.model)} (${esc(AI.status.via)})`
-    : (cfg.mode==='offline' ? 'Offline Verified Mode' : 'Verified Engine · Ready for Ollama');
-  const modelChoices = Array.from(new Set([cfg.model||'llama3.2', ...(AI.status?.models||[]), 'llama3.2', 'qwen2.5:7b', 'mistral', 'gemma2:9b', 'phi3'])).filter(Boolean);
+    : 'Local rule responses · unverified';
+
 
   dock.innerHTML = `
     ${APPX.aiOpen? `<div class="ai-panel">
@@ -3323,7 +3307,7 @@ function renderAIDock(){
         <div class="av">${ic('sparkles',17)}</div>
         <div>
           <b>${esc(prof.title)} <span class="ai-draft-tag">AI DRAFT</span></b>
-          <span>${esc(prof.badge)} · ${esc(roleObj(AUTH.user.roleId)?.name||'')} · scoped &amp; read-only</span>
+          <span>${esc(prof.badge)} · ${esc(roleObj(AUTH.user.roleId)?.name||'')} · local rules; access scope unverified</span>
         </div>
         <button type="button" class="x" data-act="close-ai" aria-label="Close assistant">${ic('x',16)}</button>
       </div>
@@ -3334,34 +3318,9 @@ function renderAIDock(){
             <b>${connLabel}</b>
           </span>
           <span class="row" style="gap:4px">
-            <button type="button" class="btn btn-xs btn-ghost" data-act="ai-probe-dock">${AI.busy?'Testing...':'Test Ollama'}</button>
-            ${mayConfigure?`<button type="button" class="btn btn-xs btn-ghost" data-act="ai-toggle-cfg">${AI.settingsOpen?'Hide config':'Model & URL'}</button>`:''}
             ${AI.history.length?`<button type="button" class="btn btn-xs btn-ghost" data-act="ai-clear-chat">Clear</button>`:''}
           </span>
         </div>
-        ${AI.settingsOpen && mayConfigure ? `<div class="card" style="padding:10px;margin-bottom:10px">
-          <div class="xs bold" style="margin-bottom:6px">Online / LAN Ollama &amp; Offline Engine Configuration</div>
-          <div class="grid g2" style="gap:6px">
-            <div class="field" style="margin:0"><label class="xs">Mode</label>
-              <select class="input" id="aiCfgMode" style="padding:5px 8px;font-size:12px">
-                <option value="auto" ${cfg.mode!=='offline'?'selected':''}>Auto (Local Ollama + Verified Offline)</option>
-                <option value="offline" ${cfg.mode==='offline'?'selected':''}>Offline Verified Engine Only</option>
-              </select>
-            </div>
-            <div class="field" style="margin:0"><label class="xs">Ollama Model</label>
-              <select class="input" id="aiCfgModel" style="padding:5px 8px;font-size:12px">
-                ${modelChoices.map(m=>`<option value="${esc(m)}" ${cfg.model===m?'selected':''}>${esc(m)}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="field" style="margin:6px 0"><label class="xs">Local / Office Host Ollama URL</label>
-            <input class="input" id="aiCfgUrl" value="${esc(cfg.ollama||'http://127.0.0.1:11434')}" placeholder="http://127.0.0.1:11434" style="padding:5px 8px;font-size:12px">
-          </div>
-          <div class="row" style="justify-content:space-between;gap:6px">
-            <span class="xs muted">Local AI connections are separate from the shared CareLink data source.</span>
-            <button type="button" class="btn btn-xs btn-primary" data-act="ai-save-cfg">Save &amp; Connect</button>
-          </div>
-        </div>` : ''}
         <div class="ai-dept-card">
           <b>${esc(prof.badge)} Specialist</b>
           <div>${esc(prof.title)}</div>
@@ -3375,7 +3334,7 @@ function renderAIDock(){
 
 Welcome to **${esc(prof.title)}** inside **${esc(countyName(AUTH.user.countyId))}**${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).join(', ')+')':''}.
 
-Every statement is strictly scoped to your authorised records and labelled with typed evidence. Tap any prompt below or ask in plain English.</div>`}
+Local responses can be incomplete or incorrect. Do not enter confidential patient information; verify every answer against authorized source records. Online processing is paused.</div>`}
       </div>
       <div class="ai-chips">${chipList.map(c=>`<button type="button" class="ai-chip" data-act="ai-chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="ai-in"><input id="aiInput" placeholder="Ask ${esc(prof.badge)} AI..." aria-label="Ask the assistant"><button type="button" data-act="ai-send" aria-label="Send">${ic('chevron',16)}</button></div>
@@ -3442,19 +3401,19 @@ document.addEventListener('input',(e)=>{
     }, 320);
     return;
   }
-  if(!e.target.matches('[data-search]')||!AUTH.user) return;
+  if(!e.target.matches('[data-search]')) return;
   const q=e.target.value.trim().toLowerCase();
-  if(q.length<2) return;
+  if(!AUTH.user || q.length<2){ const old=$('#searchPanel'); if(old) old.remove(); return; }
   const ps=repo.patientList(AUTH.user,{q}).slice(0,5);
-  const rs=repo.requests(AUTH.user).filter(r=>r.no.toLowerCase().includes(q)||r.reason.toLowerCase().includes(q)).slice(0,3);
+  const rs=repo.requests(AUTH.user).filter(r=>String(r.no||'').toLowerCase().includes(q)||String(r.reason||'').toLowerCase().includes(q)).slice(0,3);
   let panel=$('#searchPanel');
   if(!panel){ panel=document.createElement('div'); panel.id='searchPanel';
     panel.style.cssText='position:fixed;top:70px;left:50%;transform:translateX(-50%);width:min(520px,92vw);z-index:80;background:var(--surface);color:var(--ink);border-radius:14px;box-shadow:var(--shadow-lg);border:1px solid var(--line);overflow:hidden';
     document.body.appendChild(panel); }
   panel.innerHTML = `<div style="padding:10px 14px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)">Search results</div>
-    ${ps.length?`<div style="padding:6px">${ps.map(p=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-patient" data-id="${p.id}">
+    ${ps.length?`<div style="padding:6px">${ps.map(p=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-patient" data-id="${esc(p.id)}">
       ${ic('users',15)}<span style="color:var(--ink)">${esc(p.name)}</span><span class="xs muted" style="margin-left:auto">${esc(p.code)}</span></button>`).join('')}</div>`:''}
-    ${rs.length?`<div style="padding:6px;border-top:1px solid var(--line-2)">${rs.map(r=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-request" data-id="${r.id}">
+    ${rs.length?`<div style="padding:6px;border-top:1px solid var(--line-2)">${rs.map(r=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-request" data-id="${esc(r.id)}">
       ${ic('hospital',15)}<span style="color:var(--ink)">${esc(r.no)}</span><span class="xs muted" style="margin-left:auto">${esc(r.status)}</span></button>`).join('')}</div>`:''}
     ${(!ps.length&&!rs.length)?`<div class="empty" style="padding:26px"><p class="small muted">No results within your authorised records.</p></div>`:''}`;
   panel.onclick=(ev)=>{ const b=ev.target.closest('[data-act]'); if(b){ panel.remove(); e.target.value=''; } };

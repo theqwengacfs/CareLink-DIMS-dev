@@ -134,6 +134,22 @@ ok('the controller rejects recording an over-limit mark and shows an accessible 
 ok('clear resets an over-limit pad so the user can try again',
   run(`INK_PAD.reset('sig-over'); !INK_PAD.error('sig-over') && INK_PAD.record('sig-over')===null`));
 
+/* Interrupted or competing pointers must not produce a partial signature. */
+run(`INK_PAD.down('sig-cancel',{clientX:2,clientY:3,pointerId:7,pointerType:'pen'},null);
+  INK_PAD.move('sig-cancel',{clientX:12,clientY:13,pointerId:7},null);
+  globalThis.__otherDown=INK_PAD.down('sig-cancel',{clientX:50,clientY:50,pointerId:8,pointerType:'touch'},null);
+  globalThis.__otherUp=INK_PAD.up('sig-cancel',{clientX:50,clientY:50,pointerId:8},null);`);
+ok('another pointer cannot replace or finish a live stroke', run(`!__otherDown && !__otherUp && INK_PAD.record('sig-cancel')===null && !!INK_PAD.error('sig-cancel')`));
+ok('an unrelated pointer cannot cancel the live stroke', run(`!INK_PAD.cancel('sig-cancel',{pointerId:8},null)`));
+run(`INK_PAD.cancel('sig-cancel',{pointerId:7},null)`);
+ok('cancellation blocks recording and printing until clear', run(`/interrupted/.test(INK_PAD.error('sig-cancel')) && INK_PAD.record('sig-cancel')===null && INK_PAD.svg('sig-cancel')===''`));
+ok('clearing an interrupted mark permits a fresh completed stroke', run(`INK_PAD.reset('sig-cancel'); INK_PAD.down('sig-cancel',{clientX:1,clientY:2,pointerId:9,pointerType:'pen'},null); INK_PAD.up('sig-cancel',{clientX:4,clientY:5,pointerId:9},null); !INK_PAD.error('sig-cancel') && INK_PAD.record('sig-cancel').method==='stylus'`));
+ok('events without coordinates cannot begin a stroke', run(`!INK_PAD.down('sig-invalid',{pointerId:2},null) && !INK_PAD.error('sig-invalid')`));
+run(`INK_PAD.down('sig-invalid',{clientX:1,clientY:1,pointerId:2},null); INK_PAD.up('sig-invalid',{pointerId:2},null)`);
+ok('a missing final position is an interruption, not a completed mark', run(`/interrupted/.test(INK_PAD.error('sig-invalid')) && !INK_PAD.record('sig-invalid')`));
+const inkEvents = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+ok('pointer cancellation and capture loss use the cancellation path', /pointercancel', cancel/.test(inkEvents) && /lostpointercapture', cancel/.test(inkEvents));
+
 /* ---- wired into a real clinical record -------------------------------- */
 const clinical = fs.readFileSync(path.join(__dirname, '..', 'src', 'bmi_clinical6.js'), 'utf8');
 ok('the SOAP encounter offers a signature pad', /INK_PAD\.field\('mcm-soap-sign'/.test(clinical));
@@ -148,5 +164,11 @@ ok('the pad is reachable by keyboard focus as well as by pen',
   /tabindex="0"/.test(run(`INK_PAD.field('sig-4')`)) && /focus-visible/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'care_review.css'), 'utf8')));
 ok('printing hides the pad controls and keeps the ink',
   /@media print\{[\s\S]{0,200}\.ink-tools/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'care_review.css'), 'utf8')));
+
+
+/* Bound raw pointer events before thinning; partial ink is never recordable. */
+run(`INK_PAD.reset('long-test'); INK_PAD.down('long-test',{clientX:1,clientY:1,pointerId:5,pointerType:'pen'},null);
+ for(let i=0;i<5001;i++) INK_PAD.move('long-test',{clientX:2,clientY:2,pointerId:5},null);`);
+ok('unbounded raw events invalidate the partial stroke',run(`Boolean(INK_PAD.error('long-test')) && INK_PAD.record('long-test')===null`));
 
 console.log(`stylus-handwriting: ${passed} checks passed`);

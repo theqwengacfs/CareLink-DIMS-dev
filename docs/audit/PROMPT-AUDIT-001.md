@@ -1,4 +1,13 @@
-# Prompt audit 001 — verbatim prompt set, reconciled against the code
+# Prompt audit 001 — prompt set, reconciled against the code
+
+> **Historical audit, not current acceptance:** the original A–D wording and
+> screenshots are not reproduced here; rows below summarize what was available
+> when audited. Several old CAPTURED verdicts and descriptions have been
+> superseded: for example, public statistics are now withheld, offline sign-in and
+> the PDCA pattern display are paused, announcement controls remain client-side,
+> and a tab-close callback cannot guarantee immediate lease release. Use the
+> [current sequence](SEQUENTIAL-OUTSTANDING-WORK.md) and linked reviews instead
+> of treating these historical verdicts or counts as current.
 
 Audited revision: `347122a` (main, PR #81), version 6.9.6, schema 6, 69 built modules.
 Method: each requirement was checked against the source, the test suite and a live

@@ -71,6 +71,13 @@ const Store = (()=>{
   return {
     durable,
     get(k){ if(durable){ try{ return localStorage.getItem(k); }catch(e){} } return k in mem ? mem[k] : null; },
+    // Unlike get(), this does not mistake an inaccessible persistent store for
+    // an absent value. Used by the legacy outbox before warning or writing.
+    getChecked(k){
+      if(!durable) return {ok:false};
+      try{ return {ok:true, value:localStorage.getItem(k)}; }
+      catch(e){ return {ok:false}; }
+    },
     set(k,v){ if(durable){ try{ localStorage.setItem(k,v); return true; }catch(e){ durable=false; } } mem[k]=v; return false; },
     del(k){ if(durable){ try{ localStorage.removeItem(k); }catch(e){} } delete mem[k]; },
     bytes(){ try{ return new Blob([JSON.stringify(mem)]).size; }catch(e){ return 0; } }
@@ -425,6 +432,8 @@ const AUTH = {
     return {ok:true,user:u};
   },
   logout(){
+    // Search results are outside the app root and otherwise survive account changes.
+    try{ const panel=document.querySelector('#searchPanel'); if(panel) panel.remove(); }catch(_e){}
     if(this.user) AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(typeof ENTRY_ADMIN !== 'undefined') ENTRY_ADMIN.clear();
@@ -606,14 +615,7 @@ const RBAC = {
       if(p.endsWith('.*')){ const pre=p.slice(0,-1); Object.keys(CAPS).forEach(c=>{ if(c.startsWith(pre)) set.add(c); }); }
       else set.add(p);
     });
-    /* Time-boxed delegation. A delegation can only narrow, never widen:
-       the grant is intersected with what the delegator still holds. */
-    this.activeDelegations(user).forEach(d=>{
-      const from = this.expandedPerms(d.fromRoleId||'');
-      (d.caps||[]).forEach(c=>{
-        if(CAPS[c] && (from.includes(c) || (d.capsAtIssue||[]).includes(c)) && !(ov.deny||[]).includes(c)) set.add(c);
-      });
-    });
+    // Retained client-side delegation records are not server-approved grants.
     // Clinical policy changes also apply to installations retaining older
     // role definitions; a delegation cannot turn a field role into the MCM.
     if(user.roleId==='mcm')set.add('patient.enrol');else set.delete('patient.enrol');
@@ -622,12 +624,8 @@ const RBAC = {
   },
 
   activeDelegations(user){
-    if(!user || !DB.db) return [];
-    const now = Date.now();
-    return (DB.db.delegations||[]).filter(d=>
-      d.delegateId===user.id && d.status==='active' &&
-      new Date(d.from).getTime() <= now && new Date(d.to).getTime() >= now
-    );
+    // A client clock and mutable local flags cannot establish delegated authority.
+    return [];
   },
 
   delegationFor(user, cap){

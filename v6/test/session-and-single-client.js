@@ -73,13 +73,21 @@ async function openBrowser(handler) {
   /* ---- close the tab, lose the account --------------------------------- */
   const sync = fs.readFileSync(path.join(__dirname, '..', 'src', 'sync6.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
-  ok('a closed or hidden tab gives the session back', /releaseOnExit\(\)\{/.test(sync));
-  ok('the release survives the page being torn down', /keepalive:true/.test(sync));
+  ok('an exit release mechanism is present', /releaseOnExit\(\)\{/.test(sync));
+  ok('the release requests keepalive', /keepalive:true/.test(sync));
   ok('closing the tab is wired to pagehide', /addEventListener\('pagehide'/.test(app));
-  ok('a backgrounded phone that is killed also gives the session back',
+  ok('an idle hidden page attempts an exit release',
     /addEventListener\('visibilitychange'/.test(app) && /visibilityState!=='hidden'/.test(app));
   ok('the release only gives up the session and never touches records',
     !/releaseOnExit[\s\S]{0,600}?DB\.save\(|releaseOnExit[\s\S]{0,600}?DB\.db\s*=/.test(sync));
+
+  const page=makeCtx();
+  page.run(`DB.load(); DB.seedDemo(); AUTH.user=DB.db.users[0]; globalThis.__exitCalls=0; SYNC.releaseOnExit=()=>{__exitCalls++};`);
+  page.run(`releaseSessionOnPageHide({persisted:true})`);
+  ok('back-forward cache navigation does not release the session',page.run('__exitCalls')===0);
+  page.run(`releaseSessionOnPageHide({persisted:false})`);
+  ok('a non-cached exit attempts release without claiming delivery',page.run('__exitCalls')===1);
+  ok('server conflict text does not promise a browser close succeeded',!/Closing that window releases the account immediately|A closed window releases the account immediately/.test(API));
 
   /* ---- a real host, two real browsers ---------------------------------- */
   const kv = makeKv();
@@ -139,12 +147,12 @@ async function openBrowser(handler) {
   ok('the same account can sign in again straight away, with no wait',
     C.run('Boolean(AUTH.user)') === true);
 
-  /* ---- closing the tab frees it too ---------------------------------- */
+  /* ---- an explicitly delivered synthetic exit request ----------------- */
   C.run('SYNC.releaseOnExit()');
   await new Promise((r) => setTimeout(r, 400));
   const D = await openBrowser(handler);
   await D.run(`FORMS.login6(__fd({username:'${ACCOUNT}',password:'${PRIVATE}'}))`);
-  ok('closing the window frees the account for the next sign-in immediately',
+  ok('a delivered synthetic exit release frees the account for the next sign-in',
     D.run('Boolean(AUTH.user)') === true);
 
   /* ---- the audit trail records the supersession ---------------------- */

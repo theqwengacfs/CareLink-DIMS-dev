@@ -485,6 +485,12 @@ const PRINT_CONTROL = {
     const active=typeof modalStack!=='undefined'&&modalStack[modalStack.length-1];
     const visible=source==='document'&&active&&(active.querySelector('.print-area')||active.querySelector('.modal-b'));
     const documentReady=Boolean(visible&&visible.innerHTML);
+    // Never replace a missing document with the current workspace: that could
+    // disclose a different patient's information on paper or in a PDF.
+    if(source==='document' && !documentReady){
+      toast('Document unavailable','Open the intended document again before printing. No workspace was selected.','warn');
+      return;
+    }
     if(documentReady){
       let host=document.getElementById('printRoot');
       if(!host){host=document.createElement('div');host.id='printRoot';host.className='print-root';document.body.appendChild(host);}

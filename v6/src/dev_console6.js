@@ -1555,16 +1555,8 @@ const DEV_CONSOLE = {
           <button class="btn btn-xs btn-primary" data-act="dev-probe-cloud">${ic('refresh', 12)} Run Live Endpoint Probe</button>
           ${typeof SYNC !== 'undefined' ? `<button class="btn btn-xs btn-ghost" data-act="open-sync">${ic('database', 12)} Online Sync Status</button>` : ''}
         </div>`)}
-        ${card('Shared Online Intelligence (`/api/ai/chat`)', `<div class="dl">
-          <dt>Routing Mode</dt><dd><b>Server-Mediated Shared Online Intelligence</b> (all signed-in accounts share one online AI service)</dd>
-          <dt>Zero-Localhost Guarantee</dt><dd>${badge('No browser localhost calls · Relative /api/ai/* proxy', 'b-ok', 'nodot')}</dd>
-          <dt>Active Provider</dt><dd class="mono">${esc(cs?.aiProvider || AI.status.provider || 'online')}</dd>
-          <dt>Active Model</dt><dd class="mono">${esc(cs?.aiModel || AI.status.model || 'Cloud / Deterministic CareLink Summary')}</dd>
-          <dt>Role-Scoped Redaction</dt><dd>Prompts are scoped to each user's RBAC lens; HR &amp; Media never receive clinical identifiers</dd>
-        </div>
-        <div style="margin-top:12px" class="row">
-          <button class="btn btn-xs btn-primary" data-act="toggle-ai">${ic('sparkles', 12)} Open Shared Intelligence Drawer</button>
-        </div>`)}
+        ${card('Assistant processing paused', `<div class="alert warn"><div><b>Online model processing is unavailable pending review.</b><span class="small">Local rule-based responses are unvalidated. Scope, redaction and processor protections have not been independently established.</span></div></div>
+        <button class="btn btn-xs btn-ghost" data-act="toggle-ai">${ic('sparkles', 12)} Open assistant</button>`)}
       </div>`
       + card('Live Database Collections Inventory', table([
         { label: 'Collection Key', render: r => `<span class="mono bold">${esc(r.name)}</span>` },

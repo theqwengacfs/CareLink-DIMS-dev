@@ -105,10 +105,10 @@ ok('the finding cites the chain rule rather than an opinion',
 
 /* ---- it is advisory, and the interface says so ------------------------ */
 const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
-ok('the review screen shows the engine output above the reviewer\'s own comment box',
-  app.indexOf('PDCA_REVIEW.train(DB.db)') > 0 && app.indexOf('adviceHtml') > 0);
-ok('the screen says the reviewer can disagree with any finding',
-  /you can disagree with any of them/.test(app));
+ok('the clinical review screen pauses the unreviewed pattern output',
+  /Pattern review unavailable/.test(app) && !/PDCA_REVIEW\.train\(DB\.db\)/.test(app));
+ok('the screen directs the clinician to review the source',
+  /clinician must review the source/.test(app));
 ok('the screen says a named reviewer still decides',
   /still decides/.test(run(`PDCA_REVIEW.review(${JSON.stringify(empty)}, PDCA_REVIEW.train(DB.db)).recommendation`)));
 ok('the comment box is not pre-filled with the engine\'s opinion',

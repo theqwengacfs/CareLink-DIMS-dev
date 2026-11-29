@@ -92,8 +92,9 @@ const BMI_CLINICAL = {
     return {patient:p, isChild:knownAge!==null && knownAge<18, age:knownAge,
       weightKg:w, heightCm:h, bmi, muacMm, muacCm:muacMm!==null ? +(muacMm/10).toFixed(1) : null,
       baselineWeightKg:baseW, baselineMuacMm:baseMuacMm,
-      weightDeltaKg:w!==null && baseW!==null ? +(w-baseW).toFixed(1) : null,
-      muacDeltaMm:muacMm!==null && baseMuacMm!==null ? muacMm-baseMuacMm : null,
+      // Baseline and current fields do not establish comparable dates, source
+      // or cycle. Do not present a calculated change as a clinical trend.
+      weightDeltaKg:null, muacDeltaMm:null,
       band:unknown, muacBand:unknown, visitsCount:visits.length,
       visitsSinceWeigh:null, dueThreeVisitRule:false,
       plausibility:{ok:true,needsVerification:false,issues:[]},

@@ -39,7 +39,7 @@ const ENTRY_ADMIN = {
   async refreshAfterWrite(result){
     // Do not silently discard a form/outbox just to refresh admin status. The
     // next sync must reconcile the newer revision if local work is still held.
-    if(!result.rev || APPX.dirty || SYNC._inflight || SYNC.heldOutbox()) return;
+    if(!result.rev || APPX.dirty || SYNC._inflight || SYNC.unconfirmedOutbox()) return;
     if(!await SYNC.pullFull({minRev:result.rev})) toast('Change saved; refresh needed','The host confirmed the change. Refresh before the next workspace edit.','warn');
   },
   dialog(operation,data={}){

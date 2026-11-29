@@ -1,26 +1,6 @@
-/* ============================================================================
-   offline_signin.js — signing in when the network is gone, without inventing an
-   account and without keeping a copy of the server's password digest.
-
-   The Foundation asked for offline login (C1). It is the one request in the set
-   that can quietly undo the rest, so it is built to a narrow shape:
-
-     * **Opt-in, per person, at the moment they are online.** A device only holds
-       an offline credential because its owner turned it on while signed in. It is
-       never created as a side effect of a failed sign-in, and never seeded.
-     * **A separate verifier.** What is stored is a fresh PBKDF2 digest derived
-       here, with its own salt and 210,000 iterations. The server's digest is never
-       copied to the device, so a stolen tablet yields nothing that works against
-       the server.
-     * **A shelf life.** The record stops working after `maxDays` (14 by default)
-       without a successful online sign-in. An offline device is a temporary
-       allowance, not a permanent bypass of the account's status.
-     * **No promotion.** The cached record carries the role and county that were
-       true when it was written. An offline sign-in cannot grant a capability the
-       account does not have, and it cannot act on records outside that scope.
-     * **A visible, says-so session.** Offline sign-in marks the session as offline
-       so the console can say plainly that shared saves are queued, not confirmed.
-   ============================================================================ */
+/* Legacy offline credential storage is retained for non-destructive recovery.
+   This client cannot establish managed-device proof, trusted time or a secure
+   per-account vault. Credential creation and use are therefore paused. */
 const OFFLINE_SIGNIN = (() => {
   const STORE_KEY = 'carelink.offline.signin.v1';
   const ITERATIONS = 210000;
@@ -87,31 +67,8 @@ const OFFLINE_SIGNIN = (() => {
     return 'This browser';
   }
 
-  /* Record the device while the person is signed in and online. Called only from a
-     place where the password has just been verified by the server. */
   async function remember(user, password, opts = {}) {
-    if (!user || !password) return { ok: false, msg: 'Nothing to remember.' };
-    const pol = policy(opts.db);
-    if (!pol.allow) return { ok: false, msg: 'Offline sign-in is switched off for this installation.' };
-    const salt = await newSalt();
-    const digest = await derive(password, salt);
-    const all = readAll();
-    const key = String(user.username || '').toLowerCase();
-    all[key] = {
-      username: key,
-      userId: user.id,
-      name: String(user.name || '').slice(0, 160),
-      roleId: user.roleId,
-      countyId: user.countyId || '',
-      areaIds: Array.isArray(user.areaIds) ? user.areaIds.slice(0, 40) : [],
-      departmentId: user.departmentId || user.dept || '',
-      salt, digest, iterations: ITERATIONS,
-      device: opts.device || deviceStamp(),
-      createdAt: new Date().toISOString(),
-      lastOnlineAt: new Date().toISOString(),
-    };
-    const saved = writeAll(all);
-    return saved ? { ok: true, record: all[key] } : { ok: false, msg: 'This browser refused to keep the credential; offline sign-in will not be offered.' };
+    return { ok:false, msg:'Secure offline sign-in is unavailable; connect to the shared service.' };
   }
 
   /* Extend the shelf life after a successful online sign-in. */
@@ -138,54 +95,12 @@ const OFFLINE_SIGNIN = (() => {
     return rec && rec.digest && rec.salt ? rec : null;
   }
 
-  /* Whether an offline sign-in should be offered at all for this name, and if not,
-     why not. The reason is shown to the person, because "it just did not work" is
-     how people come to distrust a system. */
   function availability(username, db, now = Date.now()) {
-    const pol = policy(db);
-    if (!pol.allow) return { ok: false, reason: 'Offline sign-in is switched off for this installation.' };
-    const rec = recordFor(username);
-    if (!rec) return { ok: false, reason: 'This device has no offline credential for that account. Sign in online once with "Remember this device" ticked.' };
-    const ageDays = (now - new Date(rec.lastOnlineAt || rec.createdAt).getTime()) / 86400000;
-    if (ageDays > pol.maxDays) {
-      return { ok: false, reason: `The offline credential for this account expired after ${pol.maxDays} days without an online sign-in. Connect to the network and sign in once to renew it.` };
-    }
-    return { ok: true, record: rec, daysLeft: Math.max(0, Math.ceil(pol.maxDays - ageDays)) };
+    return { ok:false, reason:'Secure offline sign-in is unavailable; connect to the shared service.' };
   }
 
-  /* The sign-in itself. Returns a user object shaped like the register's, built
-     only from the cached record, so no capability is invented at this point. */
   async function attempt(username, password, opts = {}) {
-    const db = opts.db;
-    const avail = availability(username, db, opts.now);
-    if (!avail.ok) return { ok: false, code: 'offline_unavailable', msg: avail.reason };
-    const rec = avail.record;
-    let digest;
-    try { digest = await derive(password, rec.salt); }
-    catch (e) { return { ok: false, code: 'offline_unavailable', msg: e.message }; }
-    if (digest !== rec.digest) {
-      return { ok: false, code: 'offline_denied', msg: 'That password does not match the offline credential held on this device.' };
-    }
-    /* The register may have been loaded from a previous session; if the account is
-       present and has since been deactivated or locked, an offline sign-in must
-       honour that rather than resurrect it. */
-    const local = db && Array.isArray(db.users)
-      ? db.users.find(u => String(u.username || '').toLowerCase() === rec.username || u.id === rec.userId)
-      : null;
-    if (local && (local.status === 'locked' || local.status === 'inactive' || local.status === 'revoked' || local.active === false)) {
-      return { ok: false, code: 'offline_denied', msg: `This account is ${local.status || 'not active'}. It cannot be used offline.` };
-    }
-    return {
-      ok: true,
-      offline: true,
-      user: local || {
-        id: rec.userId, username: rec.username, name: rec.name, roleId: rec.roleId,
-        countyId: rec.countyId, areaIds: rec.areaIds, departmentId: rec.departmentId,
-        status: 'active', active: true, offlineCredential: true,
-      },
-      record: rec,
-      daysLeft: avail.daysLeft,
-    };
+    return { ok:false, code:'offline_unavailable', msg:'Secure offline sign-in is unavailable; connect to the shared service.' };
   }
 
   /* What the console must say while running on an offline credential. */

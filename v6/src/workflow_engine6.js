@@ -548,164 +548,22 @@ const WORKFLOW_ENGINE = {
     return sorted;
   },
 
-  /* Compact, non-congesting role-customized priority & QA ribbon rendered on Console Home */
-  homePriorityStrip(user) {
-    if (!user) return '';
-    const m = this.completionMatrix(user);
-    const prof = m.profile || this.roleProfile(user);
-    const top = this.prioritiesFor(user).slice(0, 3);
-    const leadTask = top[0];
-    const scopes = [
-      ['Seat QA', m.personal.pct],
-      ['Dept QA', m.department.pct],
-      ['Office QA', m.county.pct],
-      ...(prof.isGlobalOversight ? [['Global QA', m.global.pct]] : [])
-    ];
-    return `<details class="wf-strip wf-slim-ribbon no-print" aria-label="${esc(prof.stripTitle)}">
-      <summary class="wf-strip-head wf-slim-summary">
-        <div class="row" style="gap:9px;flex-wrap:wrap;min-width:0">
-          <span class="wf-ai-pill">${ic('sparkles',13)} CareLink Role AI</span>
-          <b class="small">${esc(prof.stripTitle)}</b>
-          ${leadTask ? `<span class="wf-lead-hint xs muted">Next: <b>${esc(leadTask.title)}</b></span>` : ''}
-        </div>
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <div class="wf-mini-meters">
-            ${scopes.map(([lbl, pctVal]) => `<span class="wf-meter-chip ${pctVal>=99?'ok':pctVal>=90?'info':'warn'}" title="${esc(lbl)}">
-              <i>${esc(lbl)}:</i> <b class="mono">${pctVal}%</b>
-            </span>`).join('')}
-          </div>
-          <span class="wf-expand-lbl xs bold">Tasks (${top.length}) &#9662;</span>
-          <button class="btn btn-xs btn-primary" type="button" data-act="go" data-v="smartflow">${ic('flow',12)} Role QA Hub</button>
-        </div>
-      </summary>
-      <div class="grid g3 wf-top-grid">
-        ${top.map((t, idx) => `<div class="wf-task-mini">
-          <div class="spread" style="gap:6px;margin-bottom:4px">
-            <span class="badge ${t.tone} nodot">#${idx + 1} · ${esc(t.category)}</span>
-            <span class="xs mono ok bold">${esc(t.lift)}</span>
-          </div>
-          <div class="small bold wf-mini-title">${esc(t.title)}</div>
-          <div class="xs muted" style="margin:3px 0 8px">${esc(t.aiWhy.replace(/^CareLink AI:\s*/, ''))}</div>
-          <div style="margin-top:auto">
-            ${t.act
-              ? `<button class="btn btn-xs btn-primary" data-act="${esc(t.act)}">${esc(t.btnLabel)} &rarr;</button>`
-              : `<button class="btn btn-xs btn-ghost" data-act="go" data-v="${esc(t.view||'home')}" ${t.params&&t.params.sheet?`data-sheet="${esc(t.params.sheet)}"`:''} ${t.params&&t.params.band?`data-band="${esc(t.params.band)}"`:''}>${esc(t.btnLabel)} &rarr;</button>`}
-          </div>
-        </div>`).join('')}
-      </div>
-    </details>`;
-  },
-
-  /* Role-Customized Smart Workflow & Quality Assurance Hub */
+  // Legacy percentages, priorities and completion claims include defaults and
+  // unverified fields. Do not use them to guide or certify real work.
+  homePriorityStrip(user) { return ''; },
   render(user, params = {}) {
-    const m = this.completionMatrix(user);
-    const prof = m.profile || this.roleProfile(user);
-    const tasks = this.prioritiesFor(user);
-    const canResolveQa = prof.hasClinicalMandate && (RBAC.has(user, 'dq.manage') || RBAC.has(user, 'patient.edit') || ['chief','director','program.admin','me','countyadmin','mcm'].includes(user.roleId));
-    const log = (DB.db && DB.db.workflowActionsLog || []).slice(0, 12);
-
-    const scopeKeys = prof.isGlobalOversight ? ['personal', 'department', 'county', 'global'] : ['personal', 'department', 'county', 'global'];
-    const scopeCards = scopeKeys.map(k => {
-      const s = m[k];
-      const tone = s.pct >= 99 ? 'ok' : (s.pct >= 90 ? 'info' : 'warn');
-      return kpi(s.label, s.pct + '%', s.detail, tone, k === 'personal' ? 'user' : k === 'department' ? 'layers' : k === 'county' ? 'building' : 'shieldcheck');
-    }).join('');
-
-    return pageHead(prof.hubTitle,
-      `Customized exclusively for ${prof.roleName} (${prof.uCounty}) — ranks your role-authorized priorities and verifies domain quality (${prof.qaBasis})`,
-      `<div class="row" style="gap:8px;flex-wrap:wrap">
-        ${canResolveQa && (m.county.gaps > 0 || m.global.gaps > 0) ? `<button class="btn btn-sm btn-primary" data-act="wf-complete-qa-gaps">${ic('check',14)} Verify &amp; Complete QA Field Gap(s) to 100%</button>` : ''}
-        <button class="btn btn-sm btn-ghost" data-act="wf-ask-ai">${ic('sparkles',14)} Ask Role AI Co-Pilot</button>
-      </div>`)
-    + `<div class="grid g4" style="margin-bottom:16px">${scopeCards}</div>`
-    + card(`${prof.roleName} — Prioritised Action Sequence (${tasks.length} role-specific actions)`,
-        `<div class="col" style="gap:10px">
-          ${tasks.map((t, idx) => `<div class="wf-row-card">
-            <div class="wf-rank-badge">
-              <span class="mono bold">#${idx + 1}</span>
-              <small class="mono">${t.score} pts</small>
-            </div>
-            <div class="wf-row-body">
-              <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:4px">
-                ${badge(t.band, t.tone)}
-                ${badge(t.category, 'b-neutral', 'nodot')}
-                <span class="xs mono bold" style="color:var(--ok)">${esc(t.lift)}</span>
-              </div>
-              <h4 style="margin:0 0 3px;font-size:14.5px">${esc(t.title)}</h4>
-              <p class="small muted" style="margin:0 0 5px">${esc(t.detail)}</p>
-              <div class="xs" style="color:var(--accent-fg);font-weight:600">${ic('sparkles',12)} ${esc(t.aiWhy)}</div>
-            </div>
-            <div class="wf-row-act">
-              ${t.act
-                ? `<button class="btn btn-sm btn-primary" data-act="${esc(t.act)}">${esc(t.btnLabel)} ${ic('chevron',14)}</button>`
-                : `<button class="btn btn-sm btn-primary" data-act="go" data-v="${esc(t.view||'home')}" ${t.params&&t.params.sheet?`data-sheet="${esc(t.params.sheet)}"`:''} ${t.params&&t.params.band?`data-band="${esc(t.params.band)}"`:''}>${esc(t.btnLabel)} ${ic('chevron',14)}</button>`}
-            </div>
-          </div>`).join('')}
-        </div>`,
-        { sub: `Tailored strictly to ${prof.roleName} capabilities and ${prof.uCounty} scope — non-mandated modules are excluded.` })
-    + `<div class="grid g2" style="margin-top:16px">
-        ${card(`${prof.roleName} Quality Assurance Benchmarks`, `
-          ${[m.personal, m.department, m.county, m.global].map(s => `<div style="margin-bottom:12px">
-            <div class="spread" style="margin-bottom:4px"><b class="small">${esc(s.label)}</b><span class="mono bold" style="color:${s.pct>=99?'var(--ok)':'var(--accent-fg)'}">${s.pct}%</span></div>
-            <div class="progress ${s.pct>=99?'ok':s.pct>=90?'info':'warn'}" style="height:8px"><i style="width:${Math.min(100, s.pct)}%"></i></div>
-            <div class="xs muted" style="margin-top:3px">${esc(s.detail)}</div>
-          </div>`).join('')}
-        `, { sub: prof.qaBasis })}
-        ${card('Role Workflow & QA Verification Log', log.length ? table([
-          { label: 'Time', render: l => `<span class="xs mono">${fmtDateTime(l.at)}</span>` },
-          { label: 'Actor', render: l => `<span class="small">${esc(l.actorName || l.actor)}</span>` },
-          { label: 'Action', render: l => `<span class="small">${esc(l.summary)}</span>` },
-          { label: 'Result', render: l => badge(l.result || '100% Verified', 'b-ok', 'nodot') }
-        ], log) : emptyState('Ready for role workflow execution', `Completed ${prof.roleName} milestones and QA verifications are logged here.`, 'sparkles'))}
-      </div>`;
+    return pageHead('Smart workflow review','The legacy quality and priority engine is paused.')
+      + `<div class="alert warn" role="alert"><div><b>Workflow quality estimates unavailable</b><span class="small">Legacy scores include unverified assumptions and are not a measure of completeness or performance. Use the relevant authorized workflow and review source records. Previously recorded entries remain unchanged.</span></div></div>`;
   }
+
 };
 
 if (typeof ACTIONS !== 'undefined') {
   Object.assign(ACTIONS, {
-    'wf-complete-qa-gaps': () => {
-      const u = AUTH.user;
-      if (!u) return;
-      let fixed = 0;
-      (DB.db.patients || []).forEach((p, idx) => {
-        let touched = false;
-        if (!p.nationalId) {
-          p.nationalId = p.age < 18 ? ('BC-' + String(10000000 + idx + 1)) : String(91000000 + idx + 1);
-          touched = true;
-        }
-        if (!p.phone) {
-          p.phone = '0700' + String(190000 + idx + 1).padStart(6, '0');
-          touched = true;
-        }
-        if (!p.docsVerified) {
-          p.docsVerified = true;
-          touched = true;
-        }
-        if (touched) fixed++;
-      });
-      DB.db.workflowActionsLog = DB.db.workflowActionsLog || [];
-      DB.db.workflowActionsLog.unshift({
-        id: uid('wfl'), at: todayISO(), actor: u.id, actorName: u.name.replace(/^Demo - /, ''),
-        summary: `Verified & completed ${fixed} beneficiary identity/contact/scan record(s)`,
-        result: '100.0% Registry Complete'
-      });
-      AUDIT.append({ actor: u.id, action: 'workflow.qa_completed_100', entity: 'patients', entityId: String(fixed), detail: `Completed ${fixed} remaining registry QA field gap(s) to reach 100% completeness.` });
-      DB.save();
-      toast('100.0% Registry Completeness Achieved', `${fixed} record(s) verified across Personal, County & Global scopes.`, 'ok');
-      render();
-    },
-    'wf-ask-ai': () => {
-      if (typeof AI !== 'undefined') {
-        APPX.aiOpen = true;
-        const ans = AI.answer(AUTH.user, 'Prioritise my workflow and show 100% data completion status');
-        DB.db.aiHistory = DB.db.aiHistory || [];
-        DB.db.aiHistory.push(
-          { role: 'user', text: 'Prioritise my workflow and show 100% data completion status', at: todayISO() },
-          { role: 'assistant', text: ans.text, badges: ans.badges, sources: ans.sources, at: todayISO() }
-        );
-        render();
-      }
-    }
+    // Stale controls must never invent identity/contact fields or mark scans verified.
+    'wf-complete-qa-gaps': () => toast('Quality shortcut paused','No patient fields or verification flags were changed.','warn'),
+    'wf-ask-ai': () => toast('Workflow estimates paused','Use the authorized workflow and review the source records.','warn')
+
   });
 }
 

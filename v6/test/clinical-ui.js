@@ -264,6 +264,7 @@ check('public health review is scoped, suppressed, read-only and never claims of
  let html=r(`BMI_CLINICAL.renderMcmConsole(AUTH.user,{tab:'surveillance'})`);
  assert.match(html,/Not a statutory report/);assert.match(html,/not new or confirmed cases/);assert.match(html,/does not notify any authority/);
  assert.match(html,/not verified net distribution/);assert.match(html,/current household access/);
+ assert.match(html,/Suppression alone does not guarantee confidentiality/);
  assert.doesNotMatch(html,/Synthetic sensitive name|synthetic-surv-/);
  r(`for(let i=1;i<5;i++) DB.db.supportIssues.push({id:'synthetic-net-'+i,patientId:'synthetic-surv-'+i,item:'Mosquito net'});`);
  assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).nets.display`),'5');
@@ -275,6 +276,34 @@ check('public health review is scoped, suppressed, read-only and never claims of
  r(`AUTH.user.status='inactive';`);assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).allowed`),false);
  r(`AUTH.user={id:'synthetic-cg',roleId:'caregiver',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
  assert.equal(r(`COND.surveillanceSnapshot(AUTH.user).allowed`),false);
+});
+check('clinical and partner homes do not claim unverified privacy or recovery guarantees',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();DB.db.patients=[{id:'synthetic-active',countyId:'kisumu',areaId:'ombeyi',status:'active'},
+  {id:'synthetic-discharged',countyId:'kisumu',areaId:'ombeyi',status:'discharged'}];
+  AUTH.user={id:'synthetic-partner',roleId:'gov.partner',countyId:'kisumu',status:'active'};`);
+ const gov=r(`govPartnerHome(AUTH.user).join('')`);
+ assert.match(gov,/Patients recorded active/);assert.match(gov,/Patients recorded discharged/);
+ assert.match(gov,/Small-cell suppression alone does not prevent inference/);
+ assert.doesNotMatch(gov,/full compliance|Zero PII|Healthy graduations|active households/i);
+ assert.match(r(`cccClinicianHome({id:'synthetic-ccc',roleId:'ccc',countyId:'kisumu'},{}).join('')`),/Hosted sensitive-field isolation unverified/);
+ assert.match(r(`intlMedicalHome({id:'synthetic-intl',roleId:'intl.medical',countyId:'kisumu'},{}).join('')`),/Hosted sensitive-field isolation unverified/);
+});
+check('condition chart omits suppressed bars and escapes legacy measurement text',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();APPX.params={};
+  AUTH.user={id:'synthetic-condition-mcm',username:'ordinary.mcm',roleId:'mcm',countyId:'kisumu',status:'active'};
+  DB.db.patients=Array.from({length:6},(_,i)=>({id:'synthetic-condition-'+i,code:'SYN-'+i,name:'Synthetic patient '+i,countyId:'kisumu',areaId:'ombeyi',status:'active'}));
+  DB.db.patientConditions=DB.db.patients.map((p,i)=>({id:'synthetic-malaria-'+i,patientId:p.id,key:'malaria',label:'Synthetic malaria',status:'suspected',details:i===0?{bmi:'<img src=x onerror=alert(1)>',muacCm:'<svg onload=alert(1)>'}:{}}));
+  DB.db.patientConditions.push({id:'synthetic-diarrhoea',patientId:'synthetic-condition-0',key:'diarrhoea',label:'Synthetic diarrhoea',status:'suspected'});
+  globalThis.capturedChart=null;chartRows=opts=>{capturedChart=opts;return '<div>synthetic chart</div>'};`);
+ const html=r('renderConditions(AUTH.user)');
+ const rows=JSON.parse(r('JSON.stringify(capturedChart.rows)'));
+ assert.deepEqual(rows,[{label:'Synthetic malaria',value:6}]);
+ assert.match(html,/Fewer than 5/);assert.match(html,/Suppressed categories are omitted from this chart/);
+ assert.match(html,/&lt;img src=x onerror=alert\(1\)&gt;/);assert.match(html,/&lt;svg onload=alert\(1\)&gt;/);
+ assert.doesNotMatch(html,/<img src=x onerror=alert\(1\)>|<svg onload=alert\(1\)>/);
+ assert.match(html,/do not establish hosted sensitive-field isolation/);
 });
 check('clinical console preserves existing notes and pauses SOAP entry until server privacy is ready',()=>{
  const {run:r,ctx:c}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
@@ -328,6 +357,11 @@ check('nutrition review never invents missing measurements or unvalidated child 
  assert.equal(missing.band.id,'unknown');assert.equal(missing.muacBand.id,'unknown');assert.equal(missing.dueThreeVisitRule,false);
  const child=JSON.parse(r(`JSON.stringify(BMI_CLINICAL.patientBmiInfo(DB.db.patients[1]))`));
  assert.equal(child.weightKg,11);assert.equal(child.heightCm,null);assert.equal(child.bmi,null);assert.equal(child.muacMm,124);assert.equal(child.muacBand.id,'unknown');
+ r(`DB.db.patients[1].baselineWeightKg=9;DB.db.patients[1].clinical.baselineMuacMm=110;`);
+ const unverified=JSON.parse(r(`JSON.stringify(BMI_CLINICAL.patientBmiInfo(DB.db.patients[1]))`));
+ assert.equal(unverified.baselineWeightKg,9);assert.equal(unverified.weightKg,11);
+ assert.equal(unverified.baselineMuacMm,110);assert.equal(unverified.muacMm,124);
+ assert.equal(unverified.weightDeltaKg,null);assert.equal(unverified.muacDeltaMm,null,'undated, unverified fields do not establish a trend');
  const chart=r(`BMI_CLINICAL.renderPatientGrowthCharts(DB.db.patients[1])`);
  assert.match(chart,/Recorded visit measurements only/);assert.match(chart,/124 mm/);assert.match(chart,/Not recorded/);
  assert.doesNotMatch(chart,/WHO BMI-for-Age Curve|RED Tape|GREEN Tape|SAM|MAM/);
@@ -353,8 +387,20 @@ check('focal desk separates accessible inpatient and outpatient forms without in
     {id:'synthetic-draft-in',kind:'hospital_inpatient',patientId:'synthetic-assigned',status:'draft',visitDate:'2028-03-01'},
     {id:'synthetic-hidden-form',kind:'hospital_inpatient',patientId:'synthetic-other',status:'verified',visitDate:'2028-01-01'}];`);
  const html=r('renderLiaison(AUTH.user)');
+ assert.match(html,/Current admission status unavailable/);
  assert.match(html,/Recorded inpatient forms/);assert.match(html,/Recorded outpatient forms/);
  assert.match(html,/synthetic-in/);assert.match(html,/synthetic-out/);assert.doesNotMatch(html,/synthetic-draft-in|synthetic-hidden-form|Synthetic unassigned patient/);
  assert.match(html,/not confirmation of current admission or discharge/);
 });
+
+check('legacy finance and budget views warn before unverified amounts are relied on',()=>{
+ run(`AUTH.user={id:'synthetic-finance',roleId:'chief',countyId:'kisumu',status:'active'}`);
+ const finance=run(`renderFinance(AUTH.user,{})`);
+ const budget=run(`renderBudget(AUTH.user)`);
+ assert.match(finance,/Unverified financial estimates/);
+ assert.match(finance,/not a server-owned approved ledger/);
+ assert.match(budget,/Legacy budget figures are unverified/);
+ assert.match(budget,/Do not use this view to authorize commitments/);
+});
+
 console.log(`Clinical UI/export: ${checks} policy groups passed`);

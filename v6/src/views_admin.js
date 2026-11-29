@@ -699,10 +699,10 @@ function renderExecutive(user){
     </div>`
   + (typeof STRATEGIC_PLAN !== 'undefined' ? `<div style="margin-bottom:16px">${STRATEGIC_PLAN.renderScorecard(user)}</div>` : '')
   + card('Organisational Governance & Assurance Register', `<div class="col" style="gap:11px">
-      ${alertBox('ok','Strategic Plan (2027–2031) & 8 Governance Policies Active','<span class="small">9-Part Patient Information Confidentiality, Data Protection &amp; Ethical Storytelling Policy (v3.2, 22-Point Checklist &amp; 5-Layer Consent), Safeguarding, Child Protection, Anti-Fraud and 4-Tier Procurement policies are enforced across all consoles; confidential source files are strictly blocked from external publication.</span>')}
-      ${alertBox('info','Kenya Data Protection Act (2019) — HIV & Sensitive Health Safeguards','<span class="small">Section 44–46 special-category safeguards isolate HIV/CCC/clinical fields to clinical RBAC, enforce k &ge; 5 partner suppression, and log every clinical access to the SHA-256 audit chain.</span>')}
+      ${alertBox('warn','Governance policies require verification','<span class="small">Policy references and client checks do not prove adoption or enforcement across every console, document route or publication channel. Confirm current policies and access controls before relying on them.</span>')}
+      ${alertBox('warn','Sensitive health-data safeguards require review','<span class="small">Hosted sensitive-field isolation, historical snapshots and complete access auditing are not established. Small-cell suppression alone does not prevent inference or prove legal compliance.</span>')}
       ${alertBox('warn','Homa Bay expansion & hospital receipt reconciliation','<span class="small">Continue verifying Homa Bay rural outreach service-area mapping and hospital focal-person structured eTIMS/receipt closures each week.</span>')}
-      ${alertBox('ok','Zero cross-county or cross-department leakage','<span class="small">Repository-level scoping and authorisation self-tests verify strict isolation across Kisumu HQ and Homa Bay County Office.</span>')}
+      ${alertBox('warn','Scope assurance remains incomplete','<span class="small">Synthetic tests cover selected routes only; they do not establish complete cross-county or cross-department isolation.</span>')}
     </div>`);
 }
 function renderCompare(user){

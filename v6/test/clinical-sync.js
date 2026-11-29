@@ -69,16 +69,17 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-refused-preflight')`);
   assert.equal(r.ok,false);assert.equal(c.requests.length,1);assert.equal(c.requests[0].url,'api/state');assert.equal(c.run('SYNC.patches().length'),1);assert.equal(c.run('APPX.dirty'),true);assert.equal(c.run('SYNC._clinicalBusy'),false);
  });
- await check('a refused settings row remains unsaved without stranding newer accessibility preferences',async()=>{
+ await check('a refusal pauses queued accessibility edits rather than retrying an uncertain batch',async()=>{
   const c=hosted(),first=deferred();let puts=0;
   c.run(`DB.db.settings.syntheticRefused='Synthetic settings change';DB.db.personalPrefs[AUTH.user.id]={wtheme:'harbour'};APPX.dirty=true;`);
-  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});if(++puts===1)return first.promise;return reply({ok:true,rev:14,rejected:[{c:'settings',id:'settings',reason:'chief_configuration_required'}]});};
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});puts++;return first.promise;};
   const saving=c.run('SYNC.push()');
   c.run(`DB.db.personalPrefs[AUTH.user.id].font='editorial';DB.db.personalPrefs[AUTH.user.id].textScale=110;`);
   const queued=c.run('SYNC.push()');first.resolve(reply({ok:true,rev:13,rejected:[{c:'settings',id:'settings',reason:'chief_configuration_required'}]}));
-  await Promise.all([saving,queued]);assert.equal(puts,2,'queued edits are sent once; refusals alone do not loop');
-  const second=JSON.parse(c.requests[1].opts.body).patches.find(p=>p.c==='personalPrefs');assert.equal(second.set.font,'editorial');assert.equal(second.set.textScale,110);
-  assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='settings').length`),1);assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='personalPrefs').length`),0);assert.equal(c.run('APPX.dirty'),true);
+  await Promise.all([saving,queued]);assert.equal(puts,1,'the refused batch and later edits are not automatically resent');
+  assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='settings').length`),1);assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='personalPrefs').length`),1);
+  assert.equal(c.run(`SYNC.loadOutbox().patches.some(p=>p.c==='personalPrefs' && p.set.font==='editorial')`),true);
+  assert.equal(c.run('APPX.dirty'),true);assert.match(c.run('SYNC.message'),/paused/);
  });
  await check('full refresh waits for an already-started ordinary save instead of failing first-login reconciliation',async()=>{
   const c=hosted(),put=deferred();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return put.promise;};
@@ -90,6 +91,28 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   const c=hosted();c.run(`DB.db.visits[0].notes='Synthetic already held';SYNC.holdWork();`);const before=c.ctx.localStorage.getItem('carelink.sync.outbox');
   const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-held-preflight')`);
   assert.equal(r.ok,false);assert.equal(c.requests.length,0);assert.equal(c.ctx.localStorage.getItem('carelink.sync.outbox'),before);assert.equal(c.run('SYNC._clinicalBusy'),false);
+ });
+ await check('unreadable legacy work and failed retention block office decisions and admin refresh',async()=>{
+  for(const mode of ['malformed','denied','failed-retention']){
+   const c=hosted(),storage=c.ctx.localStorage,raw='{synthetic malformed box';
+   if(mode==='malformed')storage.setItem('carelink.sync.outbox',raw);
+   if(mode==='denied'){const get=storage.getItem;storage.getItem=(key)=>{if(key==='carelink.sync.outbox')throw Error('synthetic read denied');return get(key);};}
+   if(mode==='failed-retention')c.run('SYNC._outboxStorageFailed=true');
+   const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-unreadable-preflight')`);
+   assert.equal(r.ok,false);assert.match(r.msg,/unconfirmed|cannot be checked/);assert.equal(c.requests.length,0);assert.equal(c.run('SYNC._clinicalBusy'),false);
+   c.run(`SYNC.pullFull=async()=>{__refreshCalls++;return true};`);c.ctx.__refreshCalls=0;
+   await c.run(`ENTRY_ADMIN.refreshAfterWrite({rev:13})`);assert.equal(c.ctx.__refreshCalls,0);
+   if(mode==='malformed')assert.equal(storage.getItem('carelink.sync.outbox'),raw);
+  }
+ });
+ await check('a legacy read failure during preflight stops the subsequent office command',async()=>{
+  const c=hosted(),put=deferred();c.run(`DB.db.visits[0].notes='Synthetic pending work';APPX.dirty=true;`);
+  c.ctx.__transport=(url,opts)=>{c.requests.push({url,opts});return put.promise;};
+  const result=c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-read-failure-during')`);
+  assert.equal(c.requests.length,1);const storage=c.ctx.localStorage,get=storage.getItem;
+  storage.getItem=(key)=>{if(key==='carelink.sync.outbox')throw Error('synthetic denied');return get(key);};
+  put.resolve(reply({ok:true,rev:13,rejected:[]}));
+  const r=await result;assert.equal(r.ok,false);assert.equal(c.requests.length,1);assert.equal(c.run('SYNC._clinicalBusy'),false);
  });
  await check('response-loss retry uses the same request ID; receipt-only replay does not skip the missing decision',async()=>{
   const c=hosted();let attempts=0;c.ctx.__transport=async(url,opts)=>{

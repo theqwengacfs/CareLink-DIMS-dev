@@ -2,16 +2,15 @@
 
 **Current working sequence:** [sequential outstanding-work register](audit/SEQUENTIAL-OUTSTANDING-WORK.md). The older audit counts and verdicts below are historical and do not override the later safety findings, staged status or actual acceptance gates.
 
-> **Prompt source now available.** The verbatim prompt set was supplied on
-> 26 November 2026. See [audit/PROMPT-SOURCE-OF-TRUTH.md](audit/PROMPT-SOURCE-OF-TRUTH.md)
-> for provenance and [audit/PROMPT-AUDIT-001.md](audit/PROMPT-AUDIT-001.md) for the
-> per-line reconciliation. **Regraded in v6.9.8:** 58 requirement rows now stand at
-> **14 captured** (four of them with a stated limitation), **37 partial**,
-> **1 not captured**, **10 blocked or needing an external decision** and
-> **4 unverified**. The last not-captured row is D9, which needs the approved
-> 8-of-11 department mapping.
+> **Historical prompt index and audit.** The A–D requirements are represented by
+> the [source index](audit/PROMPT-SOURCE-OF-TRUTH.md) and the historical
+> [line-by-line audit](audit/PROMPT-AUDIT-001.md); the full original A–D wording
+> and referenced screenshots are not reproduced in those files. The later
+> [19-point request](audit/PROMPT-SOURCE-002.md) is preserved verbatim. Earlier
+> captured/count verdicts do not reflect subsequent safety discoveries or paused
+> features; use the current sequential register and its linked reviews.
 
-This tracker records known outstanding work; it is **not** proof of completion, clinical approval or production readiness. It is based on repository documentation and the partial 18-part cross-system audit in [draft PR #75](https://github.com/theqwengacfs/CareLink-DIMS-dev/pull/75), [audit at reviewed revision `231adc77`](https://github.com/theqwengacfs/CareLink-DIMS-dev/blob/231adc77f6265fc3a4815a262bfeefe4d4995646/docs/CROSS_SYSTEM_IMPROVEMENTS_WORK_IN_PROGRESS.md). The original prompts from other sessions were not available for a word-for-word comparison. Re-check the PR and original instructions before closing any item; another branch or a preview deployment is not evidence that a feature is on production.
+This tracker records known outstanding work; it is **not** proof of completion, clinical approval or production readiness. It is based on repository documentation and the partial 18-part cross-system audit in [draft PR #75](https://github.com/theqwengacfs/CareLink-DIMS-dev/pull/75), [audit at reviewed revision `231adc77`](https://github.com/theqwengacfs/CareLink-DIMS-dev/blob/231adc77f6265fc3a4815a262bfeefe4d4995646/docs/CROSS_SYSTEM_IMPROVEMENTS_WORK_IN_PROGRESS.md). Earlier A–D prompt messages are not preserved verbatim here; the later 19-point extension is. Re-check the original instructions when available before closing any item; another branch or a preview deployment is not evidence that a feature is on production.
 
 ## Pending on the Foundation's side — needs a person, not code
 
@@ -32,27 +31,27 @@ This tracker records known outstanding work; it is **not** proof of completion, 
 | 4 | Sign in on the **Samsung Tab A11+ and one desktop**, tap through every workspace tab | `B4`/`C5` reveal behaviour is measured in the test DOM; a real device is the only real proof. |
 | 5 | **Two browsers, one account** — confirm the second is refused, accept the takeover, confirm the first is told *why* it was signed out | Behaviour is proven in `session-and-single-client` (31 checks) but the message on a real screen is your acceptance. |
 | 6 | **Print** a report and a discharge summary to a real printer (wired and wireless) | `D2` — output on paper is unverified. |
-| 7 | **Stylus** on the tablet: sign a SOAP encounter, then print it | `D19` capture works with pointer events; the pen and the printed ink need your eye. |
-| 8 | **Offline sign-in** on a tablet: sign in once online, tick *Remember this device*, go offline, sign in offline | `C1` — credential expiry and refusal are tested; the real radio going down is not. |
+| 7 | **Stylus** on the tablet and printed ink, after a reviewed workflow is available | `D19` has synthetic pointer-event tests, but SOAP entry is paused; do not use it to sign or print a real encounter. |
+| 8 | **Offline sign-in** only after a secure design is approved and implemented | `C1` legacy offline verifier creation and use are paused; the old remember-device procedure is not an acceptance test for the current client. |
 
 ### 3. Licences, policies and third parties
 | # | Needs | Consequence if not supplied |
 |---|---|---|
 | 9 | **Bible translation licence** (which of the seven you may reproduce, with the licence reference) | Only public-domain KJV text is displayed; the other six show references that open at the publisher. `A6`. |
 | 10 | **Private storage + malware scanning** supplier/budget | `B2` document sharing stays blocked; the legacy file service keeps running without document-level authorisation. |
-| 11 | **Clinical/privacy review** of the PDCA pattern review engine | `D17` stays advisory-only and is never presented as a clinical model. |
-| 12 | **Clinical review of the demonstration corpus** if a real engine is wanted (120 MCM-reviewed cycles) | The engine learns from the demo register, and says so. |
+| 11 | **Clinical/privacy review** of any future PDCA pattern review | `D17` display is paused and the heuristic is not a clinical model. |
+| 12 | **Lawful source and independent clinical review** if a real engine is wanted (120 MCM-reviewed cycles) | The retained experimental heuristic has not been trained or validated on that requested real corpus. |
 
 ### 4. Verification that needs an approved private process
 | # | Needs | Note |
 |---|---|---|
 | 13 | Real-patient data completeness verification | Must run through the approved private process; never in this repository. `v6/tools/verify_no_patient_data.py` guards the repo side. |
-| 14 | Independent review of the **Android APK** build | `native-android/` and the two workflows are committed; signing and store submission are yours. |
+| 14 | Independent review and device test of the user's **Capacitor `android/`** build | Native authentication, offline security, a reproducible signed build and device acceptance remain open; `native-android/` is a separate project, not a substitute. |
 
 ## Safety and release rules
 
 - Do not deploy draft PR #75 as a completed upgrade. Its held-work review, quality waiver safeguard, report printing, cycle manifest and other changes are partial and not merged into main at the time this tracker was written.
-- **Offline sign-in is built but is not an offline clinical data store.** `v6/src/offline_signin.js` lets an opted-in account sign in on a device it has already signed in on, with its own PBKDF2 record (210,000 iterations, per-record salt) that expires after 14 days by default and is refused for locked, inactive or revoked accounts. An offline session is marked `deviceOnlyOverride`, so nothing typed in it is claimed as saved centrally, and there is still **no encrypted offline copy of the register**. Until that exists and is reviewed, offline clinical work must not be relied on as durable.
+- **Legacy offline sign-in is paused in the updated client**, and existing offline credentials and held work are retained for review rather than deleted. Cached/older clients may still expose the earlier mechanism. It is not managed-device proof, a trusted-time 24-hour authorization, an encrypted per-account clinical vault or safe reconnect. Do not rely on it for confidential or durable clinical work; see [offline requirements](OFFLINE_SECURITY_REQUIREMENTS.md) and the sequential register.
 - The legacy outbox is unencrypted and can lose refused work or falsely acknowledge partially rejected work. Do not rely on it for secure or durable clinical work. Do not clear browser storage, reset/recommission the shared installation, seed production, or delete held work as a shortcut.
 - Every clinical/data-access change requires server-side authorization and scope, synthetic security and regression tests, plus clinical/privacy review as appropriate. Never infer approval, consent, signatures, paper delivery or historical facts from a UI action.
 - Do not publish real patient information, private organizational documents or credentials in this public repository. Real-data verification uses an approved private process.

@@ -96,7 +96,7 @@ function renderLiaison(user){
       ${kpi('Caregiver clinic feedback', num(unacked.length), `${feedbackItems.length} total MOPC/GOPC/Physio notes`, unacked.length?'info':'ok','send')}
       ${kpi('Completed', num(mine.filter(r=>['reconciled','closed'].includes(r.status)).length),'Reconciled or closed','ok','check')}
     </div>
-    <div class="note" style="margin-bottom:14px">${ic('info',15)}<span>Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types, not confirmation of current admission or discharge. The same patient may appear in both. Check the current facility record before providing inpatient-only support.</span></div>
+    <div class="alert warn" role="alert" style="margin-bottom:14px">${ic('info',15)}<div><b>Current admission status unavailable</b><span class="small">Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types, not confirmation of current admission or discharge. The same patient may appear in both. Check the current facility record before providing inpatient-only support.</span></div></div>
     <div class="grid g2" style="margin-bottom:16px">
       ${formSection('hospital_inpatient','Recorded inpatient forms')}
       ${formSection('hospital_outpatient','Recorded outpatient forms')}
@@ -166,18 +166,19 @@ function renderFinance(user, params){
       <button class="btn btn-sm btn-ghost" data-act="export-finance">${ic('download',14)} CSV</button>
       <button class="btn btn-sm btn-primary" data-act="generate" data-type="expenditure">${ic('file',14)} Generate report</button>
     </div>`)
+  + `<div class="alert warn" role="alert"><div><b>Unverified financial estimates</b><span class="small">The figures below are derived from legacy client records, not a server-owned approved ledger. Status and receipt fields do not verify payment or evidence. Do not rely on these figures for authorization, reconciliation or commitments.</span></div></div>`
   + `<div class="grid g5" style="margin-bottom:16px">
       ${kpi('Budgeted', money(e.tot.budget), e.period.label,'','layers')}
-      ${kpi('Committed', money(e.tot.committed),'Authorised, unpaid','info','clock')}
+      ${kpi('Committed', money(e.tot.committed),'Recorded, not verified','info','clock')}
       ${kpi('Paid', money(e.tot.paid),`${pct(e.tot.paid,e.tot.budget)}% of budget`,'','wallet')}
-      ${kpi('Reconciled', money(e.tot.reconciled),'Evidence verified','ok','check')}
-      ${kpi('Remaining available', money(e.tot.remaining), e.tot.remaining<0?'Overspent':'Available to commit',e.tot.remaining<0?'crit':'ok','layers')}
+      ${kpi('Reconciled', money(e.tot.reconciled),'Recorded status only','ok','check')}
+      ${kpi('Remaining available', money(e.tot.remaining), e.tot.remaining<0?'Overspent':'Calculated, not authorized',e.tot.remaining<0?'crit':'ok','layers')}
     </div>`
-  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Expenditure Against Approved Budget — Executive Clarity Board',
+  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Legacy expenditure comparison · unverified',
       budgetVsActualBoard(activeRows.map((r,i)=>({
         label:r.cat.name, sub:r.cat.group, budget:r.budget, spent:r.paid, committed:r.committed, color:colours[i%colours.length]
       })), { totalBudget:e.tot.budget, totalSpent:e.tot.paid, showCommitted:true, periodLabel:e.period.label }),
-      {sub:'Crystal-clear comparison of Approved Budget, Paid, Committed, Remaining Headroom & % Utilisation across every line.'})}</div>` : '')
+      {sub:'Client-derived categories and statuses require independent review.'})}</div>` : '')
   + `<div class="grid g2" style="margin-bottom:16px">
       ${card('Paid expenditure mix by category', chartDonut(
         activeRows.filter(r=>r.paid>0).map((r,i)=>({ label:r.cat.name.split(' (')[0], value:Math.round(r.paid), color:colours[i%colours.length] })),
@@ -191,7 +192,7 @@ function renderFinance(user, params){
           { label:'Committed', values:activeRows.slice(0,8).map(r=>Math.round(r.committed)), color:CHART_PALETTE[1] }
         ],
         fmt:v=>money(v), title:'Budget vs paid and committed', labelHead:'Budget category', height:236
-      }), {sub:'Paid and committed compared symmetrically against approved budget lines.'})}
+      }), {sub:'Recorded amounts compared with legacy budget entries; not verified.'})}
     </div>`
   + `<div class="grid g2" style="margin-bottom:16px">
       ${card('Budget utilisation by category', activeRows.filter(r=>r.budget).map(r=>`
@@ -200,7 +201,7 @@ function renderFinance(user, params){
             <span class="xs mono muted">${money(r.paid)} / ${money(r.budget)} (${r.usedPct}%)</span></div>
           <div class="progress ${r.usedPct>95?'crit':r.usedPct>80?'warn':'ok'}"><i style="width:${clamp(r.usedPct,0,100)}%"></i></div>
         </div>`).join('') || emptyState('No budget lines configured','Add versioned budget lines to track utilisation.','layers'),
-        {sub:'Paid and committed against the current budget version'})}
+        {sub:'Recorded amounts compared with the stored budget label; not verified'})}
       ${card('Month-end projection & Operational cadence', `<div class="dl">
           <dt>Days elapsed</dt><dd class="mono">${e.daysElapsed} of ${e.daysInMonth}</dd>
           <dt>Spend to date</dt><dd class="mono">${money(e.tot.paid+e.tot.committed)}</dd>
@@ -239,10 +240,11 @@ function renderFinance(user, params){
 function renderBudget(user){
   const rows = repo.budget(user);   /* scoped: a county administrator sees only their own county */
   const e = REPORTS.expenditure(user, {});
-  return pageHead('Budget lines & expenditure against budget','Versioned monthly & annual budget ceilings paired with live actual expenditure and remaining headroom.',
+  return pageHead('Budget lines & expenditure against budget','Legacy budget entries and client-derived comparisons; amounts and versions require independent review.',
     `<div class="row" style="gap:8px">${RBAC.has(user,'admin.ops')?`<button class="btn btn-sm btn-ghost" data-act="go" data-v="adminops" data-tab="annual">${ic('calendar',14)} Annual Budgeting & Societies</button>`:''}
     ${RBAC.has(user,'finance.budget.manage')?`<button class="btn btn-sm btn-primary" data-act="edit-budget">${ic('plus',15)} New budget version</button>`:''}</div>`)
-  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Live Expenditure Against Approved Budget Lines',
+  + `<div class="alert warn" role="alert"><div><b>Legacy budget figures are unverified</b><span class="small">These client-derived amounts are not a server-owned approved ledger or verified live spend. Versions, approvals, reconciliation and historical period integrity are not established. Do not use this view to authorize commitments.</span></div></div>`
+  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Legacy budget comparison · unverified',
       budgetVsActualBoard(e.rows.filter(r=>r.budget>0||r.paid>0||r.committed>0).map(r=>({
         label:r.cat.name, sub:r.cat.group, budget:r.budget, spent:r.paid, committed:r.committed
       })), { totalBudget:e.tot.budget, totalSpent:e.tot.paid, showCommitted:true, periodLabel:e.period.label }))}</div>` : '')
@@ -255,7 +257,7 @@ function renderBudget(user){
       {label:'Effective from',render:b=>fmtDate(b.effectiveFrom)},
       {label:'Set by',render:b=>`<span class="small">${esc(userName(b.setBy).replace(/^Demo - /,''))}</span>`}
     ], rows),
-    {foot:'<span>Budget changes are audited. Historical reports retain the target and budget version used at generation time.</span>'});
+    {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'});
 }
 function renderProcurement(user){
   const suppliers = (typeof ADMIN_OPS!=='undefined') ? ADMIN_OPS.scopedList(user, 'adminOpsSuppliers') : [];

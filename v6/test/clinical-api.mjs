@@ -81,6 +81,30 @@ await check('home visit writes respect trusted patient scope for field staff and
   assert.equal((f.state().db.formRecords||[]).some(row=>row.id===id),allowed,id+' durable result');
  }
 });
+await check('an explicit account denial blocks new scoped forms at the server, including existing sessions',async()=>{
+ const original=f.state().db.users.find(u=>u.username===cg).permOverrides;
+ const form=id=>({c:'formRecords',id,set:{id,patientId:'long',kind:'home_visit',status:'draft',data:{conditionToday:'Synthetic private text'}}});
+ try{
+  const initial=await patch(cg,[form('synthetic-prior-draft'),form('synthetic-prior-returned')]);assert.equal(initial.body.rejected.length,0);
+  f.change(s=>{s.db.formRecords.find(row=>row.id==='synthetic-prior-returned').status='returned';});
+  const before=JSON.stringify(f.state().db.formRecords.filter(row=>['synthetic-prior-draft','synthetic-prior-returned'].includes(row.id)));
+  // The same signed-in session sees an administrator's current restriction.
+  f.change(s=>{s.db.users.find(u=>u.username===cg).permOverrides={deny:['form.create'],grant:['form.create']};});
+  const refused=await patch(cg,[form('synthetic-explicit-deny'),
+   {c:'formRecords',id:'synthetic-prior-draft',set:{status:'submitted',data:{conditionToday:'Synthetic changed private text'}}},
+   {c:'formRecords',id:'synthetic-prior-draft',del:true},
+   {c:'formRecords',id:'synthetic-prior-returned',set:{status:'submitted'}}]);
+  assert.equal(refused.status,200);assert.deepEqual(refused.body.rejected.map(r=>r.reason),Array(4).fill('form_create_denied'));
+  assert.equal((f.state().db.formRecords||[]).some(row=>row.id==='synthetic-explicit-deny'),false);
+  assert.equal(JSON.stringify(f.state().db.formRecords.filter(row=>['synthetic-prior-draft','synthetic-prior-returned'].includes(row.id))),before);
+  assert.doesNotMatch(JSON.stringify(refused.body),/Synthetic (changed )?private text/);
+  // The restriction belongs to this account, not every staff member in scope.
+  const other=await patch(mcm,[form('synthetic-other-account')]);assert.equal(other.body.rejected.length,0);
+  f.change(s=>{s.db.users.find(u=>u.username===cg).permOverrides={deny:[]};});
+  const allowed=await patch(cg,[form('synthetic-after-revocation-removed')]);assert.equal(allowed.body.rejected.length,0);
+  assert.ok(f.state().db.formRecords.some(row=>row.id==='synthetic-after-revocation-removed'));
+ }finally{f.change(s=>{const u=s.db.users.find(u=>u.username===cg);if(original===undefined)delete u.permOverrides;else u.permOverrides=original;});}
+});
 await check('direct sync, forged before-state and alternate collections cannot enroll or authorize / transmit',async()=>{
  const cases=[{c:'patients',id:'return',before:{countyId:'kisumu',status:'approved_enrolment'},set:{status:'active',careCycleId:'forged'}},
   {c:'patients',id:'forged-identity',set:{id:'forged-identity',name:'Synthetic forbidden active intake',countyId:'kisumu',areaId:'nairobird',status:'active'}},

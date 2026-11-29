@@ -113,9 +113,7 @@ function refreshPublicFeed(){
 
 function renderPublicPortal(params={}){
   const C = PORTAL_CONTENT;
-  /* Ask the server for the reviewed aggregates once per page load. It is a public
-     read, so it cannot fail into anything sensitive: if it does not answer, the
-     page keeps the Foundation's own reported totals and says so. */
+  /* Publication remains paused even if a stale service returns figures. */
   if(typeof PORTAL_STATS_LIVE!=='undefined' && !PORTAL_STATS_LIVE.data && !PORTAL_STATS_LIVE.loading && !PORTAL_STATS_LIVE.attempted){
     PORTAL_STATS_LIVE.attempted = true;
     PORTAL_STATS_LIVE.load().then(()=>{ try{ if(typeof render==='function') render(); }catch(_e){} }).catch(()=>{});
@@ -177,26 +175,9 @@ function renderPublicPortal(params={}){
       </div>
     </section>
 
-    <section class="portal-stats">
-      ${C.stats.map(s=>{
-        /* A live, reviewed figure replaces the reported total when the server has
-           cleared one for this card; otherwise the Foundation's own cumulative
-           total is shown and labelled as reported, never as counted. */
-        const live = (typeof PORTAL_STATS_LIVE!=='undefined') ? PORTAL_STATS_LIVE.publishable()[s.key] : null;
-        const value = live ? num(live.value) : s.value;
-        const note = live ? `Counted from the central register · reviewed${live.reviewedAt?' '+fmtDate(live.reviewedAt):''}` : s.note;
-        return `<div class="ps"><span class="ps-i">${PORTALX.icon(s.icon,20)}</span><b>${esc(String(value))}</b><span class="ps-l">${esc(s.label)}</span><span class="ps-n">${esc(note)}</span></div>`;
-      }).join('')}
+    <section class="portal-sect" aria-label="Programme statistics">
+      <div class="alert warn" role="status"><div><b>Programme statistics unavailable</b><span class="small">Public figures are pending source, privacy and publication review. No live register count or historical completeness is asserted.</span></div></div>
     </section>
-    <div class="xs muted" style="margin:-4px 0 14px;padding:0 4px">${esc((typeof PORTAL_STATS_LIVE!=='undefined') ? PORTAL_STATS_LIVE.provenance() : 'Cumulative programme totals reported by the Foundation')}.</div>
-
-    ${(C.extendedImpact&&C.extendedImpact.length)?`<section class="portal-sect" style="padding-top:8px">
-      <div class="ps-h"><div><div class="portal-kicker">Cumulative verified programme reach · 2018-2026</div><h2>Holistic household restoration across Kisumu &amp; Homa Bay</h2></div>
-        <p class="ps-sub">Verified cumulative outputs from the LOMAMO Foundation &amp; County Government of Kisumu Health Partnership (2018-2026).</p></div>
-      <div class="grid g3" style="gap:12px">
-        ${C.extendedImpact.map(x=>`<div class="pw" style="padding:14px 16px"><div class="mono bold" style="font-size:22px;color:var(--accent-fg)">${esc(x.value)}</div><div class="bold" style="margin:3px 0">${esc(x.label)}</div><div class="xs muted">${esc(x.note)}</div></div>`).join('')}
-      </div>
-    </section>`:''}
 
     ${mode==='partner' && CGK ? `<section class="portal-sect">
       <div class="ps-h"><div><div class="portal-kicker">Governed Partner Portal · Art. 43(1)(a) &amp; KAISF 2025-2030</div><h2>${esc(CGK.title)}</h2></div>

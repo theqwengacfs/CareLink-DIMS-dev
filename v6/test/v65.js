@@ -226,8 +226,8 @@ test('7. Unified Online Site Database & Shared Online Intelligence zero-localhos
     apiSrc.includes("route === 'ai/chat'"));
 
   const aiSrc = fs.readFileSync(path.join(SRC, 'ai.js'), 'utf8');
-  ok('ai.js routes through relative api/ai/probe and api/ai/chat with zero browser localhost calls',
-    aiSrc.includes("'api/ai/probe'") && aiSrc.includes("'api/ai/chat'") && !/fetch\(['"`]http:\/\/127\.0\.0\.1/.test(aiSrc));
+  ok('Online AI processing and client network probes are paused',
+    !aiSrc.includes("fetch('api/ai/probe'") && !aiSrc.includes("fetch('api/ai/chat'") && apiSrc.includes('ai_review_paused'));
   return true;
 });
 

@@ -145,6 +145,18 @@ run(`globalThis.__expired = ANNOUNCEMENTS.publish(DB.db,__director,{title:'Expir
 ok('an expired notice stops appearing without being deleted',
   run(`!ANNOUNCEMENTS.visibleTo(DB.db,__caregiverKsm).some(a => a.id === __expired.rec.id) && DB.db.announcements.some(a => a.id === __expired.rec.id)`));
 
+/* Stale direct actions and capacity must fail closed without losing history. */
+ok('invalid audience cannot widen to everyone',run(`ANNOUNCEMENTS.resolve(DB.db,{audience:'typo'}).length===0 && !ANNOUNCEMENTS.canAddress(__director,{audience:'typo'}).ok`));
+ok('county authors cannot address a cross-county dynamic role',run(`!ANNOUNCEMENTS.canAddress(__caregiverKsm,{audience:'role',roleId:'caregiver'}).ok`));
+ok('a withdrawn notice cannot be acknowledged through a stale action',run(`!ANNOUNCEMENTS.acknowledge(DB.db,__caregiverKsm,__second.rec.id).ok && !ANNOUNCEMENTS.markSeen(DB.db,__caregiverKsm,__second.rec.id)`));
+ok('an expired notice cannot be acknowledged through a stale action',run(`!ANNOUNCEMENTS.acknowledge(DB.db,__caregiverKsm,__expired.rec.id).ok && !ANNOUNCEMENTS.markSeen(DB.db,__caregiverKsm,__expired.rec.id)`));
+run(`globalThis.__dialogs=[]; toast=(...v)=>__dialogs.push(v); openModal=x=>__dialogs.push(x); AUTH.user=__caregiverHb; ACTIONS['notice-open']({id:__kisumuNotice.rec.id});`);
+ok('a guessed notice id cannot open an out-of-scope notice',run(`__dialogs.length===1 && Array.isArray(__dialogs[0]) && __dialogs[0][0]==='Not available'`));
+ok('a non-publisher cannot bypass the publish modal',run(`!ANNOUNCEMENTS.publish(DB.db,__caregiverKsm,{title:'x',body:'x',audience:'county',countyId:'kisumu'}).ok`));
+run(`globalThis.__archive=DB.db.announcements; DB.db.announcements=Array.from({length:500},(_,i)=>({id:'saved-'+i})); globalThis.__oldNotices=JSON.stringify(DB.db.announcements);`);
+ok('a full notice store refuses new publication rather than truncating history',run(`!ANNOUNCEMENTS.publish(DB.db,__director,{title:'x',body:'x',audience:'everyone'}).ok && JSON.stringify(DB.db.announcements)===__oldNotices`));
+run(`DB.db.announcements=__archive`);
+
 /* ---- the interface is wired, not decorative ---------------------------- */
 ok('the bell counts unopened notices as well as notifications',
   run(`/ANNOUNCEMENTS.unread\\(DB.db, user\\)/.test(typeof document!=='undefined' ? String(renderShell) : '')`) ||

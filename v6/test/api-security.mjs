@@ -152,6 +152,16 @@ await check('first-run setup succeeds', async () => {
   assert.equal(r.status, 200, JSON.stringify(r.body));
 });
 
+await check('device-bound synthetic receipt route remains closed outside isolated trial mode', async () => {
+  process.env.CARELINK_SYNC_RECEIPT_TRIAL='experimental-v1';
+  try {
+    const before=kv.get('carelink_cloud_v66');
+    const r=await call('sync-trial/device-batch',{method:'POST',body:{operations:[]}});
+    assert.equal(r.status,404);assert.equal(r.body.code,'not_found');
+    assert.equal(kv.get('carelink_cloud_v66'),before);
+  } finally { delete process.env.CARELINK_SYNC_RECEIPT_TRIAL; }
+});
+
 await check('health reports the mandatory KV driver and committed setup state', async () => {
   const r = await call('health');
   assert.equal(r.status, 200);

@@ -1,26 +1,7 @@
-/* ============================================================================
-   pdca_review.js — a review engine that learns what a *signed-off* PDCA looks
-   like in this organisation, and then reads a new one against it.
-
-   This is deliberately not a language model. The Foundation asked for a review
-   engine trained on 120 real PDCAs; the register holds 361 cycles, 302 of them
-   closed, and that is enough to learn a defensible thing: which fields a closed
-   cycle fills in, how long the writing is, how often the action follows the
-   check, and which vocabulary marks a real reflection rather than a restatement.
-   What it produces is a **checklist with reasons**, not a verdict.
-
-   Why that shape matters:
-
-     * Every finding it emits points at a specific field, says what was expected,
-       and quotes the learned basis ("302 of 302 closed cycles name a next step").
-       A reviewer can disagree with it, which a score out of 100 cannot be.
-     * It never approves anything. `recommendation` is advisory, and the review
-       chain in `care_workflow.js` still requires a named human decision.
-     * When there is not enough evidence it says so and returns nothing, rather
-       than inventing a benchmark from three examples.
-     * The thresholds are learned per organisation from the register, so the tool
-       describes this Foundation's practice instead of a generic ideal.
-   ============================================================================ */
+/* Experimental legacy PDCA text-pattern heuristic. Its inputs, provenance,
+   thresholds and clinical validity have not been independently verified. It is
+   not a model trained on 120 reviewed real cycles and is not a clinical decision
+   or approval tool. The clinical review display is paused pending review. */
 const PDCA_REVIEW = (() => {
   const FIELDS = [
     { key: 'plan', label: 'Plan', min: 'what will change, for whom, by when' },
