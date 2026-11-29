@@ -57,10 +57,15 @@ const COND = {
   record(user, { patientId, key, status='suspected', note='', details={} }){
     const p = repo.patient(user, patientId);
     if(!p) return { ok:false, msg:'Patient not found in your scope.' };
-    if(!RBAC.can(user,'condition.record',{countyId:p.countyId,areaId:p.areaId}).ok)
-      return { ok:false, msg:'Your role may not record clinical conditions.' };
+    const deny=user.permOverrides?.deny;
+    if(!RBAC.can(user,'condition.record',{countyId:p.countyId,areaId:p.areaId}).ok || !RBAC.has(user,'condition.view') ||
+       (deny!=null && (!Array.isArray(deny) || deny.includes('condition.view') || deny.includes('condition.record') || deny.includes('condition.*'))))
+      return { ok:false, msg:'Your role may not view and record clinical conditions.' };
     const def = this.def(key);
     if(!def) return { ok:false, msg:'Choose a defined condition.' };
+    if(def.sensitive && (!RBAC.has(user,'condition.sensitive') ||
+       (deny!=null && (!Array.isArray(deny) || deny.includes('condition.sensitive') || deny.includes('condition.*')))))
+      return {ok:false,msg:'Sensitive conditions require authorised clinical access; refer to the clinical team instead.'};
     /* A diagnosis is not something a non-clinical role can assert. */
     if(['confirmed','documented'].includes(status) && !RBAC.has(user,'condition.confirm'))
       return { ok:false, msg:'Only a clinician may confirm or document a diagnosis. Record it as suspected and refer for review.' };

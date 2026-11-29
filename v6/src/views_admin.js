@@ -324,8 +324,8 @@ function renderAudit(user){
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Findings', num(q.length),'Scoped to your authority','warn','shieldcheck')}
       ${kpi('Critical', num(q.filter(i=>i.level==='crit').length),'Require correction','crit','alert')}
-      ${kpi('Denied access events', num(denials.length),'Authorisation enforcement','info','lock')}
-      ${kpi('Chain integrity', integrity.ok?'Intact':'Broken', integrity.entries+' entries',integrity.ok?'ok':'crit','history')}
+      ${kpi('Denied access events', integrity.unavailable?'Unavailable':num(denials.length),integrity.unavailable?'Shared history withheld':'Authorisation enforcement','info','lock')}
+      ${kpi('Chain integrity', integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', integrity.unavailable?'Shared history withheld':integrity.entries+' entries',integrity.unavailable?'warn':integrity.ok?'ok':'crit','history')}
     </div>`
   + `<div class="grid g2">
       ${card('Findings register', table([
@@ -334,7 +334,9 @@ function renderAudit(user){
         {label:'Route',render:i=>badge('Responsible department','b-neutral','nodot')}
       ], q.slice(0,20), {empty:emptyState('No findings','No discrepancies detected.','check')}),
         {foot:'<span>Auditors cannot alter the records they audit. Corrections follow the departmental correction workflow.</span>'})}
-      ${card('Access denials (most recent)', table([
+      ${card('Access denials (most recent)', integrity.unavailable
+        ? note('Shared audit history is withheld pending privacy review. This does not mean there were no denials.')
+        : table([
         {label:'Time',render:a=>fmtDateTime(a.ts)},
         {label:'Actor',render:a=>`<span class="small">${esc(userName(a.actor).replace(/^Demo - /,''))}</span>`},
         {label:'Attempted',render:a=>badge(a.entityId,'b-neutral','nodot')},
@@ -344,6 +346,8 @@ function renderAudit(user){
 }
 
 function renderHistory(user){
+  if(AUDIT.verify().unavailable) return pageHead('Audit trail','Shared audit history is withheld pending privacy review.')+
+    note('The shared history and its integrity cannot be inspected here. Withheld does not mean that there are no entries.');
   const rows = repo.auditLog(user);
   return pageHead('Audit trail','Append-only and hash-chained. No role may edit or delete an entry.',
     `<button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('lock',14)} Verify chain</button>`)
@@ -542,12 +546,12 @@ function renderHealth(user){
   const health = [
     { l:'Database', v:DB.db.meta.label||'Operational', tone:'ok', d:`${num(DB.stats().records)} records · schema v${DB.db.meta.schema}` },
     { l:'Storage', v: (DB.stats().bytes/1024/1024).toFixed(2)+' MB', tone:'ok', d: Store.durable? 'Persistent local storage':'Session memory (preview sandbox)' },
-    { l:'Audit chain', v: integrity.ok?'Intact':'Broken', tone: integrity.ok?'ok':'crit', d:`${integrity.entries} entries verified` },
+    { l:'Audit chain', v: integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', tone: integrity.unavailable?'warn':integrity.ok?'ok':'crit', d:integrity.unavailable?'Shared history withheld':`${integrity.entries} entries verified` },
     { l:'Last backup', v: DB.db.settings.backup.lastBackup? fmtDate(DB.db.settings.backup.lastBackup):'Never', tone: DB.db.settings.backup.lastBackup?'ok':'warn', d: DB.db.settings.backup.schedule+' schedule' },
     { l:'Monday automation', v: DB.db.settings.mondayReport.enabled?'Armed':'Paused', tone: DB.db.settings.mondayReport.enabled?'ok':'warn', d: 'Next '+fmtDateTime(REPORTS.mondayStatus().nextRun) },
     { l:'Local AI model', v: DB.db.settings.ai.provider==='local'?'Ollama configured':'External (blocked)','tone':'info', d: DB.db.settings.ai.ollama },
-    { l:'Authentication failures', v: String(failLogins), tone: failLogins>5?'warn':'ok', d:'Recorded in the audit trail' },
-    { l:'Access denials', v: String(denials), tone:'info', d:'Authorisation enforcement events' }
+    { l:'Authentication failures', v: integrity.unavailable?'Unavailable':String(failLogins), tone: integrity.unavailable?'warn':failLogins>5?'warn':'ok', d:integrity.unavailable?'Shared history withheld':'Recorded in the audit trail' },
+    { l:'Access denials', v: integrity.unavailable?'Unavailable':String(denials), tone:'info', d:integrity.unavailable?'Shared history withheld':'Authorisation enforcement events' }
   ];
   return pageHead('System health','Diagnostics are restricted to system administration and audit.')
   + `<div class="grid g4" style="margin-bottom:18px">${health.map(h=>kpi(h.l,h.v,h.d,h.tone)).join('')}</div>`
@@ -555,20 +559,23 @@ function renderHealth(user){
       ${card('Data profile', table([
         {label:'Entity',render:r=>esc(r[0])},
         {label:'Records',cls:'num',render:r=>num(r[1])}
-      ], [['Patients',DB.db.patients.length],['Visits',DB.db.visits.length],['PDCA cycles',DB.db.pdcas.length],['Hospital requests',DB.db.requests.length],['Transactions',DB.db.transactions.length],['Documents',DB.db.documents.length],['Users',DB.db.users.length],['Audit entries',DB.db.audit.length],['Archived reports',DB.db.reports.length]]))}
+      ], [['Patients',DB.db.patients.length],['Visits',DB.db.visits.length],['PDCA cycles',DB.db.pdcas.length],['Hospital requests',DB.db.requests.length],['Transactions',DB.db.transactions.length],['Documents',DB.db.documents.length],['Users',DB.db.users.length],['Audit entries',integrity.unavailable?'Unavailable':DB.db.audit.length],['Archived reports',DB.db.reports.length]]))}
       ${card('Integrity checks', `<div class="col" style="gap:11px">
-        ${[['Audit hash chain',integrity.ok],['No orphan patient references',DB.db.visits.every(v=>DB.db.patients.some(p=>p.id===v.patientId))],
+        ${[['Audit hash chain',integrity.unavailable?null:integrity.ok],['No orphan patient references',DB.db.visits.every(v=>DB.db.patients.some(p=>p.id===v.patientId))],
            ['No duplicate patient codes',new Set(DB.db.patients.map(p=>p.code)).size===DB.db.patients.length],
            ['All users have a valid role',DB.db.users.every(u=>!!roleObj(u.roleId))],
            ['Transactions linked to requests',DB.db.transactions.filter(t=>t.requestId).length+'/'+DB.db.transactions.length]]
           .map(([l,ok])=>`<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line-2)">
-            <span class="small">${esc(l)}</span>${ok?badge('Pass','b-ok'):badge('Review','b-warn')}</div>`).join('')}
+            <span class="small">${esc(l)}</span>${ok===null?badge('Unavailable','b-warn'):ok?badge('Pass','b-ok'):badge('Review','b-warn')}</div>`).join('')}
       </div>`, {foot:`<span>${ic('info',13)} Run the security self-test for authorisation controls.</span>`,
         actions:`<button class="btn btn-xs btn-ghost" data-act="run-security-test">Run test</button>`})}
     </div>`;
 }
 
 function renderBackup(user){
+  if(DB.db.meta?.backupHistoryUnavailable) return pageHead('Backup, validation and restore',
+    'Shared browser backup copies are withheld because they may contain unscoped historical data. Stored copies have not been deleted. Creating, downloading, validating and restoring hosted copies is paused pending a server-controlled backup service.', '')
+    + card('Shared backup history unavailable', '<p class="small">No conclusion can be drawn here about whether recoverable backups exist. Previously downloaded copies and cached data are not revoked.</p>');
   const b = DB.db.settings.backup;
   const backups = DB.db.backups||[];
   const pending = DB.db.approvals.filter(a=>a.status==='pending' && a.type==='database restore');

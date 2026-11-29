@@ -134,13 +134,18 @@ const SESSION = {
   serverExpired(reason){ this.expire(reason || 'server'); },
   expire(reason){
     if(!AUTH.user) return;
+    // Mark pending workspace work before logout/audit writes change the dirty
+    // state. The session still ends; this memory-only guard prevents the next
+    // sign-in from replacing the current in-memory work in this tab.
+    const transitionRisk=typeof SYNC!=='undefined' && typeof SYNC.protectSessionTransition==='function' && SYNC.protectSessionTransition();
     const who = AUTH.user.id;
+    const hosted=Boolean(AUTH.online);
     try{
       AUDIT.append({actor:who,action:'session.expired',entity:'session',entityId:who,
         detail: reason==='inactivity' ? 'Ended after 900 seconds without activity'
           : reason==='superseded' ? 'Ended because this account signed in on another browser'
           : 'Ended because the host session expired'});
-      DB.save();
+      if(!hosted)DB.save();
     }catch(e){}
     this.stop();
     closeAllModals(true);
@@ -150,14 +155,16 @@ const SESSION = {
     if(typeof SYNC!=='undefined') SYNC.storeToken(null);
     AI.history = [];
     try{ sessionStorage.removeItem('carelink.lastUser'); }catch(e){}
-    AUTH.logout();
+    AUTH.logout({persist:!hosted});
     NAVH.reset(); APPX.screen='login'; APPX.view='home'; APPX.params={}; APPX.dirty=false; APPX.aiOpen=false;
     try{ history.replaceState(null,'',location.pathname+'#/'); }catch(e){}
     render();
     toast(reason==='superseded' ? 'Signed in elsewhere' : 'Signed out',
-      reason==='superseded'
-        ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
-        : 'Your session ended. Sign in again to continue.', 'warn');
+      transitionRisk
+        ? 'The session ended, but some work may be unconfirmed. Keep this page and browser data; closing or reloading may lose work. Contact an authorized administrator.'
+        : reason==='superseded'
+          ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
+          : 'Your session ended. Sign in again to continue.', 'warn');
   }
 };
 
@@ -167,6 +174,12 @@ const SESSION = {
    the idle window and still refuses an expired token. */
 async function tryResumeSession(){
   if(typeof SYNC==='undefined' || !SYNC.available()) return false;
+  if(SYNC.transitionReviewPending()){
+    SYNC.state='error';
+    SYNC.message='Session resume is paused because earlier work may be unconfirmed. Keep this page and browser data and contact an authorized administrator; reloading may have lost work.';
+    SYNC.bump();
+    return false;
+  }
   SYNC.loadToken();
   if(!SYNC.sessionToken) return false;
   let uname = null;
@@ -751,7 +764,7 @@ function viewCrumb(){
     repeat:'Returning patient check', programdays:'Programme days', recognition:'C-DIMS coins', evaluation:'Staff evaluation', quality:'Data quality', visitplan:'Visit order learner', indicators:'Data elements & indicators', analytics:'Pivot tables & maps', interop:'KHIS, DHIS2 & APIs', governance:'Credentials & recovery',
     dualcheck:'Admin / Intl Co-Work Cross-Check', teams:'Ministry teams & visit days', households:'Households & care chains', costing:'Cost per patient',
     tbcare:'TB dispensing control', mastermap:'Master registry mapping', masteranalysis:'Master workbook analysis', waiting:'Waiting list', urgent:'Urgent cases against budget', households:'Households & care chains', visualaudit:'Visual & accessibility audit', accessaudit:'Access & authority audit',
-    library:'Department library', execconsole:'Executive console', inventory:'Office equipment', interns:'Students & interns',
+    library:'Department library', execconsole:'Executive console', inventory:'Office equipment', equipmentloans:'Office equipment loans', interns:'Students & interns',
     ohs:'Safety register', presence:'Who is online', weather:'Weather board', mergejournal:'Merge journal',
     monday:'Monday Management Meeting', handover:'Delegation & Role Handover', hardcopy:'Hard-Copy Intake & Scanned Forms',
     clinicalmcm:'Medical Case Manager & Clinical Console', bmiboard:'BMI Nutritional Intelligence',
@@ -867,6 +880,7 @@ function contentFor(view, params, user, options = {}){
       case 'library': return renderLibrary(user);
       case 'execconsole': return renderExecConsole(user);
       case 'inventory': return renderInventory(user);
+      case 'equipmentloans': return renderEquipmentLoans(user);
       case 'interns': return renderInterns(user);
       case 'ohs': return renderOhs(user);
       case 'presence': return renderPresence(user);
@@ -1092,6 +1106,20 @@ function draftBanner(formId){
 }
 
 const ACTIONS = {
+  // Several existing modal footers target a form outside the footer. Route
+  // their button through the same validation and submit event as pressing
+  // Enter inside the form, rather than leaving the visible button inert.
+  'submit':(d)=>{
+    const name=String(d?.form||'');
+    if(!/^[a-z0-9-]+$/.test(name) || !Object.hasOwn(FORMS,name))return;
+    const f=document.querySelector(`form[data-form="${name}"]`);
+    if(!f)return toast('Form unavailable','Reopen the form and try again.','warn');
+    if(typeof f.requestSubmit==='function'){f.requestSubmit();return;}
+    if(typeof f.reportValidity==='function' && !f.reportValidity())return;
+    if(typeof f.reportValidity!=='function' && typeof f.checkValidity==='function' && !f.checkValidity())return;
+    if(typeof f.reportValidity!=='function' && typeof f.checkValidity!=='function')return toast('Cannot submit','This browser cannot validate the form.','warn');
+    onSubmit({target:f,preventDefault(){}});
+  },
   'demo-role-picker':()=>{
     if(!DEMO_PREVIEW.active) return;
     const users=(DB.db.users||[]).filter(u=>u.demo===true&&u.status==='active').sort((a,b)=>String(roleObj(a.roleId)?.name||a.roleId).localeCompare(String(roleObj(b.roleId)?.name||b.roleId))||String(a.name).localeCompare(String(b.name)));
@@ -1564,16 +1592,19 @@ const ACTIONS = {
   },
   'toggle-user-menu':()=>{ userMenu(); },
   logout:async ()=>{
+    const hosted=Boolean(AUTH.online);
     if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout()) return toast('Sign-out not confirmed','The server could not release this session. Stay connected and retry before signing in on another client.','warn');
     SESSION.stop();
     closeAllModals();
-    AUTH.logout();
+    AUTH.logout({persist:!hosted});
     APPX.aiOpen=false; APPX.showUserMenu=false; APPX.navOpen=false;
     const d=document.querySelector('.ai-dock'); if(d) d.remove();
     /* Return to the public front page, never straight into another sign-in panel. */
     NAVH.reset(); APPX.screen='landing'; APPX.view='home'; APPX.params={};
     try{ history.replaceState(null,'','#/'); }catch(e){}
     render();
+    if(typeof SYNC!=='undefined' && SYNC._transitionWorkPending)
+      toast('Work may be unconfirmed','Keep this page and browser data; closing or reloading may lose work. Sign-in is paused in this tab pending authorized review.','warn');
   },
   print:()=>PRINT_CONTROL.open('workspace'),
   'toggle-pw':(d, el)=>{
@@ -1853,7 +1884,8 @@ function workflowActionsUI(){ return {
     const r = (kind==='patient'&&['enrol','approve_discharge'].includes(tr)&&SYNC.sessionToken)
       ? await CARE_REVIEW.command(tr==='enrol'?'enrol_fresh':'discharge_cycle',{...payload,patientId:recId},d.get('requestId'))
       : transition(kind, recId, tr, AUTH.user, payload);
-    if(!r.ok) return toast('Action not completed', r.msg,'err');
+    if(!r.ok) return toast('Action not confirmed', r.msg,'err');
+    if(r.duplicate){closeModal(true);toast('Earlier action recognized',r.msg,'warn');render();return;}
     if(kind==='patient' && typeof PAT_DISCHARGE!=='undefined'){
       const pRec = DB.db.patients.find(x=>x.id===recId);
       if(pRec && tr==='recommend_discharge'){ PAT_DISCHARGE.captureReferralFromForm(pRec, d, AUTH.user); DB.save(); }
@@ -2766,10 +2798,12 @@ function systemActions(){ return {
     DB.save(); closeModal(); toast('Account updated','','ok'); render();
   },
   'create-backup':()=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','Hosted browser backup creation is paused; existing stored copies are preserved.','err');return;}
     const b = BACKUP.create(AUTH.user,'Manual backup');
     toast('Backup taken', b.id+' · Validate it before relying on it','ok'); render();
   },
   'backup-validate':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const v = BACKUP.validate(AUTH.user, d.id);
     toast(v.ok?'Validation passed':'Validation failed',
       v.ok?'Every structural check passed. Continue to the migration plan.':v.checks.filter(c=>!c.ok).map(c=>c.name).join('; '),
@@ -2777,12 +2811,14 @@ function systemActions(){ return {
     render();
   },
   'backup-plan':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const m = BACKUP.plan(AUTH.user, d.id);
     if(!m) return;
     toast(m.ok?'Migration plan prepared':'Cannot plan', m.ok? m.steps.length+' steps listed for review':'Validate the copy first', m.ok?'ok':'err');
     render();
   },
   'backup-verify':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const v = BACKUP.verify(AUTH.user, d.id);
     toast(v.ok?'Rehearsal passed':'Rehearsal failed',
       v.ok?'The restore was rehearsed in isolation. The live database was not touched.':v.checklist.filter(c=>!c.ok).map(c=>c.name).join('; '),
@@ -2790,12 +2826,14 @@ function systemActions(){ return {
     render();
   },
   'backup-activate':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const r = BACKUP.requestActivation(AUTH.user, d.id);
     if(!r.ok) return toast('Cannot request activation', r.msg, 'err');
     toast('Activation requested','A second authorised signature is required before anything is restored.','warn');
     render();
   },
   'backup-execute':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const b = DB.db.backups.find(x=>x.id===d.b);
     if(!b) return;
     openModal({title:'Execute the restore', narrow:true, body:`
@@ -2808,6 +2846,7 @@ function systemActions(){ return {
         <button class="btn btn-danger" data-act="submit-restore" data-approval="${esc(d.id)}" data-backup="${esc(b.id)}">Restore records</button>`});
   },
   'submit-restore':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const f=$('#restoreForm'); if(!f) return;
     const dd=new FormData(f);
     const b = DB.db.backups.find(x=>x.id===dd.get('backupId'));
@@ -2818,6 +2857,7 @@ function systemActions(){ return {
     render();
   },
   'backup-report':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const b = DB.db.backups.find(x=>x.id===d.id);
     if(!b) return;
     const st = BACKUP.stageOf(b);
@@ -2845,12 +2885,14 @@ function systemActions(){ return {
     `, footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   },
   'download-backup':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const b=DB.db.backups.find(x=>x.id===d.id);
     download(`LOMAMO-DIMS-backup-${b.id}.json`, JSON.stringify(DB.db,null,2),'application/json');
     AUDIT.append({actor:AUTH.user.id,action:'backup.downloaded',entity:'backup',entityId:b.id,detail:'Backup exported'});
     DB.save();
   },
   'request-restore':()=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const a=APPROVALS.request('database restore',AUTH.user,{note:'Restore request from backup console'});
     toast('Restore approval requested','A second approval from the Media & Information Governance Head is required.','warn');
     render();
@@ -2868,6 +2910,7 @@ function systemActions(){ return {
   },
   'verify-chain':()=>{
     const v=AUDIT.verify();
+    if(v.unavailable)return toast('Audit history unavailable','Shared audit history is withheld pending privacy review; its integrity cannot be verified here.','warn');
     openModal({title:'Audit chain verification', narrow:true, body:`
       <div class="alert ${v.ok?'ok':'crit'}">${ic(v.ok?'check':'alert',18)}<div><b>${v.ok?'Chain intact':'Chain integrity failure'}</b>
         <span class="small">${v.entries} entries verified against their predecessor hashes.</span></div></div>

@@ -3,12 +3,12 @@
    & Medical Case Manager / Clinical Assistant Console (v2.5.0)
    ============================================================ */
 
-// The hosted API does not yet protect mcmNotes with patient-level scope.
-// Keep new SOAP entry closed until server authorization and held-work recovery
-// are reviewed; this client-side guard is not a security boundary.
+// Hosted note reads have a scoped server boundary, but other clinical fields,
+// downloaded copies and held-work recovery remain unresolved. Keep the legacy
+// editor closed; this client-side guard is not a security boundary.
 const SOAP_SECURITY_READY = false;
 function soapSafetyNotice(){
-  return `<div class="alert crit" role="alert" style="margin:12px 0"><div><b>SOAP privacy safeguard</b><span class="small">New SOAP entry is paused because the hosted service does not yet enforce patient-level access for these notes. Existing notes are preserved; do not use this ledger for confidential care until server protections and safe recovery are implemented.</span></div></div>`;
+  return `<div class="alert crit" role="alert" style="margin:12px 0"><div><b>SOAP privacy safeguard</b><span class="small">New SOAP entry is paused. Hosted note reads are scoped, but broader clinical privacy and safe recovery are not yet established. Existing notes are preserved; do not use this ledger for confidential care until the remaining protections are reviewed.</span></div></div>`;
 }
 
 function nutritionSafetyNotice(){
@@ -619,7 +619,7 @@ Object.assign(ACTIONS, {
   'bmi-record-modal': () => toast('Measurement shortcut paused','Use the source-mapped visit or assessment form. This shortcut needs clinical and authorization review.','warn'),
   'bmi-record-save': () => toast('Measurement shortcut paused','Use the source-mapped visit or assessment form. No values were changed.','warn'),
   'mcm-soap-modal': (d={}) => {
-    if(!SOAP_SECURITY_READY) return toast('SOAP entry paused','Server-side note privacy and safe recovery are not yet available.','err');
+    if(!SOAP_SECURITY_READY) return toast('SOAP entry paused','Broader clinical privacy and safe recovery are not yet established.','err');
     if(!AUTH.user || !['mcm','nurse'].includes(AUTH.user.roleId) || !RBAC.can(AUTH.user,'clinical.mcm',{}).ok) return toast('Unauthorised','Clinical authority required.','err');
     const ps = repo.patientList(AUTH.user).filter(p=>p.status!=='archived');
     const sel = d.id ? ps.find(x=>x.id===d.id) : ps[0];
@@ -665,7 +665,7 @@ Object.assign(ACTIONS, {
     });
   },
   'mcm-soap-save': () => {
-    if(!SOAP_SECURITY_READY) return toast('SOAP entry paused','Server-side note privacy and safe recovery are not yet available.','err');
+    if(!SOAP_SECURITY_READY) return toast('SOAP entry paused','Broader clinical privacy and safe recovery are not yet established.','err');
     if(!AUTH.user || !['mcm','nurse'].includes(AUTH.user.roleId) || !RBAC.can(AUTH.user,'clinical.mcm',{}).ok)
       return toast('Unauthorised','Clinical authority required.','err');
     const f = document.querySelector('#mcmSoapForm');

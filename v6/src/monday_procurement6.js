@@ -150,7 +150,7 @@ const MONDAY_PROC = {
       ${!drawn?`<button class="btn btn-sm btn-primary" data-act="monday-paper-open" data-county="${esc(county)}" data-week="${esc(period.week)}">Record paper received</button>`:''}
       ${!drawn&&receipts.length?`<button class="btn btn-sm btn-soft" data-act="monday-paper-draw" ${attrs(receipts[0])}>Draw area order &amp; start</button>`:''}
       ${current?`<button class="btn btn-sm btn-primary" data-act="monday-paper-advance" ${attrs(current)}>Mark current discussed &amp; advance</button>`:''}</div>`:'';
-    return card('Confirmed physical submissions · secretary-guided discussion',controls+
+    return card('Confirmed physical submissions · secretary-guided discussion',CARE_REVIEW.clinicalRetryNotice()+controls+
       (receipts.length?table([
         {label:'Order / area',render:r=>`${r.position?`<b>${r.position}.</b> `:''}${esc(areaName(r.areaId)||'Area not recorded')}`},
         {label:'Beneficiary / caregiver',render:r=>{const p=byId.get(r.patientId);return `<button class="linkbtn cellname" data-act="go" data-v="patient" data-id="${esc(p.id)}">${esc(p.name)}</button><div class="xs muted">Caregiver: ${esc(userById(r.caregiverId)?.name||'Not recorded')}</div>`;}},
@@ -160,11 +160,15 @@ const MONDAY_PROC = {
       ],receipts):emptyState('No confirmed paper receipts','A submitted digital form is not proof of physical submission. The county assistant must record actual receipt.','clipboard')),
       {sub:`Paper received ${fmtDate(period.start)} – ${fmtDate(period.last)} for the ${fmtDate(period.week)} meeting. Only an assistant can confirm receipt, draw once and advance. After the draw, late receipts cannot be added to this order. Preserve the paper and arrange an authorized manual correction; an auditable late-receipt workflow is not yet available. Recorded entry times determine order within each drawn area; missing times follow. Visibility remains limited to your patient scope.`});
   },
+  devotionRetryNotice(){
+    if(!CARE_REVIEW.devotionPending())return '<p class="small">If a staff action is unconfirmed, keep this page open; retries are not retained after reload.</p>';
+    return `<div class="alert warn" role="status">An earlier staff action is unconfirmed. Keep this page open; do not start another action. ${CARE_REVIEW.devotionCanRetry()?'<button type="button" class="btn btn-xs btn-primary" data-act="devotion-retry">Retry the same action</button>':'Arrange authorized review; the original session is no longer active.'}</div>`;
+  },
   devotionPanel(user,county,period,year=Number(period.week.slice(0,4))){
     const roster=(DB.db.devotionRosters||[]).find(r=>r.countyId===county&&r.year===year);
     const secretary=user.roleId==='assistant'&&user.countyId===county;
     const intro=`<p class="small">Provisional roster and minutes template. The assistant generates a randomized, balanced weekday rotation from active county staff; the Country Director is reserved for provisional special days (Ash Wednesday, Good Friday, Easter Monday and Christmas Day when on a weekday). These observances and the official template await confirmation. Generated past assignments are planning entries, not proof that a devotion took place. Changes are recorded with a reason.</p><p class="small">Tuesday–Thursday: 08:30–09:00. Monday and Friday times are not specified. Leaders may prepare verse and prayer notes on Sunday or Monday and explicitly share them. External Bible links require internet, send the reference to the provider and are subject to its terms. Do not enter patient details in staff minutes.</p>`;
-    if(!roster)return card(`Weekday devotions · ${year}`,intro+(secretary?`<button class="btn btn-sm btn-primary" data-act="devotion-generate" data-county="${esc(county)}" data-year="${year}">Generate ${year} roster</button>`:'<p class="muted small">The county assistant has not generated this year’s roster.</p>'));
+    if(!roster)return card(`Weekday devotions · ${year}`,intro+this.devotionRetryNotice()+(secretary?`<button class="btn btn-sm btn-primary" data-act="devotion-generate" data-county="${esc(county)}" data-year="${year}">Generate ${year} roster</button>`:'<p class="muted small">The county assistant has not generated this year’s roster.</p>'));
     const meetings=DB.db.devotionMeetings||[],last=CARE_RULES.addDays(period.week,5);
     const rows=roster.assignments.filter(a=>a.date>=period.week&&a.date<last);
     const person=id=>id?(userById(id)?.name||'Account not available'):'Unassigned — director not uniquely available';
@@ -195,7 +199,7 @@ const MONDAY_PROC = {
         ${secretary&&!m?`<button class="btn btn-xs btn-ghost" data-act="devotion-assign" ${attrs} data-version="${roster.version}">Adjust leader</button>`:''}</div></div>`;
     };
     const yearRows=roster.assignments.map(a=>`<tr><td>${esc(a.date)}</td><td>${esc(person(a.leaderId))}</td><td>${esc(a.special||'Weekday')}</td><td>${esc(a.time)}</td></tr>`).join('');
-    return card(`Weekday devotions · ${year}`,intro+`<p class="small">Week of ${esc(fmtDate(period.week))} · roster v${roster.version}</p>`+
+    return card(`Weekday devotions · ${year}`,intro+this.devotionRetryNotice()+`<p class="small">Week of ${esc(fmtDate(period.week))} · roster v${roster.version}</p>`+
       rows.map(renderDay).join('')+`<details><summary>View all ${roster.assignments.length} weekday assignments for ${year}</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Leader</th><th>Observance</th><th>Time</th></tr></thead><tbody>${yearRows}</tbody></table></div></details>`);
   },
   reviewFinance(user, county, period){
@@ -371,6 +375,7 @@ const MONDAY_PROC = {
           ], secPack.masterItems)}
         `, {sub:`Automatically structured across all ${countyName(selectedCounty)} departments & ministry areas.`})}
         ${card('Provisional Minutes Recording Desk', `
+          ${this.devotionRetryNotice()}
           <form id="mondayMinutesForm">
             <input type="hidden" name="countyId" value="${esc(selectedCounty)}">
             <input type="hidden" name="week" value="${esc(review.week)}">
@@ -552,10 +557,15 @@ const MONDAY_PROC = {
 };
 
 Object.assign(ACTIONS, {
+  'devotion-retry':async()=>{
+    const r=await CARE_REVIEW.retryDevotion();
+    if(!r.ok)return toast('Staff action unconfirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Staff action confirmed',r.msg,r.duplicate?'warn':'ok');render();
+  },
   'devotion-generate': async d=>{
     const r=await CARE_REVIEW.command('generate',{countyId:d.county,year:Number(d.year)},CARE_REVIEW.token(),'devotion');
-    if(!r.ok)return toast('Roster not generated',r.msg,'err');
-    toast('Roster generated','The provisional rotation is saved.','ok');render();
+    if(!r.ok)return toast('Roster not confirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Roster generated',r.duplicate?r.msg:'The provisional rotation is saved.',r.duplicate?'warn':'ok');render();
   },
   'devotion-prepare':d=>{
     const roster=(DB.db.devotionRosters||[]).find(r=>r.countyId===d.county&&r.year===Number(d.date.slice(0,4))),a=roster?.assignments.find(x=>x.date===d.date);
@@ -595,11 +605,11 @@ Object.assign(ACTIONS, {
     if(kind==='save')payload.translation=String(fd.get('translation')||'niv');
     for(const key of kind==='save'?['reference','prayerNotes','discussion','actions']:kind==='assign'?['leaderId','reason']:['closingId'])payload[key]=String(fd.get(key)||'');
     if(form.dataset)form.dataset.saving='true';const r=await CARE_REVIEW.command(kind,payload,String(fd.get('requestId')),'devotion');if(form.dataset)delete form.dataset.saving;
-    if(!r.ok)return toast('Not saved',r.msg,'err');closeModal(true);toast('Devotion saved',r.msg,'ok');render();
+    if(!r.ok)return toast('Devotion not confirmed',r.msg,'err');closeModal(true);toast(r.duplicate?'Earlier action recognized':'Devotion saved',r.msg,r.duplicate?'warn':'ok');render();
   },
   'devotion-share':async d=>{
     const r=await CARE_REVIEW.command('share',{countyId:d.county,date:d.date,version:Number(d.version)},CARE_REVIEW.token(),'devotion');
-    if(!r.ok)return toast('Not shared',r.msg,'err');toast('Devotion shared','Minutes are available to the scoped staff team.','ok');render();
+    if(!r.ok)return toast('Share not confirmed',r.msg,'err');toast(r.duplicate?'Earlier action recognized':'Devotion shared',r.duplicate?r.msg:'Minutes are available to the scoped staff team.',r.duplicate?'warn':'ok');render();
   },
   'monday-paper-open': d=>{
     if(AUTH.user.roleId!=='assistant'||AUTH.user.countyId!==d.county)return toast('Not permitted','The county assistant records physical receipt.','err');
@@ -624,18 +634,18 @@ Object.assign(ACTIONS, {
     if(form.dataset)form.dataset.saving='true';
     const result=await CARE_REVIEW.command('monday_receipt',{patientId:source.patientId,sourceType,sourceId,week:String(data.get('week')),receivedDate:String(data.get('receivedDate')),physicalConfirmed:data.get('confirmed')==='on'},String(data.get('requestId')));
     if(form.dataset)delete form.dataset.saving;
-    if(!result.ok)return toast('Not saved',result.msg,'err');
-    closeModal(true);toast('Physical receipt recorded',result.msg,'ok');render();
+    if(!result.ok)return toast('Receipt not confirmed',result.msg,'err');
+    closeModal(true);toast(result.duplicate?'Earlier action recognized':'Physical receipt recorded',result.msg,result.duplicate?'warn':'ok');render();
   },
   'monday-paper-draw': async d=>{
     const result=await CARE_REVIEW.command('monday_draw',{patientId:d.patient,id:d.id,week:d.week},CARE_REVIEW.token());
-    if(!result.ok)return toast('Order not drawn',result.msg,'err');
-    toast('Area order drawn','The secretary can now guide each presentation.','ok');render();
+    if(!result.ok)return toast('Order not confirmed',result.msg,'err');
+    toast(result.duplicate?'Earlier action recognized':'Area order drawn',result.duplicate?result.msg:'The secretary can now guide each presentation.',result.duplicate?'warn':'ok');render();
   },
   'monday-paper-advance': async d=>{
     const result=await CARE_REVIEW.command('monday_advance',{patientId:d.patient,id:d.id,week:d.week,version:Number(d.version)},CARE_REVIEW.token());
-    if(!result.ok)return toast('Not advanced',result.msg,'err');
-    toast('Presentation recorded','The next assessment is now current, if any.','ok');render();
+    if(!result.ok)return toast('Advance not confirmed',result.msg,'err');
+    toast(result.duplicate?'Earlier action recognized':'Presentation recorded',result.duplicate?result.msg:'The next assessment is now current, if any.',result.duplicate?'warn':'ok');render();
   },
   'monday-note-save': () => {
     const f = document.querySelector('#mondayNoteForm');
@@ -796,8 +806,8 @@ Object.assign(ACTIONS, {
     if(f.dataset)f.dataset.saving='true';
     const r=await CARE_REVIEW.command('monday_minutes',payload,String(fd.get('requestId')),'devotion');
     if(f.dataset)delete f.dataset.saving;
-    if(!r.ok)return toast('Minutes not saved',r.msg,'err');
-    toast('Provisional minutes saved',r.msg,'ok');render();
+    if(!r.ok)return toast('Minutes not confirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Provisional minutes saved',r.msg,r.duplicate?'warn':'ok');render();
   },
 
   'monday-minutes-word': (d={}) => {

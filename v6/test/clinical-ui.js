@@ -18,6 +18,39 @@ check('merge journal does not display cached conflict values or claim no conflic
  assert.match(html,/Journal unavailable/);assert.match(html,/does not mean there are no conflicts/);
  assert.doesNotMatch(html,/SYNTHETIC-PRIVATE-CONFLICT|Nothing to reconcile/);
 });
+check('withheld shared audit history is never presented as empty or verified',()=>{
+ const {run:r}=makeCtx({setTimeout:()=>0,clearTimeout(){}});
+ r(`DB.db=DB.blank();DB.db.meta.auditHistoryUnavailable=true;DB.db.audit=[{seq:1,ts:'2028-01-01',actor:'synthetic',action:'synthetic.event',entity:'patient',entityId:'synthetic',detail:'SYNTHETIC-CACHED-AUDIT-SECRET',hash:'synthetic',prevHash:'GENESIS'}];
+ AUTH.user={id:'synthetic-chief',username:'synthetic-chief',roleId:'chief',countyId:'kisumu',status:'active'};`);
+ assert.equal(r('AUDIT.verify().unavailable'),true);assert.equal(r('AUDIT.verify().ok'),false);
+ assert.equal(r('repo.auditLog(AUTH.user).length'),0);assert.equal(r('DB.db.audit.length'),1,'cached entries are not destructively deleted');
+ for(const expr of ['renderHistory(AUTH.user)','renderAudit(AUTH.user)','renderHealth(AUTH.user)','auditorHome(AUTH.user).join(\'\')','settingsSystem(AUTH.user)','settingsBackup(AUTH.user)','patientTimeline(AUTH.user,{id:\'synthetic\',code:\'SYNTHETIC\'})']){
+  const html=r(expr);assert.match(html,/withheld|Unavailable/i,expr);assert.doesNotMatch(html,/SYNTHETIC-CACHED-AUDIT-SECRET|No authorisation denials recorded|100% Verified/i,expr);
+ }
+ r(`globalThis.__auditToasts=[];toast=(...a)=>__auditToasts.push(a);ACTIONS['verify-chain']();`);
+ assert.match(r('__auditToasts[0][0]'),/unavailable/i);
+ r(`const __bk=BACKUP.create(AUTH.user,'Synthetic restricted backup');globalThis.__bv=BACKUP.validate(AUTH.user,__bk.id);`);
+ assert.equal(r('__bv.ok'),false);assert.match(r(`__bv.checks.find(c=>c.name.includes('audit trail')).detail`),/withheld/i);
+ r(`DB.db.meta.backupHistoryUnavailable=true;DB.db.backups.push({id:'cached-secret',label:'SYNTHETIC-CACHED-BACKUP-SECRET'});`);
+ const backupHtml=r('renderBackup(AUTH.user)');assert.match(backupHtml,/Shared backup history unavailable/);assert.doesNotMatch(backupHtml,/SYNTHETIC-CACHED-BACKUP-SECRET|No backups yet|Take a backup now/);
+ const cached=r('JSON.stringify(DB.db.backups)');
+ for(const action of ['create-backup','backup-validate','backup-plan','backup-verify','backup-activate','backup-execute','submit-restore','backup-report','download-backup','request-restore'])
+  r(`ACTIONS[${JSON.stringify(action)}]({id:'cached-secret',b:'cached-secret'})`);
+ assert.equal(r('JSON.stringify(DB.db.backups)'),cached,'paused actions preserve cached copies without creating a misleading backup');
+});
+check('field users cannot create a locally accepted sensitive condition without access',()=>{
+ const before=run('(DB.db.patientConditions||[]).length');
+ const refused=J(`COND.record(AUTH.user,{patientId:'synthetic-p',key:'hiv',status:'suspected'})`);
+ assert.equal(refused.ok,false);assert.match(refused.msg,/authorised clinical access/);
+ assert.equal(run('(DB.db.patientConditions||[]).length'),before);
+ run(`AUTH.user={...DB.db.users[1],permOverrides:{grant:['condition.sensitive'],deny:['condition.sensitive']}}`);
+ const denied=J(`COND.record(AUTH.user,{patientId:'synthetic-p',key:'tb',status:'suspected'})`);
+ assert.equal(denied.ok,false);assert.equal(run('(DB.db.patientConditions||[]).length'),before);
+ run(`AUTH.user={...DB.db.users[0],permOverrides:{grant:['condition.record'],deny:['condition.record']}}`);
+ const blocked=J(`COND.record(AUTH.user,{patientId:'synthetic-p',key:'malaria',status:'suspected'})`);
+ assert.equal(blocked.ok,false);assert.equal(run('(DB.db.patientConditions||[]).length'),before);
+ run(`AUTH.user=DB.db.users[0]`);
+});
 check('classification flags differ and use visible labels, not color alone',()=>{
  const html=run(`['2027-06-30','2026-06-30'].map(discharge=>CARE_REVIEW.flag({...DB.db.patients[0],status:'discharged',discharge},'2028-06-30')).join('')`);
  assert.match(html,/care-kind-repeat/);assert.match(html,/care-kind-returning/);assert.match(html,/within 12 months/);assert.match(html,/after 12 months/);
@@ -313,7 +346,7 @@ check('clinical console preserves existing notes and pauses SOAP entry until ser
   DB.save=()=>{};render=()=>{};INK_PAD.record=()=>undefined;`);
  const before=r('JSON.stringify(DB.db.mcmNotes)');
  const html=r(`BMI_CLINICAL.renderMcmConsole(AUTH.user,{tab:'soap'})`);
- assert.match(html,/SOAP privacy safeguard/);assert.match(html,/nutrition calculations under review/);
+ assert.match(html,/SOAP privacy safeguard/);assert.match(html,/Hosted note reads are scoped/);assert.match(html,/broader clinical privacy and safe recovery are not yet established/);assert.match(html,/nutrition calculations under review/);
  assert.equal(r('JSON.stringify(DB.db.mcmNotes)'),before,'opening console retains fewer than eight existing notes');
  c.__form={patientId:'synthetic-soap-p',subjective:'Synthetic S',objective:'Synthetic O',assessment:'Synthetic A',plan:'Synthetic P',acuity:'moderate',weightKg:'',heightCm:'',bp:'',spo2:''};
  r(`ACTIONS['mcm-soap-modal']({id:'synthetic-soap-p'});ACTIONS['mcm-soap-save']()`);

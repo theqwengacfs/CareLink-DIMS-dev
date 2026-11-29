@@ -84,7 +84,9 @@ const BACKUP = {
           if(a[i].prev && a[i-1].hash && a[i].prev!==a[i-1].hash){ chainOk=false; brokenAt=i; break; }
         }
       }catch(e){ chainOk=false; }
-      add('The audit trail inside the copy is unbroken', chainOk, chainOk? `${(db.audit||[]).length} entries` : `Break detected near entry ${brokenAt}`);
+      const auditWithheld=!!db.meta?.auditHistoryUnavailable;
+      add('The audit trail inside the copy is unbroken', !auditWithheld && chainOk,
+        auditWithheld?'Shared audit history was withheld from this copy; integrity is not verified.':chainOk? `${(db.audit||[]).length} entries` : `Break detected near entry ${brokenAt}`);
 
       /* Referential integrity: every child row must point at a parent in the copy. */
       const pids = new Set((db.patients||[]).map(p=>p.id));

@@ -360,7 +360,7 @@ const AI = {
         const n = ctx.canPatients ? repo.patientList(user).filter(p=>p.countyId===c.id && ['active','extension'].includes(p.status)).length : null;
         return `${c.name}: ${n!==null ? '**'+n+' active**' : 'restricted'}`;
       }).join(' · ');
-      return out(`**Executive & Governance Snapshot**\n• County caseload distribution: ${byCounty}\n• Executive meetings recorded: **${meetings}**\n• Password recovery ceremonies on ledger: **${ceremonies}**\n• Open hospital requests in scope: **${ctx.requests.open}** (${ctx.requests.awaitingReview} awaiting review)\n• Audit hash chain entries: **${(DB.db.audit||[]).length}**`, [FACT, CALC], ['executive console','governance ledger','audit log']);
+      return out(`**Executive & Governance Snapshot**\n• County caseload distribution: ${byCounty}\n• Executive meetings recorded: **${meetings}**\n• Password recovery ceremonies on ledger: **${ceremonies}**\n• Open hospital requests in scope: **${ctx.requests.open}** (${ctx.requests.awaitingReview} awaiting review)\n• Audit history: **${DB.db.meta?.auditHistoryUnavailable?'unavailable':`${(DB.db.audit||[]).length} local entries`}**`, [FACT, CALC], ['executive console','governance ledger','audit log']);
     }
 
     /* Pharmacy, Stock & FEFO Expiry */

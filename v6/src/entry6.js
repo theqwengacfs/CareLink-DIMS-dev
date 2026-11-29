@@ -534,7 +534,6 @@ function renderLogin6(){
       <button class="linkbtn" data-act="login-tab" data-tab="forgot" type="button">Forgotten password?</button>
       <button class="linkbtn" data-act="open-dpa-statement" type="button">Kenya DPA (2019) Notice</button>
       ${!trialEntryActive() && !isActivated && !commissionedEntryActive() ? `<button class="linkbtn" data-act="goto-onboard" type="button">First-run online setup</button>` : ''}
-      ${!trialEntryActive() && !isActivated && commissionedEntryActive() ? `<button class="linkbtn" data-act="reset-first-run-fresh" type="button">Reset pre-activation setup</button>` : ''}
     </div>`;
 
   const allUsers = (DB.db && DB.db.users && DB.db.users.length) ? DB.db.users : [];
@@ -665,9 +664,8 @@ function renderLogin6(){
         ${hostLine}
         ${LOGIN6.error?(()=>{
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
-          const showResetBtn = !trialEntryActive() && !isActivated && !isKvUnavailable && (commissionedEntryActive() || (host && host.setup) || /invalid online database|malformed JSON|WRONGTYPE|corrupted|KV/i.test(LOGIN6.error));
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}${showResetBtn ? `<button class="btn btn-xs btn-primary" type="button" data-act="reset-first-run-fresh">${ic('refresh',12)} Reset 4-Step Setup &amp; Set Fresh Password</button>` : ''}</div></div></div>`;
+          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
         ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
@@ -804,9 +802,8 @@ function renderOnboarding6(){
           <button class="ob-choice" type="button" data-act="ob-attach-device">
             <b>3 · Continue on this device only</b>
             <span>Local synthetic demonstration only. This is not secure offline clinical access, and it does not save to the shared installation.</span></button>
-          ${!isActivated ? `<button class="ob-choice" type="button" data-act="reset-first-run-fresh">
-            <b>4 · Reset unfinished setup &amp; start a fresh 4-Step Commissioning</b>
-            <span>Clears an unactivated or interrupted pre-activation setup in Cloud KV and restarts at Step 1 of 4. Permanently disabled once Global System Activation is locked.</span></button>` : ''}
+          ${!isActivated ? `<div class="ob-choice"><b>Existing or interrupted setup</b>
+            <span>Reset is paused to preserve records. Keep online and browser data intact and arrange authorized recovery review.</span></div>` : ''}
         </div>
         ${ONB.advice?`<div class="alert info lg6-alert">${ic('info',15)}<span>${esc(ONB.advice)}</span></div>`:''}
       </div>`
@@ -920,63 +917,7 @@ Object.assign(ACTIONS, {
   'ob-device': () => { ONB.mode='device'; ONB.step=2; render(); },
   'ob-toggle-autofeed': () => { ONB.autoFeedCloudMaster = ONB.autoFeedCloudMaster === false ? true : false; render(); },
   'reset-first-run-fresh': async () => {
-    if (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) {
-      return toast('Reset Locked', 'This installation is globally activated and permanently locked.', 'warn');
-    }
-    ONB.busy = true; LOGIN6.busy = true; ONB.error = ''; LOGIN6.error = ''; render();
-    try {
-      if (typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()) {
-        clearTimeout(SYNC._timer);
-        if (SYNC.stopPolling) SYNC.stopPolling();
-        if (SYNC.storeToken) SYNC.storeToken(null);
-        const res = await SYNC._json('api/setup/reset-first-run', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirm: 'RESET-FIRST-RUN' }),
-          skipAuthHeader: true,
-          timeoutMs: 15000
-        });
-        if (!res.ok || !res.body || !res.body.ok) {
-          throw new Error((res.body && res.body.error) || 'Could not reset pre-activation Cloud KV setup.');
-        }
-      }
-      try {
-        localStorage.removeItem(DB.KEY);
-        sessionStorage.removeItem('carelink.session');
-        sessionStorage.removeItem('carelink.lastUser');
-        sessionStorage.removeItem('carelink.pendingCloudAutoFeed');
-      } catch (_e) {}
-      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout();
-      if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
-      DB.db = DB.blank();
-      APPX.dirty = false;
-      ONB.hostSetup = null;
-      ONB.advice = '';
-      ONB.step = 1;
-      ONB.seed = 'empty';
-      ONB.autoFeedCloudMaster = false;
-      ONB._pendingCloudAutoFeed = false;
-      let freshHealth = null;
-      for (const ms of [0, 200, 450, 900]) {
-        if (ms > 0) await new Promise(r => setTimeout(r, ms));
-        freshHealth = await hostProbe();
-        if (freshHealth && !freshHealth.setup) break;
-      }
-      APPX.host = freshHealth;
-      ONB.host = freshHealth;
-      if (typeof SYNC !== 'undefined') SYNC.server = freshHealth;
-      ONB.busy = false; LOGIN6.busy = false;
-      APPX.screen = 'onboard';
-      toast('Fresh First-Run Setup Ready', 'Pre-activation KV state cleared. Complete Steps 1–4 cleanly below.', 'ok');
-      render();
-      if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo({ top: 0 });
-    } catch (e) {
-      ONB.busy = false; LOGIN6.busy = false;
-      const msg = e.message || 'Could not reset First-Run setup.';
-      ONB.error = msg; LOGIN6.error = msg;
-      toast('Reset Failed', msg, 'err');
-      render();
-    }
+    return toast('Reset paused', 'Keep online and browser data intact and arrange authorized recovery review.', 'warn');
   },
   'sync-retry': async () => {
     closeModal();
@@ -1369,9 +1310,15 @@ Object.assign(FORMS, {
            it only with a fresh authorised snapshot after the password commits. */
         if(SYNC._passwordBeforeWorkspace){
           clearTimeout(SYNC._timer); APPX.dirty = false;
+          const workspaceToken=SYNC.sessionToken,workspaceUser=AUTH.user;
           const pulled = await SYNC.pullFull({minRev:r.rev || 0});
+          if(SYNC.sessionToken!==workspaceToken || AUTH.user!==workspaceUser){
+            LOGIN6.mustChangeBusy=false;
+            toast('Session changed','The password change may have completed, but the workspace was not opened. Review the current session before continuing.','warn');
+            return;
+          }
           if(!pulled){
-            await SYNC.logout(); AUTH.logout(); LOGIN6.mustChangeBusy = false;
+            await SYNC.logout(); AUTH.logout({persist:false}); LOGIN6.mustChangeBusy = false;
             APPX.screen='login'; LOGIN6.error='Your private password was saved, but the workspace could not load. Sign in again with your new password.';
             return render();
           }

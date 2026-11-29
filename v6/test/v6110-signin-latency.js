@@ -89,23 +89,10 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   ok('a wrong password is still refused', wrong.status === 401, String(wrong.status));
   ok('a refused sign-in never returns a token', !wrong.body.token);
 
-  /* ---- 3. the client stops re-downloading what it already has ---- */
-  ok('the client asks the host before downloading', /api\/state\?since=\$\{localRev\}&deltaOnly=1/.test(sync));
-  ok('an unchanged document skips the full pull',
-    (() => {
-      const at = sync.indexOf('unchanged === true');
-      if (at < 0) return false;
-      const after = sync.slice(at, at + 1400);
-      /* within the same branch, the flag is set and the download is never issued */
-      return /pulled = true/.test(after) && !/await this\.pullFull/.test(after.split('if (!pulled)')[0] || '');
-    })(), 'the unchanged branch must set pulled without calling pullFull');
-  ok('the fast path is skipped for the password-before-workspace gate',
-    /localOwner === signingIn && !r\.body\.passwordBeforeWorkspace/.test(sync));
-  ok('a document written by another account is never reused',
-    /localOwner && localOwner === signingIn/.test(sync));
-  ok('the fall-through to the full pull is still there', /if \(!pulled\) \{\s*\n?\s*pulled = await this\.pullFull/.test(sync.replace(/\n/g, '\n')));
-  ok('the device remembers whose document it holds', /meta\.snapshotOwner = signingIn/.test(sync));
-  ok('a failed fast path cannot lose the sign-in', /catch \(_e\) \{ \/\* fall through to the full pull \*\/ \}/.test(sync));
+  /* ---- 3. scope changes take precedence over cached-sign-in latency ---- */
+  ok('sign-in always adopts a fresh scoped snapshot', /const pulled = await this\.pullFull\(\{ minRev: r\.body\.rev \|\| 0, inlineState: r\.body\.inlineState \|\| null \}\)/.test(sync));
+  ok('matching owner and revision cannot skip scope projection', !/api\/state\?since=\$\{localRev\}&deltaOnly=1/.test(sync));
+  ok('the device records whose document it holds', /meta\.snapshotOwner = signingIn/.test(sync));
 
   /* ---- 4. the browser is not asked to wait on anything avoidable ---- */
   ok('the local verifier rehash happens after the console opens, not before',

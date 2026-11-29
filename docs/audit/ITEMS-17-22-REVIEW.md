@@ -33,3 +33,9 @@ Dependency audit, synthetic tests and local build are only development checks. R
 ### Verification of this increment
 
 On the final source, `npm run test:all` passed, including the isolated AI/workflow containment test; the Python-host API suite passed 50/50. Both v6 bundles were rebuilt and match, the production build and `git diff --check` passed, and `npm audit --audit-level=low` reported no known vulnerabilities. The repository-only privacy check passed its limited checks; it explicitly did not compare identities with an authorized private workbook. The 4,000-person reference and network/capacity numbers in automated logs are synthetic. An earlier overlapping suite was killed with exit 137; the subsequent final-state suite completed successfully on its own. These development checks do not close the release gates above.
+
+### Additional in-memory ink session isolation (uncommitted increment)
+
+The signature-pad controller now prevents a different account or newly created session from reading, recording, drawing over or clearing an earlier session's nonempty or interrupted in-memory pad. An untouched pad can be reused. The earlier mark is retained in memory rather than silently deleted, and the new session receives a warning; this is a client-only guard and is not authentication. Synthetic tests also cover switching while a pointer stroke is in progress.
+
+This does not provide durable recovery, a way for a signed-out user to recover the mark, original raw-stroke provenance, protection across reload, tabs or old clients, or isolation between different forms opened within the same session. SOAP remains paused. Actual stylus, browser, accessibility and print behavior have not been validated.

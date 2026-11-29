@@ -17,15 +17,40 @@
    otherwise be wiped mid-signature.
    ============================================================================ */
 const INK_PAD = (() => {
-  const pads = {};   /* id -> pad (see INK) */
-  const live = {};   /* id -> { drawing, points, rect, drawn } */
+  const pads = Object.create(null);   /* id -> pad (see INK) */
+  const live = Object.create(null);   /* id -> { drawing, points, rect, drawn } */
+  const owners = Object.create(null); /* in-memory UI guard, not authentication */
+  const blocked = 'This mark belongs to an earlier session. It was not cleared, but cannot be used in this session; keep this page open and seek authorized review.';
 
+  function currentOwner(){
+    const user=typeof AUTH!=='undefined' && AUTH.user;
+    return user ? {id:String(user.id||''), username:String(user.username||''), session:AUTH.session||null,
+      unidentified:(!user.id && !user.username) ? user : null} : null;
+  }
+  function sameOwner(a,b){
+    return !a && !b || Boolean(a && b && a.id===b.id && a.username===b.username && a.session===b.session && a.unidentified===b.unidentified);
+  }
+  function canAccess(id){
+    const now=currentOwner();
+    if(!Object.hasOwn(owners,id)){ owners[id]=now; return true; }
+    if(sameOwner(owners[id],now))return true;
+    // An untouched pad can be reused. Never silently transfer or erase an
+    // existing or interrupted mark when the account or session changes.
+    if(INK.isEmpty(pads[id]) && !(pads[id] && pads[id].captureError) && !live[id]){
+      owners[id]=now; return true;
+    }
+    return false;
+  }
   function padFor(id) {
+    if(!canAccess(id))return {...INK.empty(),captureError:blocked};
     if (!pads[id]) pads[id] = INK.empty();
     return pads[id];
   }
 
-  function reset(id) { pads[id] = INK.empty(); delete live[id]; }
+  function reset(id) {
+    if(!canAccess(id))return false;
+    pads[id] = INK.empty(); delete live[id]; return true;
+  }
 
   /* The markup. A real <canvas> is used when the browser has one; when it does
      not (the test DOM, or an old kiosk) the control degrades to the typed-name box
@@ -89,6 +114,7 @@ const INK_PAD = (() => {
   }
 
   function move(id, ev, canvas) {
+    if(!canAccess(id))return false;
     const st = live[id];
     if (!st || !st.drawing || !samePointer(st,ev)) return false;
     if(!ev || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return cancel(id,ev,canvas);
@@ -100,6 +126,7 @@ const INK_PAD = (() => {
   }
 
   function up(id, ev, canvas) {
+    if(!canAccess(id))return false;
     const st = live[id];
     if (!st || !st.drawing || !samePointer(st,ev)) return false;
     if(!ev || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return cancel(id,ev,canvas);
@@ -120,6 +147,7 @@ const INK_PAD = (() => {
   // An interrupted pointer is not a completed stroke. Preserve earlier strokes
   // in memory but block recording/printing the incomplete mark until cleared.
   function cancel(id,ev,canvas){
+    if(!canAccess(id))return false;
     const st=live[id];
     if(!st || !st.drawing || !samePointer(st,ev)) return false;
     delete live[id];
@@ -151,10 +179,10 @@ const INK_PAD = (() => {
     }
   }
 
-  function isEmpty(id) { return INK.isEmpty(pads[id]); }
-  function points(id) { return INK.pointCount(pads[id]); }
-  function method(id) { return INK.methodOf(pads[id]); }
-  function error(id) { return (pads[id] && pads[id].captureError) || (live[id] && live[id].drawing ? 'The mark is still being drawn. Finish or clear it before saving.' : ''); }
+  function isEmpty(id) { return !canAccess(id) || INK.isEmpty(pads[id]); }
+  function points(id) { return canAccess(id) ? INK.pointCount(pads[id]) : 0; }
+  function method(id) { return canAccess(id) ? INK.methodOf(pads[id]) : 'none'; }
+  function error(id) { return !canAccess(id) ? blocked : (pads[id] && pads[id].captureError) || (live[id] && live[id].drawing ? 'The mark is still being drawn. Finish or clear it before saving.' : ''); }
 
   /* What a save stores. `null` means "nothing was drawn": callers must then omit
      the signature rather than write an empty one. */

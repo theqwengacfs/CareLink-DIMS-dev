@@ -161,7 +161,7 @@ function settingsSystem(user){
   const counts = [
     ['Patients', DB.db.patients.length], ['Visits', DB.db.visits.length],
     ['Hospital requests', DB.db.requests.length], ['Reports issued', DB.db.reports.length],
-    ['Accounts', DB.db.users.length], ['Audit entries', DB.db.audit.length]
+    ['Accounts', DB.db.users.length], ['Audit entries', meta.auditHistoryUnavailable?null:DB.db.audit.length]
   ];
   return `${card('Application', `
     <div class="sync-row"><span>Product</span><b>LOMAMO C-DIMS</b></div>
@@ -172,7 +172,7 @@ function settingsSystem(user){
     <div class="sync-row"><span>Dataset</span><b>${esc(meta.label||'-')}${meta.demoSeeded?' · synthetic':''}</b></div>`)}
     ${card('What this installation holds', `<div class="grid g3">${counts.map(([l,v])=>
       `<div><div class="xs muted" style="letter-spacing:.1em;text-transform:uppercase">${esc(l)}</div>
-      <div style="font-size:24px;font-weight:700">${num(v)}</div></div>`).join('')}</div>
+      <div style="font-size:24px;font-weight:700">${v===null?'Unavailable':num(v)}</div></div>`).join('')}</div>
       <div class="note" style="margin-top:14px">${ic('info',14)}<span>Demonstration data is synthetic and prefixed DEMO. It is never mixed with real records and can be replaced in full from the sign-in page.</span></div>`)}
     ${card('Data handling statement', `
       <p class="small">LOMAMO C-DIMS runs on this computer. It makes no request to any internet service. The only optional external connection is to a local model endpoint that an administrator configures, and the server refuses any endpoint outside the organisation's private network.</p>
@@ -367,7 +367,7 @@ function settingsBackup(user){
     <div class="sync-row"><span>Restore</span><b>Requires two independent approvals</b></div>
     <div class="row" style="margin-top:12px"><button class="btn btn-sm btn-ghost" data-act="go" data-v="backup">${ic('database',14)} Open backup & restore</button></div>`)}
     ${card('Integrity of the audit trail', `
-      <p class="small">The audit trail is a hash chain. Removing or altering an entry breaks every later link and is detected by verification.</p>
+      <p class="small">${AUDIT.verify().unavailable?'Shared audit history is withheld pending privacy review, so this workspace cannot verify its integrity.':'The local audit chain can be checked for inconsistencies; this is not independent proof of the shared history.'}</p>
       <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('shieldcheck',14)} Verify the chain</button></div>`)}`;
 }
 

@@ -34,6 +34,167 @@ await check('global diagnostic endpoints fail closed without deleting legacy his
  assert.equal(JSON.stringify(f.state().mergeJournal),journalBefore);assert.equal(JSON.stringify(f.state().audit),auditBefore);
  f.change(s=>{s.mergeJournal=oldJournal;s.audit=oldAudit;});
 });
+await check('legacy audit and merge diagnostics are withheld from every state transport without deleting them',async()=>{
+ const before=f.state(),oldAudit=before.db.audit,oldJournal=before.db.mergeJournal,oldBackups=before.db.backups,oldDeltas=before.deltas,oldMeta=JSON.stringify(before.db.meta);
+ f.change(s=>{s.db.audit=[...(s.db.audit||[]),{id:'synthetic-clinical-audit',seq:90001,detail:'SYNTHETIC-STATE-AUDIT-SECRET'}];
+  s.db.mergeJournal=[{id:'synthetic-clinical-merge',kept:'SYNTHETIC-STATE-MERGE-SECRET'}];
+  s.db.backups=[{id:'synthetic-old-backup',payload:JSON.stringify({audit:[{detail:'SYNTHETIC-STATE-BACKUP-SECRET'}],mcmNotes:[{subjective:'SYNTHETIC-STATE-BACKUP-SECRET'}]})}];s.rev++;
+  s.deltas=[{rev:s.rev,patches:[{c:'audit',id:'synthetic-clinical-audit',set:{detail:'SYNTHETIC-STATE-AUDIT-SECRET'}},{c:'mergeJournal',id:'synthetic-clinical-merge',before:{kept:'SYNTHETIC-STATE-MERGE-SECRET'}},{c:'backups',id:'synthetic-old-backup',set:{payload:'SYNTHETIC-STATE-BACKUP-SECRET'}}]}];});
+ const persisted=JSON.stringify([f.state().db.audit,f.state().db.mergeJournal,f.state().db.backups]),since=f.state().rev-1;
+ try{
+  for(const user of ['chief',mcm,cg,'synthetic-finance.localtest']){
+   for(const route of ['state','state/collection?name=audit','state/collection?name=mergeJournal','state/collection?name=backups','state?since='+since,'state?fast=1']){
+    const r=await f.call(route,{token:f.tokens[user]});assert.equal(r.status,200,user+' '+route);
+    assert.doesNotMatch(JSON.stringify(r.body),/SYNTHETIC-STATE-(AUDIT|MERGE|BACKUP)-SECRET/);
+    if(route==='state'){assert.deepEqual(r.body.db.audit,[]);assert.deepEqual(r.body.db.mergeJournal,[]);assert.deepEqual(r.body.db.backups,[]);assert.equal(r.body.db.meta.auditHistoryUnavailable,true);assert.equal(r.body.db.meta.backupHistoryUnavailable,true);}
+    else if(route.includes('collection'))assert.deepEqual(r.body.records,[]);
+    else if(route.includes('since='))assert.ok((r.body.patches||[]).every(p=>!['audit','mergeJournal','backups'].includes(p.c)));
+    else {let parts=r.body.part0;for(let i=1;i<r.body.totalParts;i++){const part=await f.call('state?fast=1&targetRev='+r.body.rev+'&part='+i,{token:f.tokens[user]});assert.equal(part.body.rev,r.body.rev);parts+=part.body.data;}const db=JSON.parse(zlib.gunzipSync(Buffer.from(parts,'base64'))).db;
+     assert.deepEqual(db.audit,[]);assert.deepEqual(db.mergeJournal,[]);assert.deepEqual(db.backups,[]);assert.equal(db.meta.auditHistoryUnavailable,true);assert.equal(db.meta.backupHistoryUnavailable,true);}
+   }
+  }
+  const boardUser='synthetic-finance.localtest',oldRole=f.state().creds[boardUser].roleId,oldUserRole=f.state().db.users.find(u=>u.username===boardUser).roleId;
+  f.change(s=>{s.creds[boardUser].roleId='board.member';s.db.users.find(u=>u.username===boardUser).roleId='board.member';});
+  try{const board=await f.call('state',{token:f.tokens[boardUser]});assert.equal(board.status,200);
+   assert.equal(board.body.db.meta.auditHistoryUnavailable,true);assert.deepEqual(board.body.db.audit,[]);
+   assert.doesNotMatch(JSON.stringify(board.body),/SYNTHETIC-STATE-(AUDIT|MERGE)-SECRET/);
+  }finally{f.change(s=>{s.creds[boardUser].roleId=oldRole;s.db.users.find(u=>u.username===boardUser).roleId=oldUserRole;});}
+  assert.equal(JSON.stringify([f.state().db.audit,f.state().db.mergeJournal,f.state().db.backups]),persisted);
+  const heldBackup=JSON.stringify(f.state().db.backups);
+  for(const p of [{c:'backups',id:'synthetic-old-backup',del:true},{c:'backups',id:'synthetic-old-backup',set:{payload:'forged'}},{c:'backups',id:'synthetic-new',set:{payload:'forged'}}]){
+   const refusal=await patch('chief',[p]);assert.equal(refusal.status,200);assert.equal(refusal.body.rejected[0].reason,'backup_service_required');
+  }
+  assert.equal(JSON.stringify(f.state().db.backups),heldBackup);
+  assert.equal(JSON.stringify(f.state().db.meta),oldMeta,'the client-only unavailable marker is not persisted');
+ }finally{f.change(s=>{s.db.audit=oldAudit;if(oldJournal===undefined)delete s.db.mergeJournal;else s.db.mergeJournal=oldJournal;s.db.backups=oldBackups;s.deltas=oldDeltas;});}
+});
+await check('SOAP notes are scoped on full, paged, fast and delta reads and legacy writes cannot alter them',async()=>{
+ const before=f.state(), oldNotes=before.db.mcmNotes, oldDeltas=before.deltas, oldOverrides=before.db.users.find(u=>u.username===mcm).permOverrides;
+ f.change(s=>{
+  s.db.mcmNotes=[{id:'note-ksm',patientId:'long',subjective:'SYNTHETIC-KISUMU-SECRET'},
+   {id:'note-homa',patientId:'homa',subjective:'SYNTHETIC-HOMA-SECRET'},
+   {id:'note-other',patientId:'other',subjective:'SYNTHETIC-OTHER-SECRET'},
+   {id:'note-orphan',subjective:'SYNTHETIC-ORPHAN-SECRET'}];
+  s.rev++;s.deltas=[{rev:s.rev,patches:[{c:'mcmNotes',id:'note-ksm',set:{patientId:'long',subjective:'SYNTHETIC-OLDER-VALUE'},before:{subjective:'SYNTHETIC-BEFORE-SECRET'}},
+   {c:'mcmNotes',id:'note-homa',set:{patientId:'homa'}},{c:'mcmNotes',id:'note-other',set:{patientId:'other'}},{c:'mcmNotes',id:'note-orphan',set:{subjective:'SYNTHETIC-ORPHAN-SECRET'}}]}];
+ });
+ const current=f.state(), stored=JSON.stringify(current.db.mcmNotes),base=current.rev-1;
+ const expected={ [mcm]:['note-homa','note-ksm'], 'synthetic-homa-mcm.localtest':['note-homa'],[cg]:[],'synthetic-finance.localtest':[],'chief':[]};
+ try{
+  for(const [user,ids] of Object.entries(expected)){
+   for(const route of ['state','state/collection?name=mcmNotes','state?since='+base]){
+    const r=await f.call(route,{token:f.tokens[user]});assert.equal(r.status,200,user+' '+route);
+    const rows=route==='state'?(r.body.db.mcmNotes||[]):route.includes('collection')?r.body.records:(r.body.patches||[]).filter(p=>p.c==='mcmNotes');
+    assert.deepEqual(rows.map(row=>row.id).sort(),ids.slice().sort(),user+' '+route);
+    assert.doesNotMatch(JSON.stringify(rows),/SYNTHETIC-ORPHAN-SECRET|SYNTHETIC-OTHER-SECRET|SYNTHETIC-BEFORE-SECRET|SYNTHETIC-OLDER-VALUE/);
+   }
+   const fast=await f.call('state?fast=1',{token:f.tokens[user]});assert.equal(fast.status,200);
+   let parts=fast.body.part0;
+   for(let i=1;i<fast.body.totalParts;i++){const part=await f.call('state?fast=1&targetRev='+fast.body.rev+'&part='+i,{token:f.tokens[user]});assert.equal(part.body.rev,fast.body.rev);parts+=part.body.data;}
+   const db=JSON.parse(zlib.gunzipSync(Buffer.from(parts,'base64'))).db;
+   assert.deepEqual((db.mcmNotes||[]).map(n=>n.id).sort(),ids.slice().sort(),user+' fast');
+  }
+  for(const user of [mcm,cg,'synthetic-finance.localtest']){
+   const r=await patch(user,[{c:'mcmNotes',id:'note-ksm',set:{subjective:'SYNTHETIC-FORGED'}},{c:'mcmNotes',id:'note-ksm',del:true},
+    {c:'mcmNotes',id:'note-new',set:{patientId:'long',subjective:'SYNTHETIC-FORGED'}}]);
+   assert.equal(r.body.rejected.length,3);assert.ok(r.body.rejected.every(x=>x.reason==='clinical_command_required'));
+   assert.equal(JSON.stringify(f.state().db.mcmNotes),stored);
+  }
+  // Populate the old fast-pack cache, then change authorization without clearing
+  // the cache. A request for the old revision must not serve its prior content.
+  const previous=await f.call('state?fast=1',{token:f.tokens[mcm]});const oldRev=previous.body.rev;
+  const redacted=f.state();redacted.db.mcmNotes.find(n=>n.id==='note-ksm').subjective='SYNTHETIC-REDACTED';redacted.rev++;redacted.saved=new Date().toISOString();
+  f.kv.set('carelink_cloud_v66',JSON.stringify(redacted));
+  const afterRedaction=await f.call('state?fast=1&targetRev='+oldRev,{token:f.tokens[mcm]});assert.notEqual(afterRedaction.body.rev,oldRev,'a redacted note cannot be read from an old pack');
+  const redactedDb=JSON.parse(zlib.gunzipSync(Buffer.from(afterRedaction.body.part0,'base64'))).db;
+  assert.equal(redactedDb.mcmNotes.find(n=>n.id==='note-ksm').subjective,'SYNTHETIC-REDACTED');
+  const changed=f.state();changed.db.users.find(u=>u.username===mcm).permOverrides={deny:['clinical.mcm']};changed.rev++;changed.saved=new Date().toISOString();
+  f.kv.set('carelink_cloud_v66',JSON.stringify(changed));
+  const revoked=await f.call('state?fast=1&targetRev='+oldRev,{token:f.tokens[mcm]});assert.equal(revoked.status,200);
+  assert.notEqual(revoked.body.rev,oldRev,'a cached earlier scope cannot be reused after an explicit denial');
+  const decoded=JSON.parse(zlib.gunzipSync(Buffer.from(revoked.body.part0,'base64'))).db;
+  assert.deepEqual(decoded.mcmNotes,[]);
+  const paged=await f.call('state/collection?name=mcmNotes',{token:f.tokens[mcm]});assert.deepEqual(paged.body.records,[]);
+  f.change(s=>{delete s.db.users.find(u=>u.username===mcm).permOverrides;s.db.patients.push({...s.db.patients.find(p=>p.id==='long'),countyId:'other'});});
+  const ambiguous=await f.call('state/collection?name=mcmNotes',{token:f.tokens[mcm]});
+  assert.deepEqual(ambiguous.body.records.map(n=>n.id),['note-homa'],'ambiguous duplicate patient IDs are withheld');
+  f.change(s=>{s.db.patients.pop();s.db.mcmNotes={unreadable:'SYNTHETIC-MALFORMED-SECRET'};});
+  const malformed=await f.call('state',{token:f.tokens[mcm]});assert.deepEqual(malformed.body.db.mcmNotes,[]);
+  assert.equal(f.state().db.mcmNotes.unreadable,'SYNTHETIC-MALFORMED-SECRET','malformed legacy content remains stored');
+ }finally{f.change(s=>{if(oldNotes===undefined)delete s.db.mcmNotes;else s.db.mcmNotes=oldNotes;s.deltas=oldDeltas;const u=s.db.users.find(u=>u.username===mcm);if(oldOverrides===undefined)delete u.permOverrides;else u.permOverrides=oldOverrides;});}
+});
+await check('condition reads and writes enforce scoped sensitive access without trusting historical patch data',async()=>{
+ const initial=f.state(),oldConditions=initial.db.patientConditions,oldDeltas=initial.deltas;
+ const cgOverrides=initial.db.users.find(u=>u.username===cg).permOverrides,mcmOverrides=initial.db.users.find(u=>u.username===mcm).permOverrides;
+ f.change(s=>{
+  s.db.patientConditions=[
+   {id:'cond-malaria',patientId:'long',key:'malaria',status:'suspected',label:'SYNTHETIC-PRIVATE-LABEL',note:'SYNTHETIC-PRIVATE-NOTE',details:{private:'SYNTHETIC-PRIVATE-DETAIL'}},
+   {id:'cond-hiv',patientId:'long',key:'hiv',sensitive:false,label:'SYNTHETIC-HIV-SECRET'},
+   {id:'cond-flagged',patientId:'long',key:'malaria',sensitive:true,note:'SYNTHETIC-FLAG-SECRET'},
+   {id:'cond-unknown',patientId:'long',key:'legacy-unknown',note:'SYNTHETIC-UNKNOWN-SECRET'},
+   {id:'cond-otherarea',patientId:'otherarea',key:'malaria',note:'SYNTHETIC-AREA-SECRET'},
+   {id:'cond-homa',patientId:'homa',key:'tb',note:'SYNTHETIC-HOMA-CONDITION'},
+   {id:'cond-orphan',key:'malaria',note:'SYNTHETIC-ORPHAN-CONDITION'}];
+  s.rev++;s.deltas=[{rev:s.rev,patches:s.db.patientConditions.map(r=>({c:'patientConditions',id:r.id,set:r,before:{note:'SYNTHETIC-OLD-CONDITION'}}))}];
+ });
+ const base=f.state().rev-1;
+ try{
+  for(const [user,ids] of [[cg,['cond-malaria']],[coord,['cond-malaria']],
+   [mcm,['cond-malaria','cond-hiv','cond-flagged','cond-unknown','cond-otherarea','cond-homa']],
+   ['synthetic-homa-mcm.localtest',['cond-homa']],['synthetic-finance.localtest',[]]]){
+   for(const route of ['state','state/collection?name=patientConditions','state?since='+base,'state?fast=1']){
+    const res=await f.call(route,{token:f.tokens[user]});assert.equal(res.status,200,user+' '+route);
+    let rows;
+    if(route==='state')rows=res.body.db.patientConditions||[];
+    else if(route.includes('collection'))rows=res.body.records;
+    else if(route.includes('since='))rows=(res.body.patches||[]).filter(p=>p.c==='patientConditions').map(p=>p.set);
+    else {let parts=res.body.part0;for(let i=1;i<res.body.totalParts;i++){const part=await f.call('state?fast=1&targetRev='+res.body.rev+'&part='+i,{token:f.tokens[user]});assert.equal(part.body.rev,res.body.rev);parts+=part.body.data;}rows=JSON.parse(zlib.gunzipSync(Buffer.from(parts,'base64'))).db.patientConditions||[];}
+    assert.deepEqual(rows.map(r=>r.id).sort(),ids.slice().sort(),user+' '+route);
+    if(user===cg||user===coord){assert.deepEqual(rows[0],{id:'cond-malaria',patientId:'long',key:'malaria',label:'Malaria',sensitive:false,status:'suspected'});assert.doesNotMatch(JSON.stringify(res.body),/SYNTHETIC-(OLD-CONDITION|HIV-SECRET|FLAG-SECRET|UNKNOWN-SECRET|PRIVATE-(LABEL|NOTE|DETAIL)|HOMA-CONDITION)/);}
+   }
+  }
+  const before=JSON.stringify(f.state().db.patientConditions);
+  const forged=await patch(cg,[
+   {c:'patientConditions',id:'cond-hiv',set:{key:'malaria',sensitive:false},before:{patientId:'long',key:'malaria'}},
+   {c:'patientConditions',id:'cond-flagged',del:true},
+   {c:'patientConditions',id:'cond-new-sensitive',set:{patientId:'long',key:'tb',sensitive:false}},
+   {c:'patientConditions',id:'cond-new-unknown',set:{patientId:'long',key:'legacy-unknown'}},
+   {c:'patientConditions',id:'cond-malaria',set:{patientId:'short'}},
+   {c:'patientConditions',id:'cond-malaria',set:{id:'cond-forged-id'}}]);
+  assert.equal(forged.body.rejected.length,6);assert.equal(JSON.stringify(f.state().db.patientConditions),before);
+  const normal=await patch(cg,[{c:'patientConditions',id:'cond-new-normal',set:{patientId:'long',key:'malaria',status:'suspected'}}]);
+  assert.equal(normal.body.rejected.length,0);
+  const removed=await patch(mcm,[{c:'patientConditions',id:'cond-hiv',del:true}]);assert.equal(removed.body.rejected[0].reason,'condition_write_restricted');
+  const previous=await f.call('state?fast=1',{token:f.tokens[mcm]}),oldRev=previous.body.rev;
+  const changed=f.state();changed.db.users.find(u=>u.username===mcm).permOverrides={grant:['condition.sensitive'],deny:['condition.sensitive']};changed.rev++;changed.saved=new Date().toISOString();f.kv.set('carelink_cloud_v66',JSON.stringify(changed));
+  const revoked=await f.call('state?fast=1&targetRev='+oldRev,{token:f.tokens[mcm]});assert.notEqual(revoked.body.rev,oldRev);
+  const deniedDb=JSON.parse(zlib.gunzipSync(Buffer.from(revoked.body.part0,'base64'))).db;
+  assert.ok(!deniedDb.patientConditions.some(r=>r.id==='cond-hiv'));
+  const deniedWrite=await patch(mcm,[{c:'patientConditions',id:'cond-hiv',set:{note:'SYNTHETIC-FORGED'}}]);assert.equal(deniedWrite.body.rejected.length,1);
+  const fieldPack=await f.call('state?fast=1',{token:f.tokens[cg]}),fieldRev=fieldPack.body.rev;
+  const reclassified=f.state();reclassified.db.patientConditions.find(r=>r.id==='cond-malaria').key='hiv';reclassified.rev++;reclassified.saved=new Date().toISOString();f.kv.set('carelink_cloud_v66',JSON.stringify(reclassified));
+  const afterReclassification=await f.call('state?fast=1&targetRev='+fieldRev,{token:f.tokens[cg]});assert.notEqual(afterReclassification.body.rev,fieldRev);
+  const fieldDb=JSON.parse(zlib.gunzipSync(Buffer.from(afterReclassification.body.part0,'base64'))).db;
+  assert.ok(!fieldDb.patientConditions.some(r=>r.id==='cond-malaria'));
+  f.change(s=>{s.db.patientConditions.find(r=>r.id==='cond-malaria').key='malaria';s.db.users.find(u=>u.username===cg).permOverrides={grant:['condition.sensitive']};});
+  const granted=await f.call('state/collection?name=patientConditions',{token:f.tokens[cg]});assert.ok(granted.body.records.some(r=>r.id==='cond-hiv'));
+  assert.ok(!granted.body.records.some(r=>r.id==='cond-homa'||r.id==='cond-otherarea'),'a grant does not widen patient scope');
+  f.change(s=>{s.db.users.find(u=>u.username===cg).permOverrides={grant:['condition.sensitive','condition.view'],deny:['condition.view']};});
+  const noView=await f.call('state/collection?name=patientConditions',{token:f.tokens[cg]});assert.deepEqual(noView.body.records,[]);
+  const noViewWrite=await patch(cg,[{c:'patientConditions',id:'cond-normal-denied',set:{patientId:'long',key:'malaria'}}]);assert.equal(noViewWrite.body.rejected.length,1);
+  f.change(s=>{s.db.users.find(u=>u.username===cg).permOverrides={grant:['condition.record'],deny:['condition.record']};});
+  const noRecord=await patch(cg,[{c:'patientConditions',id:'cond-normal-denied',set:{patientId:'long',key:'malaria'}}]);assert.equal(noRecord.body.rejected.length,1);
+  f.change(s=>{delete s.db.users.find(u=>u.username===cg).permOverrides;s.db.patients.push({...s.db.patients.find(p=>p.id==='long'),countyId:'other'});});
+  const ambiguous=await f.call('state/collection?name=patientConditions',{token:f.tokens[cg]});
+  assert.ok(!ambiguous.body.records.some(r=>r.patientId==='long'),'ambiguous patient IDs are withheld');
+  const ambiguousWrite=await patch(cg,[{c:'patientConditions',id:'cond-ambiguous',set:{patientId:'long',key:'malaria'}}]);assert.equal(ambiguousWrite.body.rejected.length,1);
+  f.change(s=>{s.db.patients.pop();s.db.patientConditions={legacy:'SYNTHETIC-MALFORMED-CONDITION'};});
+  const malformed=await f.call('state',{token:f.tokens[mcm]});assert.deepEqual(malformed.body.db.patientConditions,[]);
+  const blocked=await patch(mcm,[{c:'patientConditions',id:'cond-replacement',set:{patientId:'long',key:'malaria'}}]);assert.equal(blocked.body.rejected.length,1);
+  assert.equal(f.state().db.patientConditions.legacy,'SYNTHETIC-MALFORMED-CONDITION');
+ }finally{f.change(s=>{if(oldConditions===undefined)delete s.db.patientConditions;else s.db.patientConditions=oldConditions;s.deltas=oldDeltas;
+  for(const [username,value] of [[cg,cgOverrides],[mcm,mcmOverrides]]){const u=s.db.users.find(x=>x.username===username);if(value===undefined)delete u.permOverrides;else u.permOverrides=value;}});}
+});
 await check('surveillance source conditions remain filtered by server-side patient scope',async()=>{
  const original=f.state().db.patientConditions||[];
  f.change(s=>{s.db.patientConditions=[
@@ -221,6 +382,35 @@ await check('command request receipts make response-loss retries idempotent; cha
  const second=await f.command(cg,'create_review',payload,requestId);assert.equal(second.status,200);assert.equal(second.body.duplicate,true);assert.equal(f.state().rev,revision);assert.equal(f.state().db.careReviews.length,count);
  const conflict=await f.command(cg,'create_review',{...payload,dueDay:60},requestId);assert.equal(conflict.status,409);assert.equal(conflict.body.code,'request_id_conflict');
 });
+await check('clinical commands preserve full or malformed audit history and still allow exact scoped receipt retries',async()=>{
+ const payload={patientId:'short',evaluatedAt:new Date().toISOString(),fields:f.fields},id='synthetic-clinical-audit-retry';
+ assert.equal((await f.command(cg,'create_review',payload,id)).status,200);
+ const original=f.state();
+ try{
+  for(const mutate of [
+   s=>{s.audit=Array.from({length:5000},(_,i)=>({id:'synthetic-server-audit-'+i}));},
+   s=>{s.db.audit=Array.from({length:5000},(_,i)=>({id:'synthetic-db-audit-'+i}));},
+   s=>{s.rev=Number.MAX_SAFE_INTEGER;}
+  ]){
+   f.change(s=>{s.audit=structuredClone(original.audit);s.db.audit=structuredClone(original.db.audit);s.rev=original.rev;mutate(s);});
+   const before=f.kv.get('carelink_cloud_v66');
+   assert.equal((await f.command(cg,'create_review',payload,id)).body.duplicate,true);
+   const blocked=await f.command(cg,'create_review',payload,'synthetic-clinical-audit-new');
+   assert.equal(blocked.status,503);assert.equal(blocked.body.code,'clinical_audit_or_revision_unavailable');
+   assert.equal(f.kv.get('carelink_cloud_v66'),before,'refusal must not rewrite any retained data');
+  }
+ }finally{f.change(s=>{s.audit=original.audit;s.db.audit=original.db.audit;s.rev=original.rev;});}
+});
+await check('malformed or duplicate clinical receipts block both new commands and retry without rewriting storage',async()=>{
+ const original=f.state().db.careCommandReceipts;
+ try{
+  for(const bad of [{broken:true},[null],[{id:'synthetic-invalid-receipt'}],[original[0],structuredClone(original[0])]]){
+   f.change(s=>{s.db.careCommandReceipts=bad;});const before=f.kv.get('carelink_cloud_v66');
+   const r=await f.command(cg,'create_review',{patientId:'short',evaluatedAt:new Date().toISOString(),fields:f.fields},'synthetic-invalid-receipts');
+   assert.equal(r.status,503);assert.equal(r.body.code,'clinical_receipts_invalid');assert.equal(f.kv.get('carelink_cloud_v66'),before);
+  }
+ }finally{f.change(s=>{s.db.careCommandReceipts=original;});}
+});
 await check('write failures never acknowledge decisions and CAS conflicts cannot erase another client’s save',async()=>{
  const before=f.kv.get('carelink_cloud_v66');f.setWriteFailure(true);
  let r=await f.command(mcm,'enrol_fresh',{patientId:'fresh',...f.plan});assert.equal(r.status,503);assert.equal(f.kv.get('carelink_cloud_v66'),before);f.setWriteFailure(false);
@@ -282,5 +472,18 @@ await check('MCM can explicitly authorize a reviewed under-120 PDCA for assigned
 await check('revoked account / unapproved device cannot keep clinical command authority',async()=>{
  const noDevice=await f.call('care/command',{method:'POST',token:f.tokens[cg],deviceJar:{cookie:''},body:{command:'create_review',payload:{patientId:'short'},requestId:'synthetic-no-device'}});assert.equal(noDevice.status,401);
  f.change(s=>{s.creds[cg].active=false;});const revoked=await f.command(cg,'create_review',{patientId:'short',evaluatedAt:new Date().toISOString(),fields:f.fields});assert.equal(revoked.status,401);
+});
+await check('inline login snapshots withhold retained legacy audit contents',async()=>{
+ const user='synthetic-finance.localtest';
+ f.change(s=>{s.db.audit.push({id:'synthetic-login-audit',detail:'SYNTHETIC-LOGIN-AUDIT-SECRET'});
+  s.db.backups=[...(s.db.backups||[]),{id:'synthetic-login-backup',payload:'SYNTHETIC-LOGIN-BACKUP-SECRET'}];});
+ const out=await f.call('auth/logout',{method:'POST',token:f.tokens[user]});assert.equal(out.status,200);
+ const login=await f.call('auth/login',{method:'POST',body:{username:user,password:f.passwords[user]}});assert.equal(login.status,200,JSON.stringify(login.body));
+ assert.ok(login.body.inlineState,'synthetic login must exercise the inline state path');
+ assert.deepEqual(login.body.inlineState.db.audit,[]);assert.deepEqual(login.body.inlineState.db.backups,[]);
+ assert.equal(login.body.inlineState.db.meta.auditHistoryUnavailable,true);assert.equal(login.body.inlineState.db.meta.backupHistoryUnavailable,true);
+ assert.doesNotMatch(JSON.stringify(login.body),/SYNTHETIC-LOGIN-(AUDIT|BACKUP)-SECRET/);
+ assert.ok(f.state().db.audit.some(r=>r.id==='synthetic-login-audit'),'stored history remains intact');
+ assert.ok(f.state().db.backups.some(r=>r.id==='synthetic-login-backup'),'stored backup remains intact');
 });
 console.log(`Clinical API: ${checks} policy groups passed`);
