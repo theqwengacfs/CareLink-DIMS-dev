@@ -256,7 +256,8 @@ function navModel(user){
       { id:'boardworkspace', label:'Board & International Oversight', icon:'users', show:typeof BOARD_ROLE_IDS!=='undefined'&&BOARD_ROLE_IDS.includes(user.roleId) },
       { id:'execconsole', label:'Executive console', icon:'archive', show:has('exec.agenda') }
     ]},
-    { label:'Department life', show:has('library.read')||has('credit.view')||has('inventory.view')||has('intern.view')||has('ohs.view')||has('presence.view')||has('weather.view'), items:[
+    { label:'Department life', show:has('library.read')||has('credit.view')||has('inventory.view')||has('intern.view')||has('ohs.view')||has('presence.view')||has('weather.view')||(typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(user)), items:[
+      { id:'equipmentloans', label:'Office equipment loans', icon:'package', show:typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(user) },
       { id:'library', label:'Department library', icon:'book', show:has('library.read') },
       { id:'recognition', label:'C-DIMS coins', icon:'sparkles', show:has('credit.view') },
       { id:'evaluation', label:'Staff evaluation', icon:'target', show:has('credit.manage')||has('hr.view')||has('report.executive') },
@@ -454,21 +455,22 @@ function alertBox(kind, title, body){
 
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
-function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount}){
+function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true}){
   if(!stack && modalStack.length) closeAllModals();
   const back = document.createElement('div');
   back.className='modal-back';
   back.__initial = '';
+  back.__allowDraft = allowDraft;
   const formMatch = String(body||'').match(/data-form="([^"]+)"/);
   const autoFormId = formMatch ? formMatch[1] : '';
   let resolvedFooter = footer || '';
-  if(autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
+  if(allowDraft && autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
     resolvedFooter = resolvedFooter.replace(
       /(<button[^>]*data-act="(?:close-modal|modal-close)"[^>]*>[\s\S]*?<\/button>)/,
       `$1<button type="button" class="btn btn-ghost" data-act="draft-save-close" data-draftid="${esc(autoFormId)}">Save draft</button>`
     );
   }
-  const hasSavedDraft = autoFormId && typeof loadDraft === 'function' && loadDraft(autoFormId);
+  const hasSavedDraft = allowDraft && autoFormId && typeof loadDraft === 'function' && loadDraft(autoFormId);
   const restoredNote = hasSavedDraft
     ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b>Saved draft restored</b><span class="small"> Automatically restored from this device. Review fields before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
     : '';
@@ -503,6 +505,11 @@ function modalDirty(){
 }
 function closeModal(force){
   const back = modalStack[modalStack.length-1];
+  if(back && !force && back.__allowDraft===false && modalDirty()){
+    if(typeof window.confirm!=='function' || !window.confirm('Close this form without submitting? Your unsent entries will be lost.')) return;
+    closeAllModals();
+    return;
+  }
   try{
     if(back && !force && modalDirty()){
       const uidPref = (DB.db && DB.db.personalPrefs && AUTH.user && DB.db.personalPrefs[AUTH.user.id]) || {};

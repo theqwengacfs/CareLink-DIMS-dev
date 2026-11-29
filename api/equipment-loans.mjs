@@ -7,7 +7,56 @@ const COUNTIES = new Set(['kisumu','homabay']);
 const text = (v,n) => typeof v === 'string' && v.trim().length <= n ? v.trim() : '';
 const bad = (code,msg,status=400) => ({ok:false,code,msg,status});
 const initial = () => ({version:1,approvers:[],assets:[],loans:[],receipts:[]});
-const valid = l => l && l.version===1 && ['approvers','assets','loans','receipts'].every(k=>Array.isArray(l[k]));
+// Reject damaged ledgers instead of treating malformed quantities, duplicate
+// identifiers or orphaned loans as available equipment. This validates the
+// stored structure, not physical custody or cryptographic authenticity.
+function valid(l){
+ if(!l || l.version!==1 || !['approvers','assets','loans','receipts'].every(k=>Array.isArray(l[k])))return false;
+ const nonempty=(v,n=160)=>typeof v==='string' && v.length>0 && v.length<=n && v.trim()===v;
+ const eventList=events=>Array.isArray(events) && events.length>0 && events.every(e=>e && typeof e==='object' && !Array.isArray(e) && nonempty(e.action,32) && nonempty(e.by) && nonempty(e.at,64));
+ const approvers=new Set(),assets=new Map(),legacy=new Set(),loans=new Set(),receipts=new Set(),reservedCounts=new Map();
+ for(const a of l.approvers){
+  if(!a || !nonempty(a.userId) || !COUNTIES.has(a.countyId) || typeof a.active!=='boolean' || !eventList(a.events))return false;
+  const key=JSON.stringify([a.userId,a.countyId]);if(approvers.has(key))return false;approvers.add(key);
+  if(a.events.some((e,i)=>e.action!==(i%2===0?'appointed':'revoked')) || (a.events.at(-1).action==='appointed')!==a.active)return false;
+ }
+ for(const a of l.assets){
+  if(!a || !nonempty(a.id) || assets.has(a.id) || !COUNTIES.has(a.countyId) || !nonempty(a.name) ||
+     !Number.isSafeInteger(a.count) || a.count<0 || a.count>100000 || !Number.isSafeInteger(a.version) || a.version<1 ||
+     !Array.isArray(a.counts) || a.counts.length!==a.version || !nonempty(a.createdBy) || !nonempty(a.createdAt,64))return false;
+  if(a.legacyItemId!==null && a.legacyItemId!==undefined){
+   if(!nonempty(a.legacyItemId) || legacy.has(a.legacyItemId))return false;legacy.add(a.legacyItemId);
+  }
+  if(a.counts.some(c=>!c || !Number.isSafeInteger(c.count) || c.count<0 || c.count>100000 || !nonempty(c.by) || !nonempty(c.at,64)) || a.counts.at(-1).count!==a.count)return false;
+  assets.set(a.id,a);
+ }
+ for(const r of l.loans){
+  const asset=r && assets.get(r.assetId);
+  if(!r || !nonempty(r.id) || loans.has(r.id) || !asset || r.countyId!==asset.countyId || !nonempty(r.requestedBy) ||
+     !Number.isSafeInteger(r.quantity) || r.quantity<1 || r.quantity>100000 || !nonempty(r.purpose,280) || !isoDay(r.dueDate) ||
+     !['requested','approved','issued','returned','declined','cancelled'].includes(r.status) ||
+     !Number.isSafeInteger(r.version) || r.version<1 || !eventList(r.events) || r.events.length!==r.version ||
+     r.events[0].action!=='requested' || r.events.at(-1).action!==r.status)return false;
+  const next={requested:['approved','declined','cancelled'],approved:['issued','cancelled'],issued:['returned'],returned:[],declined:[],cancelled:[]};
+  for(let i=1;i<r.events.length;i++){
+   const event=r.events[i],previous=r.events[i-1];
+   if(!next[previous.action]?.includes(event.action) ||
+      (['approved','issued','returned'].includes(event.action) && event.by===r.requestedBy) ||
+      (event.action==='cancelled' && event.by!==r.requestedBy))return false;
+  }
+  if(r.events[0].by!==r.requestedBy)return false;
+  loans.add(r.id);
+  if(r.status==='approved'||r.status==='issued')reservedCounts.set(r.assetId,(reservedCounts.get(r.assetId)||0)+r.quantity);
+ }
+ for(const [id,count] of reservedCounts)if(!Number.isSafeInteger(count) || count>assets.get(id).count)return false;
+ for(const r of l.receipts){
+  if(!r || !/^[A-Za-z0-9_-]{12,100}$/.test(r.id||'') || receipts.has(r.id) || !nonempty(r.actor) ||
+     !['appoint','revoke','register','recount','request','approve','decline','issue','return','cancel'].includes(r.command) ||
+     typeof r.digest!=='string' || !/^[0-9a-f]{64}$/.test(r.digest) || !nonempty(r.at,64))return false;
+  receipts.add(r.id);
+ }
+ return true;
+}
 export const isEquipmentStaff = u => !!u && STAFF.has(u.roleId) && !!u.userId && COUNTIES.has(u.countyId);
 const staff = isEquipmentStaff;
 const appointed = (l,u,county) => staff(u) && u.countyId===county && l.approvers.some(a=>a.userId===u.userId && a.countyId===county && a.active===true);
@@ -90,5 +139,8 @@ export function equipmentLoanCommand(value,user,command,payload,ctx){
   loan.status=to;loan.version++;loan.events.push({action:to,at:now,by:user.userId});result=loan;
  }
  l.receipts.push({id:ctx.requestId,actor:user.userId,command,digest:ctx.digest,at:now});
+ // The caller commits only a completely valid result; e.g. an ID collision
+ // must not turn a valid ledger into an ambiguous one.
+ if(!valid(l))return bad('ledger_invalid','Loan ledger requires administrator recovery.',503);
  return {ok:true,ledger:l,record:result};
 }

@@ -20,7 +20,9 @@ const mixed=await send([
 ]);
 assert.equal(mixed.status,200);
 assert.equal(mixed.body.rejected.length,4);
-assert.deepEqual(mixed.body.rejected.slice(0,3).map(x=>x.index),[0,1,2]);
+assert.deepEqual(mixed.body.rejected.map(x=>x.index),[0,1,2,3]);
+assert.deepEqual(mixed.body.results.map(x=>[x.index,x.status]),[[0,'rejected'],[1,'rejected'],[2,'rejected'],[3,'rejected'],[4,'processed']]);
+assert.equal(JSON.stringify(mixed.body.results).includes('synthetic-content-must-not-appear'),false);
 assert.equal(mixed.body.rejected[3].reason,'invalid_preference_key');
 assert.equal(JSON.stringify(mixed.body).includes('synthetic-content-must-not-appear'),false);
 assert.equal(f.state().db.syntheticRows[0].note,'synthetic-value');
@@ -40,8 +42,17 @@ const oldOverrides=JSON.stringify(user().permOverrides ?? null), oldName=user().
 const self=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[{c:'users',id:userId,set:{permOverrides:{grant:['inventory.manage'],deny:[]},name:'Synthetic forged name'}}]}});
 assert.equal(self.status,200);assert.equal(self.body.rejected[0].reason,'account_admin_required');
 assert.equal(JSON.stringify(user().permOverrides ?? null),oldOverrides);assert.equal(user().name,oldName,'a mixed rejected profile patch is not partially applied');
-const own=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[{c:'users',id:userId,set:{name:'Synthetic legitimate profile'}}]}});
-assert.equal(own.body.rejected.length,0);assert.equal(user().name,'Synthetic legitimate profile');
+for(const [field,value] of [['roleId','chief'],['active',false],['password','SyntheticNeverPersist'],['hash','SyntheticNeverPersist']]){
+ const r=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[{c:'users',id:userId,set:{[field]:value,name:'Synthetic should not save'}}]}});
+ assert.equal(r.body.rejected[0].reason,'account_admin_required',field);
+ assert.equal(user().name,oldName,'mixed profile update rejected for '+field);
+ assert.doesNotMatch(JSON.stringify(r.body),/SyntheticNeverPersist/);
+}
+const own=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[
+ {c:'users',id:userId,set:{name:'Synthetic legitimate profile'}},
+ {c:'users',id:userId,set:{permOverrides:{grant:['inventory.manage']}}}]}});
+assert.deepEqual(own.body.results,[{index:0,status:'processed'},{index:1,status:'rejected',reason:'account_admin_required'}]);
+assert.equal(own.body.rejected[0].index,1);assert.equal(user().name,'Synthetic legitimate profile');
 const admin=await send([{c:'users',id:userId,set:{permOverrides:{grant:[],deny:['inventory.manage']}}}]);
 assert.equal(admin.body.rejected.length,0);assert.deepEqual(user().permOverrides,{grant:[],deny:['inventory.manage']});
 console.log('State patch accounting: malformed rows reported, oversized batches rejected atomically, and self-granted permission overrides refused in synthetic fixtures.');

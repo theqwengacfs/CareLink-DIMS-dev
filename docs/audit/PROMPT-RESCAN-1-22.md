@@ -8,7 +8,7 @@ Scope: a repository-only review of the verbatim [Android and 19-point extension]
 |---|---|
 | Android project and real testing | 13, 22: `android/` is the requested Capacitor project; secure native authentication, offline design, build and real-device acceptance remain open. |
 | 1 Public health and surveillance | 2, 4: source conditions/net labels are provisional and not a statutory or clinical report. |
-| 2 Staff borrowing | 5: default-off server pilot only; no approved production inventory, custodian assignments or UI. |
+| 2 Staff borrowing | 5: default-off development ledger and online staff/custodian UI; no approved production inventory, persistent retry recovery or real custodian assignments. |
 | 3 Adult BMI and child MUAC | 2, 6: existing measurement provenance and clinical standards require review; no unvalidated classification is presented as clinical advice. |
 | 4 Food procurement and bag rules | 7–8: source contains the recipes and split; approved pricing, inpatient episodes, issue and reconciliation are not implemented. Packet size for additional milk is not specified. |
 | 5 Focal in/outpatient distinction | 8: historical form categories are not proof of a current episode. |

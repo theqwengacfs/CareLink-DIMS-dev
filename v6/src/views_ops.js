@@ -834,7 +834,7 @@ function buildReportDoc(type, params, user){
       ${q.map(i=>`<tr><td>${esc(titleCase(i.level))}</td><td>${esc(i.text)}</td><td>${i.level==='crit'?'Responsible department':'Data officer'}</td></tr>`).join('')||'<tr><td colspan="3">No findings</td></tr>'}
       </tbody></table>
       <h4>Audit trail integrity</h4>
-      <p style="font-size:12px">${(()=>{const v=AUDIT.verify(); return `${v.entries} entries · hash chain ${v.ok?'intact':'BROKEN at '+v.broken.join(', ')}`;})()}</p>`;
+      <p style="font-size:12px">${(()=>{const v=AUDIT.verify(); return v.unavailable?'Shared audit history withheld; integrity not verified.':`${v.entries} entries · hash chain ${v.ok?'intact':'BROKEN at '+v.broken.join(', ')}`;})()}</p>`;
     return reportShell({ title:'Data Quality & Integrity Report', sub:'Validation, duplicate detection and reconciliation gaps', meta: metaBase(), body, classification:'Restricted departmental' });
   }
 

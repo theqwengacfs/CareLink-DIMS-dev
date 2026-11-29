@@ -171,4 +171,32 @@ run(`INK_PAD.reset('long-test'); INK_PAD.down('long-test',{clientX:1,clientY:1,p
  for(let i=0;i<5001;i++) INK_PAD.move('long-test',{clientX:2,clientY:2,pointerId:5},null);`);
 ok('unbounded raw events invalidate the partial stroke',run(`Boolean(INK_PAD.error('long-test')) && INK_PAD.record('long-test')===null`));
 
+/* Session changes must never transfer or erase another session's mark. */
+{
+  const c=makeCtx();
+  c.run(`AUTH.user={id:'synthetic-a',username:'a'};AUTH.session={token:'session-a'};
+    globalThis.__sessionA=AUTH.session;
+    INK_PAD.down('owner-pad',{clientX:1,clientY:1,pointerId:1,pointerType:'pen'},null);
+    INK_PAD.up('owner-pad',{clientX:10,clientY:12,pointerId:1},null);`);
+  // Compare the same capture metadata: record() normally stamps each read.
+  const saved=c.run(`JSON.stringify(INK_PAD.record('owner-pad',{at:'2026-01-01T00:00:00.000Z'}))`);
+  c.run(`AUTH.user={id:'synthetic-b',username:'b'};AUTH.session={token:'session-b'};`);
+  ok('a different account cannot see, record, overwrite or clear another session mark',c.run(`
+    INK_PAD.points('owner-pad')===0 && INK_PAD.record('owner-pad')===null && INK_PAD.svg('owner-pad')==='' &&
+    /earlier session/.test(INK_PAD.error('owner-pad')) && INK_PAD.reset('owner-pad')===false &&
+    INK_PAD.down('owner-pad',{clientX:5,clientY:5,pointerId:2},null)===false`));
+  c.run(`AUTH.user={id:'synthetic-a',username:'a'};AUTH.session={token:'new-session-a'};`);
+  ok('the same account in a new session cannot reuse earlier ink',c.run(`INK_PAD.record('owner-pad')===null && /earlier session/.test(INK_PAD.error('owner-pad'))`));
+  c.run(`AUTH.session=__sessionA;`);
+  ok('the original session can still access its unchanged in-memory mark',c.run(`JSON.stringify(INK_PAD.record('owner-pad',{at:'2026-01-01T00:00:00.000Z'}))`)===saved);
+  c.run(`INK_PAD.padFor('empty-owner-pad');AUTH.user={id:'synthetic-b',username:'b'};AUTH.session={};`);
+  ok('an untouched pad can be used by a later session',c.run(`INK_PAD.down('empty-owner-pad',{clientX:2,clientY:2,pointerId:3},null)`));
+  c.run(`globalThis.__sessionB=AUTH.session;AUTH.user={id:'synthetic-a',username:'a'};AUTH.session=__sessionA;`);
+  ok('another session cannot finish or erase an in-progress stroke',c.run(`
+    !INK_PAD.up('empty-owner-pad',{clientX:12,clientY:12,pointerId:3},null) &&
+    !INK_PAD.reset('empty-owner-pad') && /earlier session/.test(INK_PAD.error('empty-owner-pad'))`));
+  c.run(`AUTH.user={id:'synthetic-b',username:'b'};AUTH.session=__sessionB;`);
+  ok('the original session can finish its preserved in-progress stroke',c.run(`
+    INK_PAD.up('empty-owner-pad',{clientX:12,clientY:12,pointerId:3},null) && INK_PAD.points('empty-owner-pad')>0`));
+}
 console.log(`stylus-handwriting: ${passed} checks passed`);

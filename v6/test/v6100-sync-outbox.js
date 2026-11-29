@@ -65,7 +65,7 @@ function hostedCtx() {
       location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
       navigator: { userAgent: 'outbox-test' },
       performance: { now: () => Date.now() },
-      sessionStorage: { getItem: () => 'tablet-token', setItem(){}, removeItem(){} },
+      sessionStorage: { getItem: key => key==='carelink.session' ? 'tablet-token' : null, setItem(){}, removeItem(){} },
     });
     /* The same browser profile keeps localStorage, so copy the durable keys. */
     reloaded.ctx.localStorage.setItem('carelink.sync.outbox', c.ctx.localStorage.getItem('carelink.sync.outbox'));
@@ -300,6 +300,28 @@ function hostedCtx() {
     await c.run('SYNC.push()');
     check('normal push treats an incomplete success response as unknown and retains pending work', c.run(`__calls===1 && SYNC.heldOutbox()===1 && SYNC.patches().length===1 && /may already/.test(SYNC.message)`));
   }
+  for(const results of [[],[{index:0,status:'processed'},{index:0,status:'processed'}],[{index:0,status:'rejected',reason:'wrong'}],[{index:1,status:'processed'}]]){
+    const c=hostedCtx();c.ctx.__results=results;
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-indexed',notes:'Synthetic pending'});APPX.dirty=true;
+      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[],results:__results}});`);
+    await c.run('SYNC.push()');
+    check('incomplete, duplicate or inconsistent indexed outcomes are treated as unknown and retained',c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===1 && /incomplete/.test(SYNC.message)`));
+  }
+  {
+    const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-indexed',notes:'Synthetic pending'});APPX.dirty=true;
+      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'wrong',id:'wrong',reason:'scope_denied'}],results:[{index:0,status:'rejected',reason:'scope_denied'}]}});`);
+    await c.run('SYNC.push()');
+    check('indexed refusal retains the original input instead of trusting response identifiers',c.run(`SYNC.heldOutbox()===1 && SYNC.patches()[0].id==='synthetic-indexed'`));
+  }
+  {
+    const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-indexed',notes:'Synthetic pending'});APPX.dirty=true;
+      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[],results:[{index:0,status:'processed'}]}});`);
+    await c.run('SYNC.push()');
+    check('a complete indexed processing response can advance the normal shadow',c.run(`SYNC.patches().length===0 && SYNC.heldOutbox()===0`));
+  }
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();DB.db['bad.collection']=[];AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db['bad.collection'].push({id:'synthetic-row',note:'Synthetic rejected content'});APPX.dirty=true;
@@ -369,6 +391,17 @@ function hostedCtx() {
     await c.run('SYNC.push()');
     check('a response loss still pauses retries even if the user reverted the local diff during flight',
       c.run(`__calls===1 && SYNC.heldOutbox()===0 && SYNC.unconfirmedOutbox() && SYNC.label()==='Save outcome unconfirmed'`));
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'synthetic-before-refresh',notes:'Synthetic pending work'});
+      globalThis.__refreshCalls=0;SYNC._json=async()=>{__refreshCalls++;return {ok:true,body:{db:DB.blank(),rev:13}};};`);
+    const before=c.run('JSON.stringify(DB.db.visits)');
+    const pull=await c.run(`SYNC.pullFull({inlineState:{db:DB.blank(),rev:13}})`);
+    const adopt=c.run(`SYNC.adoptRemote(DB.blank(),13,'synthetic')`);
+    check('a refresh or direct snapshot adoption cannot replace already pending active-workspace edits',
+      pull===false && adopt===false && c.run(`__refreshCalls===0 && SYNC.rev===12 && SYNC.patches().length===1 && SYNC.readOutbox().status==='absent'`) && c.run('JSON.stringify(DB.db.visits)')===before);
   }
   for(const transport of ['paged','fast']){
     const c=hostedCtx();let resolve;const deferred=new Promise(done=>{resolve=done;});c.ctx.__request=deferred;c.ctx.__transportKind=transport;
@@ -468,6 +501,47 @@ function hostedCtx() {
       storage.getItem('carelink.sync.outbox')===raw && c.run(`SYNC.readOutbox().status==='unavailable' && SYNC.unconfirmedOutbox() && SYNC._outboxBlocked`));
   }
   {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'synthetic-pending-signout',notes:'SYNTHETIC-PRIVATE-HELD'});
+      globalThis.__requests=[];SYNC._json=async(url)=>{__requests.push(url);return {ok:true,status:200,body:{ok:true}};};`);
+    const before=c.run('JSON.stringify(DB.db.visits)'),shadow=c.run('JSON.stringify(SYNC._shadow)');
+    check('sign-out can end the server session while retaining the active workspace and its shadow',
+      await c.run('SYNC.logout()')===true && c.run(`!SYNC.sessionToken && SYNC._transitionWorkPending`) && c.run('JSON.stringify(SYNC._shadow)')===shadow && c.run('JSON.stringify(DB.db.visits)')===before);
+    c.run('AUTH.logout()');
+    const login=await c.run(`SYNC.login('synthetic.other','synthetic-password','synthetic-device')`);
+    check('later sign-in, including a password-gated account, cannot replace work from the signed-out session',
+      !login.ok && login.code==='work_recovery_required' && c.run(`__requests.length===1 && __requests[0]==='api/auth/logout' && SYNC._transitionWorkPending`) && c.run('JSON.stringify(DB.db.visits)')===before && !login.error.includes('SYNTHETIC-PRIVATE-HELD'));
+  }
+  {
+    const c=hostedCtx();let resolve;const pending=new Promise(done=>{resolve=done;});c.ctx.__request=pending;
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rebase();APPX.dirty=false;
+      SYNC._json=()=>__request;`);
+    const logout=c.run('SYNC.logout()');
+    c.run(`DB.db.visits.push({id:'synthetic-edit-during-signout'});APPX.dirty=true;`);
+    resolve({ok:true,body:{ok:true}});
+    check('work created while sign-out is in flight also guards the session transition',
+      await logout===true && c.run(`SYNC._transitionWorkPending && !SYNC.sessionToken && DB.db.visits[0].id==='synthetic-edit-during-signout'`));
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'synthetic-idle-pending'});globalThis.__alerts=[];toast=(...args)=>__alerts.push(args);render=()=>{};`);
+    c.run(`SESSION.expire('inactivity')`);
+    const login=await c.run(`SYNC.login('synthetic.other','synthetic-password','synthetic-device')`);
+    check('inactivity still signs out while preserving pending workspace and blocking unsafe replacement',
+      !login.ok && login.code==='work_recovery_required' && c.run(`!AUTH.user && !SYNC.sessionToken && SYNC._transitionWorkPending && DB.db.visits[0].id==='synthetic-idle-pending' && /may be unconfirmed/.test(__alerts[0][1])`));
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'synthetic-pending-switch'});globalThis.__switchLogout=0;globalThis.__switchToast=[];
+      SYNC.logout=async()=>{__switchLogout++;return true;};toast=(...args)=>__switchToast.push(args);`);
+    await c.run(`ACCOUNT_SWITCHER.executeLiveSwitch({get:k=>k==='username'?'synthetic.other':'synthetic-password'})`);
+    check('account switching does not sign out over already pending work',
+      c.run(`__switchLogout===0 && AUTH.user.username==='synthetic.owner' && DB.db.visits[0].id==='synthetic-pending-switch' && /Switch paused/.test(__switchToast[0][0])`));
+  }
+  {
     const listeners={},messages=[];
     const c=makeCtx({window:{addEventListener:(event,fn)=>{(listeners[event] ||= []).push(fn);},scrollTo(){},print(){}},
       navigator:{onLine:true},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){}});
@@ -483,6 +557,90 @@ function hostedCtx() {
     listeners.online[0]();
     check('reconnection with unreadable work warns without showing its contents',
       messages.at(-1)[2]==='warn' && /cannot be checked/.test(messages.at(-1)[1]) && !/synthetic unreadable/.test(messages.at(-1)[1]));
+  }
+  // In-flight reads must not apply an earlier session's response to a later one.
+  for(const operation of ['pullFull','tick','_catchUpDeltasSince']){
+    const c=hostedCtx(); let resolve; c.ctx.__request=new Promise(done=>{resolve=done;});
+    c.run(`DB.db=DB.blank();DB.db.visits=[{id:'current-workspace'}];AUTH.user={id:'owner',username:'owner'};
+      SYNC.storeToken('old-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+      SYNC._tryFastPackPull=async()=>null;SYNC._json=()=>__request;`);
+    const task=c.run(operation==='pullFull'?'SYNC.pullFull()':operation==='tick'?'SYNC.tick()':'SYNC._catchUpDeltasSince(12)');
+    await Promise.resolve();
+    c.run(`SYNC.storeToken('new-token');AUTH.user={id:'other',username:'other'};`);
+    resolve({ok:true,body:{db:{meta:{},visits:[{id:'wrong-session'}]},patches:[{c:'visits',id:'wrong-session',op:'upsert',v:{id:'wrong-session'}}],rev:13}});
+    await task;
+    check(`${operation} discards a response after the session changes`,c.run(`SYNC.sessionToken==='new-token' && DB.db.visits.length===1 && DB.db.visits[0].id==='current-workspace' && SYNC.rev===12`));
+  }
+  {
+    const c=hostedCtx();let resolve;c.ctx.__request=new Promise(done=>{resolve=done;});
+    c.run(`SYNC.storeToken('old-token');AUTH.user={id:'old'};fetch=()=>__request;`);
+    const task=c.run(`SYNC._json('api/state')`);
+    c.run(`SYNC.storeToken('new-token');AUTH.user={id:'new'};`);
+    resolve({ok:false,status:401,json:async()=>({code:'session_superseded'})});
+    const result=await task;
+    check('an old 401 cannot expire a newer session',result.body.code==='session_changed' && c.run(`SYNC.sessionToken==='new-token' && AUTH.user.id==='new'`));
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};AUTH.online=true;SYNC.storeToken('token');SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'private-synthetic'});globalThis.__persist=0;DB.persistState=()=>{__persist++;};render=()=>{};toast=()=>{};`);
+    c.run(`SESSION.expire('inactivity')`);
+    check('hosted expiry does not persist a whole workspace after ending the session',c.run(`__persist===0 && DB.db.visits[0].id==='private-synthetic' && SYNC._transitionWorkPending`));
+  }
+  for(const fails of [false,true]){
+    const c=hostedCtx();let resolve,reject;c.ctx.__request=new Promise((ok,no)=>{resolve=ok;reject=no;});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'old',username:'old'};SYNC.storeToken('old-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'old-edit'});APPX.dirty=true;SYNC._json=()=>__request;`);
+    const task=c.run('SYNC.push()');
+    c.run(`SYNC.storeToken('new-token');AUTH.user={id:'new',username:'new'};DB.db.visits=[{id:'new-workspace'}];`);
+    const shadow=c.run('JSON.stringify(SYNC._shadow)');
+    if(fails)reject(Error('synthetic network failure'));else resolve({ok:true,body:{rev:13,rejected:[]}});
+    await task;
+    check(`a ${fails?'failed':'successful'} old push does not rebase or hold the new session workspace`,
+      c.run(`SYNC.rev===12 && DB.db.visits[0].id==='new-workspace' && SYNC._unknownPushOutcome && SYNC._transitionWorkPending && SYNC.readOutbox().status==='absent'`) && c.run('JSON.stringify(SYNC._shadow)')===shadow);
+  }
+  // A small tab-scoped warning may survive reload; it is not a work backup.
+  {
+    const values=new Map();const session={getItem:k=>values.has(k)?values.get(k):null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+    const c=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};AUTH.online=true;SYNC.storeToken('private-token');SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'SYNTHETIC-SECRET'});SYNC._json=async()=>({ok:true,body:{}});`);
+    await c.run('SYNC.logout()');
+    check('transition warning contains no workspace data or identity',values.get('carelink.sync.transition-review')==='1' && !values.get('carelink.sync.transition-review').includes('SYNTHETIC-SECRET'));
+    const reloaded=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session});
+    reloaded.ctx.__count=0;reloaded.run(`SYNC._json=async()=>{__count++;return {ok:true,body:{}};};`);
+    const resumed=await reloaded.run('tryResumeSession()');
+    await reloaded.run('SYNC.start()');
+    const pulled=await reloaded.run('SYNC.pullFull()');
+    const result=await reloaded.run(`SYNC.login('other','password','device')`);
+    check('reload blocks resume, startup, direct snapshot reads and sign-in while the transition warning remains',
+      !resumed && !pulled && !result.ok && result.code==='work_recovery_required' && reloaded.ctx.__count===0 && reloaded.run(`SYNC.state==='error' && /earlier session/.test(SYNC.message)`));
+  }
+  {
+    const values=new Map();const session={getItem:k=>values.has(k)?values.get(k):null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+    const c=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};SYNC.storeToken('token');SYNC.rebase();APPX.dirty=false;SYNC._json=async()=>({ok:true,body:{}});`);
+    await c.run('SYNC.logout()');
+    check('clean sign-out does not create a transition warning',!values.has('carelink.sync.transition-review'));
+  }
+  {
+    const values=new Map();const session={getItem:k=>values.has(k)?values.get(k):null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+    const c=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};SYNC.storeToken('token');SYNC.rebase();DB.db.visits.push({id:'synthetic'});SYNC._json=async()=>{throw Error('lost response');};`);
+    await c.run('SYNC.push()');
+    check('an unknown push outcome leaves a non-sensitive reload warning',values.get('carelink.sync.transition-review')==='1' && c.run('SYNC._unknownPushOutcome'));
+  }
+  {
+    const values=new Map();const session={getItem:k=>values.has(k)?values.get(k):null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+    const c=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session,fetch:async()=>({ok:true})});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};SYNC.storeToken('token');SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'synthetic'});SYNC.releaseOnExit();`);
+    check('best-effort page exit marks a known pending session without storing its contents',values.get('carelink.sync.transition-review')==='1' && c.run(`!SYNC.sessionToken`));
+  }
+  {
+    const c=hostedCtx();c.ctx.sessionStorage.setItem=()=>{throw Error('synthetic unavailable');};
+    c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};SYNC.storeToken('token');SYNC.rebase();DB.db.visits.push({id:'synthetic'});SYNC.protectSessionTransition();`);
+    check('storage failure leaves the in-memory transition guard active',c.run('SYNC.transitionReviewPending() && SYNC._transitionWorkPending'));
   }
   console.log(`sync-outbox: ${passed} checks passed`);
 })().catch((error) => {

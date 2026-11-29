@@ -1,6 +1,9 @@
 /* Isolated authenticated hosted handler tests; no real inventory or accounts. */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import {clinicalFixture} from './clinical-api-fixture.mjs';
+import {equipmentLoanCommand} from '../../api/equipment-loans.mjs';
 const f=await clinicalFixture();
 const chief='chief', custodian='synthetic-assistant.localtest', caregiver='caregiver.nairobird', finance='synthetic-finance.localtest', homa='synthetic-homa-assistant.localtest';
 f.change(s=>{s.db.inventoryItems=[{id:'synthetic-asset',item:'Synthetic charger',qty:99,loc:'Synthetic office'}];});
@@ -81,9 +84,66 @@ await ok(chief,'revoke',{countyId:'kisumu',userId:'fx-assistant'});
 assert.equal((await command(custodian,'approve',{loanId:retry.record.id,version:retry.record.version})).status,403);
 assert.equal((await command(custodian,'register',{countyId:'kisumu',name:'Another',count:1,confirmPhysicalCount:true})).status,403);
 const preserved=f.state().equipmentLoanLedger;
-f.change(s=>{s.equipmentLoanLedger={version:1,assets:'malformed'};});
-assert.equal((await read(chief)).body.code,'ledger_invalid');
-assert.equal((await command(chief,'appoint',appoint)).body.code,'ledger_invalid');
-assert.equal(f.state().equipmentLoanLedger.assets,'malformed','malformed state is not overwritten');
+const corruptions=[
+ l=>{l.assets='malformed';},
+ l=>{l.approvers.push(structuredClone(l.approvers[0]));},
+ l=>{l.approvers[0].active=!l.approvers[0].active;},
+ l=>{l.assets.push(structuredClone(l.assets[0]));},
+ l=>{l.assets[0].count=-1;},
+ l=>{l.assets[0].counts.at(-1).count=999;},
+ l=>{l.loans[0].assetId='synthetic-orphan';},
+ l=>{l.loans[0].countyId='homabay';},
+ l=>{l.loans.push(structuredClone(l.loans[0]));},
+ l=>{l.loans[0].events.at(-1).action='approved';},
+ l=>{l.loans[0].events[1].by=l.loans[0].requestedBy;},
+ l=>{l.receipts.push(structuredClone(l.receipts[0]));},
+ l=>{l.receipts[0].digest='invalid';},
+ l=>{l.loans[0].status='issued';l.loans[0].quantity=2;l.loans[0].events.pop();l.loans[0].version--;},
+];
+for(const corrupt of corruptions){
+ const broken=structuredClone(preserved);corrupt(broken);
+ f.change(s=>{s.equipmentLoanLedger=broken;});
+ const before=JSON.stringify(f.state().equipmentLoanLedger);
+ assert.equal((await read(chief)).body.code,'ledger_invalid');
+ assert.equal((await command(chief,'appoint',appoint)).body.code,'ledger_invalid');
+ assert.equal(JSON.stringify(f.state().equipmentLoanLedger),before,'invalid ledger must not be replaced');
+}
 f.change(s=>{s.equipmentLoanLedger=preserved;});
-console.log('Equipment-loan API: authenticated role, county, appointment, stock, custody history, idempotency, conflict and storage-failure checks passed.');
+
+// A duplicate receipt remains queryable at audit capacity, but a new action
+// must not cause appendServerAudit to drop an older entry.
+const oldAudit=f.state().audit;
+f.change(s=>{s.audit=Array.from({length:5000},(_,i)=>({id:'synthetic-audit-'+i}));});
+const beforeCapacity=JSON.stringify(f.state().equipmentLoanLedger),auditAtCapacity=JSON.stringify(f.state().audit);
+assert.equal((await command(chief,'appoint',appoint,'synthetic-appointment-001')).body.duplicate,true);
+const blocked=await command(chief,'appoint',{countyId:'kisumu',userId:'fx-finance',confirmCustodian:true},'synthetic-capacity-request');
+assert.equal(blocked.status,503);assert.equal(blocked.body.code,'equipment_audit_capacity');
+assert.equal(JSON.stringify(f.state().equipmentLoanLedger),beforeCapacity);
+assert.equal(JSON.stringify(f.state().audit),auditAtCapacity);
+f.change(s=>{s.audit=oldAudit;});
+
+// Current manifest must not recover an older ledger without its receipt.
+// Force a compressed envelope to verify the real head writer as well.
+f.change(s=>{s.db.meta.syntheticPadding='x'.repeat(140000);});
+const previous=f.state();
+assert.equal((await command(chief,'appoint',{countyId:'kisumu',userId:'fx-finance',confirmCustodian:true},'synthetic-recovery-appoint')).status,200);
+const newer=f.state(),liveRoot=f.kv.get('carelink_cloud_v66');
+const digest=crypto.createHash('sha256').update(JSON.stringify(newer.equipmentLoanLedger)).digest('hex');
+assert.equal(JSON.parse(liveRoot).head.equipmentLoanRecoveryDigest,digest,'the actual compressed head binds the current loan ledger');
+// Inject a synthetic ID collision and check no invalid ledger is returned or
+// input mutated, regardless of the random-ID provider's normal guarantees.
+const collisionInput=structuredClone(newer.equipmentLoanLedger),collisionBefore=JSON.stringify(collisionInput);
+const syntheticCtx={requestId:'synthetic-collision-001',digest:'a'.repeat(64),now:'2029-01-01T00:00:00.000Z',today:'2029-01-01',
+ id:()=>collisionInput.assets[0].id,activeStaff:()=>true,existingInventoryItem:()=>true};
+const collision=equipmentLoanCommand(collisionInput,{userId:'fx-finance',roleId:'finance',countyId:'kisumu'},'register',
+ {countyId:'kisumu',name:'Synthetic extra',count:1,confirmPhysicalCount:true},syntheticCtx);
+assert.equal(collision.code,'ledger_invalid');assert.equal(JSON.stringify(collisionInput),collisionBefore);
+f.kv.set('synthetic-equipment-old-shard',zlib.gzipSync(Buffer.from(JSON.stringify(previous))).toString('base64'));
+const brokenRoot=JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:newer.rev,saved:newer.saved,shardCount:1,shardKeys:['synthetic-equipment-missing-shard'],shardDigests:['bad'],prevShardKeys:['synthetic-equipment-old-shard'],head:{rev:newer.rev,equipmentLoanRecoveryDigest:digest}});
+const {__resetCloudCachesForTests}=await import('../../api/index.js');
+f.kv.set('carelink_cloud_v66',brokenRoot);__resetCloudCachesForTests();
+try{
+ assert.equal((await f.call('state',{token:f.tokens[chief]})).status,503,'recovery must not accept an older ledger without the current receipt');
+ assert.equal(f.kv.get('carelink_cloud_v66'),brokenRoot,'failed recovery must preserve the manifest');
+}finally{f.kv.set('carelink_cloud_v66',liveRoot);__resetCloudCachesForTests();}
+console.log('Equipment-loan API: authenticated roles, scoped lifecycle, idempotency, malformed ledger, audit capacity and stale-shard preservation passed.');

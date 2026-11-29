@@ -713,13 +713,13 @@ function renderGovernanceHub(user){
   return pageHead('Credentials, Four-Office Recovery & Sync Policy',
     'Official credential provisioning, one-time activation codes, 24-hour emergency recovery codes, unanimous four-office password overwrite governance, real-time sync policy and audit chain verification.',
     `${isChief ? `<button class="btn btn-sm btn-primary" data-act="gov-export-master">${ic('download',15)} Export official master credentials (.txt)</button>` : ''}
-     <button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('shieldcheck',15)} Verify audit chain (${chain.ok?'intact':'alert'})</button>`)
+     <button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('shieldcheck',15)} Verify audit chain (${chain.unavailable?'unavailable':chain.ok?'intact':'alert'})</button>`)
 
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Official accounts', num((DB.db.users||[]).length), `${(DB.db.users||[]).filter(u=>u.mustChange).length} awaiting first-login password change`, 'info', 'users')}
       ${kpi('Pending account requests', num(openReqs.length), `${(DB.db.pendingActivations||[]).filter(a=>!a.used).length} active ACT codes`, openReqs.length?'warn':'ok', 'userplus')}
       ${kpi('Recovery ceremonies', num((DB.db.passwordCeremonies||[]).filter(c=>c.stage!=='completed').length), office?`Your vote seat: ${office}`:'Observer / County role', 'info', 'key')}
-      ${kpi('Audit hash chain', chain.ok ? 'Verified' : 'Broken', `${num((DB.db.audit||[]).length)} tamper-evident entries`, chain.ok?'ok':'crit', 'shieldcheck')}
+      ${kpi('Audit hash chain', chain.unavailable?'Unavailable':chain.ok?'Verified':'Broken', chain.unavailable?'Shared history withheld':`${num((DB.db.audit||[]).length)} local entries`, chain.unavailable?'warn':chain.ok?'ok':'crit', 'shieldcheck')}
     </div>`
 
   + card('Four-Office Unanimous Password Governance Protocol', `

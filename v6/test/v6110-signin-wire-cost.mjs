@@ -162,7 +162,9 @@ const unpacked = JSON.parse(zlib.gunzipSync(Buffer.from(pack0Body.part0, 'base64
 const packPatients = (unpacked.db.patients || []).length;
 const plainPatients = (plainBody.db.patients || []).length;
 
-/* the sign-in fast path: same owner at the host revision downloads nothing */
+/* Measure the no-op delta endpoint separately. Sign-in no longer uses this
+   probe to reuse a cached snapshot, because equal revisions do not prove that
+   the cached projection reflects current authorization or privacy policy. */
 calls.length = 0; bytes = 0;
 const probe = await browser.fetch(`api/state?since=${pack0Body.rev}&deltaOnly=1`, { headers: { Authorization: `Bearer ${token}` } });
 const probeBody = await probe.json();

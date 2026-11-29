@@ -212,7 +212,7 @@ const PROD_SETUP = {
       if (SYNC.stopPolling) SYNC.stopPolling();
       if (SYNC.storeToken) SYNC.storeToken(null);
     }
-    if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout();
+    if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:!hosted});
     if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
     if (typeof APPX !== 'undefined') APPX.dirty = false;
     return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: hosted, rev: hosted ? SYNC.rev : 0 };
@@ -223,7 +223,7 @@ const PROD_SETUP = {
      expiring temporary passwords; only explicitly attested mailboxes are
      returned. Unconfirmed seats and the Chief credential are never reissued. */
   async activateSystemGlobally(opts = {}) {
-    const actor = (typeof SILENT_OVERRIDE !== 'undefined' && SILENT_OVERRIDE.realActor()) || AUTH.user;
+    let actor = (typeof SILENT_OVERRIDE !== 'undefined' && SILENT_OVERRIDE.realActor()) || AUTH.user;
     if (!actor || actor.roleId !== 'chief') {
       toast('Chief System Administrator Only', 'Only the Chief System Administrator can Activate System Globally.', 'err');
       return null;
@@ -236,18 +236,31 @@ const PROD_SETUP = {
       toast('Sign in required', 'Global activation must be confirmed by the shared online Chief Administrator session.', 'err');
       return null;
     }
+    if(hosted && (SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal())){
+      toast('Global activation paused', 'The workspace has pending or unconfirmed work. Save it or arrange authorized review before activation; no activation was sent.', 'warn');
+      return null;
+    }
     const previousRaw = JSON.stringify(DB.db || DB.blank());
     const previousHost = typeof APPX !== 'undefined' ? APPX.host : null;
     const previousServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
     const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
     const rollback = () => {
+      // Hosted staging is isolated; restoring a pre-request snapshot here
+      // would discard edits made while the network request was in flight.
+      if(hosted) return;
       try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
       if(typeof APPX !== 'undefined'){ APPX.host = previousHost; APPX.dirty = previousDirty; }
       if(typeof SYNC !== 'undefined') SYNC.server = previousServer;
     };
 
-    DB.db.users = DB.db.users || [];
+    const liveDb=DB.db, stagedDb=hosted?JSON.parse(previousRaw):DB.db;
+    if(hosted){
+      DB.db=stagedDb;
+      actor=(stagedDb.users||[]).find(u=>u && u.id===actor.id) || {...actor};
+    }
     const packRows = [];
+    try{
+    DB.db.users = DB.db.users || [];
 
     /* Activation never guesses or rewrites the Chief's mailbox. Mailbox
        authority belongs to the separate, authenticated server attestation. */
@@ -356,12 +369,22 @@ const PROD_SETUP = {
       entityId: 'global-activation',
       detail: `Chief System Admin (${actor.username}) activated CareLink globally across ${packRows.length + 1} organogram accounts (@${domain}); demo & host-setup screens permanently removed.`
     });
+    }finally{
+      // Staging is synchronous. Never leave the live workspace pointing at a
+      // synthetic request copy across the following asynchronous operations.
+      if(hosted)DB.db=liveDb;
+    }
     if(!hosted) DB.save();
 
     /* Activation is not complete until the shared online source has both
        committed the activation and confirmed it on a fresh health read.  The
        same request also provisions every temporary staff password in KV. */
     if(hosted){
+      const activationToken=SYNC.sessionToken,activationId=AUTH.user?.id,activationUsername=AUTH.user?.username;
+      const sameSession=()=>Boolean(activationToken && SYNC.sessionToken===activationToken && AUTH.user &&
+        AUTH.user.id===activationId && AUTH.user.username===activationUsername);
+      SYNC._activationBusy=true;
+      try{
       let response;
       try{
         response = await SYNC._json('api/setup/activate-global', {
@@ -372,11 +395,11 @@ const PROD_SETUP = {
             emailDomain: domain,
             loginUrl: portalUrl,
             activatedBy: actor.username,
-            users: DB.db.users,
-            settings: DB.db.settings,
-            meta: DB.db.meta,
+            users: stagedDb.users,
+            settings: stagedDb.settings,
+            meta: stagedDb.meta,
             accounts: packRows.map(row => {
-              const u = (DB.db.users || []).find(x => String(x.username || '').toLowerCase() === row.username);
+              const u = (stagedDb.users || []).find(x => String(x.username || '').toLowerCase() === row.username);
               return { id:u && u.id, username:row.username, name:row.name, email:row.email,
                 roleId:u && u.roleId, countyId:u && u.countyId, areaIds:u && u.areaIds, departmentId:u && u.departmentId };
             })
@@ -387,8 +410,16 @@ const PROD_SETUP = {
         toast('Global activation not confirmed', 'The shared online source could not be reached. No success is being claimed.', 'err');
         return null;
       }
+      if(!sameSession()){
+        toast('Activation outcome needs review','The Chief session changed while activation was in flight. No credential sheet is released; the server may have applied the request.','warn');
+        return null;
+      }
       if(!response || !response.ok || !response.body || response.body.ok !== true || !Array.isArray(response.body.issued)){
         const authoritative = typeof hostProbe === 'function' ? await hostProbe() : null;
+        if(!sameSession()){
+          toast('Activation outcome needs review','The Chief session changed during the activation check. No credential sheet is released; the server may have applied the request.','warn');
+          return null;
+        }
         rollback();
         if(authoritative){ APPX.host = authoritative; SYNC.server = authoritative; }
         toast('Global activation not confirmed', (response && response.body && response.body.error) || 'The online source refused activation or credential provisioning.', 'err');
@@ -402,6 +433,10 @@ const PROD_SETUP = {
           if (health && health.globallyActivated === true) break;
         }
       }
+      if(!sameSession()){
+        toast('Activation outcome needs review','The Chief session changed while activation was being confirmed. No credential sheet is released; the server may have applied the request.','warn');
+        return null;
+      }
       if(!health || health.globallyActivated !== true){
         /* The write was acknowledged, so fail closed while the confirming
            read is unavailable.  Do not issue a sheet or report success, but
@@ -411,13 +446,24 @@ const PROD_SETUP = {
           setup:true, commissioned:true, demoMode:false, globallyActivated:true, demoDisabled:true
         });
         SYNC.server = APPX.host;
-        try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
         toast('Global activation not confirmed', 'The API accepted activation, but a fresh health read did not confirm it. No credential sheet or success is being issued; verify the shared installation before retrying.', 'err');
         return null;
       }
       APPX.host = health;
       SYNC.server = health;
-      SYNC.rev = health.rev || response.body.rev || 0;
+      // Read the server's projected state rather than treating staged client
+      // values as if they were exactly accepted. pullFull refuses replacement
+      // if another edit arrived while activation was in flight.
+      const refreshed=await SYNC.pullFull({minRev:Math.max(Number(health.rev)||0,Number(response.body.rev)||0)});
+      if(!sameSession()){
+        toast('Activation outcome needs review','The Chief session changed during workspace refresh. No credential sheet is released; the server may have applied the request.','warn');
+        return null;
+      }
+      if(refreshed && AUTH.user){
+        const current=(DB.db.users||[]).find(u=>u && u.id===AUTH.user.id);
+        if(current)AUTH.user=current;
+      }
+      if(!refreshed)toast('Activation confirmed; refresh pending','The server activated the installation, but this workspace was not replaced. Preserve current work and refresh after it is safely resolved.','warn');
       const issuedNames = new Set(response.body.issued.map(x => String(x.username || '').toLowerCase()));
       /* Do not hand out a sheet row for an account the server did not issue.
          In particular, a preserved private password must never be accompanied
@@ -432,8 +478,7 @@ const PROD_SETUP = {
         row.whatsappBlock=`${row.name}\nUsername: ${row.username}\nConfirmed work email: ${row.email||'not confirmed — use username'}\nLogin: ${portalUrl}\nSingle-use temporary password: ${row.tempPassword}\nExpires: ${row.expiresAt||'per system.config'} — replace privately before opening a workspace.`;
         row.smsText=row.whatsappBlock;
       }
-      try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
-      APPX.dirty = false;
+      }finally{SYNC._activationBusy=false;}
     }
 
     /* Build formatted Team WhatsApp Broadcast Sheet grouped by Department */
@@ -1464,7 +1509,7 @@ const DEV_CONSOLE = {
     const awaitingFirstLogin = users.filter(u => u.mustChangePassword).length;
     const pendingPackCount = PROD_SETUP.pendingPackTargets(real).length;
     const namedRosterCount = typeof OFFICIAL_ROSTER !== 'undefined' ? OFFICIAL_ROSTER.filter(r=>!r.unconfirmed && r.roleId!=='chief').length : 0;
-    const overrideLogs = (DB.db.audit || []).filter(a => String(a.action || '').startsWith('system.silent_override')).slice(-30).reverse();
+    const overrideLogs = AUDIT.verify().unavailable?[]:(DB.db.audit || []).filter(a => String(a.action || '').startsWith('system.silent_override')).slice(-30).reverse();
 
     VERSION_CONTROL.ensureStore();
     const vcsSnaps = DB.db.versionControl.snapshots || [];
@@ -1500,7 +1545,7 @@ const DEV_CONSOLE = {
       ${kpi('Active System Release', `v${APP.version}`, `Schema v${APP.schema} · Checksum ${liveChecksum}`, 'ok', 'flow')}
       ${kpi('Site Database Engine', cs ? cs.storageMode : ((typeof SYNC !== 'undefined' && SYNC.online) ? 'Online Synced DB' : 'Unified Site DB Ready'), `${num(users.length)} accounts · ${num((DB.db.patients||[]).length)} patients`, 'info', 'database')}
       ${kpi('DPA Password Privacy', `${num(personalised)} private`, `${num(awaitingFirstLogin)} awaiting 1st-login change`, 'ok', 'lock')}
-      ${kpi('VCS Checkpoints & Audit', `${num(vcsSnaps.length)} tags`, `${num(overrideLogs.length)} override audit logs`, 'info', 'shieldcheck')}
+      ${kpi('VCS Checkpoints & Audit', `${num(vcsSnaps.length)} tags`, AUDIT.verify().unavailable?'Shared audit history withheld':`${num(overrideLogs.length)} local override logs`, 'info', 'shieldcheck')}
     </div>`;
 
     const tabBar = `<div class="tabs" role="tablist" style="margin-bottom:16px">
@@ -1634,7 +1679,7 @@ const DEV_CONSOLE = {
           { label: 'Target', render: a => `<span class="mono xs">${esc(a.entity)}:${esc(a.entityId)}</span>` },
           { label: 'Audit Detail', render: a => `<span class="small">${esc(a.detail)}</span>` },
           { label: 'Chain Hash', render: a => `<span class="mono xs muted">${esc(a.hash)}</span>` }
-        ], overrideLogs, { emptyMsg: 'No silent override sessions have been initiated yet.' }))}</div>`;
+        ], overrideLogs, { emptyMsg: AUDIT.verify().unavailable?'Shared audit history is withheld; prior sessions are unknown.':'No local silent override sessions are shown.' }))}</div>`;
     }
 
     if (tab === 'diagnostics') {
@@ -1644,11 +1689,11 @@ const DEV_CONSOLE = {
         { name: 'Homa Bay Kenya Reports restricted to Kisumu Head Office Admin', pass: ADMIN_OPS.canPrepareKenyaReport({ roleId: 'countyadmin', countyId: 'kisumu', status: 'active' }) && !ADMIN_OPS.canPrepareKenyaReport({ roleId: 'countyadmin', countyId: 'homabay', status: 'active' }) },
         { name: 'Silent Override restricted exclusively to Chief System Administrator', pass: SILENT_OVERRIDE.canOverride({ roleId: 'chief', status: 'active' }) && !SILENT_OVERRIDE.canOverride({ roleId: 'director', status: 'active' }) && !SILENT_OVERRIDE.canOverride({ roleId: 'it', status: 'active' }) },
         { name: 'Workspace Non-Zoom Fixed Shell (`--zoom: 1`)', pass: typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement).getPropertyValue('--zoom').trim() !== '0.9' : true },
-        { name: 'Audit Trail Hash-Chain Integrity', pass: AUDIT.verify().ok }
+        { name: 'Audit Trail Hash-Chain Integrity', pass: AUDIT.verify().unavailable?null:AUDIT.verify().ok }
       ];
       body = card('Live Architecture, Privacy & UI Invariant Checks', table([
         { label: 'Invariant Check', render: c => `<b>${esc(c.name)}</b>` },
-        { label: 'Verification', render: c => badge(c.pass ? 'PASS' : 'FAIL', c.pass ? 'b-ok' : 'b-crit') }
+        { label: 'Verification', render: c => badge(c.pass===null?'UNAVAILABLE':c.pass?'PASS':'FAIL', c.pass===null?'b-warn':c.pass?'b-ok':'b-crit') }
       ], checks), {
         actions: `<button class="btn btn-xs btn-ghost" data-act="run-security-test">${ic('play', 12)} Run Full RBAC Self-Test</button>`
       });

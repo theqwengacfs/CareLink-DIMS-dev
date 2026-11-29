@@ -384,6 +384,10 @@ const AUDIT = {
     return e;
   },
   verify(){
+    // A scoped hosted snapshot intentionally omits the shared audit history.
+    // Verifying the remaining local events cannot establish global integrity.
+    if(DB.db && DB.db.meta && DB.db.meta.auditHistoryUnavailable)
+      return {ok:false,unavailable:true,entries:0,broken:[]};
     const log = DB.db.audit; let broken=[];
     for(let i=0;i<log.length;i++){
       const e=log[i], prev = i? log[i-1].hash : 'GENESIS';
@@ -424,20 +428,24 @@ const AUTH = {
     /* Held in memory only: the host needs it once, to open the server
        session. It is never written to the database or to storage. */
     this._pw = String(password);
-    this.user = u;
+    this.user = u; this.online = false;
     this.mustChange = Boolean(u.mustChange || u.mustChangePassword);
     this.session = { started:todayISO(), last:Date.now(), token:uidNum()+uidNum() };
     AUDIT.append({actor:u.id,action:'auth.login',entity:'user',entityId:u.id,detail:'Signed in',meta:{role:u.roleId}});
     DB.save(); this.emit();
     return {ok:true,user:u};
   },
-  logout(){
+  logout(opts={}){
     // Search results are outside the app root and otherwise survive account changes.
     try{ const panel=document.querySelector('#searchPanel'); if(panel) panel.remove(); }catch(_e){}
     if(this.user) AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(typeof ENTRY_ADMIN !== 'undefined') ENTRY_ADMIN.clear();
-    this._pw=null; this.mustChange=false; this.user=null; this.session=null; DB.save(); this.emit();
+    this._pw=null; this.mustChange=false; this.user=null; this.session=null; this.online=false;
+    // Hosted sign-out callers can avoid writing an unencrypted workspace
+    // snapshot after the session token has already been removed.
+    if(opts.persist!==false) DB.save();
+    this.emit();
   },
   touch(){ if(this.session) this.session.last = Date.now(); },
   idleMs(){ return this.session? Date.now()-this.session.last : 0; },
@@ -778,6 +786,7 @@ const repo = {
   },
   auditLog(user){
     if(!RBAC.has(user,'system.audit') && !RBAC.has(user,'audit.view')){ AUDIT.deny(user,'system.audit',{},'no audit capability'); return []; }
+    if(DB.db.meta?.auditHistoryUnavailable)return [];
     return DB.db.audit.slice().reverse();
   },
 

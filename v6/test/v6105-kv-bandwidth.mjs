@@ -200,7 +200,7 @@ await check('session reservation, heartbeat and unlock preserve quota diagnostic
 });
 await check('a quota during shard recovery does not trigger adjacent-generation download probes',async()=>{
   const key='synthetic-broken-shard',previous='synthetic-prev-shard';kv.set(key,'not-gzip');
-  kv.set(ROOT,JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:envelope.rev,saved:envelope.saved,shardCount:1,shardKeys:[key],shardDigests:['0'.repeat(64)],prevShardKeys:[previous],head:envelope.head}));
+  kv.set(ROOT,JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:envelope.rev,saved:envelope.saved,shardCount:1,shardKeys:[key],shardDigests:['0'.repeat(64)],snapshotDigest:'1'.repeat(64),prevShardKeys:[previous],head:envelope.head}));
   __resetCloudCachesForTests();refusal={key:previous,status:403,error:'Database suspended due to monthly bandwidth limit'};traffic=[];
   r=await api('state',{token});assert.equal(r.status,503);assert.equal(r.body.code,'kv_quota_exceeded');
   assert.equal(traffic.length,3,'root + current part + one previous part; no further probes');

@@ -15,6 +15,8 @@ Status: **isolated prototype only; not an application feature, not a secure offl
 
 A synthetic-only multi-operation extension shares its canonical digest with the [isolated batch receipt trial](SYNC-RECEIPT-TRIAL.md). It atomically marks a batch unknown, validates complete per-operation mock receipts and updates their states together. Tests cover competing vault writers, interrupted chunks and mixed applied/conflict outcomes.
 
+`v6/experimental/device-trial-transport.mjs` adds a synthetic-only coordinator for the device-bound batch trial: it persists unknown before calling an injected transport, and permits explicit retry using the same operation IDs. Network errors, refusals, malformed responses, incomplete/mismatched receipts and failed local acknowledgement leave the operation unknown; successful mock outcomes are recorded together with the vault CAS. A stale tab cannot start an attempt from an outdated handle. The caller chooses the transport and local identity: neither is authenticated by the module, and a fabricated response can produce a mock accepted state. This is an isolated state-machine demonstration, **not** a trusted sender or production receipt integration.
+
 **A mock receipt is not an authenticated server receipt.** This experiment performs no network request, session or permission validation and has no trusted receipt issuer. Its apparent accepted state is only a synthetic state-machine result. There is no retry scheduler, real conflict resolution, legacy migration, backup or recovery UI. Do not connect it to real workflows or supply real data. All release blockers below still apply; this is not a complete item 1.
 
 ## Release blockers and limitations

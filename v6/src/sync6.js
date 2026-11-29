@@ -28,6 +28,8 @@
    ============================================================ */
 
 const SYNC_OUTBOX_KEY = 'carelink.sync.outbox';
+// A non-sensitive, best-effort warning marker, not a queue or receipt.
+const SYNC_TRANSITION_KEY = 'carelink.sync.transition-review';
 
 const SYNC = {
   /* idle | probing | connected | device | saving | merge | error */
@@ -35,9 +37,9 @@ const SYNC = {
   sessionToken:null, server:null, authError:null,
   lastMerged:0, lastPatchAt:null, pendingRemote:false, deviceOnlyOverride:false,
   _timer:null, _inflight:false, _poll:null, _shadow:{}, _retry:0,
-  /* A hosted client is a view of the shared record, so it does not keep the
-     whole register in browser storage. The one thing that must survive a reload
-     is work the clinic has typed but the host has not accepted yet. */
+  _transitionWorkPending:false,
+  /* A hosted client is a view of the shared record. The legacy held-work
+     mechanism is not encrypted and cannot guarantee survival across a reload. */
   outbox:{ patches:[], savedAt:null, rev:null, authFailed:false },
 
   available(){
@@ -117,7 +119,7 @@ const SYNC = {
   loadOutbox(){ return this.readOutbox().box || null; },
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
   outboxReadRisk(){ const status=this.readOutbox().status; return status==='unavailable' || status==='invalid'; },
-  unconfirmedOutbox(){ return Boolean(this._outboxStorageFailed || this._unknownPushOutcome) || this.readOutbox().status!=='absent'; },
+  unconfirmedOutbox(){ return Boolean(this._outboxStorageFailed || this._unknownPushOutcome) || this.transitionReviewPending() || this.readOutbox().status!=='absent'; },
   hasPendingLocal(){
     if(typeof APPX !== 'undefined' && APPX.dirty) return true;
     // An uninitialized shadow does not prove the initial loaded workspace is a
@@ -125,7 +127,33 @@ const SYNC = {
     return !!(this._shadow && Object.hasOwn(this._shadow,'__settings') && this.patches().length);
   },
   riskySnapshotReplacement(){
-    return this.hasPendingLocal() && (this.unconfirmedOutbox() || (this._pulling && this._pullStartedClean));
+    const activeWorkspace=Boolean(this.sessionToken && typeof AUTH!=='undefined' && AUTH.user &&
+      this._shadow && Object.hasOwn(this._shadow,'__settings'));
+    // An explicit refresh of an active workspace is no safer than a poll:
+    // work can already be dirty before a read starts, without a legacy box.
+    // Initial sign-in with an uninitialized shadow remains a separate problem;
+    // this guard does not establish that cached work is safe across sign-out.
+    return this.hasPendingLocal() && (activeWorkspace || this.unconfirmedOutbox() || (this._pulling && this._pullStartedClean));
+  },
+  transitionWorkAtRisk(){
+    const active=Boolean(typeof AUTH!=='undefined' && AUTH.user && this._shadow && Object.hasOwn(this._shadow,'__settings'));
+    const pendingCommand=typeof CARE_REVIEW!=='undefined' && (CARE_REVIEW.devotionPending?.() || CARE_REVIEW.clinicalPending?.());
+    return Boolean(pendingCommand || active && (this.hasPendingLocal() || this._inflight || this._pulling || this._clinicalBusy || this._activationBusy));
+  },
+  markTransitionReview(){
+    this._transitionWorkPending=true;
+    // Do not store work, identity, tokens or an alleged receipt here. A tab
+    // reload may retain this warning; storage failure is still memory-only.
+    try{ sessionStorage.setItem(SYNC_TRANSITION_KEY,'1'); }catch(_e){}
+  },
+  transitionReviewPending(){
+    if(this._transitionWorkPending)return true;
+    try{ return sessionStorage.getItem(SYNC_TRANSITION_KEY)!==null; }
+    catch(_e){ return false; }
+  },
+  protectSessionTransition(){
+    if(this.transitionWorkAtRisk()) this.markTransitionReview();
+    return this._transitionWorkPending;
   },
   pauseUnconfirmedSync(){
     this.state='error';
@@ -144,6 +172,7 @@ const SYNC = {
     const nowMs = () => (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') ? performance.now() : Date.now();
     const t0 = nowMs();
     const { preserveTokenOn401, skipAuthHeader, timeoutMs = 20000, ...fetchOpts } = opts || {};
+    const requestToken=this.sessionToken;
     const headers = Object.assign({}, fetchOpts.headers||{});
     if(this.sessionToken && !skipAuthHeader){
       headers['X-CareLink-Session'] = this.sessionToken;
@@ -188,6 +217,8 @@ const SYNC = {
           : `The shared online service refused the request (HTTP ${r.status}). No success is being claimed.`
       });
     }
+    // A response from an older session must not expire or alter the new one.
+    if(!skipAuthHeader && this.sessionToken!==requestToken) return {status:r.status,ok:false,body:{code:'session_changed',error:'The session changed while the request was in flight.'}};
     if(!r.ok && body && body.code === 'kv_quota_exceeded'){
       const retrySeconds = Math.max(300, Math.min(3600, Number(body.retryAfterSeconds) || 300));
       this._kvRetryAt = Date.now() + retrySeconds * 1000;
@@ -211,6 +242,12 @@ const SYNC = {
   },
 
   async login(username, password, device, opts={}){
+    if(this.transitionReviewPending()){
+      this.state='error';
+      this.message='Sign-in is paused because work from an earlier session may not be confirmed. Keep this page and browser data open and contact an authorized administrator; closing or reloading may lose work.';
+      this.bump();
+      return {ok:false,code:'work_recovery_required',error:this.message,status:0};
+    }
     clearTimeout(this._timer);
     this.stopPolling();
     const cryptoApi = typeof globalThis !== 'undefined' && globalThis.crypto;
@@ -266,39 +303,14 @@ const SYNC = {
         if(typeof APPX !== 'undefined') APPX.dirty = false;
         return {ok:true, user:r.body.user, mustChange:true, passwordBeforeWorkspace:true, idleSeconds:r.body.idleSeconds, username:r.body.username};
       }
-      /* Authentication alone is not enough: a fresh tablet must not render
-         its old/empty browser document while it waits for the next poll.
-         On a device that already holds this account's document at the host's
-         current revision, downloading the whole workspace again makes a daily
-         sign-in cost as much as a first one. A single authenticated delta
-         question settles that: if the host says "unchanged" there is nothing
-         to download and the console opens immediately; anything else falls
-         straight through to the full pull below, unchanged. The owner check is
-         what makes it safe - a document written by a different account is
-         never reused, however fresh its revision looks. */
-      let pulled = false;
-      const localRev = Number(DB.db && DB.db.meta && DB.db.meta.serverRev) || 0;
-      const localOwner = String((DB.db && DB.db.meta && DB.db.meta.snapshotOwner) || '').toLowerCase();
+      /* A matching revision and account do not establish that cached data has
+         the current authorization or projection policy. Always adopt a fresh
+         server-scoped snapshot (inline when available), while pullFull refuses
+         to overwrite unconfirmed local work. */
       const signingIn = String(r.body.username || username || '').toLowerCase();
-      if (localRev > 0 && localOwner && localOwner === signingIn && !r.body.passwordBeforeWorkspace) {
-        try {
-          const probe = await this._json(`api/state?since=${localRev}&deltaOnly=1`, { timeoutMs: 12000 });
-          if (probe && probe.ok && probe.body && probe.body.unchanged === true) {
-            /* Nothing has moved: the document on this device is the document on
-               the host. Adopt its revision and skip the download entirely. */
-            this.rev = Number(probe.body.rev) || localRev;
-            this.saved = probe.body.saved || (DB.db.meta && DB.db.meta.serverSaved) || null;
-            DB.db.meta = Object.assign({}, DB.db.meta, { serverRev: this.rev, serverSaved: this.saved });
-            this.state = 'connected';
-            this.message = 'Signed in on the shared online source';
-            this.bump();
-            pulled = true;
-          }
-        } catch (_e) { /* fall through to the full pull */ }
-      }
-      if (!pulled) {
-        pulled = await this.pullFull({ minRev: r.body.rev || 0, inlineState: r.body.inlineState || null });
-      }
+      const loginToken=this.sessionToken;
+      const pulled = await this.pullFull({ minRev: r.body.rev || 0, inlineState: r.body.inlineState || null });
+      if(this.sessionToken!==loginToken)return {ok:false,code:'session_changed',error:'The session changed before sign-in finished.',status:0};
       /* Remember whose document this device is holding, and at which revision,
          so the next sign-in can take the fast path above instead of downloading
          the workspace again. */
@@ -329,25 +341,31 @@ const SYNC = {
   releaseOnExit(){
     try{
       if(!this.sessionToken) return;
+      this.protectSessionTransition();
       const token = this.sessionToken;
       this.storeToken(null);
       const target = this.resolveApiUrl('api/auth/logout');
       try{
-        fetch(target, {method:'POST', keepalive:true, credentials:'same-origin',
-          headers:{'Content-Type':'application/json','X-CareLink-Session':token}, body:'{}'});
+        Promise.resolve(fetch(target, {method:'POST', keepalive:true, credentials:'same-origin',
+          headers:{'Content-Type':'application/json','X-CareLink-Session':token}, body:'{}'})).catch(()=>{});
       }catch(_e){}
     }catch(_e){}
   },
 
   async logout(){
+    const logoutToken=this.sessionToken;
+    const before=this.transitionWorkAtRisk();
+    if(before)this.markTransitionReview();
     clearTimeout(this._timer);
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(this.sessionToken){
       try{ const result=await this._json('api/auth/logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}', timeoutMs:6000}); if(!result.ok) return false; }catch(e){ return false; }
     }
+    if(this.sessionToken!==logoutToken)return false;
+    if(before || this.transitionWorkAtRisk())this.markTransitionReview();
     this.deviceOnlyOverride = false;
     this.storeToken(null);
-    this._shadow = {};
+    if(!this._transitionWorkPending)this._shadow = {};
     this.stopPolling();
     this.state = 'idle';
     this.bump();
@@ -356,8 +374,10 @@ const SYNC = {
 
   async beat(){
     if(!this.sessionToken) return null;
+    const beatToken=this.sessionToken;
     try{
       const r = await this._json('api/session/beat', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}', timeoutMs:8000});
+      if(this.sessionToken!==beatToken)return null;
       if(r.ok && r.body && r.body.token) this.storeToken(r.body.token);
       return r.ok ? r.body.expiresIn : null;
     }catch(e){ return null; }
@@ -372,6 +392,12 @@ const SYNC = {
 
   /* ---- boot ----------------------------------------------------------- */
   async start(){
+    if(this.transitionReviewPending()){
+      this.stopPolling();
+      this.state='error';
+      this.message='Sync is paused because earlier work may be unconfirmed. Keep this page and browser data and contact an authorized administrator; reloading may have lost work.';
+      this.bump(); return;
+    }
     this.loadToken();
     if(!this.available()){ this.state='device'; this.message='This copy runs from the device'; this.bump(); return; }
     /* Reuse a fresh host snapshot already loaded by boot() when unauthenticated
@@ -443,8 +469,10 @@ const SYNC = {
 
   async _catchUpDeltasSince(fromRev){
     if(!fromRev || fromRev <= 0) return;
+    const readToken=this.sessionToken;
     try{
       const d = await this._json(`api/state?since=${fromRev}`, { timeoutMs: 12000, preserveTokenOn401: true });
+      if(this.sessionToken!==readToken)return;
       if(this.unconfirmedOutbox() || this.hasPendingLocal()){
         this.pendingRemote=true;
         return;
@@ -463,7 +491,7 @@ const SYNC = {
     }catch(e){}
   },
 
-  async _tryFastPackPull(minRev, requireReferenceMaster){
+  async _tryFastPackPull(minRev, requireReferenceMaster, readToken=this.sessionToken){
     const isCloudHost = Boolean(
       (this.server && this.server.cloud) ||
       (typeof APPX !== 'undefined' && APPX.host && APPX.host.cloud)
@@ -473,12 +501,14 @@ const SYNC = {
     let first = null;
     for(let attempt = 0; attempt < delays.length; attempt++){
       if(delays[attempt] > 0) await this._sleep(delays[attempt]);
+      if(this.sessionToken!==readToken)return false;
       try{
         first = await this._json('api/state?fast=1', {
           preserveTokenOn401: attempt < delays.length - 1,
           timeoutMs: 35000
         });
       }catch(e){ first = null; }
+      if(this.sessionToken!==readToken)return false;
       if(this.kvBlocked()) return null;
       const gotRev = first && first.body ? (Number(first.body.rev) || 0) : 0;
       if(first && first.ok && first.body && first.body.fastPack && typeof first.body.part0 === 'string' && (minRev <= 0 || gotRev >= minRev)){
@@ -497,12 +527,13 @@ const SYNC = {
     const fetchPart = async (partIdx) => {
       for(let pTry = 0; pTry < 4; pTry++){
         if(pTry > 0) await this._sleep(250 * pTry);
+        if(this.sessionToken!==readToken)return false;
         try{
           const pr = await this._json(`api/state?fast=1&part=${partIdx}&targetRev=${packRev}`, {
             preserveTokenOn401: pTry < 3,
             timeoutMs: 35000
           });
-          if(this.kvBlocked()) return false;
+          if(this.sessionToken!==readToken || this.kvBlocked()) return false;
           if(pr && pr.ok && pr.body && typeof pr.body.data === 'string' &&
              Number(pr.body.rev) === packRev && Number(pr.body.part) === partIdx && Number(pr.body.totalParts) === totalParts){
             chunks[partIdx] = pr.body.data;
@@ -518,16 +549,18 @@ const SYNC = {
       if(p + 1 < totalParts) batch.push(p + 1);
       this.message = `Loading compressed workspace (${Math.min(p + batch.length, totalParts)} / ${totalParts})...`;
       const results = await Promise.all(batch.map(idx => fetchPart(idx)));
+      if(this.sessionToken!==readToken)return false;
       if(results.some(ok => !ok)) return null;
     }
 
     try{
       const unpacked = await this._gunzipBase64Json(chunks.join(''));
+      if(this.sessionToken!==readToken)return false;
       if(!unpacked || !unpacked.db || typeof unpacked.db !== 'object' || Number(unpacked.rev) !== packRev) return null;
       if(requireReferenceMaster && !(unpacked.db.meta && unpacked.db.meta.referenceMaster)) return null;
       if(!this.adoptRemote(unpacked.db, unpacked.rev || packRev, unpacked.saved || first.body.saved)) return false;
       await this._catchUpDeltasSince(unpacked.rev || packRev);
-      if(this.kvBlocked()) return false;
+      if(this.sessionToken!==readToken || this.kvBlocked()) return false;
       this.state = 'connected';
       this.message = 'Reading the shared online source';
       this.bump();
@@ -538,12 +571,14 @@ const SYNC = {
   },
 
   async pullFull(opts={}){
+    if(this.transitionReviewPending()){ this.pauseUnconfirmedSync(); return false; }
     if(this.kvBlocked() || this._clinicalBusy || this._pulling) return false;
+    const readToken=this.sessionToken;
     // An already-started ordinary save (e.g. first-login audit) must settle
     // before adopting a snapshot. Do not turn that short overlap into a
     // permanently failed post-login / verified reference-master refresh.
     if(this._inflight && this._pushPromise)await this._pushPromise;
-    if(this._inflight || this._clinicalBusy || this._pulling || this.kvBlocked())return false;
+    if(this.sessionToken!==readToken || this._inflight || this._clinicalBusy || this._pulling || this.kvBlocked())return false;
     if(this.riskySnapshotReplacement()){ this.pauseUnconfirmedSync(); return false; }
     const minRev = Number(opts && opts.minRev) || 0;
     const requireReferenceMaster = Boolean(opts && opts.requireReferenceMaster);
@@ -565,7 +600,8 @@ const SYNC = {
          could otherwise be reused when the revision had not changed. A delta is
          not a substitute for reapplying the current account's access scope. */
       /* Fast compressed stream, then paged state when compression is unavailable. */
-      const fastOk = await this._tryFastPackPull(minRev, requireReferenceMaster);
+      const fastOk = await this._tryFastPackPull(minRev, requireReferenceMaster, readToken);
+      if(this.sessionToken!==readToken)return false;
       if(fastOk === true) return true;
       if(fastOk === false || this.kvBlocked()) return false;
 
@@ -577,12 +613,13 @@ const SYNC = {
         let r = null;
         for(let attempt=0; attempt<delays.length; attempt++){
           if(delays[attempt] > 0) await this._sleep(delays[attempt]);
+          if(this.sessionToken!==readToken)return false;
           try{
             r = await this._json('api/state', { preserveTokenOn401: attempt < delays.length - 1, timeoutMs: 30000 });
           }catch(e){
             r = null;
           }
-          if(this.kvBlocked()) return false;
+          if(this.sessionToken!==readToken || this.kvBlocked()) return false;
           const gotRev = r && r.body ? (Number(r.body.rev) || 0) : 0;
           const hasMaster = !requireReferenceMaster || Boolean(r && r.body && r.body.db && r.body.db.meta && r.body.db.meta.referenceMaster);
           if(r && r.ok && r.body && r.body.db && (minRev <= 0 || gotRev >= minRev) && hasMaster) break;
@@ -609,6 +646,7 @@ const SYNC = {
           let page = null;
           for(let pTry=0; pTry<pageDelays.length; pTry++){
             if(pageDelays[pTry] > 0) await this._sleep(pageDelays[pTry]);
+            if(this.sessionToken!==readToken)return null;
             try{
               page = await this._json(qs, {
                 preserveTokenOn401: pTry < pageDelays.length - 1,
@@ -617,6 +655,7 @@ const SYNC = {
             }catch(e){
               page = null;
             }
+            if(this.sessionToken!==readToken)return null;
             if(this.kvBlocked()) return page;
             if(page && page.ok && page.body && page.body.name === name && Array.isArray(page.body.records)){
               const pgRev = Number(page.body.rev) || 0;
@@ -704,15 +743,16 @@ const SYNC = {
           for(let i=0; i<paged.length; i++){
             await pullCollection(paged[i]);
           }
+          if(this.sessionToken!==readToken)return false;
           if(!this.adoptRemote(remoteDb, baseRev, r.body.saved)) return false;
           if(maxSeenRev > baseRev){
             await this._catchUpDeltasSince(baseRev);
           }
-          if(this.kvBlocked()) return false;
+          if(this.sessionToken!==readToken || this.kvBlocked()) return false;
           this.state='connected'; this.message='Reading the shared online source'; this.bump();
           return true;
         }catch(err){
-          if(this.kvBlocked()) return false;
+          if(this.sessionToken!==readToken || this.kvBlocked()) return false;
           lastPullErr = err;
           if((revMovedIncompatible || fullAttempt < 2) && fullAttempt < 3){
             await this._sleep(350 * (fullAttempt + 1));
@@ -965,9 +1005,33 @@ const SYNC = {
     return false;
   },
 
+  /* Newer hosts return one indexed processing result for every patch. This is
+     response accounting, not an idempotent receipt or a guarantee that legacy
+     field transformations were exact. Older hosts do not include results. */
+  validPatchAccounting(body,count){
+    if(!Object.hasOwn(body,'results')) return true;
+    if(!Array.isArray(body.results) || body.results.length!==count || !Array.isArray(body.rejected)) return false;
+    const refused=new Map();
+    for(const row of body.rejected){
+      if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count ||
+         typeof row.reason!=='string' || !row.reason || refused.has(row.index)) return false;
+      refused.set(row.index,row.reason);
+    }
+    const seen=new Set();
+    for(const row of body.results){
+      if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count || seen.has(row.index)) return false;
+      seen.add(row.index);
+      if(refused.has(row.index)){
+        if(row.status!=='rejected' || row.reason!==refused.get(row.index)) return false;
+      }else if(row.status!=='processed' || Object.hasOwn(row,'reason')) return false;
+    }
+    return seen.size===count;
+  },
+
   async _runPush(){
     if(this._inflight || this._pulling || !this.sessionToken) return;
     if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return;
+    const pushToken=this.sessionToken;
     const previousShadow = this._shadow;
     const sentShadow = this.captureShadow();
     const rejected = [];
@@ -996,8 +1060,14 @@ const SYNC = {
           body: JSON.stringify({patches: slice, baseRev: this.rev, opId: 'op-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),
                                 ts: new Date().toISOString()})
         });
+        if(this.sessionToken!==pushToken){
+          // The request may have committed, but the current workspace and
+          // identity may now belong to someone else; do not rebase or hold it.
+          this._unknownPushOutcome=true; this.markTransitionReview(); this._queuedWhileInflight=false;
+          this.pauseUnconfirmedSync(); return;
+        }
         if(!r.ok){
-          this._unknownPushOutcome=true;
+          this._unknownPushOutcome=true; this.markTransitionReview();
           /* A refusal is not permission to discard unsent work. _json already
              attempted to hold before ending a 401 session; do not recompute a
              diff after sign-out, when the current account may have changed. */
@@ -1018,8 +1088,8 @@ const SYNC = {
         }
         // A success status without the expected response is an unknown
         // outcome, not proof the server accepted the submitted changes.
-        if(!r.body || !Number.isSafeInteger(r.body.rev) || !Array.isArray(r.body.rejected)){
-          this._unknownPushOutcome=true;
+        if(!r.body || !Number.isSafeInteger(r.body.rev) || !Array.isArray(r.body.rejected) || !this.validPatchAccounting(r.body,slice.length)){
+          this._unknownPushOutcome=true; this.markTransitionReview();
           const held=this.holdWork();
           this.state='error';
           this.message='The save response was incomplete; some changes may already be on the shared source. '+
@@ -1037,7 +1107,8 @@ const SYNC = {
         // relative to this chunk; use our original patch to retain the local
         // shadow instead of treating that rejected row as confirmed.
         rejected.push(...r.body.rejected.map(p=>{
-          if(p && p.reason==='invalid_patch' && Number.isSafeInteger(p.index) && p.index>=0 && p.index<slice.length){
+          if(p && Number.isSafeInteger(p.index) && p.index>=0 && p.index<slice.length &&
+             (Array.isArray(r.body.results) || p.reason==='invalid_patch')){
             const original=slice[p.index];
             if(original && typeof original.c==='string') return {...p,c:original.c,id:original.id};
           }
@@ -1046,7 +1117,7 @@ const SYNC = {
       }
       // HTTP 200 may include per-row refusals. They remain visibly unsaved;
       // never bless them into the confirmed shadow or preflight a decision.
-      if(rejected.length) this._unknownPushOutcome=true;
+      if(rejected.length){ this._unknownPushOutcome=true; this.markTransitionReview(); }
       for(const p of rejected){
         if(p.c==='settings'){sentShadow.__settings=previousShadow.__settings;continue;}
         if(p.c==='audit'){sentShadow.__auditLen=previousShadow.__auditLen;continue;}
@@ -1089,8 +1160,12 @@ const SYNC = {
         setTimeout(()=>box.remove(), 7000);
       }
     }catch(e){
+      if(this.sessionToken!==pushToken){
+        this._unknownPushOutcome=true; this.markTransitionReview(); this._queuedWhileInflight=false;
+        this.pauseUnconfirmedSync(); return;
+      }
       this._retry++;
-      this._unknownPushOutcome=true;
+      this._unknownPushOutcome=true; this.markTransitionReview();
       // An exception can mean the server committed but the response was lost.
       // In particular, do not recursively retry due to a concurrent local edit.
       this._queuedWhileInflight=false;
@@ -1135,14 +1210,17 @@ const SYNC = {
   async tick(){
     if(!this.sessionToken || this._inflight || this._pulling || this._clinicalBusy || this._ticking || document.hidden || this.kvBlocked()) return;
     this._ticking = true;
+    const readToken=this.sessionToken;
     try{
       if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
       if(APPX.dirty){ await this.push(); }
+      if(this.sessionToken!==readToken)return;
       // A failed push may have put work on hold. Do not follow it with a full
       // poll that could replace the unsaved in-memory workspace.
       if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
       if(this._inflight || this._pulling || !this.sessionToken || this.kvBlocked()) return;
       const r = await this._json(`api/state?since=${this.rev}`);
+      if(this.sessionToken!==readToken)return;
       if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
       if(this.hasPendingLocal()){ this.pendingRemote=true; return; }
       if(!r || !r.ok || !r.body){

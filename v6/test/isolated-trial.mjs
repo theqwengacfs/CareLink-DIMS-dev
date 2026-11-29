@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import {indexedDB} from 'fake-indexeddb';
 import {openExperimentalStore,createVault,unlockVault} from '../experimental/encrypted-queue-store.mjs';
 import {emptyExperimentalJournal,appendExperimentalOperation,markExperimentalAttempt,recordExperimentalMockReceipt,appendExperimentalTrialRecord,markExperimentalBatchAttempt,buildExperimentalTrialBatch,recordExperimentalBatchMockReceipts} from '../experimental/operation-journal.mjs';
+import {sendSyntheticDeviceTrialBatch} from '../experimental/device-trial-transport.mjs';
 
 // No network or production KV: all commands are intercepted by this fixture.
 const kv = new Map();
@@ -238,6 +239,24 @@ const deviceReceipt=await deviceBatch(staff,staffToken,deviceOp);
 assert.equal(deviceReceipt.status,200,JSON.stringify(deviceReceipt.body));assert.equal(deviceReceipt.body.duplicate,true);
 assert.equal(kv.get('carelink_trial_cloud_v1'),committedDevice,'response-loss retry does not reapply the synthetic device operation');
 assert.equal((await deviceBatch(other,otherToken,deviceOp)).body.code,'request_id_conflict');
+// The synthetic-only transport coordinates encrypted persistence and the
+// actual device-bound handler. It does not itself authenticate a response.
+const transportDb=await openExperimentalStore(indexedDB,'synthetic-device-handler-journal');
+const transportIdentity={installationId:'synthetic-trial',accountId:account.username,deviceId:'synthetic-original-browser'};
+const transportVault=await createVault(transportDb,crypto.webcrypto,transportIdentity,phrase,emptyExperimentalJournal());
+let transportHandle=await unlockVault(transportDb,crypto.webcrypto,transportVault.id,transportIdentity,phrase);
+const queuedDevice=await appendExperimentalTrialRecord(transportDb,crypto.webcrypto,transportHandle,{recordId:'7'.repeat(32),expectedVersion:0,value:true});
+transportHandle=queuedDevice.handle;loseCasResponse=true;
+let transported=await sendSyntheticDeviceTrialBatch({db:transportDb,crypto:crypto.webcrypto,handle:transportHandle,ids:[queuedDevice.id],mode:'begin',transport:wire=>deviceBatch(staff,staffToken,wire)});
+assert.equal(transported.status,'unknown');assert.equal(transported.reason,'unconfirmed_response');
+const afterDeviceUnknown=kv.get('carelink_trial_cloud_v1');
+transportHandle=await unlockVault(transportDb,crypto.webcrypto,transportVault.id,transportIdentity,phrase);
+transported=await sendSyntheticDeviceTrialBatch({db:transportDb,crypto:crypto.webcrypto,handle:transportHandle,ids:[queuedDevice.id],mode:'retry',transport:wire=>deviceBatch(other,otherToken,wire)});
+assert.equal(transported.status,'unknown','another account cannot turn an uncertain operation into a mock receipt');
+transported=await sendSyntheticDeviceTrialBatch({db:transportDb,crypto:crypto.webcrypto,handle:transported.handle,ids:[queuedDevice.id],mode:'retry',transport:wire=>deviceBatch(staff,staffToken,wire)});
+assert.equal(transported.status,'mock-recorded');assert.equal(transported.handle.payload.operations[0].state,'accepted');
+assert.equal(kv.get('carelink_trial_cloud_v1'),afterDeviceUnknown,'original browser retry returns the receipt without repeating the write');
+transportDb.close();
 const deviceFail={operations:[{id:'5'.repeat(32),recordId:'6'.repeat(32),expectedVersion:0,value:true}]};
 failCas=true;const beforeDeviceFailure=kv.get('carelink_trial_cloud_v1');
 assert.equal((await deviceBatch(staff,staffToken,deviceFail)).status,503);failCas=false;

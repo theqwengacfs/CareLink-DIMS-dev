@@ -513,8 +513,8 @@ function auditorHome(user){
   const integrity = AUDIT.verify();
   return [
     kpi('Open findings', num(q.length), 'Detected from scoped records','warn','shieldcheck'),
-    kpi('Audit trail entries', num(DB.db.audit.length), 'Hash-chained, append-only','info','history'),
-    kpi('Chain integrity', integrity.ok?'Intact':'Broken', integrity.ok?`${integrity.entries} entries verified`:`Broken at sequence ${integrity.broken.join(', ')}`, integrity.ok?'ok':'crit','lock'),
+    kpi('Audit trail entries', integrity.unavailable?'Unavailable':num(DB.db.audit.length), integrity.unavailable?'Shared history withheld':'Local entries','info','history'),
+    kpi('Chain integrity', integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', integrity.unavailable?'Shared history withheld':integrity.ok?`${integrity.entries} entries verified`:`Broken at sequence ${integrity.broken.join(', ')}`, integrity.unavailable?'warn':integrity.ok?'ok':'crit','lock'),
     kpi('Last security test', last?`${last.passed}/${last.total}`:'-', last?fmtDate(last.at):'Not yet run', last&&last.passed===last.total?'ok':'warn','shield'),
     card('Audit findings requiring action', table([
       {label:'Severity',render:i=>badge(titleCase(i.level),i.level==='crit'?'b-crit':i.level==='warn'?'b-warn':'b-info')},
@@ -523,11 +523,11 @@ function auditorHome(user){
     ], q.slice(0,9), {empty:emptyState('No findings','No discrepancies detected in the current data.','check')}),
       {foot:'<span>Auditors are read-only. Corrections are made by the responsible department with a recorded reason.</span>'}),
     card('Integrity verification', `<div class="dl">
-        <dt>Audit chain</dt><dd>${integrity.ok?badge('Verified','b-ok'):badge('Broken','b-crit')}</dd>
-        <dt>Entries</dt><dd>${num(integrity.entries)}</dd>
-        <dt>Last verification</dt><dd>${fmtDateTime(new Date())}</dd>
-        <dt>Denied access events</dt><dd>${num(DB.db.audit.filter(a=>a.action==='access.denied').length)}</dd>
-      </div><div class="divider"></div>${note('Every authorisation denial is recorded. A pattern of denials is an early indicator of misconfigured access or of an attempted breach.')}`,
+        <dt>Audit chain</dt><dd>${integrity.unavailable?badge('Unavailable','b-warn'):integrity.ok?badge('Verified','b-ok'):badge('Broken','b-crit')}</dd>
+        <dt>Entries</dt><dd>${integrity.unavailable?'Unavailable':num(integrity.entries)}</dd>
+        <dt>Last verification</dt><dd>${integrity.unavailable?'Not verified':fmtDateTime(new Date())}</dd>
+        <dt>Denied access events</dt><dd>${integrity.unavailable?'Unavailable':num(DB.db.audit.filter(a=>a.action==='access.denied').length)}</dd>
+      </div><div class="divider"></div>${note(integrity.unavailable?'Shared audit history is withheld pending privacy review; no absence or integrity conclusion can be drawn.':'A pattern of recorded denials can indicate misconfigured access or an attempted breach.')}`,
       {actions:`<button class="btn btn-xs btn-primary" data-act="run-security-test">${ic('lock',12)} Run self-test</button>`})
   ];
 }
@@ -1010,7 +1010,7 @@ function patientDocuments(user,p){
      actions:RBAC.has(user,'media.upload')?`<button class="btn btn-xs btn-primary" data-act="upload-doc" data-patient="${p.id}">${ic('upload',12)} Upload</button>`:''});
 }
 function patientTimeline(user,p){
-  const ev = DB.db.audit.filter(a=>a.entityId===p.id||a.detail?.includes(p.code)).slice(-12).reverse();
+  const ev = AUDIT.verify().unavailable?[]:DB.db.audit.filter(a=>a.entityId===p.id||a.detail?.includes(p.code)).slice(-12).reverse();
   const rows = (DB.visitsFor ? DB.visitsFor(p.id) : DB.db.visits.filter(v=>v.patientId===p.id)).map(v=>({at:v.date,t:'Home visit',d:titleCase(v.outcome)+' - '+v.notes,by:v.caregiverId}))
     .concat(DB.db.requests.filter(r=>r.patientId===p.id).map(r=>({at:r.submittedAt,t:'Hospital request '+r.no,d:r.reason,by:r.requestedBy})))
     .concat(ev.map(e=>({at:e.ts,t:e.action,d:e.detail,by:e.actor})))
@@ -1018,7 +1018,7 @@ function patientTimeline(user,p){
   return card('Record history', `<div class="timeline">${rows.map(r=>`<div class="tl-item"><div class="t">${esc(titleCase(r.t))}</div>
       <div class="m">${fmtDateTime(r.at)} · ${esc(userName(r.by).replace(/^Demo - /,''))}</div>
       <div class="small muted" style="margin-top:3px">${esc(r.d)}</div></div>`).join('')}</div>`,
-    {sub:'Append-only. Clinical, financial and administrative events are interleaved chronologically.'});
+    {sub:AUDIT.verify().unavailable?'Shared audit history is withheld; this timeline is incomplete.':'Clinical, financial and administrative events shown from the local workspace.'});
 }
 
 /* ---------------- Workflow action buttons ---------------- */
