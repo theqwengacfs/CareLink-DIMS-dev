@@ -22,6 +22,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
+import {readWorkspaceFlows,workspaceFlowCommand} from './workspace-flows.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -5179,6 +5180,34 @@ async function handleRequest(req, res) {
     appendServerAudit(state,actor,deviceBound?'sync_trial.device_batch':'sync_trial.batch','sync_trial','trial','Synthetic batch receipt trial; no clinical content.');
     await saveCloudState(state);
     return sendJson(res,200,{ok:true,duplicate:false,receipts:result.receipts});
+  }
+
+  /* Preliminary backend, deliberately restricted to the isolated synthetic
+     namespace: no hosted UI, migration, or production access is provided yet. */
+  if(route==='workspace-flows' && (method==='GET'||method==='POST')){
+    if(!TRIAL_MODE || process.env.CARELINK_WORKSPACE_FLOWS_TRIAL!=='experimental-v1')
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
+    const scope=principalScope(state,sess);
+    if(method==='GET'){
+      const result=readWorkspaceFlows(state.workspaceFlowLedger,scope,state.db||{});
+      return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
+    }
+    const body=await readJsonBody(req),payload=safeObject(body.payload),command=clipString(body.command||'',80),requestId=String(body.requestId||'');
+    const result=workspaceFlowCommand(state.workspaceFlowLedger,scope,state.db||{},command,payload,{
+      requestId,digest:sha256Hex(JSON.stringify(payload)),now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID()
+    });
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
+    if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
+       (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; no changes were saved.'});
+    state.workspaceFlowLedger=result.ledger;state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,scope.userId,'workspace_flow.'+command,'workspace_flow',result.id,'Workflow action recorded.');
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,id:result.id,rev:state.rev});
   }
 
   /* The equipment-loan ledger is server-owned and not part of generic sync or
