@@ -361,27 +361,30 @@ function viewTransitionAllowed(){
 }
 function go(view, params={}){
   const sameView = APPX.view === view;
+  // Capture this before an asynchronous view-transition callback runs. A
+  // temporarily expanded rail stays open across routes until workspace scroll.
+  const keepPaneOpen = typeof NAVP!=='undefined' && !NAVP.narrow() &&
+    (NAVP._keepOpenOnNavigation || NAVP._tempOpen);
   if(!sameView && viewTransitionAllowed()){
     try{
       const root = document.documentElement;
       if(root && root.setAttribute) root.setAttribute('data-view-transition','on');
       const mark = ()=>{ try{ root.setAttribute('data-view-transition','off'); }catch(e){} };
-      const t = document.startViewTransition(()=>{ goRender(view, params); });
+      const t = document.startViewTransition(()=>{ goRender(view, params, keepPaneOpen); });
       if(t && t.finished && typeof t.finished.then==='function') t.finished.then(mark, mark);
       else if(t && t.updateCallbackDone && typeof t.updateCallbackDone.then==='function') t.updateCallbackDone.then(mark, mark);
       else mark();
       return;
     }catch(e){ /* fall through to the ordinary render */ }
   }
-  goRender(view, params);
+  goRender(view, params, keepPaneOpen);
 }
-function goRender(view, params={}){
+function goRender(view, params={}, keepPaneOpen=false){
   APPX.view = view; APPX.params = params;
   if(typeof NAVP!=='undefined'){
-    // A destination chosen from the desktop rail expands it and keeps it open
-    // until deliberate workspace use. Programmatic page reveal must not fold it.
-    NAVP._tempOpen = !!NAVP._keepOpenOnNavigation;
-    NAVP._workspaceEngaged = !NAVP._keepOpenOnNavigation;
+    // Programmatic page reveal and route changes must not end a held expansion.
+    NAVP._tempOpen = !!keepPaneOpen;
+    NAVP._workspaceEngaged = !keepPaneOpen;
   }
   if(typeof SILENT_OVERRIDE!=='undefined' && SILENT_OVERRIDE.isActive()) SILENT_OVERRIDE.recordView(view);
   const q = Object.keys(params).length? '?'+Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&'):'';
@@ -395,7 +398,7 @@ function goRender(view, params={}){
     if(id) MESSAGING.markRead(AUTH.user, id);
   }
   render();
-  const land = landingTarget(view);
+  const land = view==='patient' && params.tab ? 'patient-section-content' : landingTarget(view);
   if(land) revealLanding(land);
   revealWorkspace(view, land);
 }
@@ -695,7 +698,7 @@ function renderShell(){
   const roleHero = (typeof WORKSPACE_LAYOUTS!=='undefined' && WORKSPACE_LAYOUTS.renderHomeHero)
     ? WORKSPACE_LAYOUTS.renderHomeHero(user, heroCtx) : '';
   return `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
-    ${paneOn? NAVP.html(user, here) : ''}${paneOn? '<div class="np-scrim" data-act="nav-close"></div>' : ''}
+    ${paneOn? NAVP.html(user, here) : ''}${paneOn? `<button type="button" class="np-scrim" data-act="nav-close" aria-label="Close navigation" tabindex="${APPX.navOpen?'0':'-1'}" ${APPX.navOpen?'':'aria-hidden="true"'}></button>` : ''}
     <header class="topbar cbar ${railOn?'cbar-rail':'cbar-open'}" data-role="${esc(user.roleId)}" data-dept="${esc(role.dept||'exec')}">
       <img class="cb-logo" src="${window.LOGO||''}" alt="CareLink · LOMAMO Foundation">
       <div class="cb-nav" role="group" aria-label="Navigation & history">
@@ -712,7 +715,7 @@ function renderShell(){
       <div class="tb-actions">
         <button type="button" class="network-indicator workspace-network no-print" data-network-indicator data-act="open-sync" title="Network unavailable; shared saves are not confirmed" ${typeof navigator==='undefined' || navigator.onLine!==false?'hidden':''}>No network</button>
         <span class="tb-os-identity" aria-label="CareLink OS">CareLink OS</span><span class="cb-build" title="Application build">${esc(window.BUILD_STAMP||'')}</span>
-        <span class="live-pill neutral" data-live title="Live record indicator"><span class="live-dot"></span><span class="live-t">Live</span></span>
+        <span class="live-pill neutral" data-live role="status" aria-label="Checking live updates" title="Checking live updates"><span class="live-dot"></span><span class="live-t">Checking updates</span></span>
         ${typeof SYNC!=='undefined'?SYNC.chip():''}
         <button class="btn btn-xs btn-ghost no-print tb-ai-label" data-act="toggle-ai" title="Open ${esc(aiProf.title||'Console AI')}">${ic('sparkles',14)} <span>${esc(aiProf.badge||'Console AI')}</span></button>
         <button class="icon-btn tb-ai-icon no-print" data-act="toggle-ai" aria-label="Open ${esc(aiProf.title||'Console AI')}" title="${esc(aiProf.title||'Console AI')}">${ic('sparkles',18)}</button>
@@ -727,7 +730,7 @@ function renderShell(){
     </header>
 
     <nav class="sheet" aria-label="Pages in this console">
-      <button class="sheet-all" data-act="${paneOn?'nav-open':'open-console-map'}" aria-label="All pages in this console">${ic('menu',16)}<span>All</span></button>
+      <button class="sheet-all" data-act="${paneOn?'nav-open':'open-console-map'}" aria-label="All pages in this console" ${paneOn?`aria-controls="npane" aria-expanded="${APPX.navOpen?'true':'false'}"`:''}>${ic('menu',16)}<span>All</span></button>
       ${groups.map(g=>`<span class="sheet-g" aria-hidden="true">${esc(g.displayLabel||g.label)}</span>
         ${g.items.map(i=>`<button class="tab ${here(i.id)?'active':''}" data-act="go" data-v="${i.id}">
           ${ic(i.icon,15)}<span>${esc(i.label)}</span>
@@ -967,7 +970,7 @@ function onClick(e){
   if(DEMO_PREVIEW.active){
     const previewAction = e.target.closest('[data-act]');
     if(!previewAction) return;
-    const safe = new Set(['go','page','open-patient','patient-tab','nav-group','nav-close','nav-rail','nav-autofold','toggle-nav','open-console-map','close-modal','demo-preview-exit','demo-role-picker','demo-role-switch']);
+    const safe = new Set(['go','page','open-patient','patient-tab','nav-group','nav-close','nav-rail','nav-autofold','toggle-nav','open-console-map','workspace-tips','close-modal','demo-preview-exit','demo-role-picker','demo-role-switch']);
     if(!safe.has(previewAction.dataset.act)){
       e.preventDefault(); e.stopImmediatePropagation();
       if(typeof toast==='function') toast('Read-only board preview','Changes, submissions and account actions are disabled. This preview uses synthetic data only.','info');
@@ -989,6 +992,10 @@ function onClick(e){
   }
   if(el.disabled && act!=='noop') return;
   if(el.dataset.skip) return;
+  if(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && el.closest && el.closest('#npane') &&
+      NAVP.effectiveRail(AUTH.user,APPX.view) && !['go','nav-group','nav-rail','nav-autofold'].includes(act)){
+    NAVP.expandTemporarily();
+  }
   const fn = ACTIONS[act];
   if(!fn){ if(act!=='noop') console.warn('No action', act); return; }
   e.preventDefault();
@@ -1112,7 +1119,38 @@ function draftBanner(formId){
     <button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(formId)}">Discard</button></div>`;
 }
 
+function workspaceGuide(user, view){
+  const pages=navModel(user).flatMap(group=>group.items);
+  const current=pages.find(page=>page.id===view);
+  const context={
+    forms:'Blank sheets are templates, not patient records. Use the preview controls to read, print or save a PDF.',
+    reports:'Reports are limited by your account scope. A reopened report may use current data; check its provenance before sharing.',
+    finance:'Review the date, scope and source transactions before relying on totals. A receipt checkbox is not independent evidence verification.',
+    patients:'Open only records needed for your authorised work. Check the source and consent status; a missing value is not proof of a negative finding.',
+    requests:'A request status does not verify clinical care, transport, payment or evidence. Use the authorised processes and never delay urgent care for a system step.',
+    liaison:'Check assignments with the authorised hospital team. A system assignment or follow-up entry is not proof that a visit or treatment happened.',
+    recon:'Verify supporting evidence and amounts through the authorised finance process. Clinical approval is not payment or reconciliation.',
+    pharmacy:'Verify the original prescription, prescriber authority, available stock and actual supply with authorised professionals. System entries are not independent evidence.',
+    tbcare:'Legacy schedules are not clinical advice. Verify the actual prescription and ask an authorised clinician; do not treat the calculated dates as dispensing instructions.',
+    presence:'Location sharing is paused pending privacy review. A presence indicator may be stale and does not prove activity or location.',
+    messages:'Check the intended recipients and avoid putting patient identifiers in general messages.',
+    home:'Use the navigation pane or the All pages control to explore the pages available to this account.'
+  };
+  const tip=current && Object.hasOwn(context,view)?context[view]:context.home;
+  return `<p>${esc(tip)}</p><ol>
+    <li>Use the left pane to open a page available to your account. On a narrow screen, use <b>All</b> to open the navigation drawer.</li>
+    <li>Choose <b>Auto ON</b> to fold the pane when you scroll, or <b>Auto OFF</b> to pin it open. The panel control can fold or expand it.</li>
+    <li>Read both the live-update and shared-source labels. A live indicator is not proof that every change was saved. If work is unconfirmed, preserve this browser data and contact an authorised administrator.</li>
+    <li>Review a document before printing or sharing. Reports and access depend on your role and scope.</li>
+  </ol><p class="small muted">This guide does not grant access or replace training. Secure offline clinical storage and recovery are not established.</p>`;
+}
+
 const ACTIONS = {
+  'workspace-tips':()=>{
+    if(!AUTH.user)return;
+    openModal({title:'Workspace guide',sub:'Practical navigation and safe-use tips',body:workspaceGuide(AUTH.user,APPX.view),
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
   // Several existing modal footers target a form outside the footer. Route
   // their button through the same validation and submit event as pressing
   // Enter inside the form, rather than leaving the visible button inert.
@@ -1302,7 +1340,7 @@ const ACTIONS = {
       targetView:'messages', targetParams:{thread, draftText:text, focusChat:'1'},
       summary:text.slice(0,140), payload:{thread, text}, updatedAt:todayISO(), status:'draft'
     });
-    DB.save(); closeModal(true); toast('Draft message saved','View all drafts anytime under Workspace Drafts.','ok'); render();
+    DB.save(); closeModal(true); toast('Draft entered on this device','Server acceptance is not confirmed; offline storage is not a secure vault.','warn'); render();
   },
   'submit-message':()=>{
     const f=$('#msgNew'); if(!f) return;
@@ -1487,6 +1525,7 @@ const ACTIONS = {
           ${ic(i.icon,16)}<span>${esc(i.label)}</span>${i.count?`<span class="tcount">${i.count}</span>`:''}</button>`).join('')}
       </div>`).join('')}
       <div class="cmap-g"><div class="cmap-h">This account</div>
+        <button class="cmap-i" data-act="workspace-tips">${ic('info',16)}<span>Workspace guide</span></button>
         <button class="cmap-i" data-act="go" data-v="settings">${ic('settings',16)}<span>Preferences</span></button>
         <button class="cmap-i" data-act="change-password">${ic('lock',16)}<span>Change password</span></button>
         <button class="cmap-i" data-act="logout">${ic('logout',16)}<span>Sign out</span></button>
@@ -1502,24 +1541,34 @@ const ACTIONS = {
     toast('Nothing earlier','You are at the first page you opened.','info');
   },
   'nav-forward':()=>{ if(!NAVH.forward()) toast('Nothing later','You are at the latest page you opened.','info'); },
-  'nav-open':()=>{ if(NAVP.narrow()){ APPX.navOpen=true; render(); } else ACTIONS['open-console-map'](); },
-  'nav-close':()=>{ APPX.navOpen=false; render(); },
-  'nav-group':(d)=>{ NAVP.toggleGroup(AUTH.user, d.g, Number(d.i)||0); render(); },
+  'nav-open':()=>{ if(NAVP.narrow()){ APPX.navOpen=true; render(); const close=document.querySelector('.np-close'); if(close && close.focus) close.focus(); } else ACTIONS['open-console-map'](); },
+  'nav-close':()=>{ const wasOpen=APPX.navOpen; APPX.navOpen=false; render(); if(wasOpen){ const opener=document.querySelector('.sheet-all'); if(opener && opener.focus) opener.focus(); } },
+  'nav-group':(d)=>{
+    NAVP.toggleGroup(AUTH.user, d.g, Number(d.i)||0); render();
+    const group=[...document.querySelectorAll('#npane [data-act="nav-group"]')].find(el=>el.dataset.g===d.g);
+    if(group && group.focus) group.focus({preventScroll:true});
+  },
   'nav-rail':()=>{
     const pr = NAVP.prefs(AUTH.user);
     const cur = NAVP.effectiveRail(AUTH.user, APPX.view);
-    if(pr.autoFold !== false && !pr.rail){
-      if(cur) NAVP.expandTemporarily();
-      else NAVP.foldForWorkspace('rail-btn');
+    if(cur){
+      if(pr.rail) NAVP.setPref(AUTH.user, 'navRail', false);
+      NAVP.expandTemporarily();
+    } else if(pr.autoFold){
+      if(pr.rail) NAVP.setPref(AUTH.user, 'navRail', false);
+      NAVP.foldForWorkspace('rail-btn');
     } else {
-      NAVP.setPref(AUTH.user, 'navRail', !cur);
+      NAVP._tempOpen=false;
+      NAVP.setPref(AUTH.user, 'navRail', true);
     }
     render();
+    const control=document.querySelector('.cb-fold-btn'); if(control && control.focus) control.focus({preventScroll:true});
   },
   'nav-autofold':()=>{
     NAVP.enableAutoFold(AUTH.user);
-    toast('Navigation auto-fold updated', NAVP.prefs(AUTH.user).autoFold ? 'Left pane now folds automatically for widescreen view when scrolling or working in the workspace.' : 'Left pane pinned open.', 'info');
+    toast('Navigation auto-fold updated', NAVP.prefs(AUTH.user).autoFold ? 'Left pane folds when you scroll the workspace.' : 'Left pane pinned open.', 'info');
     render();
+    const control=document.querySelector('#npane [data-act="nav-autofold"]'); if(control && control.focus) control.focus({preventScroll:true});
   },
   /* Workspace themes, font styles & installable visual packs. Personal; never touches permissions or data. */
   'wtheme-open':(d={})=>{ openThemePicker(d.tab||'themes'); },
@@ -1721,7 +1770,7 @@ const ACTIONS = {
     AUDIT.append({actor:AUTH.user?.id||'system',action:'system.bootstrap',entity:'system',entityId:'org',detail:'Organisational structure confirmed'});
     DB.save(); go('home'); toast('Installation ready','Organisational structure confirmed. Create accounts through the approval workflow.','ok');
   },
-  'patient-tab':(d)=>{ go('patient',{id:d.id,tab:d.tab}); revealWorkspace('patient','patient-section-content'); },
+  'patient-tab':(d)=>{ go('patient',{id:d.id,tab:d.tab}); },
   'open-patient':(d)=>{
     const p = repo.patient(AUTH.user,d.id);
     if(!p) return toast('Access denied','This patient is outside your authorised scope. The attempt was logged.','err');
@@ -2931,6 +2980,7 @@ function systemActions(){ return {
     go('security');
   },
   'monday-now':()=>{
+    if(REPORTS.archivePaused())return toast('Report archive paused','No report set was saved. Private publication is not yet available.','warn');
     const run=[];
     COUNTIES.forEach(c=>['patient_figures','patient_days','expenditure'].forEach(t=>{
       run.push(REPORTS.generate(t,{countyId:c.id,scheduled:false},AUTH.user));
@@ -3053,6 +3103,7 @@ function systemActions(){ return {
 
 function reportActions(){ return {
   generate:(d)=>{
+    if(REPORTS.archivePaused())return toast('Report archive paused','No report was saved. Private publication is not yet available.','warn');
     const definition=REPORTS.types().find(t=>t.type===d.type);
     if(!definition||!definition.caps.some(cap=>RBAC.has(AUTH.user,cap)))return toast('Not permitted','This report is not available to your account.','err');
     const county = roleObj(AUTH.user.roleId)?.scope?.geo==='global'? 'all': AUTH.user.countyId;
@@ -3103,9 +3154,10 @@ function aiActions(){ return {
   'toggle-ai':()=>{
     APPX.aiOpen=!APPX.aiOpen;
     renderAIDock();
+    const target=document.querySelector(APPX.aiOpen?'#aiInput':'.ai-fab'); if(target && target.focus) target.focus();
     if(APPX.aiOpen && AI.ollamaProbe){ AI.ollamaProbe().then(()=>{ if(APPX.aiOpen) renderAIDock(); }).catch(()=>{}); }
   },
-  'close-ai':()=>{ APPX.aiOpen=false; renderAIDock(); },
+  'close-ai':()=>{ APPX.aiOpen=false; renderAIDock(); const target=document.querySelector('.ai-fab'); if(target && target.focus) target.focus(); },
   'ai-toggle-cfg':()=>{ AI.settingsOpen=!AI.settingsOpen; renderAIDock(); },
   'ai-clear-chat':()=>{ AI.history=[]; renderAIDock(); },
   'ai-probe-dock':async ()=>{
@@ -3338,7 +3390,12 @@ function renderAIDock(){
   let dock = $('.ai-dock');
   if(DEMO_PREVIEW.active || !AUTH.user){ if(dock) dock.remove(); return; }
   if(!dock){ dock=document.createElement('div'); dock.className='ai-dock'; document.body.appendChild(dock); }
-  if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; return; }
+  if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; dock._aiOwner=null; return; }
+  // A background refresh must not discard an in-progress question or move
+  // focus. Never carry it into a different signed-in account.
+  const oldInput = dock._aiOwner===AUTH.user.id && APPX.aiOpen && dock.querySelector ? dock.querySelector('#aiInput') : null;
+  const draft = oldInput ? {value:oldInput.value, focused:document.activeElement===oldInput, start:oldInput.selectionStart, end:oldInput.selectionEnd} : null;
+  dock._aiOwner=AUTH.user.id;
   const prof = AI.profileFor ? AI.profileFor(AUTH.user, APPX.view) : { title:'LOMAMO C-DIMS Assistant', badge:'Console AI', summary:'', chips:[] };
   const cfg = AI.cfg ? AI.cfg() : { mode:'auto', ollama:'/api/ai', model:'carelink-online-v6.4' };
   const chipList = (prof.chips && prof.chips.length ? prof.chips : [
@@ -3354,7 +3411,7 @@ function renderAIDock(){
 
 
   dock.innerHTML = `
-    ${APPX.aiOpen? `<div class="ai-panel">
+    ${APPX.aiOpen? `<div class="ai-panel" id="assistant-panel" role="region" aria-label="Assistant">
       <div class="ai-h">
         <div class="av">${ic('sparkles',17)}</div>
         <div>
@@ -3384,14 +3441,19 @@ function renderAIDock(){
               <div class="ai-draftline">${ic('info',12)}<span>AI DRAFT · ${esc(m.specialist||prof.title)}. Not a clinical decision or approval; verify every figure against records.</span></div></div>`
         ).join('') : `<div class="ai-msg bot ai-welcome">Good ${new Date().getHours()<12?'morning':new Date().getHours()<17?'afternoon':'evening'}, ${esc(AUTH.user.name.replace(/^Demo - /,'').split(' ')[0])}.
 
-Welcome to **${esc(prof.title)}** inside **${esc(countyName(AUTH.user.countyId))}**${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).join(', ')+')':''}.
+Welcome to <b>${esc(prof.title)}</b> inside <b>${esc(countyName(AUTH.user.countyId))}</b>${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).map(esc).join(', ')+')':''}.
 
 Local responses can be incomplete or incorrect. Do not enter confidential patient information; verify every answer against authorized source records. Online processing is paused.</div>`}
       </div>
       <div class="ai-chips">${chipList.map(c=>`<button type="button" class="ai-chip" data-act="ai-chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="ai-in"><input id="aiInput" placeholder="Ask ${esc(prof.badge)} AI..." aria-label="Ask the assistant"><button type="button" data-act="ai-send" aria-label="Send">${ic('chevron',16)}</button></div>
     </div>`:''}
-    <button type="button" class="ai-fab" data-act="toggle-ai" aria-label="Open assistant">${ic('sparkles',22)}</button>`;
+    <button type="button" class="ai-fab" data-act="toggle-ai" aria-label="${APPX.aiOpen?'Close assistant':'Open assistant'}" aria-expanded="${APPX.aiOpen?'true':'false'}" aria-controls="assistant-panel">${ic('sparkles',22)}</button>`;
+  const newInput=draft && dock.querySelector ? dock.querySelector('#aiInput') : null;
+  if(newInput){
+    newInput.value=draft.value;
+    if(draft.focused && newInput.focus){ newInput.focus({preventScroll:true}); if(newInput.setSelectionRange && draft.start!==null) newInput.setSelectionRange(draft.start,draft.end); }
+  }
 }
 function formatAIText(t){
   return esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
@@ -3436,6 +3498,8 @@ function userMenu(){
 /* ---------------- Global search ---------------- */
 document.addEventListener('keydown', (e)=>{
   if(e.key==='Escape' && modalStack.length){ closeModal(); return; }
+  if(e.key==='Escape' && APPX.navOpen){ ACTIONS['nav-close'](); return; }
+  if(e.key==='Escape' && APPX.aiOpen){ ACTIONS['close-ai'](); return; }
   if(e.key==='Enter' && e.target && e.target.id==='aiInput'){
     e.preventDefault();
     ACTIONS['ai-send']();

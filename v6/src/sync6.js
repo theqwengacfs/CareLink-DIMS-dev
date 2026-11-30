@@ -1407,6 +1407,7 @@ const SYNC = {
     if(this._outboxStorageFailed) return 'Unsaved work at risk';
     if(this.heldOutbox() > 0) return 'Held on this device';
     if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
+    if(this.transitionReviewPending()) return 'Session work unconfirmed';
     if(this.offline()) return 'Offline on this device';
     if(this.state==='device') return 'Offline/static mode';
     return ({ idle:'Connecting', probing:'Connecting', connected:'Shared online source', device:'Offline/static mode',
@@ -1428,6 +1429,7 @@ const SYNC = {
     if(this.outboxReadRisk()) return 'Browser-held work cannot be checked. Do not clear browser data; contact an authorized administrator. Current changes may be lost if this page closes.';
     if(this._outboxStorageFailed) return 'Browser storage failed to retain all unsaved work; it may be lost if this page closes. Shared receipt is not confirmed.';
     if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page and browser data; contact an authorized administrator. Some changes may already be on the shared source.';
+    if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this browser data and contact an authorized administrator; do not assume it was saved.';
     if(this.offline()) return 'No network. Secure offline clinical access is not available; do not rely on this device to retain or sync clinical work.';
     if(this.heldOutbox() > 0 && this.state!=='error') return 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and contact an authorized administrator; some changes may already be on the shared source.';
     if(this.state==='connected') return `Revision ${this.rev} · live`;
@@ -1512,25 +1514,16 @@ function renderMergeJournal(user){
     `<div class="card"><div class="card-b"><div class="alert warn">${ic('alert',16)}<div><b>Journal unavailable</b><span class="small">Existing entries are retained on the host, but cannot be reviewed here until an authorized access path is in place. This does not mean there are no conflicts; verify affected records through an approved process.</span></div></div></div></div>`;
 }
 
-/* Live presence and location. Coordinates are only ever taken when the person
-   presses the button: there is no background tracking. */
+/* Location sharing is paused until purpose, authorization, consent, retention
+   and access are reviewed. Do not delete older data or promise its removal. */
 const PRESENCE = {
   async locate(){
-    return new Promise(resolve=>{
-      if(!navigator.geolocation) return resolve({ok:false, error:'This browser has no location service.'});
-      navigator.geolocation.getCurrentPosition(
-        pos=>resolve({ok:true, lat:+pos.coords.latitude.toFixed(5), lon:+pos.coords.longitude.toFixed(5),
-                      accuracy:Math.round(pos.coords.accuracy)}),
-        err=>resolve({ok:false, error: err.code===1 ? 'Location permission was refused.' : 'Location could not be read.'}),
-        {timeout:8000, maximumAge:60000});
-    });
+    return {ok:false, error:'Location sharing is paused pending privacy review.'};
   },
   mark(user, loc){
-    if(!user) return;
-    DB.db.presence = DB.db.presence || {};
-    DB.db.presence[user.id] = { at: new Date().toISOString(), state:'online',
-      lat:loc?.lat, lon:loc?.lon, accuracy:loc?.accuracy, device:(navigator.userAgent||'').slice(0,80) };
-    DB.save();
+    // Compatibility entry point: never persist coordinates or overwrite an
+    // existing presence record while location handling is under review.
+    if(!user || loc) return;
   },
   online(user){
     const p = (DB.db.presence||{})[user.id];

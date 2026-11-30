@@ -50,4 +50,17 @@ try{
  assert.equal(await modalPage.locator('#printRoot').innerHTML(),'');
  await modalPage.close();
  console.log('Document-modal printing remains isolated and its temporary copy is removed.');
+ // A financial warning is part of the actual document and must survive PDF
+ // printing; synthetic data only, never a verified ledger or actual balance.
+ const financePage=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
+ await financePage.route('**/*',r=>/^(file|data):/.test(r.request().url())?r.continue():r.abort());
+ await financePage.goto(pathToFileURL(path.join(root,'public/carelink-v6.html')).href);
+ await financePage.evaluate(()=>{
+  DB.load();DB.seedDemo();AUTH.user=DB.db.users.find(u=>u.roleId==='finance');APPX.view='report';
+  document.querySelector('#root').innerHTML='<div>WORKSPACE PRIVATE MARKER</div><main id="content">'+renderReportView(AUTH.user,{type:'expenditure'})+'</main>';
+  window.print=()=>{};PRINT_CONTROL.open('workspace');PRINT_CONTROL.execute('A4','portrait');
+ });
+ const financeFile='/tmp/carelink-finance-unverified.pdf';await financePage.pdf({path:financeFile,preferCSSPageSize:true,printBackground:true});
+ execFileSync('python3',['-c',"import pymupdf,sys; t=' '.join(' '.join(p.get_text().split()) for p in pymupdf.open(sys.argv[1])); assert 'UNVERIFIED LEGACY ESTIMATES' in t and 'do not establish a period budget or available balance' in t and 'WORKSPACE PRIVATE MARKER' not in t",financeFile],{env:{...process.env,PYTHONPATH:process.env.PDF_PYTHONPATH||'/tmp/carelink-pdf-check'}});
+ await financePage.close();console.log('Finance report PDF retains the unverified-budget warning and excludes workspace content.');
 }finally{await browser.close();}

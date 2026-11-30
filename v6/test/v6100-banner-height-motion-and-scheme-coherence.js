@@ -234,10 +234,10 @@ ok('opening and closing a real sheet leaves no dialog behind and the stack empty
 const app = read('app.js');
 ok('page changes use the browser View Transition when it is available and allowed, and always render',
   app.includes('function viewTransitionAllowed') &&
-  app.includes('document.startViewTransition(()=>{ goRender(view, params); })') &&
+  app.includes('document.startViewTransition(()=>{ goRender(view, params, keepPaneOpen); })') &&
   app.includes("data-view-transition','on'") &&
   /prefers-reduced-motion: reduce/.test(app) &&
-  app.includes('function goRender(view, params={})'));
+  app.includes('function goRender(view, params={}, keepPaneOpen=false)'));
 
 ok('the native and CSS page transitions are never shown together',
   /html\[data-view-transition="on"\] \.workspace-view\{animation:none !important;\}/.test(motion));

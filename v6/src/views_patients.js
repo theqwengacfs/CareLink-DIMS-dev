@@ -99,7 +99,7 @@ function cccClinicianHome(user, st){
     kpi('Open CCC / referral cases', num(openReqs.length), 'Bidirectional feedback queue', openReqs.length ? 'warn' : 'ok', 'hospital'),
     kpi('Active on home follow-up', num(st.active || ps.filter(p=>p.status==='active').length), 'Joint adherence continuum', 'ok', 'heart'),
     kpi('Clinical privacy', 'Review needed', 'Hosted sensitive-field isolation unverified', 'warn', 'shield'),
-    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Review recorded referrals and feedback only within authorized duties. Hosted sensitive-field isolation and facility scope require further verification; this screen is not a privacy guarantee.</p>
+    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Referral submission, feedback and history are paused pending clinical and privacy review. Use the authorised alternative process.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="go" data-v="cccdesk">${ic('hospital',14)} Open CCC / PSC Referral Desk</button>
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="requests">${ic('clipboard',14)} Referral Requests (${num(openReqs.length)})</button>
@@ -343,17 +343,24 @@ function countyAdminHome(user,st,figs){
   return [
     kpi('Active caseload', num(st.active), `${countyName(user.countyId)} · ${st.pipeline} in pipeline`,'','users'),
     kpi('Awaiting verification', num(st.pipeline), 'Administrative bottleneck measure', st.pipeline>6?'warn':'ok','clipboard'),
-    fin?kpi('Budget remaining', money(fin.tot.remaining), `${pct(fin.tot.paid+fin.tot.committed,fin.tot.budget)}% of ${money(fin.tot.budget)} used`, fin.tot.remaining<0?'crit':'',"wallet"):'',
+    fin?kpi('Budget position', 'Not verified', 'Stored budget periods and versions require review','warn',"wallet"):'',
     kpi('Hospital queue', num(awaitingAssign.length), 'Approved, awaiting focal person assignment', awaitingAssign.length?'warn':'ok','hospital'),
-    card('Finance position this month', fin?`<div class="grid g2" style="align-items:center">
-      <div>${barChart(fin.rows.filter(r=>r.budget).slice(0,6).map(r=>({label:r.cat.name,value:r.paid})),{fmt:v=>money(v)})}</div>
-      <div><div class="dl">
-        <dt>Budgeted</dt><dd>${money(fin.tot.budget)}</dd>
-        <dt>Committed</dt><dd>${money(fin.tot.committed)}</dd>
-        <dt>Paid</dt><dd>${money(fin.tot.paid)}</dd>
-        <dt>Reconciled</dt><dd>${money(fin.tot.reconciled)}</dd>
-        <dt><b>Remaining available</b></dt><dd><b>${money(fin.tot.remaining)}</b></dd>
-      </div><div style="margin-top:12px">${fin.flags.length?alertBox('warn',fin.flags.length+' evidence exceptions','Missing receipts or duplicate references require action before reconciliation.'):alertBox('ok','Evidence complete','No receipt exceptions detected.')}</div></div>
+    card('Finance activity', fin?`<div class="finance-position">
+      ${alertBox('warn','Budget position not verified','The legacy calculation combines stored budget periods and versions. It does not establish a monthly budget or available balance. Do not use these figures to authorize spending.')}
+      <div class="finance-position-summary">
+        <div><span>Available balance</span><strong>Not verified</strong><small>Review the budget and transactions with finance</small></div>
+        <div><span>Budget for this period</span><strong>Not verified</strong><small>Stored budget periods and versions require review</small></div>
+      </div>
+      <p class="small muted">The amounts below are legacy sums for listed categories and the displayed period, not a verified ledger; they may omit unallocated transactions.</p>
+      <dl class="finance-position-metrics">
+        <div><dt>Recorded committed</dt><dd>${money(fin.tot.committed)}</dd></div>
+        <div><dt>Recorded paid</dt><dd>${money(fin.tot.paid)}</dd></div>
+        <div><dt>Recorded reconciled (included in paid)</dt><dd>${money(fin.tot.reconciled)}</dd></div>
+      </dl>
+      <div class="finance-position-breakdown"><h4>Recorded paid by category</h4>
+        ${fin.rows.filter(r=>r.budget||r.paid).length ? `<ul>${fin.rows.filter(r=>r.budget||r.paid).map(r=>`<li><span>${esc(r.cat.name)}</span><strong>${money(r.paid)}</strong></li>`).join('')}</ul>` : '<p class="small muted">No budgeted or paid categories recorded.</p>'}
+      </div>
+      ${fin.flags.length?alertBox('warn',fin.flags.length+' review flag'+(fin.flags.length===1?'':'s'),'Flags can include missing receipts, duplicate references, unlinked payments or high amounts. Review the source records before reconciliation.'):alertBox('ok','No review flags detected','This does not verify receipts or confirm the accuracy of the underlying records.')}
     </div>`:'', {sub:fin?fin.period.label:'', actions:`<button class="btn btn-xs btn-ghost" data-act="go" data-v="finance">Finance console ${ic('chevron',13)}</button>`}),
     card('Approved requests awaiting assignment', table([
       {label:'Request',render:r=>`<div class="cellname">${esc(r.no)}<span class="sm">${esc(r.reason.slice(0,52))}</span></div>`},
@@ -465,18 +472,18 @@ function financeHome(user){
   const missing = e.flags.filter(f=>f.text.startsWith('Missing receipt')).length;
   const dup = e.flags.filter(f=>f.text.startsWith('Duplicate')).length;
   return [
-    kpi('Budget this month', money(e.tot.budget), e.period.label,'','wallet'),
-    kpi('Paid to date', money(e.tot.paid), `${pct(e.tot.paid,e.tot.budget)}% of budget`, 'info','check'),
-    kpi('Remaining available', money(e.tot.remaining), `Committed ${money(e.tot.committed)}`, e.tot.remaining<0?'crit':'ok','layers'),
-    kpi('Evidence exceptions', num(missing+dup), `${missing} missing receipts · ${dup} duplicate references`, (missing+dup)?'warn':'ok','alert'),
-    card('Budget vs actual by category', barChart(e.rows.filter(r=>r.budget||r.paid).map(r=>({label:r.cat.name,value:r.paid})),{fmt:v=>money(v)}), {sub:e.period.label}),
+    kpi('Budget for period', 'Not verified', 'Stored periods and versions require review','warn','wallet'),
+    kpi('Recorded paid', money(e.tot.paid), 'Listed categories only · unverified', 'info','check'),
+    kpi('Available balance', 'Not verified', 'Do not use to authorize spending', 'warn','layers'),
+    kpi('Receipt and reference flags', num(missing+dup), `${missing} missing receipts · ${dup} duplicate references`, (missing+dup)?'warn':'ok','alert'),
+    card('Recorded paid by category', barChart(e.rows.filter(r=>r.budget||r.paid).map(r=>({label:r.cat.name,value:r.paid})),{fmt:v=>money(v)}), {sub:e.period.label+' · legacy figures; may omit unallocated transactions'}),
     card('Reconciliation queue', table([
       {label:'Transaction',render:t=>`<div class="cellname">${esc(t.no)}<span class="sm">${esc(t.payee)}</span></div>`},
       {label:'Patient',render:t=>esc(DB.db.patients.find(p=>p.id===t.patientId)?.name||'-')},
       {label:'Amount',cls:'num',render:t=>money(t.amount)},
       {label:'Receipt',render:t=>t.receipt?badge('Attached','b-ok'):badge('Missing','b-crit')},
       {label:'',cls:'act',render:t=>`<button class="btn btn-xs btn-primary" data-act="reconcile-tx" data-id="${t.id}">Reconcile</button>`}
-    ], e.tx.filter(t=>t.status!=='reconciled').slice(0,8),{empty:emptyState('All reconciled','Every transaction in scope has been reviewed.','check')}),
+    ], e.tx.filter(t=>t.status!=='reconciled').slice(0,8),{empty:emptyState('No unreconciled entries in this period','Recorded statuses and receipt evidence still require independent verification.','check')}),
       {foot:'<span>Approval of a medical request does not mean payment has been made. These are separate records.</span>'})
   ];
 }
@@ -564,7 +571,7 @@ function peopleHome(user){
     kpi('Staff records', num(DB.db.employees.length), 'No fabricated identities','',"idcard"),
     kpi('Leave awaiting approval', num(pending.length), 'Approve or decline with reason', pending.length?'warn':'ok','calendar'),
     kpi('On leave today', num(0), 'Recorded absence','','clock'),
-    kpi('Welfare activities open', num(DB.db.welfareActs.filter(w=>w.status==='open').length), 'Contributions in progress','info','heart'),
+    kpi('Welfare records', 'Unavailable', 'Privacy and policy review pending','warn','heart'),
     hrView? card('Leave requests requiring decision', table([
       {label:'Employee',render:l=>esc(DB.db.employees.find(e=>e.id===l.employeeId)?.name||'-')},
       {label:'Type',render:l=>badge(titleCase(l.type),'b-neutral')},
@@ -649,6 +656,7 @@ function attentionCard(user, ps){
     </div>`, {sub:'A missed form is never labelled a medical emergency.', actions:`<button class="btn btn-xs btn-ghost" data-act="go" data-v="attention">All ${ic('chevron',12)}</button>`});
 }
 function mondayCardBody(user){
+  if(REPORTS.archivePaused())return '<div class="note"><b>Report archive and scheduling paused.</b> No scheduled report is produced by this browser. Existing records remain retained on the server pending privacy review.</div>';
   const m = REPORTS.mondayStatus();
   const next = m.nextRun;
   return `<div class="spread" style="align-items:flex-start">
@@ -785,15 +793,15 @@ function renderPatient(user, params){
   return `<div class="spread" style="margin-bottom:12px;flex-wrap:wrap;gap:8px"><button class="btn btn-xs btn-ghost" data-act="go" data-v="patients">${ic("back",12)} Patient register</button>${PAGER.record(list,p.id,'patient','id',`data-tab="${esc(tab)}"`,'Patient')}</div>`+header+`<section id="patient-section-content" aria-label="${esc((tabs.find(([k])=>k===tab)||['','Patient'])[1])} section">${body}</section>`+PAGER.tabs(tabs,tab,'patient-tab',`data-id="${p.id}"`);
 }
 function patientOverview(user,p){
-  const days=PAT.days(p), lv=PAT.lastVisit(p), req=PAT.openRequest(p);
+  const days=REPORTS.programmeDays(p), lv=PAT.lastVisit(p), req=PAT.openRequest(p);
   const pVisits = DB.visitsFor ? DB.visitsFor(p.id) : DB.db.visits.filter(v=>v.patientId===p.id);
-  const milestone = days>=180?'180+':days>=120?'120+':days>=100?'100+':days>=60?'60+':'Under 60';
+  const milestone = days===null?'Unavailable':days>=180?'180+':days>=120?'120+':days>=100?'100+':days>=60?'60+':'Under 60';
   const gps=p.gps;
   const hasGps=gps && gps.lat!=null && gps.lat!=='' && gps.lon!=null && gps.lon!=='' && Number.isFinite(Number(gps.lat)) && Number.isFinite(Number(gps.lon));
   const accuracy=gps && gps.accuracyM!=null && gps.accuracyM!=='' && Number.isFinite(Number(gps.accuracyM)) && Number(gps.accuracyM)>=0 ? ` (±${esc(gps.accuracyM)}m)` : '';
   const gpsLabel=hasGps?`${Number(gps.lat).toFixed(5)}, ${Number(gps.lon).toFixed(5)}${accuracy}`:'Not shared';
   return `<div class="grid g4" style="margin-bottom:16px">
-      ${kpi('Days in programme', days, `Milestone band ${milestone}`,'',"clock")}
+      ${kpi('Days in programme', days===null?'Unavailable':days, days===null?'Check recorded cycle dates':`Recorded-day band ${milestone}`,'',"clock")}
       ${kpi('Visits recorded', pVisits.length, lv?`Last ${fmtDate(lv.date)}`:'-','info','activity')}
       ${kpi('Open PDCA actions', PAT.openPdca(p), 'Plan-Do-Check-Act','',"repeat")}
       ${kpi('Hospital request', req?titleCase(req.status):'None', req?req.no:'No open request', req?'warn':'','hospital')}
@@ -817,8 +825,8 @@ function patientOverview(user,p){
         ${masterRegistryRows(p)}
       </dl>`,
         {cls:'patient-metadata-card', foot:'<span>Values reflect the current record. Missing fields are shown as not recorded; this display does not certify completeness or verification.</span>'})}
-      ${card('Discharge readiness', `<div class="row" style="gap:10px;margin-bottom:12px">${badge(milestone+' day band', days>=180?'b-crit':days>=120?'b-warn':'b-neutral','nodot')}</div>
-        <p class="small muted">${days>=180?'This patient has passed 180 days. An approved discharge evaluation with supporting evidence is required - duration alone does not discharge a patient.' : days>=120?'Extension review required. Record the documented reason for continued enrolment.' : 'Within the planned programme duration.'}</p>
+      ${card('Discharge review', `<div class="row" style="gap:10px;margin-bottom:12px">${badge(days===null?'Recorded duration unavailable':milestone+' recorded-day band', days===null?'b-warn':'b-neutral','nodot')}</div>
+        <p class="small muted">${days===null?'Cycle or discharge dates need verification.':'This is a duration indicator, not a determination of eligibility or readiness for discharge. Approved duration and exception policy is pending.'}</p>
         ${p.dischargeRecommendation?`<div class="alert info" style="margin-top:10px">${ic('info',17)}<div><b>Recommendation on file</b><span class="small">${esc(p.dischargeRecommendation.reason||'')} - ${esc(userName(p.dischargeRecommendation.by))}, ${fmtDate(p.dischargeRecommendation.at)}</span></div></div>`:''}
         ${p.dischargeReferral && p.dischargeReferral.required!==false ? `<div class="alert ok" style="margin-top:10px">${ic('send',16)}<div><b>Discharge referral plan: ${esc(p.dischargeReferral.clinic||'Outpatient review')}</b><span class="small"> Destination: <b>${esc(p.dischargeReferral.facility||'Referral hospital')}</b> (${fmtDate(p.dischargeReferral.appointmentDate)}). ${esc(p.dischargeReferral.instructions||'')}</span></div></div>` : ''}
         <div class="divider"></div>
@@ -856,8 +864,8 @@ function masterRegistryRows(p){
   add('Relocated', m.relocated? badge('Relocated','b-warn') : '');
   add('Male / female children', (p.household && (p.household.maleChildren!==undefined||p.household.femaleChildren!==undefined))
     ? `${num(p.household.maleChildren||0)} male · ${num(p.household.femaleChildren||0)} female` : '');
-  add('Children rescued from becoming orphans', m.orphansPrevented!==''&&m.orphansPrevented!==undefined? num(m.orphansPrevented) : '');
-  add('Children who became orphans', m.becameOrphans!==''&&m.becameOrphans!==undefined? num(m.becameOrphans) : '');
+  add('Legacy orphan-prevention field (unverified)', m.orphansPrevented!==''&&m.orphansPrevented!==undefined? esc(m.orphansPrevented) : '');
+  add('Legacy orphanhood field (unverified)', m.becameOrphans!==''&&m.becameOrphans!==undefined? esc(m.becameOrphans) : '');
   add('Minimal care review (>183 days)', m.minimalCareFlag==='x'? badge('Flagged for minimal-care review','b-warn') : '');
   add('Visit schedule', esc(m.schedule? (MASTER_VOCAB.scheduleMeaning[m.schedule]||m.schedule) : (p.visitFrequency||'')));
   if(m.bags) add('Foodbags issued (Bag 1 / Bag 2 / Special)', `${num(m.bags.BG1||0)} · ${num(m.bags.BG2||0)} · ${num(m.bags.SPB||0)}`);
@@ -870,7 +878,7 @@ function patientClinical(user,p){
   const allergies=[].concat(c.allergies||[],c.allergyClasses||[]);
   const bi = (typeof BMI_CLINICAL!=='undefined') ? BMI_CLINICAL.patientBmiInfo(p) : null;
   return `${allergies.length
-      ? `<div class="alert crit" style="margin-bottom:14px">${ic('alert',17)}<div><b>Recorded allergies: ${esc(allergies.join(', '))}</b><span class="small">A medicine matching a recorded allergy cannot be prescribed, on this screen or any other. Record any reaction in the visit notes.</span></div></div>`
+      ? `<div class="alert crit" style="margin-bottom:14px">${ic('alert',17)}<div><b>Recorded allergies: ${esc(allergies.join(', '))}</b><span class="small">Verify the allergy and reaction with an authorized clinician. This screen does not guarantee prescribing checks across other workflows.</span></div></div>`
       : `<div class="alert info" style="margin-bottom:14px">${ic('info',15)}<div><span class="small">No medication allergy recorded. That is not the same as no allergy: ask at every visit and record the answer.</span></div></div>`}
     ${typeof nutritionSafetyNotice==='function' ? nutritionSafetyNotice() : ''}
     <div class="grid g4" style="margin-bottom:16px">
@@ -886,9 +894,9 @@ function patientClinical(user,p){
         <dt>On ART</dt><dd>${c.art?'Yes':'No'}</dd>
         <dt>Height</dt><dd>${c.heightCm? c.heightCm+' cm':'-'}</dd>
         <dt>Household children</dt><dd>${p.household?.children??'-'}</dd>
-        <dt>Orphan-prevention beneficiaries</dt><dd>${p.household?.orphansSupported??'-'}</dd>
+        <dt>Recorded household child-support field (unverified)</dt><dd>${esc(p.household?.orphansSupported??'-')}</dd>
         <dt>Guardian arrangement</dt><dd>${esc(p.household?.guardian||'-')}</dd>
-      </dl>`, {foot:`<span>${ic('lock',13)} Visible only to clinical-authorised roles. Every view is auditable.</span>`})}
+      </dl>`, {foot:`<span>${ic('lock',13)} Clinical scope and access logging require independent verification; previously cached or exported copies may remain.</span>`})}
       ${card('Recorded conditions', (()=>{
         const c = COND.list(user,p.id);
         if(!c.allowed) return note('Your role may not view clinical conditions.');
@@ -912,16 +920,7 @@ function patientClinical(user,p){
       </div>`)}
     </div>`
   + `<div class="grid g2" style="margin-top:16px">
-      ${card('Prescriptions', (()=>{
-        if(!(RBAC.has(user,'pharmacy.view')||RBAC.has(user,'clinical.prescribe'))) return note('Your role may not view prescriptions.');
-        const rows=RX.prescriptions(user,{patientId:p.id});
-        return rows.length? table([
-          {label:'Reference',render:r=>`<div class="cellname">${esc(r.no)}<span class="sm">${esc(r.lines.map(l=>l.name).join('; ').slice(0,54))}</span></div>`},
-          {label:'Prescribed',render:r=>fmtDate(r.prescribedAt)},
-          {label:'Status',render:r=>badge(titleCase(String(r.status).replace(/_/g,' ')), r.status==='dispensed'?'b-ok':r.status==='cancelled'?'b-crit':r.status==='partially_dispensed'?'b-warn':'b-neutral')},
-          {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="open-rx" data-id="${r.id}">Open</button>`}
-        ], rows, {emptyMsg:'No prescription recorded.'}) : emptyState('No prescriptions','Nothing has been prescribed for this patient.','package');
-      })(), {actions:RBAC.has(user,'clinical.prescribe')?`<button class="btn btn-xs btn-primary" data-act="new-prescription" data-patient="${p.id}">${ic('plus',12)} Prescribe</button>`:''})}
+      ${card('Prescriptions', note('Prescription history and actions are unavailable pending clinical review. Verify the actual prescription through authorised channels; do not delay urgent care.'))}
       ${card('Care plans (Omaha)', (()=>{
         if(!RBAC.has(user,'careplan.view')) return note('Your role may not view care plans.');
         const rows=OMAHAS.plans(user,{patientId:p.id});

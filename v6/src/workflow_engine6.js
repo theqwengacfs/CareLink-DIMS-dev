@@ -582,13 +582,8 @@ const WORKSPACE_DRAFTS = {
 
     const out = [];
     /* 1. Explicit Workspace Drafts (messages, home visits, requests, reports) */
-    (db.workspaceDrafts || []).filter(d => d.status === 'draft').forEach(d => {
-      if (d.kind === 'visit' && !canSeeClinical && d.ownerId !== user.id) return;
-      const inScope = d.ownerId === user.id
-        || (isGlobalRole && (d.kind !== 'visit' || canSeeClinical))
-        || (user.roleId === 'countyadmin' && d.countyId === user.countyId && (d.kind !== 'visit' || canSeeClinical))
-        || (d.dept === user.departmentId && d.countyId === user.countyId && (d.kind !== 'visit' || canSeeClinical));
-      if (inScope) out.push({ ...d, source: 'workspace' });
+    (db.workspaceDrafts || []).filter(d => d.status === 'draft' && d.ownerId === user.id).forEach(d => {
+      out.push({ ...d, source: 'workspace' });
     });
 
     /* 2. Auto-saved Form Drafts in DB.db.drafts belonging to user */
@@ -806,7 +801,7 @@ if (typeof ACTIONS !== 'undefined') {
       });
       DB.save();
       closeModal(true);
-      toast('Workspace draft saved', 'Available any time in your Workspace Drafts tab.', 'ok');
+      toast('Draft entered on this device', 'Server acceptance is not confirmed. This is not a private publishing workflow or secure offline vault.', 'warn');
       go('drafts', { kind });
     }
   });

@@ -187,56 +187,8 @@ const HANDOVER_PARTNERS = {
      ===================================================================== */
   renderCccDesk(user, params={}){
     if(!RBAC.can(user,'ccc.desk',{}).ok) return deniedPanel('ccc.desk');
-    this.ensureStore();
-    const tab = params.tab || 'referrals';
-    const isExtClinician = user.roleId === 'ccc.clinician';
-
-    /* STRICT DATA ISOLATION: External CCC clinicians see ONLY referrals they / their facility submitted! */
-    const allRefs = DB.db.cccReferrals || [];
-    const myRefs = isExtClinician
-      ? allRefs.filter(r=>r.referredByUsername===user.username)
-      : allRefs.filter(r=>isGlobal(user) || !user.countyId || r.countyId===user.countyId);
-
-    let body = '';
-    if(tab==='referrals'){
-      body = `${isExtClinician ? `<div class="note" style="margin-bottom:14px">${ic('lock',15)}<span><b>Strict Facility Referral Privacy Scope:</b> Signed in as <b>${esc(user.name)}</b>. You view <b>only patients referred by your facility desk</b> (${myRefs.length} record${myRefs.length===1?'':'s'}), receive Master Referral updates from LOMAMO Ministry Areas, and exchange clinical coordination notes with County Admin Assistants and Caregivers.</span></div>` : ''}
-      ${card(isExtClinician ? 'Patients Referred by My CCC / PSC Facility Desk' : 'Incoming CCC / PSC & Public Hospital Referrals', table([
-        {label:'Referral # & Facility', render:r=>`<b class="mono">${esc(r.id)}</b><div class="xs muted">${esc(r.facilityName)} · ${esc(fmtDate(r.referralDate))}</div>`},
-        {label:'Patient & CCC No.', render:r=>`<b>${esc(r.patientInitials)}</b><div class="xs mono muted">${esc(r.cccNumber)} · LOMAMO: ${esc(r.lomamoCode)}</div>`},
-        {label:'Target Ministry Area', render:r=>`${esc(areaName(r.areaId))}<div class="xs muted">${esc(countyName(r.countyId))}</div>`},
-        {label:'Selected Support Needs', render:r=>`<div class="row" style="gap:4px;flex-wrap:wrap">${(r.needs||[]).map(n=>`<span class="badge b-info nodot">${esc(n.split('(')[0].trim())}</span>`).join('')}</div><div class="xs muted" style="margin-top:3px">${esc(r.clinicalNotes)}</div>`},
-        {label:'BMI at Referral', render:r=>typeof BMI_CLINICAL!=='undefined' ? BMI_CLINICAL.badgeHTML(r.bmiAtReferral, true) : esc(String(r.bmiAtReferral))},
-        {label:'Status', render:r=>badge(r.status==='enrolled_active'?'Enrolled & Active':'Awaiting Assessment', r.status==='enrolled_active'?'b-ok':'b-warn')},
-        {label:'Feedback', cls:'act', render:r=>`<button class="btn btn-xs btn-ghost" data-act="ccc-feedback-modal" data-id="${esc(r.id)}">${ic('send',12)} Feedback (${(r.feedbackThread||[]).length})</button>`}
-      ], myRefs, {emptyMsg:'No facility referrals submitted from this desk yet — click "+ Submit Patient Referral" above.'}))}`;
-    }
-
-    if(tab==='partners') body=card('Referral Partners & Health Facilities',`<p class="small muted">Foundation-supplied directory. Each facility account is provisioned individually; listing a partner does not grant access.</p><div class="grid g3">${REFERRAL_PARTNERS.map(name=>`<div class="note"><b>${esc(name)}</b></div>`).join('')}</div>`);
-    if(tab==='master'){
-      body = card('Master Referral Reports Returned from LOMAMO Ministry Areas', table([
-        {label:'Referral / LOMAMO Code', cls:'mono', render:r=>`<b>${esc(r.lomamoCode)}</b><div class="xs muted">${esc(r.id)} · ${esc(r.cccNumber)}</div>`},
-        {label:'Referring Facility', render:r=>esc(r.facilityName)},
-        {label:'Ministry Area', render:r=>esc(areaName(r.areaId))},
-        {label:'Ministry Area & MCM Master Referral Progress Report', render:r=>`<span class="small">${esc(r.masterReportSummary)}</span>`},
-        {label:'Action', cls:'act', render:r=>`<div class="row" style="gap:8px;flex-wrap:wrap">${!isExtClinician?`<button class="btn btn-xs btn-primary" data-act="coordination-open" data-kind="referral.report" data-id="${esc(r.id)}">Submit progress report</button>`:''}<button class="btn btn-xs btn-ghost" data-act="referral-report-print" data-id="${esc(r.id)}">Report history / print</button><button class="btn btn-xs btn-ghost" data-act="ccc-feedback-modal" data-id="${esc(r.id)}">Reply</button></div>`}
-      ], myRefs, {emptyMsg:'Master Referral progress summaries appear here once a referred patient is assessed.'}));
-    }
-
-    return pageHead('CCC / PSC & Hospital Clinician Referral Desk',
-      'Secure clinical bridge for government & partner hospital doctors, clinical officers, nurses, and CHVs to refer vulnerable patients, track ONLY their referred caseload, receive Master Referral reports, and message County Admin Assistants & caregivers.',
-      `<button class="btn btn-sm btn-primary" data-act="ccc-new-referral-modal">${ic('plus',15)} Submit Patient Referral</button>`)
-    + `<div class="grid g4" style="margin-bottom:14px">
-        ${kpi('Referrals in my scope', num(myRefs.length), isExtClinician?'Strictly isolated to your facility':'Across partner CCC/PSC desks', 'info', 'hospital')}
-        ${kpi('Enrolled in Ministry Areas', num(myRefs.filter(r=>r.status==='enrolled_active').length), 'Active home nutrition & adherence care', 'ok', 'check')}
-        ${kpi('Master Referral reports', num(myRefs.filter(r=>r.masterReportSummary).length), 'Returned from Ministry Areas & MCM', 'ok', 'file')}
-        ${kpi('Two-way feedback notes', num(myRefs.reduce((n,r)=>n+(r.feedbackThread?.length||0),0)), 'With County Admin Assistants & Caregivers', 'info', 'send')}
-      </div>`
-    + `<div class="tabs">
-        <button class="tab ${tab==='referrals'?'active':''}" data-act="go" data-v="cccdesk" data-tab="referrals">Referred Patients & Needs (${myRefs.length})</button>
-        <button class="tab ${tab==='partners'?'active':''}" data-act="go" data-v="cccdesk" data-tab="partners">Partner directory</button>
-        <button class="tab ${tab==='master'?'active':''}" data-act="go" data-v="cccdesk" data-tab="master">Master Referral Reports from Ministry Areas</button>
-      </div>`
-    + body;
+    return pageHead('CCC / PSC & Hospital Clinician Referral Desk', 'Referral submission, feedback and history are paused pending clinical and privacy review.') +
+      card('Referral workflow paused', '<p>Do not enter or send patient information here. Use your organisation’s authorised alternative process. No notification or referral is transmitted from this screen. Existing online records are retained but unavailable pending review.</p>');
   },
 
   /* =====================================================================
@@ -451,133 +403,10 @@ Object.assign(ACTIONS, {
   'handover-new-save': () => toast('Handover paused','No handover or signature was recorded.','warn'),
   'handover-accept': () => toast('Handover paused','No acceptance, supervisor approval or access was granted.','warn'),
 
-  'ccc-new-referral-modal': () => {
-    const areas = COUNTIES.filter(c=>isGlobal(AUTH.user)||!AUTH.user.countyId||c.id===AUTH.user.countyId).flatMap(c=>c.areas.map(a=>({...a,countyId:c.id})));
-    openModal({
-      title:'Submit CCC / PSC Hospital Patient Referral to LOMAMO',
-      sub:'Routes directly to the County Admin Assistant & target Ministry Area Coordinator.',
-      wide:true,
-      body:`<form id="cccRefForm">
-        <div class="grid g3">
-          <div class="field"><label>Referring Hospital / CCC / PSC Desk *</label>
-            <input class="input" name="facilityName" list="referral-partners" value="${esc(AUTH.user.facilityName||'')}" required><datalist id="referral-partners">${REFERRAL_PARTNERS.map(n=>`<option value="${esc(n)}"></option>`).join('')}</datalist>
-          </div>
-          <div class="field"><label>Patient name / initials *</label>
-            <input class="input" name="patientInitials" placeholder="e.g. Beneficiary K.O." required>
-          </div>
-          <div class="field"><label>CCC / Clinic Number *</label>
-            <input class="input" name="cccNumber" value="" required>
-          </div>
-        </div>
-        <div class="grid g3">
-          <div class="field"><label>Target residential Ministry Area *</label>
-            <select class="input" name="areaId" required>
-              ${areas.map(a=>`<option value="${esc(a.id)}">${esc(a.name)} (${esc(countyName(a.countyId))})</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Current Weight (kg) *</label><input class="input" type="number" step="0.1" name="weightKg" value="" required></div>
-          <div class="field"><label>Height (cm) *</label><input class="input" type="number" step="0.5" name="heightCm" value="" required></div>
-        </div>
-        <div class="field"><label>Select patient clinical & household support needs *</label>
-          <div class="checkgrid">
-            ${CCC_NEED_OPTIONS.map((n,i)=>`<label class="check"><input type="checkbox" name="needs" value="${esc(n)}" > ${esc(n)}</label>`).join('')}
-          </div>
-        </div>
-        <div class="field"><label>Clinical summary, regimen & home follow-up notes *</label>
-          <textarea class="input" name="clinicalNotes" rows="3" required placeholder="Diagnosis, current ART/TB/chronic regimen, next clinic review date, and household vulnerability notes..."></textarea>
-        </div>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="ccc-new-referral-save">${ic('send',14)} Transmit Referral to County Admin Assistant</button>`
-    });
-  },
-
-  'ccc-new-referral-save': () => {
-    const f = document.querySelector('#cccRefForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const notes = String(fd.get('clinicalNotes')||'').trim();
-    const patName = String(fd.get('patientInitials')||'').trim();
-    if(!f.reportValidity())return;
-    if(!patName || !notes) return toast('Patient & clinical notes required','','err');
-    const needs = fd.getAll ? fd.getAll('needs') : [CCC_NEED_OPTIONS[0]];
-    const areaId = fd.get('areaId') || 'nyalenda';
-    const countyObj = COUNTIES.find(c=>c.areas.some(a=>a.id===areaId)) || COUNTIES[0];
-    const bmi = typeof BMI_CLINICAL!=='undefined'?BMI_CLINICAL.compute(fd.get('weightKg'),fd.get('heightCm')):null;
-    const cccNo=String(fd.get('cccNumber')||'').trim();
-    HANDOVER_PARTNERS.ensureStore();
-    const ref = {
-      id: uid('CCC-REF'),
-      facilityName: String(fd.get('facilityName')||'Partner CCC Desk').trim(),
-      referredByUsername: AUTH.user.username,
-      referredByClinician: AUTH.user.name,
-      countyId: countyObj.id,
-      areaId,
-      patientInitials: patName,
-      cccNumber: cccNo,
-      referralDate: todayISO().slice(0,10),
-      bmiAtReferral: bmi,
-      needs: needs.length ? needs : [CCC_NEED_OPTIONS[0]],
-      clinicalNotes: notes,
-      status: 'awaiting_assessment',
-      lomamoCode: 'Queued for Hard-Copy Assessment',
-      masterReportSummary: '',
-      feedbackThread: [{ by:AUTH.user.name, role:'Referring Clinician', at:todayISO().slice(0,10), msg:'Referral submitted via CareLink CCC Desk.' }]
-    };
-    DB.db.cccReferrals.unshift(ref);
-    (DB.db.users||[]).filter(u=>u.active && u.countyId===countyObj.id && ['assistant','countyadmin','mcm'].includes(u.roleId))
-      .forEach(u=>notify(u.id, `New CCC Facility Referral · ${ref.id}`, `${ref.facilityName} referred ${patName} (${areaName(areaId)}, BMI ${bmi}).`, 'info'));
-    AUDIT.append({ actor:AUTH.user.id, action:'ccc.referral.submitted', entity:'ccc_referral', entityId:ref.id, detail:`${ref.facilityName} -> ${areaName(areaId)}` });
-    DB.save();
-    closeModal(true);
-    toast('Referral saved for synchronisation', `${ref.id} queued for ${countyName(countyObj.id)} County Admin Assistant & ${areaName(areaId)} team.`, 'ok');
-    render();
-  },
-
-  'ccc-feedback-modal': (d={}) => {
-    HANDOVER_PARTNERS.ensureStore();
-    const r = (DB.db.cccReferrals||[]).find(x=>x.id===d.id);
-    if(!r) return;
-    openModal({
-      title:`CCC <-> CareLink Feedback Thread · ${r.id}`,
-      sub:`${r.patientInitials} (${r.cccNumber}) · ${r.facilityName} <-> ${areaName(r.areaId)}`,
-      wide:false,
-      body:`<div>
-        <div class="note" style="margin-bottom:10px">${ic('file',14)}<span><b>Master Referral Summary:</b> ${esc(r.masterReportSummary)}</span></div>
-        <div class="col" style="gap:8px;max-height:220px;overflow-y:auto;margin-bottom:12px">
-          ${(r.feedbackThread||[]).map(m=>`<div style="padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line)">
-            <div class="xs muted"><b>${esc(m.by)}</b> (${esc(m.role)}) · ${esc(m.at)}</div>
-            <div class="small" style="margin-top:2px">${esc(m.msg)}</div>
-          </div>`).join('') || `<div class="xs muted">No feedback messages yet.</div>`}
-        </div>
-        <form id="cccFbForm">
-          <input type="hidden" name="id" value="${esc(r.id)}">
-          <div class="field"><label>Send feedback to County Admin Assistant, Caregiver & Referring Clinician *</label>
-            <textarea class="input" name="msg" rows="2" required placeholder="Share appointment feedback, lab/viral-load readiness, or home adherence update..."></textarea>
-          </div>
-        </form>
-      </div>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
-        <button class="btn btn-primary" data-act="ccc-feedback-save">${ic('send',14)} Send Feedback</button>`
-    });
-  },
-
-  'ccc-feedback-save': () => {
-    const f = document.querySelector('#cccFbForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const msg = String(fd.get('msg')||'').trim();
-    if(!msg) return toast('Message required','','err');
-    const r = (DB.db.cccReferrals||[]).find(x=>x.id===fd.get('id'));
-    if(!r) return;
-    r.feedbackThread = r.feedbackThread || [];
-    r.feedbackThread.push({ by:AUTH.user.name.replace(/^Demo - /,''), role:(roleObj(AUTH.user.roleId)||{}).name||'Care Team', at:todayISO().slice(0,10), msg });
-    AUDIT.append({ actor:AUTH.user.id, action:'ccc.feedback.sent', entity:'ccc_referral', entityId:r.id, detail:msg.slice(0,80) });
-    DB.save();
-    closeModal(true);
-    toast('Feedback delivered', 'Shared across CCC Desk, County Admin Assistant & Caregiver.', 'ok');
-    render();
-  },
+  'ccc-new-referral-modal': () => toast('Referral workflow paused','No referral was sent. Use the authorised alternative process.','warn'),
+  'ccc-new-referral-save': () => toast('Referral workflow paused','No referral or notification was recorded.','warn'),
+  'ccc-feedback-modal': () => toast('Referral workflow paused','Referral history is unavailable pending review.','warn'),
+  'ccc-feedback-save': () => toast('Referral workflow paused','No feedback was sent.','warn'),
 
   'gov-toggle-partner-portal': () => {
     DB.db.settings = DB.db.settings || {};
@@ -627,6 +456,7 @@ function executiveCommitteePanel(user){
 const COORDINATION_UI={busy:false};
 Object.assign(ACTIONS,{
   'coordination-open':d=>{
+    if(d.kind==='referral.report')return toast('Referral workflow paused','No report was submitted.','warn');
     const titles={'exec.issue':'Raise executive committee issue','exec.reply':'Contribute to deliberation','exec.resolve':'Record committee resolution','referral.report':'Submit Master Referral progress report'};
     if(!titles[d.kind])return;
     openModal({title:titles[d.kind],sub:d.kind==='referral.report'?'Saved to the referring account’s CareLink desk. No email or external delivery is implied.':'Attributed to your own account; confirmed by the shared server.',wide:true,
@@ -636,12 +466,10 @@ Object.assign(ACTIONS,{
         <p class="small muted">Include only information needed by this audience. Do not enter passwords or unrelated beneficiary details.</p>
         <button class="btn btn-primary" type="submit">Submit to shared workspace</button></form>`,footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button>'});
   },
-  'referral-report-print':d=>{
-    const ref=(DB.db.cccReferrals||[]).find(r=>r.id===d.id);if(!ref)return;
-    printDoc('Master Referral Report',`<h1>Master Referral Report</h1><p>${esc(ref.facilityName)} · ${esc(ref.id)} · ${esc(ref.cccNumber)}</p>${(ref.masterReports||[]).map(r=>`<section><h3>${esc(r.at)}</h3><p>${esc(r.text)}</p><p>Submitted by ${esc(userName(r.by))} · CareLink recipient: ${esc(r.recipient||'Referring desk')}</p></section>`).join('')||'<p>No submitted progress reports are recorded.</p>'}`);
-  }
+  'referral-report-print':()=>toast('Referral workflow paused','Referral history is unavailable pending review.','warn')
 });
 Object.assign(FORMS,{'coordination-submit':async fd=>{
+  if(String(fd.get('kind')||'')==='referral.report')return toast('Referral workflow paused','No report was submitted.','warn');
   if(COORDINATION_UI.busy)return;
   if(!SYNC.available()||!SYNC.sessionToken)return toast('Online sign-in required','No contribution was marked as submitted. Keep this form open and reconnect.','warn');
   COORDINATION_UI.busy=true;

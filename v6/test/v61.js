@@ -350,81 +350,17 @@ test('a TB patient exists in scope and the ten-day rule is arithmetic', ()=>{
   return true;
 });
 
-test('the caregiver asks, the case manager answers, the pharmacy dispenses', ()=>{
+test('unreviewed TB and pharmacy actions are paused without changing records', ()=>{
   as('mcm.kisumu');
-  const pid = run(`TBCARE.tbPatients(AUTH.user)[0].id`);
-  /* a caregiver account in the same area makes the request */
-  const cg = run(`(()=>{ const p=DB.db.patients.find(x=>x.id==='${pid}');
-    return DB.db.users.find(u=>u.username==='caregiver.nairobird'||((u.areaIds||[]).includes(p.areaId) && u.roleId==='caregiver'))?.username; })()`);
-  ok('a caregiver account serves that patient', !!cg, String(cg));
-  as(cg);
-  const req = run(`TBCARE.request(AUTH.user,{patientId:'${pid}',supplyId:'PYR10',reason:'Household is two hours from the dispensing point; ten-day course as standard.'})`);
-  ok('the request is accepted', req.ok===true, req.msg||'');
-  ok('it carries a request number', /^TB-\d{4}-\d+$/.test(req.rec.no), req.rec.no);
-  ok('the case manager is notified', run(`DB.db.notifications.some(n=>/TB pyridoxine request/.test(n.title))`)===true);
-  ok('a caregiver may not answer their own request', run(`TBCARE.review(AUTH.user,'${req.rec.id}','approved',{feedback:'yes'}).ok`)===false);
-  ok('a duplicate request for the same patient is refused',
-    run(`TBCARE.request(AUTH.user,{patientId:'${pid}',supplyId:'PYR10',reason:'second'}).ok`)===false);
-  as('mcm.kisumu');
-  ok('a one-month supply without a clinical reason is refused',
-    run(`TBCARE.request(AUTH.user,{patientId:(DB.db.patients.find(p=>p.id!=='${pid}' && TBCARE.tbPatients(AUTH.user).some(t=>t.id===p.id))||{}).id||'${pid}',supplyId:'PYR30',reason:'short'}).ok`)===false);
-  ok('a refusal without written feedback is refused',
-    run(`TBCARE.review(AUTH.user,'${req.rec.id}','declined',{feedback:''}).ok`)===false);
-  const adj = run(`TBCARE.review(AUTH.user,'${req.rec.id}','adjusted',{feedback:'Given the distance, a two-week supply is approved instead. Review at the next home visit.',supplyId:'PYR14'})`);
-  ok('the case manager may adjust with feedback', adj.ok===true, adj.msg||'');
-  ok('the adjustment changes the supply', run(`TBCARE.requestById(AUTH.user,'${req.rec.id}').qty`)===14);
-  ok('the caregiver receives the feedback', run(`DB.db.notifications.some(n=>/TB request .* adjusted/.test(n.title))`)===true);
-  /* stock is received, then the dispense is accounted for */
-  as('nurse.kisumu');
-  run(`RX.receive(AUTH.user,{itemId:'pyridox',batch:'PYR26-TEST',expiry:'2027-06-30',qty:200,supplier:'Test supplier',unitCost:22,countyId:'kisumu',note:'TB control test'})`);
-  const before = run(`RX.stockOnHand('pyridox','kisumu')`);
-  const disp = run(`TBCARE.dispense(AUTH.user,'${req.rec.id}',{note:'Handed to the caregiver with counselling'})`);
-  ok('the dispense is recorded', disp.ok===true, disp.msg||'');
-  ok('stock is decremented by exactly the quantity given',
-    run(`RX.stockOnHand('pyridox','kisumu')`)===before-14, before+' -> '+run(`RX.stockOnHand('pyridox','kisumu')`));
-  ok('a named batch is written down', disp.disp.batches.length>0 && disp.disp.batches[0].batch, JSON.stringify(disp.disp.batches));
-  ok('the next window is calculated from the dispensing date', !!disp.disp.nextDue && !!disp.disp.nextDueEnd);
-  ok('a second dispense against the same request is refused',
-    run(`TBCARE.dispense(AUTH.user,'${req.rec.id}',{}).ok`)===false);
-  const after = run(`TBCARE.nextDue('${pid}')`);
-  ok('the patient is now covered', after.status==='covered', after.status);
-  return true;
-});
-
-test('physical stock count reconciles against what was procured', ()=>{
-  as('nurse.kisumu');
-  const pos = run(`TBCARE.stockPosition(AUTH.user,'pyridox','kisumu')[0]`);
-  ok('procured quantity is read from the stock ledger', pos.received>0, String(pos.received));
-  ok('dispensed quantity is read from the stock ledger', pos.dispensed>0, String(pos.dispensed));
-  ok('the system balance is procured less dispensed plus adjustments',
-    pos.systemQty===pos.received-pos.dispensed+pos.adjusted, `${pos.systemQty} vs ${pos.received}-${pos.dispensed}+${pos.adjusted}`);
-  const good = run(`TBCARE.recordCount(AUTH.user,{countyId:'kisumu',physicalQty:${pos.systemQty},batchNotes:'Shelf matches the ledger'})`);
-  ok('a count within tolerance is accepted', good.ok===true && good.rec.withinTolerance===true, good.msg||'');
-  ok('it waits for Finance or Procurement to confirm', good.rec.status==='awaiting_confirmation');
-  const bad = run(`TBCARE.recordCount(AUTH.user,{countyId:'kisumu',physicalQty:${Math.max(0,pos.systemQty-40)},batchNotes:'Short on the shelf'})`);
-  ok('a count outside tolerance is recorded', bad.ok===true);
-  ok('and it opens a finding', bad.rec.withinTolerance===false && run(`DB.db.tbFindings.some(f=>f.status==='open')`)===true);
-  ok('Finance and Procurement are told', run(`DB.db.notifications.some(n=>/TB stock variance/.test(n.title))`)===true);
-  ok('a caregiver may not confirm a count', (()=>{ as('caregiver.nairobird');
-    return run(`TBCARE.confirmCount(AUTH.user,'${bad.rec.id}',{note:'x'}).ok`)===false; })());
-  as('finance.kisumu');
-  ok('Finance may see the reconciliation board', /Reconciliation table/.test(run(`String(TBCARE.render(AUTH.user,{tab:'reconcile'}))`))===true);
-  const conf = run(`TBCARE.confirmCount(AUTH.user,'${bad.rec.id}',{note:'Written off against the procurement reference; shelf adjusted.',adjustStock:true})`);
-  ok('Finance confirms the count', conf.ok===true, conf.msg||'');
-  ok('the finding is closed by the confirmation', run(`DB.db.tbFindings.find(f=>f.id==='${(run(`DB.db.tbFindings[0].id`))}')`)!==null);
-  ok('the count is now confirmed', run(`(DB.db.tbStockCounts.find(c=>c.id==='${bad.rec.id}')||{}).status`)==='confirmed');
-  ok('a count cannot be confirmed twice', run(`TBCARE.confirmCount(AUTH.user,'${bad.rec.id}',{note:'again'}).ok`)===false);
-  return true;
-});
-
-test('the TB consoles render for every role that may open them', ()=>{
-  ['caregiver.nairobird','coord.nairobird','mcm.kisumu','nurse.kisumu','finance.kisumu','procurement','auditor','kisumu.admin'].forEach(u=>{
-    as(u);
-    ['board','requests','schedule','stock','reconcile','protocol'].forEach(t=>{
-      const html = run(`String(TBCARE.render(AUTH.user,{tab:'${t}'}))`);
-      ok(`${u}: TB tab "${t}" renders`, html.length>500 && !/\[object Object\]/.test(html), String(html.length));
-    });
-  });
+  const before=run(`JSON.stringify([DB.db.tbRequests,DB.db.tbDispenses,DB.db.tbStockCounts,DB.db.tbFindings,DB.db.stockLots,DB.db.stockMoves,DB.db.clinicalRx])`);
+  for(const expr of ["TBCARE.request(AUTH.user,{patientId:'synthetic'})","TBCARE.review(AUTH.user,'synthetic','approved',{})","TBCARE.dispense(AUTH.user,'synthetic',{})","TBCARE.recordCount(AUTH.user,{physicalQty:0})","TBCARE.confirmCount(AUTH.user,'synthetic',{})","RX.receive(AUTH.user,{})"]){
+    const result=run(expr); ok(expr+' refused',result.ok===false && /paused/i.test(result.msg));
+  }
+  ok('existing records remain unchanged',before===run(`JSON.stringify([DB.db.tbRequests,DB.db.tbDispenses,DB.db.tbStockCounts,DB.db.tbFindings,DB.db.stockLots,DB.db.stockMoves,DB.db.clinicalRx])`));
+  for(const tab of ['board','requests','schedule','stock','reconcile','protocol']){
+    const html=run(`String(TBCARE.render(AUTH.user,{tab:'${tab}'}))`);
+    ok(tab+' explains the pause',/paused/i.test(html) && /not clinical advice/i.test(html) && !/data-act="tb-(request|review|dispense|count|confirm)/.test(html));
+  }
   return true;
 });
 
@@ -647,7 +583,7 @@ test('a patient record carries the cost and TB panels where authorised', ()=>{
   ok('the master registry rows are shown or empty by design', !/\[object Object\]/.test(html));
   as('mcm.kisumu');
   const tb = run(`(()=>{ const t=TBCARE.tbPatients(AUTH.user)[0]; return t? String(contentFor('patient',{id:t.id},AUTH.user)) : ''; })()`);
-  ok('a TB patient record carries the dispensing panel', /TB dispensing control/.test(tb));
+  ok('a TB patient record explains the paused dispensing panel', /TB dispensing unavailable/.test(tb));
   /* Finance reads money, not medical records: the patient record itself is a
      confidentiality boundary for a finance account, while the cost of that
      patient is fully visible in the cost console. Both halves are asserted. */
@@ -706,7 +642,7 @@ test('generated reports carry charts as well as aligned tables', ()=>{
   const ex = run(`String(buildReportDoc('expenditure',{countyId:'kisumu'},AUTH.user))`);
   ok('Expenditure draws the budget movement', /Budget movement in the period/.test(ex));
   ok('Expenditure draws the paid-by-category donut', /Paid by budget category/.test(ex));
-  ok('Expenditure draws the projection gauge', /Projected month-end spend/.test(ex));
+  ok('Expenditure labels the legacy extrapolation rather than charting against an unverified period budget', /Legacy extrapolation/.test(ex) && /not a verified forecast/.test(ex) && !/Projected month-end spend/.test(ex));
   ok('report figures are right-aligned and tabular', (ex.match(/class="tnum"/g)||[]).length>10);
   return true;
 });

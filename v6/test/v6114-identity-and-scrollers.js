@@ -61,9 +61,9 @@ ok('the coloured tag is no longer a flex sibling of the logo and title',
   && !/<div class="np-brand">\s*<img/.test(nav),
   'the logo must live inside np-brand-id, not directly in np-brand');
 
-ok('the close control lives in the tag row, opposite the tag',
-  /np-brand-top[\s\S]{0,400}data-act="nav-close"/.test(nav),
-  'np-x must be inside np-brand-top so it cannot take width from the title');
+ok('the identity block does not render the redundant close control',
+  !/<button class="np-x"/.test(nav),
+  'the mobile drawer remains dismissible via the scrim');
 
 ok('the title is allowed to wrap instead of being clipped to an ellipsis',
   /\.np-brand \.np-id > b \{[^}]*white-space: normal/.test(head)

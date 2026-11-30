@@ -16,9 +16,10 @@ run(`__p.gps={lat:1,lon:2,accuracyM:0};__overview=patientOverview(AUTH.user,__p)
 assert(run('__overview').includes('1.00000, 2.00000 (±0m)'));
 assert(run(`renderPatient(AUTH.user,{id:__p.id,tab:'visits'})`).includes('id="patient-section-content" aria-label="Visits section"'));
 const recognition=run('renderRecognition(AUTH.user)');
-assert(recognition.includes('does not independently verify accuracy, timeliness, effectiveness or efficiency'));
-assert(recognition.includes('coins-standings'));
+assert(recognition.includes('do not independently verify accuracy, timeliness, effectiveness or efficiency'));
+assert(!recognition.includes('coins-standings'));
 assert(recognition.includes('Recognition and redemptions paused'));
+assert.match(recognition,/scores, rankings and balances are unavailable/);
 run(`DB.db.rewardEvents=[{id:'preserved',userId:AUTH.user.id,delta:500}];DB.db.borrowRequests=[];globalThis.__rewards=JSON.stringify(DB.db.rewardEvents);`);
 assert.equal(run('CREDITS.runMonthly(AUTH.user).ok'),false);
 assert.equal(run("CREDITS.redeem(AUTH.user,'perk-camera').ok"),false);

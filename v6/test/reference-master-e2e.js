@@ -91,7 +91,7 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   assert.equal(payload.quality.passed, true);
   assert.ok(payload.quality.checks.every(c=>c.passed));
 
-  const { default: handler } = await import('../../api/index.js');
+  const { default: handler, __resetCloudCachesForTests } = await import('../../api/index.js');
   async function apiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [key, value] of Object.entries(opts.headers || {})) headers[key.toLowerCase()] = value;
@@ -134,6 +134,18 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   // The import must not replace pending local activation/audit changes.
   await pc.run('SYNC.push()');
   assert.equal(pc.run('SYNC.hasPendingLocal()'), false);
+  // Simulate retained legacy welfare records in the isolated KV store. The
+  // synthetic reference import must not replace them with fixture collections.
+  const beforeImportEnvelope=JSON.parse(kv.get('carelink_cloud_v66'));
+  const beforeImport=beforeImportEnvelope.format==='carelink-cloud-gzip-v1'
+    ? JSON.parse(zlib.gunzipSync(Buffer.from(beforeImportEnvelope.data,'base64'))) : beforeImportEnvelope;
+  beforeImport.db.welfareActs=[{id:'synthetic-retained-act',title:'SYNTHETIC-RETAINED'}];
+  beforeImport.db.contributions=[{id:'synthetic-retained-contribution',amount:123}];
+  beforeImport.db.credits={'synthetic-user':{coins:987}};
+  beforeImport.db.rewardEvents=[{id:'synthetic-retained-reward',userId:'synthetic-user',delta:2}];
+  for(const key of ['clinicalRx','stockLots','stockMoves','tbRequests','tbDispenses','tbStockCounts','tbFindings']) beforeImport.db[key]=[{id:'synthetic-retained-'+key}];
+  kv.set('carelink_cloud_v66',JSON.stringify(beforeImport));
+  __resetCloudCachesForTests();
 
   pc.run(`REFERENCE_MASTER.inspect(${JSON.stringify(manifest)}, {name:'CareLink-Reference-Master-v6.6.json'});`);
   const importHtml = pc.run('renderImport(AUTH.user)');
@@ -151,6 +163,14 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   assert.ok(![...kv.keys()].some((key) => key.startsWith('carelink_reference_master_v1_')), 'temporary chunks must be removed after commit');
   const storedEnvelope = JSON.parse(kv.get('carelink_cloud_v66'));
   assert.equal(storedEnvelope.format, 'carelink-cloud-gzip-v1', 'large shared state must use compressed KV storage');
+  const stored=JSON.parse(zlib.gunzipSync(Buffer.from(storedEnvelope.data,'base64')));
+  assert.deepEqual(stored.db.welfareActs,[{id:'synthetic-retained-act',title:'SYNTHETIC-RETAINED'}]);
+  assert.deepEqual(stored.db.contributions,[{id:'synthetic-retained-contribution',amount:123}]);
+  assert.deepEqual(stored.db.credits,{'synthetic-user':{coins:987}});
+  assert.deepEqual(stored.db.rewardEvents,[{id:'synthetic-retained-reward',userId:'synthetic-user',delta:2}]);
+  for(const key of ['clinicalRx','stockLots','stockMoves','tbRequests','tbDispenses','tbStockCounts','tbFindings']) assert.deepEqual(stored.db[key],[{id:'synthetic-retained-'+key}]);
+  assert.equal(pc.run('DB.db.meta.welfareHistoryUnavailable'),true);
+  assert.equal(pc.run('DB.db.meta.recognitionHistoryUnavailable'),true);
 
   const pack = await pc.run('PROD_SETUP.activateSystemGlobally({})');
   assert.ok(pack && pack.count > 0, 'global activation must follow the completed reference import');

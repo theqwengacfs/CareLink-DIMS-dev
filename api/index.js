@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
-import {executiveMember,referralVisible,canSubmitMasterReport,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
+import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -1414,9 +1414,12 @@ function getClientFastPack(state, targetRev = 0, sess = null) {
   const patientScope = principal && Array.isArray(state.db?.patients) ? state.db.patients.map(p => [p?.id,p?.countyId,p?.areaId]) : [];
   const notes = principal ? state.db?.mcmNotes : null;
   const conditions = principal ? state.db?.patientConditions : null;
-  const scopeVersion = principal ? sha256Hex(JSON.stringify([Boolean(account),account?.permOverrides || null,patientScope,notes,conditions])) : '';
+  // Ownership, patient linkage or deletion can revoke draft access without a
+  // change to the account or patient list. Never serve an earlier pack then.
+  const workspaceDrafts = principal ? state.db?.workspaceDrafts : null;
+  const scopeVersion = principal ? sha256Hex(JSON.stringify([Boolean(account),account?.permOverrides || null,patientScope,notes,conditions,workspaceDrafts])) : '';
   const scopeKey = principal
-    ? `${String(sess.username || 'anonymous').toLowerCase()}|${sess.sessionEpoch || ''}|${principal.roleId}|${principal.countyId}|${principal.areaIds.slice().sort().join(',')}|${scopeVersion}`
+    ? `referral-report-welfare-recognition-pharmacy-containment-v5|${String(sess.username || 'anonymous').toLowerCase()}|${sess.sessionEpoch || ''}|${principal.roleId}|${principal.countyId}|${principal.areaIds.slice().sort().join(',')}|${scopeVersion}`
     : 'anonymous';
   if (targetRev > 0 && (!state.rebuildRevision || targetRev >= state.rebuildRevision)) {
     const hit = _clientFastPackRing.find((e) => e.rev === targetRev && e.scopeKey === scopeKey);
@@ -2364,7 +2367,9 @@ function notificationPatchAllowed(patch, state, sess) {
 function scopedDbForSession(db, state, sess) {
   if(BOARD_ROLES.has(sess.roleId)){
     const board=boardSnapshot(db||{},sess);
-    board.meta={...(board.meta||{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true};
+    board.credits={};board.rewardEvents=[];
+    for(const name of ['stockLots','stockMoves','tbStockCounts','tbFindings'])board[name]=[];
+    board.meta={...(board.meta||{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true,referralHistoryUnavailable:true,reportArchiveUnavailable:true,welfareHistoryUnavailable:true,recognitionHistoryUnavailable:true,pharmacyStockHistoryUnavailable:true};
     return board;
   }
   const copy = sanitizeDbForClient(db || {});
@@ -2388,7 +2393,27 @@ function scopedDbForSession(db, state, sess) {
   if(Array.isArray(copy.devotionCommandReceipts))copy.devotionCommandReceipts=[];
   copy.execIssues=executiveMember(db,sess,officialStructure.exec)?(copy.execIssues||[]):[];
   copy.execMeetings=executiveMember(db,sess,officialStructure.exec)?(copy.execMeetings||[]):[];
-  copy.cccReferrals=(copy.cccReferrals||[]).filter(r=>referralVisible(r,sess,db));
+  // Legacy referrals and report records have no trustworthy server-owned
+  // approval or audience. Preserve them at rest, but withhold them until a
+  // reviewed migration and authorization model exists.
+  copy.cccReferrals=[];
+  copy.reports=[];
+  copy.meta.referralHistoryUnavailable=true;
+  copy.meta.reportArchiveUnavailable=true;
+  // Legacy welfare records lack a reviewed contributor mapping and audience.
+  // Withhold both collections even from administrators; preserve them at rest.
+  copy.welfareActs=[];
+  copy.contributions=[];
+  copy.meta.welfareHistoryUnavailable=true;
+  // No approved audience or authoritative ledger for legacy scores and awards.
+  // Preserve the server records; do not mistake withheld values for zero.
+  copy.credits={};
+  copy.rewardEvents=[];
+  copy.meta.recognitionHistoryUnavailable=true;
+  // Stock movement notes and counts may contain patient or sensitive data,
+  // without a reliable reviewed audience. Retain at rest and withhold.
+  for(const name of ['stockLots','stockMoves','tbStockCounts','tbFindings'])copy[name]=[];
+  copy.meta.pharmacyStockHistoryUnavailable=true;
   const patients = Array.isArray(copy.patients) ? copy.patients : [];
   const syntheticOnly = patients.length > 0 && patients.every((p) => p && (p.demo === true || p.synthetic === true));
   const demoPreview = !TRIAL_MODE && syntheticOnly && !isGloballyActivated(state) && isDemoDatabase(state);
@@ -2406,6 +2431,8 @@ function scopedDbForSession(db, state, sess) {
   const scopedResidentIds = new Set((Array.isArray(db.careResidents) ? db.careResidents : [])
     .filter((r) => r && patientIds.has(String(r.patientId))).map((r) => String(r.id)));
   for (const name of PATIENT_LINKED_COLLECTIONS) {
+    // Drafts may be non-patient records; scope them separately by owner below.
+    if (name === 'workspaceDrafts') continue;
     if (name === 'mcmNotes') {
       // Preserve malformed or unlinked legacy records on the host, but never
       // return them as an unscoped object or infer their patient attribution.
@@ -2454,8 +2481,12 @@ function scopedDbForSession(db, state, sess) {
       : [];
   }
   if (Array.isArray(copy.workspaceDrafts)) {
-    copy.workspaceDrafts = copy.workspaceDrafts.filter((draft) => draft && String(draft.ownerId || '') === scope.userId &&
-      (!draft.patientId || patientIds.has(String(draft.patientId))));
+    const counts=new Map();
+    for(const draft of copy.workspaceDrafts)if(draft?.id!=null){const id=String(draft.id);counts.set(id,(counts.get(id)||0)+1);}
+    const patientVisible=unambiguousPatientScope(state,scope);
+    copy.workspaceDrafts = copy.workspaceDrafts.filter(draft => draft && draft.id!=null && counts.get(String(draft.id))===1 &&
+      scope.userId && String(draft.ownerId || '') === scope.userId &&
+      (draft.patientId==null || draft.patientId==='' || (CLINICAL_READ_ROLES.has(scope.roleId) && patientVisible(draft.patientId))));
   }
   if (Array.isArray(copy.notifications)) {
     copy.notifications = copy.notifications.filter((notification) => notification && String(notification.userId || '') === scope.userId);
@@ -2495,9 +2526,14 @@ function patchInPrincipalScope(patch, state, sess) {
       countyAreaRecordInScope(candidate, scope, 'waitingList');
   }
   if (patch.c === 'workspaceDrafts') {
-    if (!CLINICAL_READ_ROLES.has(scope.roleId) || String(candidate.ownerId || '') !== scope.userId ||
-        (current && String(current.ownerId || '') !== scope.userId)) return false;
-    return !candidate.patientId || patchPatientInScope(candidate.patientId, state, scope);
+    const rows=Array.isArray(state.db?.workspaceDrafts)?state.db.workspaceDrafts:[];
+    if (!scope.userId || !CLINICAL_READ_ROLES.has(scope.roleId) || patch.id==null ||
+        rows.filter(r=>r && String(r.id)===String(patch.id)).length>1 ||
+        (Object.hasOwn(patch.set||{},'id') && String(patch.set.id)!==String(patch.id)) ||
+        String(candidate.ownerId || '') !== scope.userId || (current && String(current.ownerId || '') !== scope.userId)) return false;
+    const visible=unambiguousPatientScope(state,scope);
+    const validLink=r=>!r || r.patientId==null || r.patientId==='' || visible(r.patientId);
+    return validLink(current) && validLink(candidate);
   }
   if (!CLINICAL_READ_ROLES.has(scope.roleId)) return false;
   if (patch.c === 'patients') {
@@ -2517,10 +2553,14 @@ function scopedPatchesForSession(patches, state, sess) {
   const noteRows = new Map((Array.isArray(state.db?.mcmNotes)?state.db.mcmNotes:[]).filter(r=>r?.id!=null).map(r=>[String(r.id),r]));
   const conditionRows = new Map((Array.isArray(state.db?.patientConditions)?state.db.patientConditions:[]).filter(r=>r?.id!=null).map(r=>[String(r.id),r]));
   const conditionPatientVisible=unambiguousPatientScope(state,scope), canViewCondition=conditionCapability(state,sess,'condition.view'), canSensitive=mayReadSensitiveConditions(state,sess);
+  const draftRows=new Map();
+  for(const row of Array.isArray(state.db?.workspaceDrafts)?state.db.workspaceDrafts:[]){
+    if(row?.id==null)continue;const id=String(row.id);draftRows.set(id,draftRows.has(id)?null:row);
+  }
   const events = state.db && Array.isArray(state.db.calendarEvents) ? state.db.calendarEvents : [];
   return (patches || []).flatMap((patch) => {
     if (!patch) return [patch];
-    if(['audit','mergeJournal','backups'].includes(patch.c))return [];
+    if(['audit','mergeJournal','backups','cccReferrals','reports','welfareActs','contributions','credits','rewardEvents','stockLots','stockMoves','tbStockCounts','tbFindings'].includes(patch.c))return [];
     if(BOARD_ROLES.has(sess.roleId)&&!['personalPrefs'].includes(patch.c))return [];
     if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
       if (['pendingActivations','emergencyCodes'].includes(patch.c)) return [];
@@ -2553,7 +2593,6 @@ function scopedPatchesForSession(patches, state, sess) {
       return callVisibleToScope(candidate, state, scope) ? [patch] : [];
     }
     if(['execIssues','execMeetings'].includes(patch.c)&&!executiveMember(state.db,sess,officialStructure.exec))return [];
-    if(patch.c==='cccReferrals'){const record=(state.db.cccReferrals||[]).find(r=>r.id===patch.id)||patch.set;return referralVisible(record,sess,state.db)?[patch]:[];}
     // Do not replay historical waiver text through incremental state either.
     if (patch.c==='dqIssues'||patch.c==='careCommandReceipts'||patch.c==='devotionCommandReceipts') return [];
     if (['devotionRosters','devotionMeetings','mondaySittingMinutes'].includes(patch.c)) {
@@ -2565,6 +2604,14 @@ function scopedPatchesForSession(patches, state, sess) {
     if (patch.c==='intlPdcaDossiers') {
       const dossier=(state.db.intlPdcaDossiers||[]).find(r=>r.id===patch.id);
       return authorizedDossier(dossier,state.db) && (scope.roleId==='intl.medical'||patchPatientInScope(dossier.patientId,state,scope)) ? [patch] : [];
+    }
+    if (patch.c==='workspaceDrafts') {
+      // Historical deltas can contain an earlier owner's private content in
+      // both `set` and `before`. Only the unique current row may be sent.
+      const current=draftRows.get(String(patch.id));
+      return current && scope.userId && String(current.ownerId||'')===scope.userId &&
+        (current.patientId==null || current.patientId==='' || (CLINICAL_READ_ROLES.has(scope.roleId) && conditionPatientVisible(current.patientId)))
+        ? [{c:'workspaceDrafts',id:current.id,set:current}] : [];
     }
     if (patch.c==='mcmNotes') {
       const current=noteRows.get(String(patch.id));
@@ -2791,6 +2838,9 @@ const STATE_PAGE_THRESHOLD = 512 * 1024;
 const MASTER_PROTECTED_KEYS = new Set([
   'settings', 'meta', 'users', 'roles', 'audit', 'approvals', 'backups',
   'drafts', 'mergeJournal', 'presence', 'sessions', 'creds', 'deltas',
+  // Preserve unreconciled welfare, reward, pharmacy and TB records on import.
+  'welfareActs', 'contributions', 'credits', 'rewardEvents',
+  'clinicalRx', 'stockLots', 'stockMoves', 'tbRequests', 'tbDispenses', 'tbStockCounts', 'tbFindings',
   ...careWorkflow.OWNED, ...devotionRules.OWNED,
 ]);
 
@@ -4336,13 +4386,7 @@ async function handleRequest(req, res) {
         }else return sendJson(res,400,{ok:false,error:'Unknown committee action.'});
       }
     }else if(kind==='referral.report'){
-      entity=(state.db.cccReferrals||[]).find(x=>x.id===String(body.id));
-      if(!canSubmitMasterReport(entity,sess,state.db))return sendJson(res,403,{ok:false,error:'This referral is outside your report-submission scope.'});
-      if(!text)return sendJson(res,400,{ok:false,error:'A progress report is required.'});
-      entity.masterReports=entity.masterReports||[];
-      if(entity.masterReports.some(x=>x.id===commandId))return sendJson(res,200,{ok:true,id:entity.id});
-      entity.masterReports.push({id:commandId,at:nowISO(),by:sess.userId,text,recipient:entity.referredByUsername,facilityName:entity.facilityName});
-      entity.masterReportSummary=text;
+      return sendJson(res,503,{ok:false,code:'referral_workflow_paused',error:'Referral reporting is paused pending clinical and privacy review. No report was submitted.'});
     }else return sendJson(res,400,{ok:false,error:'Unknown coordination action.'});
     state.rev=(state.rev||0)+1;
     appendServerAudit(state,sess.userId,kind,'coordination',entity.id,'Authorised coordination record saved.');
@@ -5339,14 +5383,14 @@ async function handleRequest(req, res) {
       if(p.c==='mcmNotes'){rejected.push({index, c:p.c,id:p.id,reason:'clinical_command_required'});continue;}
       if(p.c==='execIssues'){rejected.push({index, c:p.c,id:p.id,reason:'coordination_command_required'});continue;}
       if(p.c==='execMeetings'&&(!executiveMember(state.db,sess,officialStructure.exec)||!['chief','director','program.admin'].includes(sess.roleId))){rejected.push({index, c:p.c,id:p.id,reason:'executive_scope_denied'});continue;}
-      if(p.c==='cccReferrals'){
-        const current=(state.db.cccReferrals||[]).find(r=>r.id===p.id);
-        const candidate={...(current||{}),...(p.set||{})};
-        if(p.del||!referralVisible(candidate,sess,state.db)||(current&&!referralVisible(current,sess,state.db))||
-          (sess.roleId==='ccc.clinician'&&candidate.referredByUsername!==sess.username)||
-          ['masterReports','masterReportSummary'].some(k=>Object.hasOwn(p.set||{},k)&&JSON.stringify(p.set[k])!==JSON.stringify(current?.[k])&&!(k==='masterReportSummary'&&!current&&!p.set[k]))){
-          rejected.push({index, c:p.c,id:p.id,reason:'referral_scope_or_report_command_required'});continue;
-        }
+      if(['cccReferrals','reports','welfareActs','contributions','credits','rewardEvents'].includes(p.c)){
+        const reason=p.c==='cccReferrals'?'referral_workflow_paused':p.c==='reports'?'report_archive_paused':
+          ['credits','rewardEvents'].includes(p.c)?'recognition_workflow_paused':'welfare_workflow_paused';
+        rejected.push({index,c:p.c,id:p.id,reason});continue;
+      }
+      // Legacy pharmacy and TB mutations have no reviewed server-owned command.
+      if(['clinicalRx','stockLots','stockMoves','tbRequests','tbDispenses','tbStockCounts','tbFindings'].includes(p.c)){
+        rejected.push({index,c:p.c,id:p.id,reason:'pharmacy_tb_workflow_paused'});continue;
       }
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}

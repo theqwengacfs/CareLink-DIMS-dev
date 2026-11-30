@@ -455,7 +455,7 @@ function renderArchitecture6(){
         <div class="ld-pillars">
           ${pillar('users','Role-Pure Department Consoles','Caregivers, Hospital Focal Persons, Medical Case Managers, Finance, Fleet, Media, HR and Leadership each see exclusively the tools belonging to their office.')}
           ${pillar('shield','Confidentiality in the Data Layer','Clinical diagnoses, HIV/TB status and safeguarding notes are enforced directly in repository queries and governed by recorded consent.')}
-          ${pillar('sparkles','C-DIMS Coins & Staff Recognition','Transparent usage scores, data efficiency ratings, tier badges and C-DIMS Coins celebrate timely field documentation across every county office.')}
+          ${pillar('sparkles','C-DIMS Coins & Staff Recognition','Recognition, rankings and redemptions are paused while fairness, privacy and ledger safeguards are reviewed.')}
           ${pillar('route','AI-Assisted Intelligent Workflow Engine','Smart daily priorities and 100% data-quality guidance assist every staff member across personal, departmental, county and global scopes.')}
         </div>
         <div class="ld-policy">

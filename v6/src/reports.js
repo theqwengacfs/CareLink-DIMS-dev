@@ -58,26 +58,35 @@ function nextMonday0800(from=new Date()){
 }
 
 const REPORTS = {
+  /* A missing, impossible or future cycle date is unknown, not zero days.
+     This calculation is descriptive only; it is not a clinical decision. */
+  programmeDays(p,at=new Date().toISOString()){
+    const start=CARE_RULES.cycleStart(p), end=CARE_RULES.programDate(at);
+    if(!['active','extension','discharge_recommended','discharged'].includes(p?.status)||!start||!end||start>end)return null;
+    if(p.status==='discharged'){
+      const discharge=CARE_RULES.programDate(p.dischargedAt||p.discharge);
+      if(!discharge||discharge<start)return null;
+    }
+    return CARE_RULES.days(p,at);
+  },
   /* ---------- A. Patient-Days ---------- */
   patientDays(user, f={}){
     const ps = repo.patientList(user, f).filter(p=>['active','extension','discharge_recommended','discharged'].includes(p.status) || !p.status);
     const cutoff = f.cutoff? new Date(f.cutoff): new Date();
     const cutoffDay=CARE_RULES.programDate(cutoff);
     const rows = ps.map(p=>{
-      const days = CARE_RULES.days(p,cutoff.toISOString());
+      const days = this.programmeDays(p,cutoff.toISOString());
       const lastVisit = DB.visitsFor(p.id).find(v=>CARE_RULES.programDate(v.date)&&CARE_RULES.programDate(v.date)<=cutoffDay&&CARE_RULES.recordCycle(v,p,DB.db)===CARE_RULES.cycleId(p));
       const openPdca = CARE_RULES.openReviewCount(p,DB.db);
-      const milestone = days>=180?180: days>=120?120: days>=100?100: days>=60?60:0;
+      const milestone = days===null?null:days>=180?180:days>=120?120:days>=100?100:days>=60?60:0;
       return { p, days, milestone, lastVisit, openPdca,
-        readiness: days>=180?'Overdue review - discharge evaluation required'
-          : days>=120?'Extension review required'
-          : days>=100?'Approaching 120-day review'
-          : days>=60?'Standard mid-point review':'Within plan',
+        readiness: days===null?'Dates need verification':'Duration indicator only; clinical review determines next steps',
         owner: p.caregiverId };
-    }).sort((a,b)=>b.days-a.days);
-    const buckets = { m60:rows.filter(r=>r.days>=60).length, m100:rows.filter(r=>r.days>=100).length,
-                      m120:rows.filter(r=>r.days>=120).length, m180:rows.filter(r=>r.days>=180).length };
-    if(f.milestone) return {...{rows:rows.filter(r=>r.days>=+f.milestone), buckets}, period:{start:cutoff,end:cutoff}};
+    }).sort((a,b)=>a.days===null?(b.days===null?0:1):b.days===null?-1:b.days-a.days);
+    const buckets = { m60:rows.filter(r=>r.days!==null&&r.days>=60).length, m100:rows.filter(r=>r.days!==null&&r.days>=100).length,
+                      m120:rows.filter(r=>r.days!==null&&r.days>=120).length, m180:rows.filter(r=>r.days!==null&&r.days>=180).length,
+                      unknown:rows.filter(r=>r.days===null).length };
+    if(f.milestone) return {...{rows:rows.filter(r=>r.days!==null&&r.days>=+f.milestone), buckets}, period:{start:cutoff,end:cutoff}};
     return { rows, buckets, cutoff, period:{start:cutoff, end:cutoff} };
   },
 
@@ -114,10 +123,11 @@ const REPORTS = {
       return dayIn(first?.cohortSource.snapshot?.assessmentDate||first?.cycleStartedAt||p.assessmentDate||p.intake,period);
     }).concat((DB.db.careReferrals||[]).filter(r=>idset.has(r.patientId)&&dayIn(r.evaluatedAt,period)).map(r=>({...patientsById.get(r.patientId),assessmentId:r.id,assessmentDate:r.evaluatedAt})));
     const approved = all.filter(p=>dayIn(p.verifiedAt, period));
-    const weekA = new Date(cutoff.getTime()-7*DAY);
-    const dischargedWeek = cycles.filter(p=>dayIn(p.discharge,{start:weekA,end:cutoff}));
-    const monthP = PERIOD.month(cutoff);
-    const dischargedMonth = cycles.filter(p=>dayIn(p.discharge,monthP));
+    const dischargedWeek = cycles.filter(p=>dayIn(p.discharge,period));
+    // Month-to-date ends at this report's cut-off, not the end of the month.
+    const cutoffCivil = CARE_RULES.programDate(cutoff);
+    const monthStart = cutoffCivil.slice(0,7)+'-01';
+    const dischargedMonth = cycles.filter(p=>p.discharge && p.discharge>=monthStart && p.discharge<=cutoffCivil);
     const notFound = DB.db.visits.filter(v=>idset.has(v.patientId) && v.outcome==='not_found' && inRange(v.date, period));
     const openConcerns = DB.db.concerns.filter(c=>idset.has(c.patientId)&&c.status==='open');
     const cutoffDay=CARE_RULES.programDate(cutoff);
@@ -130,7 +140,14 @@ const REPORTS = {
     SUPPORT_ITEMS.forEach(i=>support[i]=0);
     DB.db.supportIssues.filter(s=>idset.has(s.patientId)&&inRange(s.date,period)).forEach(s=>{ support[s.item]=(support[s.item]||0)+1; });
     const hosp = DB.db.requests.filter(r=>idset.has(r.patientId)&&(!countyId||r.countyId===countyId));
-    const orphans = [...new Map(active.map(p=>[p.id,p])).values()].reduce((n,p)=>n+(Number(p.household?.orphansSupported)||0),0);
+    const childSupportCoverage=[...new Map(active.map(p=>[p.id,p])).values()].reduce((a,p)=>{
+      const raw=p.household?.orphansSupported;
+      if((typeof raw!=='number' && typeof raw!=='string') || String(raw).trim()==='') { a.unknown++; return a; }
+      const n=Number(raw);
+      if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(a.total+n)){a.unknown++;return a;}
+      a.total+=n;a.recorded++;return a;
+    },{total:0,recorded:0,unknown:0});
+    const orphans=childSupportCoverage.total;
 
     const areas = countyId
       ? (COUNTIES.find(c=>c.id===countyId)?.areas)||[]
@@ -149,7 +166,7 @@ const REPORTS = {
     return {
       countyId, period, cutoff, active, opening, enrolledPeriod, dischargedPeriod, newAssessed, approved,
       dischargedWeek, dischargedMonth, notFound, followup:[...followup], overdue, openConcerns,
-      support, hosp, orphans, byArea, closingCalc,
+      support, hosp, orphans, childSupportCoverage, byArea, closingCalc,
       indicators: INDICATORS
     };
   },
@@ -239,13 +256,24 @@ const REPORTS = {
     const dischargedInPeriod = all.filter(p=>p.status==='discharged' && within(p.discharge||p.dischargedAt));
     const deceased = all.filter(p=>p.status==='deceased' || (p.master && p.master.deceasedMonth));
 
-    /* Children kept out of an orphanage while their parent stays in care, and
-       the children who were orphaned. Both are read from the household record;
-       a blank cell counts as zero and is never filled in by assumption. */
+    /* Legacy labels are reported as unverified source fields, not outcomes or
+       proof of causation. Unknown, malformed and negative values are counted
+       separately rather than silently converted to a recorded zero. */
     const caring = [...inProgramme, ...dischargedInPeriod];
-    const childrenRescued = caring.reduce((n,p)=>n + Number(((p.master||{}).orphansPrevented) || ((p.household||{}).orphansPrevented) || 0), 0);
-    const becameOrphans = caring.reduce((n,p)=>n + Number(((p.master||{}).becameOrphans)||0), 0);
-    const orphanedChildren = caring.reduce((n,p)=>n + Number((p.household||{}).orphansSupported || 0), 0);
+    const fieldTotal = get => caring.reduce((a,p)=>{
+      const raw=get(p);
+      if((typeof raw!=='number' && typeof raw!=='string') || String(raw).trim()==='') { a.unknown++; return a; }
+      const n=Number(raw);
+      if(!Number.isSafeInteger(n)||n<0 || !Number.isSafeInteger(a.total+n)){ a.unknown++; return a; }
+      a.total+=n;a.recorded++;return a;
+    },{total:0,recorded:0,unknown:0});
+    const childClaims=fieldTotal(p=>{
+      const master=p.master?.orphansPrevented;
+      return master==null||master===''?p.household?.orphansPrevented:master;
+    });
+    const orphanEvents=fieldTotal(p=>p.master?.becameOrphans);
+    const supportClaims=fieldTotal(p=>p.household?.orphansSupported);
+    const childrenRescued=childClaims.total, becameOrphans=orphanEvents.total, orphanedChildren=supportClaims.total;
 
     /* ---- visits in the period ---- */
     const visitsInPeriod = (DB.db.visits||[]).filter(v=>idset.has(v.patientId) && visitIn(v));
@@ -318,6 +346,7 @@ const REPORTS = {
       inProgramme: inProgramme.length,
       dischargedInPeriod: dischargedInPeriod.length,
       childrenRescued, becameOrphans, orphanedChildren,
+      childFieldCoverage:{childrenRescued:childClaims,becameOrphans:orphanEvents,orphanedChildren:supportClaims},
       deceased: deceased.length,
       foodBags,
       savedInChrist: maySeeFaith ? recordedFaith : null,
@@ -382,6 +411,7 @@ const REPORTS = {
     return { enabled:s.enabled, lastRun:last, nextRun:nextMonday0800(new Date()), label:'Monday 08:00 EAT' };
   },
   mondayTick(){
+    if(this.archivePaused())return null;
     // A hosted browser is an admitted user's scoped client, not a global
     // service account or scheduler. It may not fabricate a Chief/system run
     // or dirty Chief-owned settings on an ordinary caregiver session.
@@ -426,7 +456,11 @@ const REPORTS = {
       { type:'condition_summary', title:REPORT_TITLES.condition_summary, caps:['condition.aggregate','condition.sensitive'], icon:'clipboard', desc:'Recorded conditions by classification, with small-group suppression applied.' }
     ];
   },
+  archivePaused(){
+    return !!(DB.db?.meta?.reportArchiveUnavailable || (typeof SYNC!=='undefined' && (SYNC.sessionToken || SYNC.available())));
+  },
   generate(type, params, user){
+    if(this.archivePaused())return null;
     if(type==='weekly_indicators'){
       const period=params.date ? PERIOD.workWeek(params.date) : PERIOD.lastCompletedWorkWeek();
       params=Object.assign({},params,{date:period.civilStart});
@@ -447,6 +481,7 @@ const REPORTS = {
     return rec;
   },
   archive(user, filter={}){
+    if(this.archivePaused())return [];
     /* One source of truth for which capability a report needs. */
     const capByType = {};
     this.types().forEach(t=>{ capByType[t.type] = t.caps; });

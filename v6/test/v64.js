@@ -166,8 +166,8 @@ test('8. Library tabs, Equipment layout, Chart table toggle, Coins podium & Work
   ok('SVG charts include accessible View as table toggle', barWithTbl.includes('chart-table-btn') || /View as table/i.test(barWithTbl));
   as('caregiver.nairobird');
   const coinsH = String(run(`contentFor('recognition',{},AUTH.user)`));
-  ok('Coins workspace renders top-3 podium & reward perk cards',
-    coinsH.includes('coins-podium') && coinsH.includes('perks-grid'));
+  ok('Coins workspace withholds unvalidated rankings and rewards pending review',
+    coinsH.includes('Recognition and redemptions paused') && !coinsH.includes('coins-podium') && !coinsH.includes('perks-grid'));
   const wpH = String(run(`contentFor('workplans',{},AUTH.user)`));
   ok('Monthly Work Plans renders 4-stage progression stepper', wpH.includes('wp-stepper'));
   return true;
@@ -230,8 +230,8 @@ test('12. CCC referral-only isolation, Gov zero-PII dashboard & International Me
   ok('CCC Clinician sees cccdesk & repeat, NEVER full patient register or finance',
     cccNav.includes('cccdesk') && !cccNav.includes('patients') && !cccNav.includes('finance'));
   const cccHtml = String(run(`contentFor('cccdesk',{},AUTH.user)`));
-  ok('CCC Desk renders referral submission, own-referral isolation & Master Referral feedback',
-    /CCC \/ PSC/i.test(cccHtml) && cccHtml.includes('ccc-new-referral-modal'));
+  ok('CCC Desk states the referral workflow is paused pending review',
+    /CCC \/ PSC/i.test(cccHtml) && cccHtml.includes('Referral workflow paused') && !cccHtml.includes('ccc-new-referral-modal'));
   ok('CCC Clinician is denied full patient register',
     String(run(`contentFor('patients',{},AUTH.user)`)).includes('Access denied'));
 

@@ -767,11 +767,10 @@ await check('committee commands, referral reporting and oversight are enforced o
  const write=await call('state',{method:'PUT',token:tokens['board.fixture'],body:{patches:[{c:'patients',id:'synthetic-patient',set:{name:'Must not write'}}]}});
  assert.equal(write.body.rejected[0].reason,'oversight_read_only');
  result=await call('coordination/command',{method:'POST',token:tokens['mcm.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-1',id:'synthetic-referral',text:'Synthetic progress confirmed'}});
- assert.equal(result.status,200,JSON.stringify(result.body));
- const retry=await call('coordination/command',{method:'POST',token:tokens['mcm.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-1',id:'synthetic-referral',text:'Synthetic progress confirmed'}});assert.equal(retry.status,200);
- const partner=await call('state',{token:tokens['ccc.fixture']});assert.equal(partner.body.db.cccReferrals.length,1);assert.equal(partner.body.db.cccReferrals[0].masterReports.length,1);
- assert.equal((await call('coordination/command',{method:'POST',token:tokens['ccc.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-2',id:'synthetic-referral',text:'Cannot impersonate internal report'}})).status,403);
- assert.equal((await call('coordination/command',{method:'POST',token:tokens['mcm.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-3',id:'synthetic-other-referral',text:'Outside county'}})).status,403);
+ assert.equal(result.status,503,JSON.stringify(result.body));assert.equal(result.body.code,'referral_workflow_paused');
+ const partner=await call('state',{token:tokens['ccc.fixture']});assert.deepEqual(partner.body.db.cccReferrals,[]);
+ assert.equal((await call('coordination/command',{method:'POST',token:tokens['ccc.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-2',id:'synthetic-referral',text:'Cannot impersonate internal report'}})).status,503);
+ assert.equal((await call('coordination/command',{method:'POST',token:tokens['mcm.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-3',id:'synthetic-other-referral',text:'Outside county'}})).status,503);
  for(const token of Object.values(tokens))await call('auth/logout',{method:'POST',token});
 });
 

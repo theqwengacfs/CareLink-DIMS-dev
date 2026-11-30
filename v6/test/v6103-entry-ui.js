@@ -62,7 +62,9 @@ const {makeCtx}=require('./dom');
   assert.equal(run('NAVP._tempOpen'),true);
   assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'pane navigation retains expansion');
   run("NAVP._hoveringPane=false;NAVP.foldForWorkspace('workspace-pointerdown');");
-  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),true,'deliberate engagement with the right workspace collapses it');
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'workspace interaction alone does not collapse it');
+  run("NAVP.foldForWorkspace('wheel')");
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),true,'a deliberate workspace scroll collapses it');
   run("DB.db.personalPrefs[AUTH.user.id]={navAutoFold:false};NAVP.expandTemporarily();NAVP.foldForWorkspace('wheel');");
   assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'disabled auto-fold keeps the pane open even for older preferences without navRailExplicit');
   // No local commissioning or data entry is allowed on the retired host.

@@ -549,3 +549,6 @@ Object.assign(FORMS_ACTIONS,{
   'do-print':()=>PRINT_CONTROL.open('document')
 });
 Object.assign(FORMS_FORMS,{'print-settings':d=>PRINT_CONTROL.execute(String(d.get('size')),String(d.get('orientation')))});
+
+// Prevent stale buttons and open forms from suggesting these actions are available.
+for(const name of ['receive-stock','submit-receive-stock','adjust-stock','submit-adjust-stock','new-prescription','submit-prescription','open-rx','dispense-rx','submit-dispense-note','cancel-rx','submit-cancel-rx','print-rx','download-stock-csv','download-stock-xlsx']) FORMS_ACTIONS[name]=()=>toast('Pharmacy workflow paused','Use the authorised prescription and stock process; do not delay urgent care.','warn');

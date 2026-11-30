@@ -4,18 +4,11 @@ export function executiveMember(db, sess, defaults=[]) {
   return Boolean(user && user.active!==false && user.status==='active' &&
     (['chief','director','president'].includes(sess.roleId)||user.execTeam===true||defaults.includes(sess.username)));
 }
-export function referralVisible(record,sess,db) {
-  if(!record)return false;
-  if(sess.roleId==='ccc.clinician')return record.referredByUsername===sess.username;
-  if(!['mcm','nurse','liaison','countyadmin','assistant','caregiver','coordinator','chw'].includes(sess.roleId))return false;
-  if(sess.roleId==='mcm'&&sess.username==='mcm.kisumu')return ['kisumu','homabay'].includes(record.countyId);
-  if(record.countyId!==sess.countyId)return false;
-  const user=(db.users||[]).find(u=>u.username===sess.username);
-  return !['caregiver','coordinator','chw'].includes(sess.roleId)||(user?.areaIds||[]).includes(record.areaId);
-}
-export function canSubmitMasterReport(record,sess,db){
-  return ['mcm','nurse','liaison','countyadmin','assistant'].includes(sess.roleId)&&referralVisible(record,sess,db);
-}
+/* Legacy referrals have neither trusted facility grants nor verified MCM
+   approval. Do not reuse the former role/area shortcut as an authorization
+   decision. These compatibility exports fail closed until replaced. */
+export function referralVisible(){ return false; }
+export function canSubmitMasterReport(){ return false; }
 
 export const BOARD_ROLES=new Set(['founder','cofounder','board.member','intl.advisory','intl.finance','intl.legal','intl.data']);
 export function boardSnapshot(db,sess){

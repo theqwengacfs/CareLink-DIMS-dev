@@ -68,11 +68,13 @@ check('the working week starts on Monday and ends on Friday',
     return new Date(p.civilStart+'T00:00:00Z').getUTCDay()===1 && new Date(p.civilEnd+'T00:00:00Z').getUTCDay()===5; })()`));
 
 /* ---- every report family prints the period it actually covers ---------- */
-for (const type of ['weekly_indicators', 'patient_figures', 'patient_days', 'home_visits']) {
+for (const type of ['weekly_indicators', 'patient_figures', 'home_visits']) {
   const { period, html } = docMeta(type);
   check(`the ${type} document prints the work-week label`, period === label, period);
   check(`the ${type} document no longer says "7 days to"`, !/7 days to/.test(html));
 }
+check('patient-days states its actual snapshot rather than the preceding work week',
+  /^Snapshot as at /.test(docMeta('patient_days').period));
 /* The referral document is restricted to the MCM and authorised roles, so it is
    read as that account; the others are read as leadership. */
 for (const [type, roleId] of [['expenditure', 'director'], ['quality', 'director'], ['referral', 'mcm']]) {

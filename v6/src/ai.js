@@ -270,11 +270,8 @@ const AI = {
     const ids = new Set(ps.map(p=>p.id));
     const concerns = (DB.db.concerns||[]).filter(c=>ids.has(c.patientId)&&c.status==='open');
     const reqs = canRequests? repo.requests(user) : [];
-    let finance = null;
-    if(RBAC.has(user,'finance.view')){
-      const e = REPORTS.expenditure(user,{});
-      finance = { budget:e.tot.budget, paid:e.tot.paid, remaining:e.tot.remaining, missingReceipts:e.flags.filter(f=>f.text.startsWith('Missing receipt')).length };
-    }
+    // The legacy period budget is not an authoritative balance.
+    const finance = RBAC.has(user,'finance.view') ? {unavailable:true} : null;
     return {
       user:{ name:user.name, role:role.name, county:countyName(user.countyId), areas:(user.areaIds||[]).map(areaName), dept:deptName(user.departmentId) },
       patients:{ total:st.patients, active:st.active, discharged:st.discharged, pipeline:st.pipeline },
@@ -365,11 +362,7 @@ const AI = {
 
     /* Pharmacy, Stock & FEFO Expiry */
     if(/pharmacy|stock|expiry|dispens/.test(q)){
-      const lots = (DB.db.stockLots||[]).filter(l=>!user.countyId || user.roleId==='chief' || user.roleId==='director' || !l.countyId || l.countyId===user.countyId);
-      const rx = (DB.db.clinicalRx||[]);
-      const low = lots.filter(l=>Number(l.qty||0) <= Number(l.reorder||15));
-      const soon = lots.filter(l=>l.expiry && ((new Date(l.expiry)-new Date())/86400000) <= 90);
-      return out(`**Pharmacy & FEFO Stock Summary**\n• Tracked batch lots in scope: **${lots.length}**\n• Batches at or below reorder threshold: **${low.length}**${low.length?` (${low.slice(0,3).map(l=>`${l.name}: ${l.qty} ${l.unit||''}`).join('; ')})`:''}\n• Batches expiring within 90 days (FEFO priority): **${soon.length}**${soon.length?` (${soon.slice(0,3).map(l=>`${l.name} exp ${l.expiry}`).join('; ')})`:''}\n• Recorded prescriptions on register: **${rx.length}**`, [FACT, CALC, REC], ['stock lots','prescriptions']);
+      return out('**Pharmacy & FEFO**: Stock and prescription summaries are unavailable pending clinical and inventory review. Verify the actual prescription and physical stock through authorised processes; do not delay urgent care.', [REC], []);
     }
 
     /* Homestay, Care Centre & Upper Room Podcast */
@@ -386,8 +379,7 @@ const AI = {
       const emps = DB.db.employees||[];
       const leaves = (DB.db.leaveRequests||[]).filter(l=>l.status==='pending');
       const interns = (DB.db.interns||[]).filter(i=>i.status==='active');
-      const acts = DB.db.welfareActs||[];
-      return out(`**Human Resources, Leave, Welfare & Interns**\n• Active staff records: **${emps.length}** across Kisumu & Homa Bay\n• Leave requests awaiting review: **${leaves.length}**\n• Active students & interns placed in departments: **${interns.length}**${interns.length?` (${interns.map(i=>`${i.name} - ${deptName(i.departmentId)}`).join('; ')})`:''}\n• Staff welfare support actions recorded: **${acts.length}**`, [FACT, CALC], ['employees','leave requests','interns','welfare']);
+      return out(`**Human Resources, Leave, Welfare & Interns**\n• Active staff records: **${emps.length}** across Kisumu & Homa Bay\n• Leave requests awaiting review: **${leaves.length}**\n• Active students & interns placed in departments: **${interns.length}**${interns.length?` (${interns.map(i=>`${i.name} - ${deptName(i.departmentId)}`).join('; ')})`:''}\n• Welfare records: **unavailable pending privacy and policy review**`, [FACT, CALC], ['employees','leave requests','interns']);
     }
 
     /* Fleet, Vehicles & Escort Readiness */
@@ -419,8 +411,7 @@ const AI = {
     if(/ohs|safety|coin|recognition/.test(q)){
       const ohs = (DB.db.ohsIncidents||[]);
       const openOhs = ohs.filter(o=>o.status!=='closed');
-      const myCoins = ((DB.db.credits||[]).filter(c=>c.userId===user.id).reduce((a,c)=>a+Number(c.amount||c.points||0),0));
-      return out(`**Workplace Safety (OHS) & Staff Recognition**\n• Recorded OHS workplace observations: **${ohs.length}** (**${openOhs.length} open**)\n• Completed safety inspections: **${(DB.db.ohsChecks||[]).length}**\n• Your CareLink Coins balance: **${myCoins} coins** (open **Recognition & Coins** in the sidebar to inspect full tier progress across Bronze, Silver, Gold and Platinum).`, [FACT, CALC], ['ohs register','carelink coins']);
+      return out(`**Workplace Safety (OHS) & Staff Recognition**\n• Recorded OHS workplace observations: **${ohs.length}** (**${openOhs.length} open**)\n• Completed safety inspections: **${(DB.db.ohsChecks||[]).length}**\n• Recognition balances and rankings are unavailable pending fairness, privacy and ledger review.`, [FACT, CALC], ['ohs register']);
     }
 
     /* PR, Stakeholders & Public Enquiries */
@@ -460,15 +451,13 @@ const AI = {
     if(/hospital|referral|transport|liaison|jootrh/.test(q)){
       const r = ctx.requests;
       const awaiting = repo.requests(user).filter(x=>x.status==='submitted').slice(0,4);
-      return out(`Hospital requests in your scope: **${r.total}** total · **${r.open}** open · **${r.awaitingReview}** awaiting clinical review · **${r.unreconciled}** served but unreconciled.${awaiting.length?`\n\nOldest awaiting review: ${awaiting.map(x=>`${x.no} (${x.priority}, ${fmtDate(x.submittedAt)})`).join(', ')}.`:''}`, [FACT, CALC], ['hospital requests','receipts']);
+      return out(`Hospital requests in your scope: **${r.total}** total · **${r.open}** open · **${r.awaitingReview}** awaiting clinical review · **${r.unreconciled}** in completed status pending reconciliation (status does not establish care).${awaiting.length?`\n\nOldest awaiting review: ${awaiting.map(x=>`${x.no} (${x.priority}, ${fmtDate(x.submittedAt)})`).join(', ')}.`:''}`, [FACT, CALC], ['hospital requests','receipts']);
     }
 
     /* Finance */
     if(/expenditure|budget|finance|receipt|reconcil|spend/.test(q)){
       if(!RBAC.has(user,'finance.view')) return out('Financial records are outside your role. I will not summarise them. Ask the Finance Officer or the County Office Administrator.', [AIX]);
-      const e = REPORTS.expenditure(user,{});
-      const top = [...e.rows].sort((a,b)=>b.paid-a.paid).slice(0,3);
-      return out(`Month to date (${e.period.label}): budget **${money(e.tot.budget)}**, paid **${money(e.tot.paid)}**, committed **${money(e.tot.committed)}**, remaining **${money(e.tot.remaining)}** (${pct(e.tot.paid+e.tot.committed,e.tot.budget)}% used).\n\nLargest lines: ${top.map(r=>`${r.cat.name} ${money(r.paid)}`).join(' · ')}.\n\nProjected month-end at current pace: **${money(e.projected)}**. ${e.flags.length?`**${e.flags.length} evidence exceptions** need attention (missing receipts, duplicate references or amounts above routine limits).`:'No evidence exceptions detected.'}`, [CALC, TREND, REC], ['transactions','budgets','receipts']);
+      return out('Budget, remaining balance, projection and evidence-exception summaries are unavailable pending finance review. Use authorised accounting records; the legacy period calculation is not a verified balance.', [REC], []);
     }
 
     /* Consent / media */
@@ -521,7 +510,7 @@ const AI = {
 
 Insufficient verified data to determine this.
 
-What I can confirm from your scope (${prof.badge}): ${available.patients.active} active patients, ${available.concerns} with open concerns, ${available.requests.open} open hospital requests${available.finance?`, and ${money(available.finance.remaining)} remaining in the current budget`:''}.
+What I can confirm from your scope (${prof.badge}): ${available.patients.active} active patients, ${available.concerns} with open concerns, ${available.requests.open} open hospital requests${available.finance?', and budget balances are unavailable pending finance review':''}.
 
 Try a workspace prompt below. Local responses are unverified and online model processing is paused.`, [AIX]);
   },

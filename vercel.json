@@ -1,5 +1,10 @@
 {
   "version": 2,
+  "git": {
+    "deploymentEnabled": {
+      "arena/64bdf6d9-carelink-dims-dev": false
+    }
+  },
   "functions": {
     "api/index.js": {
       "includeFiles": "v6/src/{data.js,data6.js,inventory_data.js,core.js,care_rules.js,care_workflow.js}",

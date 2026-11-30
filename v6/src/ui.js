@@ -455,7 +455,7 @@ function alertBox(kind, title, body){
 
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
-function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true}){
+function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false}){
   if(!stack && modalStack.length) closeAllModals();
   const back = document.createElement('div');
   back.className='modal-back';
@@ -474,7 +474,7 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
   const restoredNote = hasSavedDraft
     ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b>Saved draft restored</b><span class="small"> Automatically restored from this device. Review fields before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
     : '';
-  back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+  back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''} ${documentPreview?'document-preview':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="modal-h"><div><h3>${esc(title)}</h3>${sub?`<div class="sub">${sub}</div>`:''}</div>
     <button type="button" class="x" data-act="close-modal" aria-label="Close">${ic('x',18)}</button></div>
     <div class="modal-b">${restoredNote}${body}</div>

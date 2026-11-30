@@ -599,6 +599,17 @@ function hostedCtx() {
     check(`a ${fails?'failed':'successful'} old push does not rebase or hold the new session workspace`,
       c.run(`SYNC.rev===12 && DB.db.visits[0].id==='new-workspace' && SYNC._unknownPushOutcome && SYNC._transitionWorkPending && SYNC.readOutbox().status==='absent'`) && c.run('JSON.stringify(SYNC._shadow)')===shadow);
   }
+  // A transition warning is not a connected/confirmed-save status, even if
+  // the last known transport state was connected and no held box is present.
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();SYNC.state='connected';SYNC.rev=12;SYNC._transitionWorkPending=true;`);
+    check('session transition work overrides connected label and live detail',c.run(`
+      SYNC.readOutbox().status==='absent' && SYNC.heldOutbox()===0 &&
+      SYNC.label()==='Session work unconfirmed' && SYNC.tone()==='crit' &&
+      /may not be confirmed/.test(SYNC.detail()) && !/Revision 12/.test(SYNC.detail()) &&
+      LIVE.label()==='Work unconfirmed'`));
+  }
   // A small tab-scoped warning may survive reload; it is not a work backup.
   {
     const values=new Map();const session={getItem:k=>values.has(k)?values.get(k):null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};

@@ -906,7 +906,7 @@ function printDoc(title, html){
   let host=document.getElementById('printRoot');
   if(!host){ host=document.createElement('div'); host.id='printRoot'; host.className='print-root'; document.body.appendChild(host); }
   host.innerHTML=html;
-  openModal({title, sub:'Printable document. Print or save as PDF; the console and its controls are excluded from the page.', wide:true,
+  openModal({title, sub:'Printable document. Print or save as PDF; the console and its controls are excluded from the page.', wide:true, documentPreview:true,
     body:`<div class="print-area" id="printArea">${html}</div>`,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
       <button class="btn btn-primary" data-act="do-print">${ic('download',15)} Print or save as PDF</button>`});
