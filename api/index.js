@@ -443,6 +443,7 @@ function normalizeStore(value) {
 const CLOUD_GZIP_FORMAT = 'carelink-cloud-gzip-v1';
 const CLOUD_COMPRESS_THRESHOLD = 128 * 1024;
 const MAX_CLOUD_STATE_BYTES = 128 * 1024 * 1024;
+const MAX_CLOUD_ENCODED_CHARS = 16 * 1024 * 1024;
 
 let _manifestReadCache = null; /* { url, at, value } — short burst coalescer on production Upstash hosts */
 let _manifestReadInflight = null;
@@ -971,7 +972,7 @@ function decodeCloudState(stored) {
     throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains malformed JSON; the online database was not reset.');
   }
   if (parsed && parsed.format === CLOUD_GZIP_FORMAT) {
-    if (typeof parsed.data !== 'string' || parsed.data.length > 16 * 1024 * 1024) {
+    if (typeof parsed.data !== 'string' || parsed.data.length > MAX_CLOUD_ENCODED_CHARS) {
       throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains an invalid compressed online document; it was not replaced.');
     }
     try {
@@ -1313,7 +1314,7 @@ async function recoverShardedCloudState(unwrapped, currentParts) {
 }
 
 function decodeCompressedEnvelopeToRaw(dataB64) {
-  if (typeof dataB64 !== 'string' || dataB64.length > 16 * 1024 * 1024) {
+  if (typeof dataB64 !== 'string' || dataB64.length > MAX_CLOUD_ENCODED_CHARS) {
     throw new CloudStorageError('kv_invalid_state', 'CareLink KV contains an invalid compressed online document; it was not replaced.');
   }
   try {
@@ -1696,7 +1697,14 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
   state.saved = nowISO();
   const rawJson = JSON.stringify(state);
   const rawBytes = Buffer.byteLength(rawJson);
+  // Never commit an envelope which the corresponding reader would reject.
+  // This must happen before a root, manifest or shard write.
+  if (rawBytes > MAX_CLOUD_STATE_BYTES)
+    throw new CloudStorageError('kv_payload_too_large', 'The online database exceeds the safe readable size. Nothing was saved or replaced; retained accounts and records remain unchanged.');
   const headSnapshot = rawBytes > CLOUD_COMPRESS_THRESHOLD ? buildStateHead(state) : null;
+  const encoded = rawBytes > CLOUD_COMPRESS_THRESHOLD ? zlib.gzipSync(Buffer.from(rawJson), { level: 6 }).toString('base64') : '';
+  if (encoded.length > MAX_CLOUD_ENCODED_CHARS)
+    throw new CloudStorageError('kv_payload_too_large', 'The compressed online database exceeds the safe readable size. Nothing was saved or replaced; retained accounts and records remain unchanged.');
   const serialized = rawBytes <= CLOUD_COMPRESS_THRESHOLD
     ? rawJson
     : JSON.stringify({
@@ -1704,7 +1712,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
         rev: state.rev || 0,
         saved: state.saved,
         head: headSnapshot,
-        data: zlib.gzipSync(Buffer.from(rawJson), { level: 6 }).toString('base64'),
+        data: encoded,
       });
 
   const currentKvUrl = (kvConfig() && kvConfig().url) || '';
