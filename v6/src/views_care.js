@@ -299,12 +299,9 @@ function renderDonor(user){
         <div class="sync-row"><span>Closed with a clinical report</span><b>${num(f.closed.length)}</b></div>
         <div class="sync-row"><span>Care plans on file</span><b>${num(f.withPlan)} of ${num(f.patients.length)}</b></div>
         <div class="sync-row"><span>Patients with a recorded condition</span><b>${num(new Set((DB.db.patientConditions||[]).filter(c=>f.patients.some(p=>p.id===c.patientId)).map(c=>c.patientId)).size)}</b></div>`)}
-      ${card('Resources', f.finance? `
-        <div class="sync-row"><span>Approved budget</span><b>${money(f.finance.budget)}</b></div>
-        <div class="sync-row"><span>Committed</span><b>${money(f.finance.committed||0)}</b></div>
-        <div class="sync-row"><span>Paid and reconciled</span><b>${money(f.finance.paid)}</b></div>
-        <div class="sync-row"><span>Remaining</span><b>${money(f.finance.remaining)}</b></div>`
-        : note('Financial figures are shown only to roles with financial authority. They are not withheld from this summary because they are secret, but because they are outside your remit.'))}
+      ${card('Resources', f.finance?
+        note('Period budget and remaining balance unavailable pending finance review. Recorded commitments and payments require reconciliation with authorised accounting records.')
+        : note('Financial figures are available only to roles with financial authority.'))}
     </div>
 
     ${card('What these figures do and do not say', `

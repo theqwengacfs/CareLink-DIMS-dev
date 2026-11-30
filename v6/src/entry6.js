@@ -250,7 +250,7 @@ function renderLandingWorkflow6(){
     ${nodes.map(([x,y,label,tone])=>`<g class="ld-workflow-node" data-workflow-node="${esc(label)}" data-tone="${tone}" style="--node-fill:var(--entry-relief-${tone}-fill);--node-accent:var(--entry-relief-${tone})">
       <rect x="${x-56}" y="${y-13}" width="112" height="26" rx="13"/>
       <circle cx="${x-44}" cy="${y}" r="2.6" aria-hidden="true"/>
-      <text x="${x-34}" y="${y}" dy=".35em" text-anchor="start">${esc(label)}</text>
+      <text x="${x-34}" y="${y}" dy=".35em" text-anchor="start"${label==='Administration'?' textLength="76" lengthAdjust="spacingAndGlyphs"':''}>${esc(label)}</text>
     </g>`).join('')}
     <g class="ld-workflow-core">
       <circle cx="230" cy="112" r="35"/>
@@ -455,7 +455,7 @@ function renderArchitecture6(){
         <div class="ld-pillars">
           ${pillar('users','Role-Pure Department Consoles','Caregivers, Hospital Focal Persons, Medical Case Managers, Finance, Fleet, Media, HR and Leadership each see exclusively the tools belonging to their office.')}
           ${pillar('shield','Confidentiality in the Data Layer','Clinical diagnoses, HIV/TB status and safeguarding notes are enforced directly in repository queries and governed by recorded consent.')}
-          ${pillar('sparkles','C-DIMS Coins & Staff Recognition','Transparent usage scores, data efficiency ratings, tier badges and C-DIMS Coins celebrate timely field documentation across every county office.')}
+          ${pillar('sparkles','C-DIMS Coins & Staff Recognition','Recognition, rankings and redemptions are paused while fairness, privacy and ledger safeguards are reviewed.')}
           ${pillar('route','AI-Assisted Intelligent Workflow Engine','Smart daily priorities and 100% data-quality guidance assist every staff member across personal, departmental, county and global scopes.')}
         </div>
         <div class="ld-policy">
@@ -502,7 +502,9 @@ function renderLogin6(){
   const host = APPX.host;
   const pCount = (DB.db && DB.db.patients) ? DB.db.patients.length : 0;
   const uCount = (DB.db && DB.db.users) ? DB.db.users.length : 0;
-  const hostLine = trialEntryActive()
+  const hostLine = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
+    ? `<div class="lg-host ok">${ic('database',13)}<span>Development workspace · ${num(pCount)} patients · provisional accounts</span></div>`
+    : trialEntryActive()
     ? `<div class="lg-host warn">${ic('shield',13)}<span>TEAM TRIAL · SYNTHETIC DATA ONLY · Never enter real or confidential information.</span></div>`
     : isActivated
     ? `<div class="lg-host ok">${ic('shieldcheck',13)}<span>Production active · Issued staff accounts only</span></div>`
@@ -524,9 +526,9 @@ function renderLogin6(){
         <input class="input" id="lg-u" name="username" value="${esc(LOGIN6.usernameDraft||'')}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Assigned username or confirmed work email" required></div>
       <div class="field"><label for="lg-p">Password</label>
         <div class="pw-wrap"><input class="input" id="lg-p" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
-      <p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>
+      ${typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE ? '<p class="lg-note">Development sign-in examples: chief.admin, kisumu.assistant, mcm.kisumu, kisumu.admin and ccc.jootrh. Provisional password: LOMAMO2026.</p>' : '<p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>'}
       <label class="lg-check"><input type="checkbox" name="remember" checked> Keep session active on this device while in active use</label>
-      <p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>
+      ${typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE ? '' : '<p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>'}
       <button class="btn btn-primary btn-block" type="submit" ${LOGIN6.busy?'disabled':''}>${LOGIN6.busy?'Verifying...':'Sign In to CareLink C-DIMS'} ${ic('chevron',16)}</button>
     </form>
     <div class="lg-links">
@@ -941,7 +943,11 @@ Object.assign(ACTIONS, {
     if (typeof SYNC !== 'undefined') await SYNC.start();
   },
   'login-retry-kv': async () => {
-    if (typeof SYNC !== 'undefined') { SYNC.deviceOnlyOverride = false; SYNC.resetKvBackoff(); }
+    if (typeof SYNC !== 'undefined') {
+      if(SYNC._entryRetryInProgress) return;
+      SYNC._entryRetryInProgress = true;
+      SYNC.deviceOnlyOverride = false; SYNC.resetKvBackoff();
+    }
     LOGIN6.busy = true; LOGIN6.error = ''; LOGIN6.notice = ''; render();
     try {
       const diag = (typeof SYNC !== 'undefined' && SYNC._json)
@@ -965,6 +971,8 @@ Object.assign(ACTIONS, {
       LOGIN6.error = (e && e.message) || 'Could not reach Cloud KV diagnostics.';
       toast('Cloud KV Unavailable', LOGIN6.error, 'err');
       render();
+    } finally {
+      if(typeof SYNC !== 'undefined') SYNC._entryRetryInProgress = false;
     }
   },
   /* Takeover is a second, deliberate sign-in carrying the same credentials plus an
@@ -1212,7 +1220,10 @@ Object.assign(FORMS, {
       }
       // Device admission is tied to the server-issued cookie and approval code,
       // not a label typed at sign-in. Do not require staff to name their device.
-      let res = await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+      let res = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
+        ? AUTH.login(username,password)
+        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+      if(res.ok && typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) try{sessionStorage.setItem('carelink.development.user',AUTH.user.username);}catch(_e){}
       if(!res.ok){
         // Never fall back to a cached verifier after *any* server refusal.
         // Neither local time nor this device establishes a managed offline grant.
@@ -1311,7 +1322,7 @@ Object.assign(FORMS, {
         if(SYNC._passwordBeforeWorkspace){
           clearTimeout(SYNC._timer); APPX.dirty = false;
           const workspaceToken=SYNC.sessionToken,workspaceUser=AUTH.user;
-          const pulled = await SYNC.pullFull({minRev:r.rev || 0});
+          const pulled = await SYNC.pullFull({minRev:r.rev || 0,afterPasswordChange:true});
           if(SYNC.sessionToken!==workspaceToken || AUTH.user!==workspaceUser){
             LOGIN6.mustChangeBusy=false;
             toast('Session changed','The password change may have completed, but the workspace was not opened. Review the current session before continuing.','warn');

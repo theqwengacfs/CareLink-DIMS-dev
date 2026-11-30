@@ -38,6 +38,13 @@ const PROD_SETUP = {
     return String(cfg || OFFICIAL_EMAIL_DOMAIN).replace(/^@+/, '').trim().toLowerCase() || OFFICIAL_EMAIL_DOMAIN;
   },
 
+  hasHostedContext() {
+    // A temporarily unavailable hosted workspace must never silently become
+    // a device-only credential issuer or unaudited exporter.
+    return Boolean((typeof SYNC !== 'undefined' && (SYNC.sessionToken || SYNC.server?.setup)) ||
+      (typeof APPX !== 'undefined' && APPX.host?.setup) || this.lastPack?.hostedSource);
+  },
+
   ownsCredentialPack(actor = (typeof AUTH !== 'undefined' ? AUTH.user : null)) {
     const pack = this.lastPack;
     return Boolean(actor && actor.roleId === 'chief' && pack &&
@@ -232,6 +239,10 @@ const PROD_SETUP = {
     const portalUrl = String(opts.loginUrl || opts.portalUrl || this.defaultPortalUrl()).trim();
     const roster = (typeof OFFICIAL_ROSTER !== 'undefined' && Array.isArray(OFFICIAL_ROSTER)) ? OFFICIAL_ROSTER : [];
     const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
+    if(!hosted && this.hasHostedContext()){
+      toast('Global activation paused', 'Reconnect and sign in to the shared source; no device-only activation was performed.', 'err');
+      return null;
+    }
     if(hosted && !SYNC.sessionToken){
       toast('Sign in required', 'Global activation must be confirmed by the shared online Chief Administrator session.', 'err');
       return null;
@@ -517,6 +528,7 @@ const PROD_SETUP = {
     this.lastWhatsappSheet = waLines.join('\n');
     this.lastPack = {
       ok: true,
+      hostedSource: hosted,
       generatedAt: todayISO(),
       chiefUsername: actor.username,
       emailDomain: domain,
@@ -530,14 +542,22 @@ const PROD_SETUP = {
   },
 
   deliverExport(format, rows, deliver) {
-    if (typeof SYNC === 'undefined' || !SYNC.available()) return deliver();
+    if (typeof SYNC === 'undefined' || !SYNC.available()) {
+      if(this.hasHostedContext()){
+        toast('Export not released','The shared source is unavailable; no confidential file was downloaded. Reconnect and request an authorised export.','err');
+        return false;
+      }
+      return deliver();
+    }
+    const pack = this.lastPack && rows===this.lastPack.rows ? this.lastPack : null;
     const actor=AUTH.user && AUTH.user.username,token=SYNC.sessionToken,epoch=ENTRY_ADMIN.epoch;
+    if(!token){toast('Export not released','An active Chief session is required.','err');return false;}
     return SYNC._json('api/admin/staff-accounts/export-log',{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({format,usernames:rows.map(row=>row.username)})
     }).then(result=>{
-      if(!result.ok || !AUTH.user || AUTH.user.username!==actor || AUTH.user.roleId!=='chief' || SYNC.sessionToken!==token || ENTRY_ADMIN.epoch!==epoch){
-        toast('Export not released',result.body.error||'The Chief session changed. No confidential file was downloaded.','err');return false;
+      if(!result.ok || !SYNC.available() || !AUTH.user || AUTH.user.username!==actor || AUTH.user.roleId!=='chief' || SYNC.sessionToken!==token || ENTRY_ADMIN.epoch!==epoch || (pack && (this.lastPack!==pack || !this.ownsCredentialPack()))){
+        toast('Export not released',result.body?.error||'The Chief session or pack changed. No confidential file was downloaded.','err');return false;
       }
       return deliver();
     }).catch(()=>{toast('Export not released','The host could not record the export audit. Retry online; no file was downloaded.','err');return false;});
@@ -857,96 +877,12 @@ const PROD_SETUP = {
   },
 
   async regeneratePackForMustChangeUsers() {
-    const actor = AUTH.user;
-    if (!actor || actor.roleId !== 'chief') {
-      toast('Chief System Administrator Only', 'Only the Chief System Administrator may generate an initial SMS credential pack.', 'err');
-      return null;
-    }
-    const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
-    const previousRaw = JSON.stringify(DB.db || DB.blank());
-    const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
-    const rollback = () => {
-      try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
-      if(typeof APPX !== 'undefined') APPX.dirty = previousDirty;
-    };
-    const targets = this.pendingPackTargets(actor);
-    if (!targets.length) {
-      toast('All accounts already personalised', 'Every active user has already set their private password. Use per-user reset in Users & Accounts if an individual forgot theirs.', 'info');
-      return null;
-    }
-    const packRows = [];
-    for (const u of targets) {
-      const tempPassword = hosted ? '' : this.generateStrongPassword(14);
-      if(!hosted){const salt=newSalt();u.salt=salt;u.hash=strongHash(tempPassword,salt);}
-      u.demo = false;
-      u.mustChange = true;
-      u.mustChangePassword = true;
-      u.dpaFirstLoginRequired = true;
-      const cleanName = u.name.replace(/^Demo - /, '');
-      packRows.push({
-        name: cleanName,
-        username: u.username,
-        tempPassword,
-        role: (roleObj(u.roleId) || {}).name || u.roleId,
-        county: u.countyId ? countyName(u.countyId) : 'Head Office (All Counties)',
-        smsText: `CareLink C-DIMS: Hello ${cleanName}, sign in at ${location.origin} | Username: ${u.username} | One-Time Password: ${tempPassword} . You will set your own private password on first login.`
-      });
-    }
-    /* A hosted credential sheet is only valid when the online credential
-       vault issued the same passwords.  Never fall back to the browser's
-       locally generated hashes after a failed request. */
-    if(hosted){
-      let resp;
-      try{
-        resp = await SYNC._json('api/credentials/provision', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ accounts: targets.map(u => ({
-            id: u.id, username: u.username, email:u.email || undefined, name: u.name.replace(/^Demo - /, ''),
-            roleId: u.roleId, departmentId: u.departmentId, countyId: u.countyId,
-            areaIds: u.areaIds, jobTitle: u.jobTitle
-          })) })
-        });
-      }catch(_e){
-        rollback();
-        toast('Credential pack not confirmed', 'The shared online source could not be reached. No local-only credential sheet was issued.', 'err');
-        return null;
-      }
-      const srvList = resp && resp.body && Array.isArray(resp.body.issued) ? resp.body.issued : [];
-      if(!resp || !resp.ok || srvList.length !== targets.length){
-        rollback();
-        toast('Credential pack not confirmed', (resp && resp.body && resp.body.error) || 'The online source did not issue every requested credential. No local-only sheet was issued.', 'err');
-        return null;
-      }
-      packRows.length = 0;
-      srvList.forEach(cp => {
-        const pw = cp.tempPassword || cp.password;
-        const match = targets.find(t => t.username === String(cp.username).toLowerCase());
-        if(match){delete match.hash;delete match.salt;match.email=cp.email||'';}
-        packRows.push({
-          name: cp.name,
-          username: cp.username,
-          email: cp.email || '',
-          department: cp.departmentId || (match && match.departmentId) || '',
-          tempPassword: pw,
-          expiresAt: cp.expiresAt,
-          role: cp.roleName || (roleObj(cp.roleId) || {}).name || cp.role || cp.roleId || '',
-          county: cp.county || (cp.countyId ? countyName(cp.countyId) : 'Head Office'),
-          smsText: cp.smsText || `CareLink C-DIMS: Hello ${cp.name}, sign in at ${location.origin} | Username: ${cp.username} | One-Time Password: ${pw} . Set your own private password on first login.`
-        });
-      });
-    }
-
-    AUDIT.append({
-      actor: actor.id,
-      action: 'system.sms_credential_pack_generated',
-      entity: 'users',
-      entityId: String(packRows.length),
-      detail: `Generated one-time SMS credential pack for ${packRows.length} account(s); first-login private password enforced.`
-    });
-    DB.save();
-    this.lastPack = { kind:'pending-only', generatedAt: todayISO(), chiefUsername: actor.username, siteUrl: location.origin, count: packRows.length, rows: packRows };
-    return this.lastPack;
+    // Legacy bulk issuance mutated the browser before the host confirmed the
+    // result and could restore a whole stale snapshot after a failed request.
+    // Preserve pending work and do not issue credentials on this path until
+    // authority, concurrency and individual handoff are reviewed.
+    toast('Bulk credential issue paused','Use the authorised individual account process. No credentials were issued and existing work was not changed.','warn');
+    return null;
   },
 
   openReactivationModal(recover = false) {
@@ -967,8 +903,9 @@ const PROD_SETUP = {
 
   async runReactivation(recover = false) {
     const actor = AUTH.user;
-    if(!actor || actor.roleId !== 'chief' || !SYNC.available()) return toast('Chief online session required', '', 'err');
+    if(!actor || actor.roleId !== 'chief' || !SYNC.available() || !SYNC.sessionToken) return toast('Chief online session required', '', 'err');
     if(this._reactivating) return;
+    const sessionToken=SYNC.sessionToken, epoch=ENTRY_ADMIN.epoch, actorId=actor.id, actorUsername=actor.username;
     const password = String(document.querySelector('#reactivationPassword')?.value || '');
     const confirmation = String(document.querySelector('#reactivationConfirm')?.value || '');
     if(!password || (!recover && confirmation !== 'REBUILD')) return toast('Confirmation required', 'Enter your password and, when rebuilding, type REBUILD.', 'warn');
@@ -980,6 +917,10 @@ const PROD_SETUP = {
         method:'POST', headers:{'Content-Type':'application/json'}, timeoutMs:55000,
         body:JSON.stringify({password, ...(recover ? {} : {confirm:confirmation})})
       });
+      if(!SYNC.available() || SYNC.sessionToken!==sessionToken || ENTRY_ADMIN.epoch!==epoch || !AUTH.user || AUTH.user.id!==actorId || AUTH.user.username!==actorUsername || AUTH.user.roleId!=='chief'){
+        toast('Result needs review','The Chief session changed. No credential pack was released; the server may have applied the request. Contact an authorised administrator before retrying.','warn');
+        return;
+      }
       if(!r.ok || !Array.isArray(r.body.issued)) {
         const detail = r.body.error || 'The server did not confirm this operation.';
         toast('Reactivation not confirmed', detail + (r.status >= 500 && !recover ? ' Use Recover recent pack before trying another rebuild.' : ''), 'err');
@@ -987,13 +928,19 @@ const PROD_SETUP = {
       }
       const rows = r.body.issued.map(row=>({ ...row, county:countyName(row.county),
         loginUrl:location.origin, smsText:`CareLink: Sign in at ${location.origin} with username ${row.username}${row.email?' or confirmed work email '+row.email:''}. Your private handoff contains a single-use temporary password, expiring ${row.expiresAt||'under system.config'}. Use an approved registered browser and set a private password before opening a workspace.` }));
-      this.lastPack = { kind:recover ? 'recovered-rebuild' : 'official-rebuild', generatedAt:todayISO(), chiefUsername:actor.username, siteUrl:location.origin,
+      this.lastPack = { kind:recover ? 'recovered-rebuild' : 'official-rebuild', hostedSource:true, generatedAt:todayISO(), chiefUsername:actor.username, siteUrl:location.origin,
         count:rows.length, rows, expiresAt:r.body.expiresAt };
       this.lastWhatsappSheet = '';
+      const issuedPack=this.lastPack;
       closeAllModals();
       /* Never discard edits made while the rebuild request was in flight. */
       const hasPending = APPX.dirty || SYNC._inflight;
       const refreshed = !hasPending && await SYNC.pullFull({minRev:r.body.rev});
+      if(!SYNC.available() || SYNC.sessionToken!==sessionToken || ENTRY_ADMIN.epoch!==epoch || !AUTH.user || AUTH.user.id!==actorId || AUTH.user.username!==actorUsername || AUTH.user.roleId!=='chief' || this.lastPack!==issuedPack){
+        if(this.lastPack===issuedPack)this.clearCredentialPack();
+        toast('Result needs review','The Chief session changed during refresh. No credential pack was released; the server may have applied the request.','warn');
+        return;
+      }
       if(!refreshed){
         SYNC.stopPolling();
         toast('Pack ready; refresh needed', hasPending
@@ -1614,22 +1561,21 @@ const DEV_CONSOLE = {
       const pack = PROD_SETUP.ownsCredentialPack(real) ? PROD_SETUP.lastPack : null;
       body = `<div class="alert info" style="margin-bottom:16px">${ic('shield', 18)}<div>
         <b>Production First-Run &amp; Strict Privacy Password Architecture (Kenya Data Protection Act, 2019)</b>
-        <span class="small">The official rebuild issues a new confidential document for the named roster; the separate pending-account generator is only a subset. Every issued temporary password is single-use and expires under system.config. Approved browser and private-password replacement are mandatory before workspace access.</span>
+        <span class="small">Pending-account bulk issuance is paused. The separate hierarchy rebuild is destructive and must not be used as a workaround. Confirm individual account status through the authorised online process; do not share a credential pack or patient data.</span>
       </div></div>`
       + (isChief && PROD_SETUP.isGloballyActivated() ? card('Rebuild the official hierarchy', `<p class="small">Reconcile the Kisumu and Homa Bay roster and issue ${num(namedRosterCount)} named officers single-use temporary passwords; they expire under system.config and must be replaced privately on an approved browser before work. Only confirmed existing work mailboxes are included. Unconfirmed seats stay disabled. Your current Chief sign-in and non-account records are retained; all other legacy accounts, including any other Chief accounts, are replaced or deactivated.</p>
           <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-danger" data-act="dev-open-reactivation">Rebuild &amp; reactivate</button>
           <button class="btn btn-ghost" data-act="dev-open-recover-reactivation">Recover recent pack</button></div>
           <p class="hint">The Chief password is required. If the response is interrupted, recover the encrypted pack within 24 hours before retrying.</p>`) : '')
       + `<div class="grid g2" style="margin-bottom:16px">
-        ${card('Pending accounts only — not the full roster', `<p class="small muted" style="margin-top:0">This creates credentials only for ${num(pendingPackCount)} eligible pending accounts, not the ${num(namedRosterCount)}-officer official rebuild. Previously personalised and unconfirmed accounts are excluded. To issue the complete named roster use <b>Rebuild &amp; reactivate</b> above.</p>
+        ${card('Pending accounts only — not the full roster', `<p class="small muted" style="margin-top:0">Bulk issue is paused pending an authority, concurrency and private-handoff review. Use the authorised individual account process; do not rebuild accounts as a workaround. Local pending counts do not prove active account status.</p>
           <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
-            ${isChief ? `<button class="btn btn-sm btn-primary" data-act="dev-gen-sms-pack">${ic('key', 14)} Generate pending-only pack (${num(pendingPackCount)} accounts)</button>` : ''}
             <button class="btn btn-sm btn-ghost" data-act="goto-onboard">${ic('sparkles', 14)} Open First-Run Setup Wizard</button>
           </div>
           ${pack ? `<div class="divider"></div>
             <div class="alert ok" style="margin-top:10px">${ic('check', 16)}<div>
               <b>${pack.kind === 'official-rebuild' ? 'Official rebuild' : pack.kind === 'recovered-rebuild' ? 'Recovered rebuild (still-valid only)' : 'Pending accounts only'} credential pack ready (${num(pack.count)} accounts)</b>
-              <span class="small">Generated ${fmtDateTime(pack.generatedAt)}. Download now for SMS dispatch; temporary passwords are never persisted in cleartext.</span>
+              <span class="small">Generated ${fmtDateTime(pack.generatedAt)}. Passwords may have expired or been used; downloaded files contain readable credentials and require controlled private handling.</span>
             </div></div>
             <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
               ${isChief ? `<button class="btn btn-sm btn-primary" data-act="dev-dl-credentials">${ic('download', 14)} Download Confidential Account Document</button>` : ''}
@@ -1638,15 +1584,9 @@ const DEV_CONSOLE = {
           <dt>Minimum Length</dt><dd><b>12 characters</b> (enforced on first sign-in)</dd>
           <dt>Character Classes</dt><dd>Uppercase + Lowercase + Digit + Special Symbol</dd>
           <dt>Identity Check</dt><dd>Rejects username, personal name parts &amp; previous temporary password</dd>
-          <dt>Zero-Knowledge Storage</dt><dd>Salted PBKDF2-HMAC-SHA256; server strips <code>hash</code> &amp; <code>salt</code> from all API responses</dd>
+          <dt>Credential storage</dt><dd>Salted PBKDF2-HMAC-SHA256 is used for stored password verifiers. Downloaded packs contain readable temporary passwords and need separate protection.</dd>
         </div>`)}
-      </div>`
-      + (pack ? card('Preview of Current One-Time SMS Credential Pack (In-Memory Only)', table([
-          { label: 'Staff Name', render: r => `<b>${esc(r.name)}</b>` },
-          { label: 'Username', render: r => `<code class="mono">${esc(r.username)}</code>` },
-          { label: 'One-Time SMS Password', render: r => `<code class="mono bold">${esc(r.tempPassword)}</code>` },
-          { label: 'Role & County', render: r => `<span class="small">${esc(r.role)} · ${esc(r.county)}</span>` }
-        ], pack.rows.slice(0, 25)), { sub: `Showing first ${Math.min(25, pack.rows.length)} of ${pack.rows.length} generated SMS credentials.` }) : '');
+      </div>`;
     }
 
     if (tab === 'override' && isChief) {

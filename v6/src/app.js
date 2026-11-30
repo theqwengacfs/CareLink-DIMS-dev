@@ -10,6 +10,63 @@ const APPX = {
 
 /* Public board preview is deliberately a separate, ephemeral synthetic DB.
    It never adopts hosted data, persists edits, syncs, or authenticates a user. */
+/* Only the dedicated local development server injects this flag. The hosted
+   application keeps its normal transport and policies. */
+const DEVELOPMENT_WORKSPACE = typeof window !== 'undefined' && window.CARELINK_DEVELOPMENT_WORKSPACE === true;
+const DEV_WORKSPACE = {
+  revision:0, generation:0, acknowledged:0, timer:null, busy:false, conflict:false, status:'Opening development workspace',
+  paint(){ document.querySelectorAll('[data-dev-sync]').forEach(el=>{el.textContent=this.status;}); },
+  async open(){
+    const r=await fetch('/api/development/state',{cache:'no-store'});
+    if(!r.ok) throw Error('Development workspace could not be loaded.');
+    const body=await r.json(); this.revision=body.revision; DB.db=body.db; DB._vIdx=null; this.status='Development workspace ready';
+    SYNC.deviceOnlyOverride=true; DB.persistState=()=>{};
+    DB.save=()=>{this.generation++;this.status='Saving development workspace…';this.paint();this.queue();};
+    try{
+      const username=sessionStorage.getItem('carelink.development.user');
+      const user=(DB.db.users||[]).find(u=>u.username===username && u.status==='active');
+      if(user){AUTH.user=user;AUTH.online=false;AUTH.mustChange=false;AUTH.session={started:todayISO(),last:Date.now(),token:'development'};APPX.screen='app';}
+    }catch(_e){}
+    setInterval(()=>this.pull(),10000);
+    window.addEventListener('beforeunload',e=>{if(this.busy||this.generation!==this.acknowledged){e.preventDefault();e.returnValue='';}});
+  },
+  queue(){ if(this.conflict || this.busy) return;clearTimeout(this.timer);this.timer=setTimeout(()=>this.flush(),700); },
+  async flush(){
+    if(this.busy||this.conflict||this.generation===this.acknowledged)return;
+    this.busy=true;const generation=this.generation;
+    try{
+      const payload=JSON.stringify({revision:this.revision,db:DB.db});
+      let body=payload, headers={'Content-Type':'application/json'};
+      if(typeof CompressionStream==='function'){
+        body=await new Response(new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+        headers['Content-Encoding']='gzip';
+      }
+      const r=await fetch('/api/development/state',{method:'PUT',headers,body});
+      const result=await r.json();
+      if(r.status===409){this.conflict=true;this.status='Save conflict — changes remain in this tab; do not refresh';}
+      else if(!r.ok) this.status='Save failed — changes remain in this tab';
+      else{this.revision=result.revision;this.acknowledged=generation;this.status=this.generation===generation?'Development workspace saved':'Saving development workspace…';}
+    }catch(_e){this.status='Save failed — changes remain in this tab';}
+    this.busy=false;this.paint();
+    if(!this.conflict && this.acknowledged===generation && this.generation!==generation)this.queue();
+  },
+  editing(){
+    if(typeof modalStack!=='undefined' && modalStack.length)return true;
+    const active=document.activeElement;
+    return Boolean(active && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)||active.isContentEditable));
+  },
+  async pull(){
+    if(this.busy||this.conflict||this.generation!==this.acknowledged||this.editing())return;
+    try{
+      const startingRevision=this.revision;
+      const r=await fetch('/api/development/state?since='+startingRevision,{cache:'no-store'});if(!r.ok)return;
+      const body=await r.json();if(body.unchanged||this.revision!==startingRevision||body.revision<=startingRevision||this.busy||this.generation!==this.acknowledged||this.conflict||this.editing())return;
+      const id=AUTH.user?.id;DB.db=body.db;DB._vIdx=null;this.revision=body.revision;if(id)AUTH.user=DB.db.users.find(u=>u.id===id)||null;
+      this.status='Development workspace updated';render();
+    }catch(_e){}
+  }
+};
+const SYNTHETIC_DRAFT = typeof window !== 'undefined' && window.CARELINK_SYNTHETIC_DRAFT === true;
 const DEMO_PREVIEW = {
   active:false, savedDb:null, savedUser:null, savedSession:null,
   enter(){
@@ -36,6 +93,7 @@ const DEMO_PREVIEW = {
     const user=(DB.db.users||[]).find(u=>u.id===userId&&u.demo===true&&u.status==='active');
     if(!user) return false;
     AUTH.user=user; AUTH.session={started:todayISO(),last:Date.now(),token:'local-read-only-demo'};
+    if(SYNTHETIC_DRAFT) closeAllModals(true);
     APPX.view='home'; APPX.params={}; APPX.navOpen=false; render();
     return true;
   },
@@ -223,7 +281,10 @@ async function boot(){
   if(_booted) return;
   _booted = true;
   if(typeof CANONICAL_HOST!=='undefined' && CANONICAL_HOST.enforce()) return;
-  DB.load();
+  if(DEVELOPMENT_WORKSPACE){
+    try{await DEV_WORKSPACE.open();}catch(e){document.querySelector('#root').textContent='Could not open the development workspace. Check that the development server is running.';return;}
+  } else if(SYNTHETIC_DRAFT){ DB.db=DB.blank(); if(typeof SYNC!=='undefined') SYNC.deviceOnlyOverride=true; }
+  else DB.load();
   applyTheme();
   /* Attach click, submit, change and hash listeners synchronously at 0 ms
      BEFORE the first render() or network probe so clicking Sign-In or
@@ -320,6 +381,9 @@ async function boot(){
   }
   render();
 
+  if(DEVELOPMENT_WORKSPACE){ if(AUTH.user) SESSION.start(); return; }
+  if(SYNTHETIC_DRAFT){ DEMO_PREVIEW.enter(); return; }
+
   /* The front door probes whether a live host is answering and refreshes if needed. */
   try{ APPX.host = await hostProbe(); }catch(e){ APPX.host = null; }
   if(APPX.host && typeof SYNC !== 'undefined') SYNC.server = APPX.host;
@@ -361,25 +425,30 @@ function viewTransitionAllowed(){
 }
 function go(view, params={}){
   const sameView = APPX.view === view;
+  // Capture this before an asynchronous view-transition callback runs. A
+  // temporarily expanded rail stays open across routes until workspace scroll.
+  const keepPaneOpen = typeof NAVP!=='undefined' && !NAVP.narrow() &&
+    (NAVP._keepOpenOnNavigation || NAVP._tempOpen);
   if(!sameView && viewTransitionAllowed()){
     try{
       const root = document.documentElement;
       if(root && root.setAttribute) root.setAttribute('data-view-transition','on');
       const mark = ()=>{ try{ root.setAttribute('data-view-transition','off'); }catch(e){} };
-      const t = document.startViewTransition(()=>{ goRender(view, params); });
+      const t = document.startViewTransition(()=>{ goRender(view, params, keepPaneOpen); });
       if(t && t.finished && typeof t.finished.then==='function') t.finished.then(mark, mark);
       else if(t && t.updateCallbackDone && typeof t.updateCallbackDone.then==='function') t.updateCallbackDone.then(mark, mark);
       else mark();
       return;
     }catch(e){ /* fall through to the ordinary render */ }
   }
-  goRender(view, params);
+  goRender(view, params, keepPaneOpen);
 }
-function goRender(view, params={}){
+function goRender(view, params={}, keepPaneOpen=false){
   APPX.view = view; APPX.params = params;
   if(typeof NAVP!=='undefined'){
-    NAVP._tempOpen = false;
-    NAVP._workspaceEngaged = true;
+    // Programmatic page reveal and route changes must not end a held expansion.
+    NAVP._tempOpen = !!keepPaneOpen;
+    NAVP._workspaceEngaged = !keepPaneOpen;
   }
   if(typeof SILENT_OVERRIDE!=='undefined' && SILENT_OVERRIDE.isActive()) SILENT_OVERRIDE.recordView(view);
   const q = Object.keys(params).length? '?'+Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&'):'';
@@ -393,7 +462,7 @@ function goRender(view, params={}){
     if(id) MESSAGING.markRead(AUTH.user, id);
   }
   render();
-  const land = landingTarget(view);
+  const land = view==='patient' && params.tab ? 'patient-section-content' : landingTarget(view);
   if(land) revealLanding(land);
   revealWorkspace(view, land);
 }
@@ -693,7 +762,7 @@ function renderShell(){
   const roleHero = (typeof WORKSPACE_LAYOUTS!=='undefined' && WORKSPACE_LAYOUTS.renderHomeHero)
     ? WORKSPACE_LAYOUTS.renderHomeHero(user, heroCtx) : '';
   return `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
-    ${paneOn? NAVP.html(user, here) : ''}${paneOn? '<div class="np-scrim" data-act="nav-close"></div>' : ''}
+    ${paneOn? NAVP.html(user, here) : ''}${paneOn? `<button type="button" class="np-scrim" data-act="nav-close" aria-label="Close navigation" tabindex="${APPX.navOpen?'0':'-1'}" ${APPX.navOpen?'':'aria-hidden="true"'}></button>` : ''}
     <header class="topbar cbar ${railOn?'cbar-rail':'cbar-open'}" data-role="${esc(user.roleId)}" data-dept="${esc(role.dept||'exec')}">
       <img class="cb-logo" src="${window.LOGO||''}" alt="CareLink · LOMAMO Foundation">
       <div class="cb-nav" role="group" aria-label="Navigation & history">
@@ -710,12 +779,12 @@ function renderShell(){
       <div class="tb-actions">
         <button type="button" class="network-indicator workspace-network no-print" data-network-indicator data-act="open-sync" title="Network unavailable; shared saves are not confirmed" ${typeof navigator==='undefined' || navigator.onLine!==false?'hidden':''}>No network</button>
         <span class="tb-os-identity" aria-label="CareLink OS">CareLink OS</span><span class="cb-build" title="Application build">${esc(window.BUILD_STAMP||'')}</span>
-        <span class="live-pill neutral" data-live title="Live record indicator"><span class="live-dot"></span><span class="live-t">Live</span></span>
-        ${typeof SYNC!=='undefined'?SYNC.chip():''}
+        ${SYNTHETIC_DRAFT||DEVELOPMENT_WORKSPACE?'':'<span class="live-pill neutral" data-live role="status" aria-label="Checking live updates" title="Checking live updates"><span class="live-dot"></span><span class="live-t">Checking updates</span></span>'}
+        ${DEVELOPMENT_WORKSPACE?`<span class="badge b-warn" data-dev-sync>${esc(DEV_WORKSPACE.status)}</span>`:(SYNTHETIC_DRAFT?'<span class="badge b-warn">Fictional · no sync</span>':(typeof SYNC!=='undefined'?SYNC.chip():''))}
         <button class="btn btn-xs btn-ghost no-print tb-ai-label" data-act="toggle-ai" title="Open ${esc(aiProf.title||'Console AI')}">${ic('sparkles',14)} <span>${esc(aiProf.badge||'Console AI')}</span></button>
         <button class="icon-btn tb-ai-icon no-print" data-act="toggle-ai" aria-label="Open ${esc(aiProf.title||'Console AI')}" title="${esc(aiProf.title||'Console AI')}">${ic('sparkles',18)}</button>
         <button class="icon-btn tb-theme no-print" data-act="wtheme-open" aria-label="Themes, Fonts & Visual Packs" title="Themes, Fonts & Visual Packs">${ic('palette',18)}</button>
-        <button class="icon-btn no-print" data-act="${DEMO_PREVIEW.active?'demo-role-picker':'open-switch-account'}" aria-label="${DEMO_PREVIEW.active?'Switch read-only demo role':'Switch account'}" title="${DEMO_PREVIEW.active?'Explore another read-only synthetic role console':'Switch Account / Role Console'}">${ic('users',18)}</button>
+        <button class="icon-btn no-print" data-act="${DEMO_PREVIEW.active?'demo-role-picker':'open-switch-account'}" aria-label="${DEMO_PREVIEW.active?(SYNTHETIC_DRAFT?'Switch fictional role':'Switch read-only demo role'):'Switch account'}" title="${DEMO_PREVIEW.active?(SYNTHETIC_DRAFT?'Switch fictional role':'Explore another read-only synthetic role console'):'Switch Account / Role Console'}">${ic('users',18)}</button>
         <button class="icon-btn no-print" data-act="open-notifications" aria-label="Notifications${unreadNotes?' and '+unreadNotes+' unopened notice'+(unreadNotes===1?'':'s'):''}" title="Notifications &amp; notices${unreadNotes?' · '+unreadNotes+' unopened notice'+(unreadNotes===1?'':'s'):''}">${ic('bell',18)}${unread?`<span class="ping"></span>`:''}</button>
         <button class="me-btn" data-act="toggle-user-menu" aria-label="Your account" title="${esc(user.name)} · ${esc(role.name||'')}">
           ${avatarFor(user.name, dept.accent, user.photo)}
@@ -725,7 +794,7 @@ function renderShell(){
     </header>
 
     <nav class="sheet" aria-label="Pages in this console">
-      <button class="sheet-all" data-act="${paneOn?'nav-open':'open-console-map'}" aria-label="All pages in this console">${ic('menu',16)}<span>All</span></button>
+      <button class="sheet-all" data-act="${paneOn?'nav-open':'open-console-map'}" aria-label="All pages in this console" ${paneOn?`aria-controls="npane" aria-expanded="${APPX.navOpen?'true':'false'}"`:''}>${ic('menu',16)}<span>All</span></button>
       ${groups.map(g=>`<span class="sheet-g" aria-hidden="true">${esc(g.displayLabel||g.label)}</span>
         ${g.items.map(i=>`<button class="tab ${here(i.id)?'active':''}" data-act="go" data-v="${i.id}">
           ${ic(i.icon,15)}<span>${esc(i.label)}</span>
@@ -787,7 +856,11 @@ function workspaceHeroBanner(view, user, opts){
   const trialActive = typeof trialEntryActive==='function' && trialEntryActive();
   const globalActBar = !trialActive && (typeof PROD_SETUP!=='undefined' && PROD_SETUP.globalActivationBannerHTML) ? PROD_SETUP.globalActivationBannerHTML(user) : '';
   const trialBar = trialActive ? `<div class="alert warn" role="status" style="margin:10px 16px"><span>${ic('shield',15)}</span><div><b>TEAM TRIAL · SYNTHETIC DATA ONLY</b><span class="small">Shared evaluation environment. Never enter real patient, staff or confidential information.</span></div></div>` : '';
-  const demoBar = DEMO_PREVIEW.active
+  const demoBar = DEVELOPMENT_WORKSPACE
+    ? `<div class="alert info" role="status" style="margin:10px 16px"><span>${ic('info',15)}</span><div><b>CARELINK DEVELOPMENT WORKSPACE</b><span class="small">Shared development data · <span data-dev-sync>${esc(DEV_WORKSPACE.status)}</span> · Use provisional accounts to explore each role.</span></div><button class="btn btn-xs btn-ghost" data-act="dev-roadmap">Development roadmap</button><button class="btn btn-xs btn-ghost" data-act="dev-referrals">Referral workflow</button><button class="btn btn-xs btn-ghost" data-act="go" data-v="reports">Department reports</button><button class="btn btn-xs btn-ghost" data-act="dev-retry-save">Retry save</button></div>`
+    : DEMO_PREVIEW.active && SYNTHETIC_DRAFT
+    ? `<div class="alert warn" role="status" style="margin:10px 16px"><span>${ic('shield',15)}</span><div style="flex:1"><b>DRAFT TEAM PREVIEW · FICTIONAL DATA ONLY</b><span class="small">Paper-form exercises use this tab's memory only. No login, shared storage or sync. Refresh or reset discards work. Never enter real information. Other workflows may be unavailable.</span></div><button class="btn btn-xs btn-ghost" data-act="go" data-v="forms">Paper forms</button><button class="btn btn-xs btn-ghost" data-act="demo-role-picker">Switch demo role</button><button class="btn btn-xs btn-ghost" data-act="demo-draft-reset">Reset</button></div>`
+    : DEMO_PREVIEW.active
     ? `<div class="alert info" style="margin:10px 16px;border:1px solid #93C5FD"><span>${ic('shield',15)}</span><div style="flex:1"><b>BOARD PREVIEW · SYNTHETIC DATA · READ ONLY</b><span class="small">Isolated in this browser. No hosted records, account login, edits, uploads or sync are used.</span></div><button class="btn btn-xs btn-ghost" data-act="demo-preview-exit">Exit preview</button></div>`
     : ((!isGlobalAct && typeof DEMO_SWITCH!=='undefined' && DEMO_SWITCH.bannerHTML) ? DEMO_SWITCH.bannerHTML() : '');
   const coeditBar = (typeof DUALCHECK!=='undefined' && DUALCHECK.bannerHTML) ? DUALCHECK.bannerHTML(user) : '';
@@ -823,7 +896,7 @@ function contentFor(view, params, user, options = {}){
         return renderRequests(user,params);
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
       case 'recon': return guard('hosp.receipt.review')||renderRecon(user);
-      case 'reports': return renderReports(user);
+      case 'reports': return DEVELOPMENT_WORKSPACE ? DEV_REPORTS.render(user) : renderReports(user);
       case 'report': return renderReportView(user,params);
       case 'referral': return (guard('report.referral')||renderReportView(user,{type:'referral',countyId:params.countyId}));
       case 'archive': return renderArchive(user);
@@ -965,10 +1038,13 @@ function onClick(e){
   if(DEMO_PREVIEW.active){
     const previewAction = e.target.closest('[data-act]');
     if(!previewAction) return;
-    const safe = new Set(['go','page','open-patient','patient-tab','nav-group','nav-close','nav-rail','nav-autofold','toggle-nav','open-console-map','close-modal','demo-preview-exit','demo-role-picker','demo-role-switch']);
+    const safe = new Set(['go','page','open-patient','patient-tab','nav-group','nav-close','nav-rail','nav-autofold','toggle-nav','open-console-map','workspace-tips','close-modal','demo-preview-exit','demo-role-picker','demo-role-switch']);
+    if(SYNTHETIC_DRAFT){
+      ['new-form','new-form-for','choose-form-type','choose-form-go','open-form','open-forms','edit-form','proofread-form','save-form-draft','submit-form','verify-form','submit-verify-form','return-form','submit-return-form','record-visit','nav-open','demo-draft-reset'].forEach(a=>safe.add(a));
+    }
     if(!safe.has(previewAction.dataset.act)){
       e.preventDefault(); e.stopImmediatePropagation();
-      if(typeof toast==='function') toast('Read-only board preview','Changes, submissions and account actions are disabled. This preview uses synthetic data only.','info');
+      if(typeof toast==='function') toast(SYNTHETIC_DRAFT?'Not yet available in this draft':'Read-only board preview',SYNTHETIC_DRAFT?'Only the paper-form exercise and navigation are enabled. Other actions remain under development.':'Changes, submissions and account actions are disabled. This preview uses synthetic data only.','info');
       return;
     }
   }
@@ -987,6 +1063,10 @@ function onClick(e){
   }
   if(el.disabled && act!=='noop') return;
   if(el.dataset.skip) return;
+  if(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && el.closest && el.closest('#npane') &&
+      NAVP.effectiveRail(AUTH.user,APPX.view) && !['go','nav-group','nav-rail','nav-autofold'].includes(act)){
+    NAVP.expandTemporarily();
+  }
   const fn = ACTIONS[act];
   if(!fn){ if(act!=='noop') console.warn('No action', act); return; }
   e.preventDefault();
@@ -995,10 +1075,15 @@ function onClick(e){
     el.setAttribute('aria-busy','true'); el.classList.add('is-busy');
   }
   const priorContent=document.querySelector('#content');
+  const paneDestination=!!(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && act==='go' && el.closest && el.closest('#npane'));
+  if(paneDestination) NAVP._keepOpenOnNavigation=true;
   try{ fn(el.dataset, el);
     if(AUTH.user&&!modalStack.length&&priorContent!==document.querySelector('#content')&&!/^(patient-tab|nav-group|nav-rail|nav-autofold|nav-open|nav-close|toggle-nav|set-pref|wtheme)/.test(act))revealWorkspace(APPX.view);
   }
-  finally{ if(COMMITTING.test(act)) setTimeout(()=>{ el.classList.remove('is-busy'); el.removeAttribute('aria-busy'); }, 350); }
+  finally{
+    if(paneDestination) NAVP._keepOpenOnNavigation=false;
+    if(COMMITTING.test(act)) setTimeout(()=>{ el.classList.remove('is-busy'); el.removeAttribute('aria-busy'); }, 350);
+  }
 }
 /* Keep the visible readout and the hidden field in step with the stroke store, so
    what the form posts is exactly what the person can see they drew. */
@@ -1020,7 +1105,7 @@ function updateMarks(id){
   }catch(_e){}
 }
 function onSubmit(e){
-  if(DEMO_PREVIEW.active){ e.preventDefault(); if(typeof toast==='function') toast('Read-only board preview','Form submissions are disabled in the isolated synthetic preview.','info'); return; }
+  if(DEMO_PREVIEW.active){ e.preventDefault(); if(typeof toast==='function') toast(SYNTHETIC_DRAFT?'Use the form buttons':'Read-only board preview',SYNTHETIC_DRAFT?'Use Save draft or Submit for verification in the form footer.':'Form submissions are disabled in the isolated synthetic preview.','info'); return; }
   const f = e && e.target && e.target.closest ? e.target.closest('[data-form]') : null;
   if(!f) return;
   e.preventDefault();
@@ -1031,7 +1116,7 @@ function onSubmit(e){
 }
 function onChange(e){
   const el = e.target;
-  if(DEMO_PREVIEW.active && !el.dataset.filter){
+  if(DEMO_PREVIEW.active && !el.dataset.filter && !(SYNTHETIC_DRAFT && el.closest && el.closest('#formDoc, #cfpForm, #vfForm, #rfForm'))){
     e.preventDefault(); if(typeof toast==='function') toast('Read-only board preview','Settings and record fields cannot be changed in this preview.','info');
     return;
   }
@@ -1105,7 +1190,38 @@ function draftBanner(formId){
     <button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(formId)}">Discard</button></div>`;
 }
 
+function workspaceGuide(user, view){
+  const pages=navModel(user).flatMap(group=>group.items);
+  const current=pages.find(page=>page.id===view);
+  const context={
+    forms:'Blank sheets are templates, not patient records. Use the preview controls to read, print or save a PDF.',
+    reports:'Reports are limited by your account scope. A reopened report may use current data; check its provenance before sharing.',
+    finance:'Review the date, scope and source transactions before relying on totals. A receipt checkbox is not independent evidence verification.',
+    patients:'Open only records needed for your authorised work. Check the source and consent status; a missing value is not proof of a negative finding.',
+    requests:'A request status does not verify clinical care, transport, payment or evidence. Use the authorised processes and never delay urgent care for a system step.',
+    liaison:'Check assignments with the authorised hospital team. A system assignment or follow-up entry is not proof that a visit or treatment happened.',
+    recon:'Verify supporting evidence and amounts through the authorised finance process. Clinical approval is not payment or reconciliation.',
+    pharmacy:'Verify the original prescription, prescriber authority, available stock and actual supply with authorised professionals. System entries are not independent evidence.',
+    tbcare:'Legacy schedules are not clinical advice. Verify the actual prescription and ask an authorised clinician; do not treat the calculated dates as dispensing instructions.',
+    presence:'Location sharing is paused pending privacy review. A presence indicator may be stale and does not prove activity or location.',
+    messages:'Check the intended recipients and avoid putting patient identifiers in general messages.',
+    home:'Use the navigation pane or the All pages control to explore the pages available to this account.'
+  };
+  const tip=current && Object.hasOwn(context,view)?context[view]:context.home;
+  return `<p>${esc(tip)}</p><ol>
+    <li>Use the left pane to open a page available to your account. On a narrow screen, use <b>All</b> to open the navigation drawer.</li>
+    <li>Choose <b>Auto ON</b> to fold the pane when you scroll, or <b>Auto OFF</b> to pin it open. The panel control can fold or expand it.</li>
+    <li>Read both the live-update and shared-source labels. A live indicator is not proof that every change was saved. If work is unconfirmed, preserve this browser data and contact an authorised administrator.</li>
+    <li>Review a document before printing or sharing. Reports and access depend on your role and scope.</li>
+  </ol><p class="small muted">This guide does not grant access or replace training. Secure offline clinical storage and recovery are not established.</p>`;
+}
+
 const ACTIONS = {
+  'workspace-tips':()=>{
+    if(!AUTH.user)return;
+    openModal({title:'Workspace guide',sub:'Practical navigation and safe-use tips',body:workspaceGuide(AUTH.user,APPX.view),
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
   // Several existing modal footers target a form outside the footer. Route
   // their button through the same validation and submit event as pressing
   // Enter inside the form, rather than leaving the visible button inert.
@@ -1123,16 +1239,17 @@ const ACTIONS = {
   'demo-role-picker':()=>{
     if(!DEMO_PREVIEW.active) return;
     const users=(DB.db.users||[]).filter(u=>u.demo===true&&u.status==='active').sort((a,b)=>String(roleObj(a.roleId)?.name||a.roleId).localeCompare(String(roleObj(b.roleId)?.name||b.roleId))||String(a.name).localeCompare(String(b.name)));
-    openModal({title:'Explore synthetic role consoles',sub:'Switches only the local demonstration viewpoint. Every account is synthetic; every action remains read-only.',wide:true,
+    openModal({title:'Explore synthetic role consoles',sub:SYNTHETIC_DRAFT?'Switches the fictional role in this tab. No passwords or real accounts are used.':'Switches only the local demonstration viewpoint. Every account is synthetic; every action remains read-only.',wide:true,
       body:table([{label:'Office role',render:u=>`<b>${esc(roleObj(u.roleId)?.consoleTitle||roleObj(u.roleId)?.name||u.roleId)}</b><span class="sm">${esc(u.jobTitle||'')}</span>`},
         {label:'Current holder (synthetic)',render:u=>esc(u.name)},
         {label:'Scope',render:u=>`${esc(u.countyId?countyName(u.countyId):'Head Office')}${u.areaIds?.length?` · ${esc(u.areaIds.map(areaName).join(', '))}`:''}`},
         {label:'',cls:'act',render:u=>`<button class="btn btn-xs ${u.id===AUTH.user.id?'btn-primary':'btn-ghost'}" data-act="demo-role-switch" data-id="${esc(u.id)}">${u.id===AUTH.user.id?'Current role':'Explore'}</button>`}
       ],users),footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   },
-  'demo-role-switch':(d)=>{ if(!DEMO_PREVIEW.switchRole(d.id)) toast('Role unavailable','Choose an active synthetic role from this preview.','warn'); else toast('Demo role switched','This remains an unauthenticated, read-only synthetic view.','info'); },
+  'demo-role-switch':(d)=>{ if(!DEMO_PREVIEW.switchRole(d.id)) toast('Role unavailable','Choose an active synthetic role from this preview.','warn'); else toast('Demo role switched',SYNTHETIC_DRAFT?'Fictional role only; changes stay in this tab.':'This remains an unauthenticated, read-only synthetic view.','info'); },
   'demo-preview-enter':()=>toast('Setup required','A Chief System Administrator must commission CareLink before role accounts are issued.','info'),
-  'demo-preview-exit':()=>DEMO_PREVIEW.exit(),
+  'demo-preview-exit':()=>{ if(SYNTHETIC_DRAFT) location.reload(); else DEMO_PREVIEW.exit(); },
+  'demo-draft-reset':()=>{ if(SYNTHETIC_DRAFT) (window.confirm('Reset this fictional draft? All exercise changes in this tab will be lost.') && location.reload()); },
   'page':(d)=>{ if(d.skip) return; go('patients',{...APPX.params,page:d.page}); },
   'save-draft':(d)=>{ const fid=d.draftid||d.form; const f=document.querySelector('form[data-form="'+fid+'"]'); if(!f) return;
     saveDraft(fid, f); toast('Draft saved','Held on this device only. It has not been submitted.','ok'); },
@@ -1295,7 +1412,7 @@ const ACTIONS = {
       targetView:'messages', targetParams:{thread, draftText:text, focusChat:'1'},
       summary:text.slice(0,140), payload:{thread, text}, updatedAt:todayISO(), status:'draft'
     });
-    DB.save(); closeModal(true); toast('Draft message saved','View all drafts anytime under Workspace Drafts.','ok'); render();
+    DB.save(); closeModal(true); toast('Draft entered on this device','Server acceptance is not confirmed; offline storage is not a secure vault.','warn'); render();
   },
   'submit-message':()=>{
     const f=$('#msgNew'); if(!f) return;
@@ -1480,6 +1597,7 @@ const ACTIONS = {
           ${ic(i.icon,16)}<span>${esc(i.label)}</span>${i.count?`<span class="tcount">${i.count}</span>`:''}</button>`).join('')}
       </div>`).join('')}
       <div class="cmap-g"><div class="cmap-h">This account</div>
+        <button class="cmap-i" data-act="workspace-tips">${ic('info',16)}<span>Workspace guide</span></button>
         <button class="cmap-i" data-act="go" data-v="settings">${ic('settings',16)}<span>Preferences</span></button>
         <button class="cmap-i" data-act="change-password">${ic('lock',16)}<span>Change password</span></button>
         <button class="cmap-i" data-act="logout">${ic('logout',16)}<span>Sign out</span></button>
@@ -1495,24 +1613,34 @@ const ACTIONS = {
     toast('Nothing earlier','You are at the first page you opened.','info');
   },
   'nav-forward':()=>{ if(!NAVH.forward()) toast('Nothing later','You are at the latest page you opened.','info'); },
-  'nav-open':()=>{ if(NAVP.narrow()){ APPX.navOpen=true; render(); } else ACTIONS['open-console-map'](); },
-  'nav-close':()=>{ APPX.navOpen=false; render(); },
-  'nav-group':(d)=>{ NAVP.toggleGroup(AUTH.user, d.g, Number(d.i)||0); render(); },
+  'nav-open':()=>{ if(NAVP.narrow()){ APPX.navOpen=true; render(); const close=document.querySelector('.np-close'); if(close && close.focus) close.focus(); } else ACTIONS['open-console-map'](); },
+  'nav-close':()=>{ const wasOpen=APPX.navOpen; APPX.navOpen=false; render(); if(wasOpen){ const opener=document.querySelector('.sheet-all'); if(opener && opener.focus) opener.focus(); } },
+  'nav-group':(d)=>{
+    NAVP.toggleGroup(AUTH.user, d.g, Number(d.i)||0); render();
+    const group=[...document.querySelectorAll('#npane [data-act="nav-group"]')].find(el=>el.dataset.g===d.g);
+    if(group && group.focus) group.focus({preventScroll:true});
+  },
   'nav-rail':()=>{
     const pr = NAVP.prefs(AUTH.user);
     const cur = NAVP.effectiveRail(AUTH.user, APPX.view);
-    if(pr.autoFold !== false && !pr.rail){
-      if(cur) NAVP.expandTemporarily();
-      else NAVP.foldForWorkspace('rail-btn');
+    if(cur){
+      if(pr.rail) NAVP.setPref(AUTH.user, 'navRail', false);
+      NAVP.expandTemporarily();
+    } else if(pr.autoFold){
+      if(pr.rail) NAVP.setPref(AUTH.user, 'navRail', false);
+      NAVP.foldForWorkspace('rail-btn');
     } else {
-      NAVP.setPref(AUTH.user, 'navRail', !cur);
+      NAVP._tempOpen=false;
+      NAVP.setPref(AUTH.user, 'navRail', true);
     }
     render();
+    const control=document.querySelector('.cb-fold-btn'); if(control && control.focus) control.focus({preventScroll:true});
   },
   'nav-autofold':()=>{
     NAVP.enableAutoFold(AUTH.user);
-    toast('Navigation auto-fold updated', NAVP.prefs(AUTH.user).autoFold ? 'Left pane now folds automatically for widescreen view when scrolling or working in the workspace.' : 'Left pane pinned open.', 'info');
+    toast('Navigation auto-fold updated', NAVP.prefs(AUTH.user).autoFold ? 'Left pane folds when you scroll the workspace.' : 'Left pane pinned open.', 'info');
     render();
+    const control=document.querySelector('#npane [data-act="nav-autofold"]'); if(control && control.focus) control.focus({preventScroll:true});
   },
   /* Workspace themes, font styles & installable visual packs. Personal; never touches permissions or data. */
   'wtheme-open':(d={})=>{ openThemePicker(d.tab||'themes'); },
@@ -1597,6 +1725,7 @@ const ACTIONS = {
     SESSION.stop();
     closeAllModals();
     AUTH.logout({persist:!hosted});
+    if(DEVELOPMENT_WORKSPACE) try{sessionStorage.removeItem('carelink.development.user');}catch(_e){}
     APPX.aiOpen=false; APPX.showUserMenu=false; APPX.navOpen=false;
     const d=document.querySelector('.ai-dock'); if(d) d.remove();
     /* Return to the public front page, never straight into another sign-in panel. */
@@ -1714,7 +1843,7 @@ const ACTIONS = {
     AUDIT.append({actor:AUTH.user?.id||'system',action:'system.bootstrap',entity:'system',entityId:'org',detail:'Organisational structure confirmed'});
     DB.save(); go('home'); toast('Installation ready','Organisational structure confirmed. Create accounts through the approval workflow.','ok');
   },
-  'patient-tab':(d)=>{ go('patient',{id:d.id,tab:d.tab}); revealWorkspace('patient','patient-section-content'); },
+  'patient-tab':(d)=>{ go('patient',{id:d.id,tab:d.tab}); },
   'open-patient':(d)=>{
     const p = repo.patient(AUTH.user,d.id);
     if(!p) return toast('Access denied','This patient is outside your authorised scope. The attempt was logged.','err');
@@ -2924,6 +3053,7 @@ function systemActions(){ return {
     go('security');
   },
   'monday-now':()=>{
+    if(REPORTS.archivePaused())return toast('Report archive paused','No report set was saved. Private publication is not yet available.','warn');
     const run=[];
     COUNTIES.forEach(c=>['patient_figures','patient_days','expenditure'].forEach(t=>{
       run.push(REPORTS.generate(t,{countyId:c.id,scheduled:false},AUTH.user));
@@ -3046,6 +3176,9 @@ function systemActions(){ return {
 
 function reportActions(){ return {
   generate:(d)=>{
+    if(REPORTS.archivePaused())return toast('Report archive paused','No report was saved. Private publication is not yet available.','warn');
+    const definition=REPORTS.types().find(t=>t.type===d.type);
+    if(!definition||!definition.caps.some(cap=>RBAC.has(AUTH.user,cap)))return toast('Not permitted','This report is not available to your account.','err');
     const county = roleObj(AUTH.user.roleId)?.scope?.geo==='global'? 'all': AUTH.user.countyId;
     const rec=REPORTS.generate(d.type,{countyId:county},AUTH.user);
     toast('Report generated',`${rec.title} · ${rec.periodKey} · v${rec.version}`,'ok');
@@ -3054,8 +3187,8 @@ function reportActions(){ return {
   'preview-report':(d)=>{ go('report',{type:d.type}); },
   'view-report':(d)=>{ go('report',{id:d.id}); },
   'export-report':(d)=>{
-    const r=DB.db.reports.find(x=>x.id===d.id);
-    if(!r) return;
+    const r=REPORTS.archive(AUTH.user,{}).find(x=>x.id===d.id);
+    if(!r) return toast('Report unavailable','This report is not available in your authorised archive.','err');
     if(r.type==='patient_figures'){
       const f=REPORTS.patientFigures(AUTH.user,{countyId:r.countyId==='all'?'all':r.countyId});
       const csv=toCSV(f.byArea,[{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
@@ -3094,9 +3227,10 @@ function aiActions(){ return {
   'toggle-ai':()=>{
     APPX.aiOpen=!APPX.aiOpen;
     renderAIDock();
+    const target=document.querySelector(APPX.aiOpen?'#aiInput':'.ai-fab'); if(target && target.focus) target.focus();
     if(APPX.aiOpen && AI.ollamaProbe){ AI.ollamaProbe().then(()=>{ if(APPX.aiOpen) renderAIDock(); }).catch(()=>{}); }
   },
-  'close-ai':()=>{ APPX.aiOpen=false; renderAIDock(); },
+  'close-ai':()=>{ APPX.aiOpen=false; renderAIDock(); const target=document.querySelector('.ai-fab'); if(target && target.focus) target.focus(); },
   'ai-toggle-cfg':()=>{ AI.settingsOpen=!AI.settingsOpen; renderAIDock(); },
   'ai-clear-chat':()=>{ AI.history=[]; renderAIDock(); },
   'ai-probe-dock':async ()=>{
@@ -3329,7 +3463,12 @@ function renderAIDock(){
   let dock = $('.ai-dock');
   if(DEMO_PREVIEW.active || !AUTH.user){ if(dock) dock.remove(); return; }
   if(!dock){ dock=document.createElement('div'); dock.className='ai-dock'; document.body.appendChild(dock); }
-  if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; return; }
+  if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; dock._aiOwner=null; return; }
+  // A background refresh must not discard an in-progress question or move
+  // focus. Never carry it into a different signed-in account.
+  const oldInput = dock._aiOwner===AUTH.user.id && APPX.aiOpen && dock.querySelector ? dock.querySelector('#aiInput') : null;
+  const draft = oldInput ? {value:oldInput.value, focused:document.activeElement===oldInput, start:oldInput.selectionStart, end:oldInput.selectionEnd} : null;
+  dock._aiOwner=AUTH.user.id;
   const prof = AI.profileFor ? AI.profileFor(AUTH.user, APPX.view) : { title:'LOMAMO C-DIMS Assistant', badge:'Console AI', summary:'', chips:[] };
   const cfg = AI.cfg ? AI.cfg() : { mode:'auto', ollama:'/api/ai', model:'carelink-online-v6.4' };
   const chipList = (prof.chips && prof.chips.length ? prof.chips : [
@@ -3345,7 +3484,7 @@ function renderAIDock(){
 
 
   dock.innerHTML = `
-    ${APPX.aiOpen? `<div class="ai-panel">
+    ${APPX.aiOpen? `<div class="ai-panel" id="assistant-panel" role="region" aria-label="Assistant">
       <div class="ai-h">
         <div class="av">${ic('sparkles',17)}</div>
         <div>
@@ -3375,14 +3514,19 @@ function renderAIDock(){
               <div class="ai-draftline">${ic('info',12)}<span>AI DRAFT · ${esc(m.specialist||prof.title)}. Not a clinical decision or approval; verify every figure against records.</span></div></div>`
         ).join('') : `<div class="ai-msg bot ai-welcome">Good ${new Date().getHours()<12?'morning':new Date().getHours()<17?'afternoon':'evening'}, ${esc(AUTH.user.name.replace(/^Demo - /,'').split(' ')[0])}.
 
-Welcome to **${esc(prof.title)}** inside **${esc(countyName(AUTH.user.countyId))}**${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).join(', ')+')':''}.
+Welcome to <b>${esc(prof.title)}</b> inside <b>${esc(countyName(AUTH.user.countyId))}</b>${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).map(esc).join(', ')+')':''}.
 
 Local responses can be incomplete or incorrect. Do not enter confidential patient information; verify every answer against authorized source records. Online processing is paused.</div>`}
       </div>
       <div class="ai-chips">${chipList.map(c=>`<button type="button" class="ai-chip" data-act="ai-chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="ai-in"><input id="aiInput" placeholder="Ask ${esc(prof.badge)} AI..." aria-label="Ask the assistant"><button type="button" data-act="ai-send" aria-label="Send">${ic('chevron',16)}</button></div>
     </div>`:''}
-    <button type="button" class="ai-fab" data-act="toggle-ai" aria-label="Open assistant">${ic('sparkles',22)}</button>`;
+    <button type="button" class="ai-fab" data-act="toggle-ai" aria-label="${APPX.aiOpen?'Close assistant':'Open assistant'}" aria-expanded="${APPX.aiOpen?'true':'false'}" aria-controls="assistant-panel">${ic('sparkles',22)}</button>`;
+  const newInput=draft && dock.querySelector ? dock.querySelector('#aiInput') : null;
+  if(newInput){
+    newInput.value=draft.value;
+    if(draft.focused && newInput.focus){ newInput.focus({preventScroll:true}); if(newInput.setSelectionRange && draft.start!==null) newInput.setSelectionRange(draft.start,draft.end); }
+  }
 }
 function formatAIText(t){
   return esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
@@ -3427,6 +3571,8 @@ function userMenu(){
 /* ---------------- Global search ---------------- */
 document.addEventListener('keydown', (e)=>{
   if(e.key==='Escape' && modalStack.length){ closeModal(); return; }
+  if(e.key==='Escape' && APPX.navOpen){ ACTIONS['nav-close'](); return; }
+  if(e.key==='Escape' && APPX.aiOpen){ ACTIONS['close-ai'](); return; }
   if(e.key==='Enter' && e.target && e.target.id==='aiInput'){
     e.preventDefault();
     ACTIONS['ai-send']();
@@ -3533,6 +3679,160 @@ Object.assign(FORMS, {
   },
 });
 if(typeof registerCountyUrgentActions === 'function') registerCountyUrgentActions();
+
+/* In the development workspace, show the intended referral workflow in the
+   actual role consoles. Hosted clinical services are not redirected here. */
+const DEV_REFERRALS = {
+  desks(){ DB.db.developmentDesks=DB.db.developmentDesks||{};return DB.db.developmentDesks; },
+  rows(){ DB.db.developmentReferrals=DB.db.developmentReferrals||[];return DB.db.developmentReferrals; },
+  sameCounty(u, county){return Boolean(u && u.countyId && u.countyId===county);},
+  canView(u,r){
+    if(!this.sameCounty(u,r.countyId))return false;
+    if(u.roleId==='ccc.clinician')return r.createdBy===u.id;
+    if(['mcm','countyadmin'].includes(u.roleId))return true;
+    if(['caregiver','coordinator','chw'].includes(u.roleId))return r.status==='approved' && (u.areaIds||[]).includes(r.areaId);
+    return false;
+  },
+  render(u){
+    if(!DEVELOPMENT_WORKSPACE)return '';
+    const desks=this.desks();
+    const ccc=(DB.db.users||[]).filter(x=>x.roleId==='ccc.clinician'&&this.sameCounty(u,x.countyId));
+    const deskRows=ccc.map(x=>{const d=desks[x.id]||{};return {user:x,...d};});
+    const actions=r=>{
+      if(u.roleId==='mcm' && r.status==='submitted')return `<button class="btn btn-xs btn-primary" data-act="dev-referral-approve" data-id="${esc(r.id)}">Approve for field follow-up</button>`;
+      return '';
+    };
+    const available=this.rows().filter(r=>this.canView(u,r));
+    return pageHead('CCC / PSC referral workflow','Development implementation · MCM review precedes field visibility.',u.roleId==='ccc.clinician'?`<button class="btn btn-sm btn-primary" data-act="dev-referral-new">New referral</button>`:'')+
+      (['mcm','countyadmin','ccc.clinician'].includes(u.roleId)?card('Referral desk authorisation',table([
+        {label:'Desk',render:x=>esc(x.user.jobTitle||x.user.name)},
+        {label:'MCM permission',render:x=>x.permittedBy?'Permitted':'Awaiting MCM'},
+        {label:'County administrator',render:x=>x.authorizedBy?'Authorised':'Awaiting authorisation'},
+        {label:'Action',render:x=>u.roleId==='mcm'&&!x.permittedBy?`<button class="btn btn-xs btn-primary" data-act="dev-desk-permit" data-id="${esc(x.user.id)}">Permit authorisation</button>`:u.roleId==='countyadmin'&&x.permittedBy&&!x.authorizedBy?`<button class="btn btn-xs btn-primary" data-act="dev-desk-authorize" data-id="${esc(x.user.id)}">Authorise desk</button>`:''}
+      ],deskRows)): '')+
+      card('Referrals',table([
+        {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||r.patientId)},
+        {label:'Facility',render:r=>esc(r.facility)},
+        {label:'Area',render:r=>esc(areaName(r.areaId))},
+        {label:'Referral notes',render:r=>esc(r.notes)},
+        {label:'Status',render:r=>esc(r.status)},
+        {label:'Action',render:actions}
+      ],available,{emptyMsg:'No referrals visible for this role.'}));
+  },
+  open(){openModal({title:'CCC / PSC referral workflow',sub:'Referral desk, MCM permission and county authorisation',wide:true,body:this.render(AUTH.user),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
+  refresh(){closeAllModals(true);this.open();},
+};
+const DEV_REPORTS = {
+  rows(){DB.db.developmentReports=DB.db.developmentReports||[];return DB.db.developmentReports;},
+  canSeeDraft(u,r){return r.ownerId===u.id || r.recipientId===u.id;},
+  render(u){
+    const drafts=this.rows().filter(r=>this.canSeeDraft(u,r));
+    const published=this.rows().flatMap(r=>(r.publications||[]).filter(p=>p.ownerId===u.id||p.recipientId===u.id));
+    return pageHead('Department reports','Draft, share and publish reports in the development workspace.',`<button class="btn btn-sm btn-primary" data-act="dev-report-edit">New report</button>`)+
+      card('Drafts and shared reports',table([
+        {label:'Title',render:r=>esc(r.title)}, {label:'Author',render:r=>esc(userName(r.ownerId))},
+        {label:'Shared with',render:r=>r.recipientId?esc(userName(r.recipientId)):'Private draft'},
+        {label:'Version',render:r=>String(r.version)},
+        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-report-open" data-id="${esc(r.id)}">Open</button>`}
+      ],drafts,{emptyMsg:'No reports visible for this account.'}))+
+      card('Published snapshots',table([
+        {label:'Title',render:r=>esc(r.title)}, {label:'Published by',render:r=>esc(userName(r.ownerId))},
+        {label:'Recipient',render:r=>esc(userName(r.recipientId))}, {label:'Version',render:r=>String(r.version)},
+        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-report-snapshot" data-id="${esc(r.id)}">Open snapshot</button>`}
+      ],published,{emptyMsg:'No published snapshots visible for this account.'}));
+  }
+};
+const DEVELOPMENT_REQUESTS = [
+  ['Paper forms and print previews','forms','In application'],
+  ['Live and connection status','home','In application'],
+  ['Finance expenditure card','finance','Layout in application; calculations need work'],
+  ['Logo, themes and navigation identity','settings','In application'],
+  ['Navigation behaviour','home','In application'],
+  ['Workspace visual improvements','home','In application'],
+  ['Referral, MCM review and account permission','referral-workflow','Development workflow available'],
+  ['Department reports and private publication','reports','Development drafts and publication available'],
+  ['4,444 patient register','patients','Development register loaded'],
+  ['Assessment, care, reviews and discharge','clinicalmcm','Partially implemented'],
+  ['Ownership and attribution','devconsole','Further work needed'],
+  ['Hospital, pharmacy and TB','pharmacy','Further implementation needed'],
+  ['Role-specific usage guidance','home','Initial guide available'],
+  ['Location and presence','presence','Further implementation needed'],
+  ['Provisioning and accounts','users','Provisional sign-in available'],
+  ['Staff welfare','welfare','Further implementation needed'],
+  ['Timing and recognition','recognition','Further implementation needed']
+];
+Object.assign(ACTIONS,{
+  'dev-roadmap':()=>{if(!DEVELOPMENT_WORKSPACE)return;openModal({title:'Development roadmap',sub:'The 17 tracked areas and their current application destinations. Access depends on the selected role.',wide:true,body:table([
+    {label:'#',render:r=>String(r.index+1)}, {label:'Requested area',render:r=>esc(r.item[0])},
+    {label:'Current state',render:r=>esc(r.item[2])},
+    {label:'Explore',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-roadmap-open" data-v="${esc(r.item[1])}">Open</button>`}
+  ],DEVELOPMENT_REQUESTS.map((item,index)=>({item,index}))),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
+  'dev-roadmap-open':d=>{if(!DEVELOPMENT_WORKSPACE)return;closeAllModals(true);if(d.v==='referral-workflow')DEV_REFERRALS.open();else go(d.v);},
+  'dev-report-edit':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const rec=d.id?DEV_REPORTS.rows().find(r=>r.id===d.id&&r.ownerId===AUTH.user.id):null;if(d.id&&!rec)return;
+    const people=(DB.db.users||[]).filter(u=>u.status==='active'&&u.id!==AUTH.user.id);
+    openModal({title:rec?'Edit department report':'New department report',sub:'Save privately or select a named recipient.',wide:true,
+      body:`<form id="devReportForm"><input type="hidden" name="id" value="${esc(rec?.id||'')}">${field('Title','title','text',{required:true,value:rec?.title||''})}${field('Report content','body','textarea',{required:true,value:rec?.body||''})}${field('Share draft with','recipientId','select',{value:rec?.recipientId||'',options:[{v:'',l:'Private draft'},...people.map(u=>({v:u.id,l:u.name+' · '+u.username}))]})}</form>`,
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-report-save">Save report draft</button>'});
+  },
+  'dev-report-save':()=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const f=document.querySelector('#devReportForm');if(!f||!f.reportValidity())return;const d=new FormData(f);
+    let r=d.get('id')?DEV_REPORTS.rows().find(x=>x.id===d.get('id')&&x.ownerId===AUTH.user.id):null;if(d.get('id')&&!r)return;
+    if(!r){r={id:uid('dreport'),ownerId:AUTH.user.id,version:0,publications:[]};DEV_REPORTS.rows().unshift(r);}
+    r.title=String(d.get('title'));r.body=String(d.get('body'));r.recipientId=String(d.get('recipientId')||'');r.version++;r.updatedAt=todayISO();DB.save();closeAllModals(true);go('reports');toast('Draft saved','Report draft recorded in the development workspace.','ok');
+  },
+  'dev-report-open':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&DEV_REPORTS.canSeeDraft(AUTH.user,x));if(!r)return;
+    openModal({title:r.title,sub:'Draft version '+r.version,body:`<p style="white-space:pre-wrap">${esc(r.body)}</p><p class="small">${r.recipientId?'Shared with '+esc(userName(r.recipientId)):'Private draft'}</p>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${r.ownerId===AUTH.user.id?`<button class="btn btn-ghost" data-act="dev-report-edit" data-id="${esc(r.id)}">Edit</button><button class="btn btn-primary" data-act="dev-report-publish" data-id="${esc(r.id)}">Publish snapshot</button>`:''}`});
+  },
+  'dev-report-publish':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!r)return;
+    if(!r.recipientId)return toast('Choose a recipient','Edit the draft and choose the recipient before publishing.','warn');
+    r.publications=r.publications||[];r.publications.unshift({id:uid('dpub'),ownerId:r.ownerId,recipientId:r.recipientId,title:r.title,body:r.body,version:r.version,publishedAt:todayISO()});DB.save();closeAllModals(true);go('reports');toast('Snapshot published','A separate copy was recorded for the named recipient.','ok');
+  },
+  'dev-report-snapshot':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const p=DEV_REPORTS.rows().flatMap(r=>r.publications||[]).find(x=>x.id===d.id&&(x.ownerId===AUTH.user.id||x.recipientId===AUTH.user.id));if(!p)return;
+    openModal({title:p.title,sub:'Published version '+p.version,body:`<p style="white-space:pre-wrap">${esc(p.body)}</p>`,footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
+  'dev-retry-save':()=>{if(!DEVELOPMENT_WORKSPACE)return;if(DEV_WORKSPACE.conflict)return toast('Newer workspace exists','Your changes remain in this tab. Save conflict requires reconciliation; do not refresh.','warn');DEV_WORKSPACE.flush();},
+  'dev-referrals':()=>{if(DEVELOPMENT_WORKSPACE)DEV_REFERRALS.open();},
+  'dev-desk-permit':d=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
+    const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');
+    if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId))return;
+    const desks=DEV_REFERRALS.desks();if(desks[target.id]?.permittedBy)return;
+    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();DEV_REFERRALS.refresh();
+  },
+  'dev-desk-authorize':d=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='countyadmin')return;
+    const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');const desk=DEV_REFERRALS.desks()[d.id];
+    if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId)||!desk?.permittedBy||desk.authorizedBy)return;
+    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();DEV_REFERRALS.refresh();
+  },
+  'dev-referral-new':()=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician')return;
+    if(!DEV_REFERRALS.desks()[AUTH.user.id]?.authorizedBy)return toast('Desk not yet authorised','The MCM permits the county administrator to authorise this desk first.','warn');
+    // Every patient in the desk's county is selectable. The old first-200
+    // truncation silently made most of the development register unreachable.
+    const patients=(DB.db.patients||[]).filter(p=>p.countyId===AUTH.user.countyId);
+    openModal({title:'New CCC / PSC referral',sub:'Submitted to the Medical Case Manager for review.',wide:true,
+      body:`<form id="devReferralForm">${field('Patient','patientId','select',{required:true,hint:'All patients in this county are listed.',options:patients.map(p=>({v:p.id,l:p.code+' · '+p.name+' · '+areaName(p.areaId)}))})}${field('Facility','facility','text',{required:true,value:AUTH.user.facility||AUTH.user.jobTitle||''})}${field('Referral observations and support requested','notes','textarea',{required:true})}</form>`,
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-referral-submit">Submit for MCM review</button>'});
+  },
+  'dev-referral-submit':()=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician'||!DEV_REFERRALS.desks()[AUTH.user.id]?.authorizedBy)return;
+    const f=document.querySelector('#devReferralForm');if(!f||!f.reportValidity())return;const data=new FormData(f);
+    const p=DB.db.patients.find(x=>x.id===data.get('patientId')&&x.countyId===AUTH.user.countyId);if(!p)return;
+    DEV_REFERRALS.rows().unshift({id:uid('dref'),patientId:p.id,countyId:p.countyId,areaId:p.areaId,facility:String(data.get('facility')),notes:String(data.get('notes')),createdBy:AUTH.user.id,createdAt:todayISO(),status:'submitted'});
+    DB.save();closeAllModals(true);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
+  },
+  'dev-referral-approve':d=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
+    const r=DEV_REFERRALS.rows().find(x=>x.id===d.id);if(!r||r.status!=='submitted'||!DEV_REFERRALS.sameCounty(AUTH.user,r.countyId))return;
+    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
+  }
+});
 
 /* ---------------- Start ---------------- */
 PAGER.install();

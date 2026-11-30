@@ -69,7 +69,7 @@ const Store = (()=>{
   try { const k='__cl_probe__'; localStorage.setItem(k,'1'); localStorage.removeItem(k); }
   catch(e){ durable = false; }
   return {
-    durable,
+    get durable(){ return durable; },
     get(k){ if(durable){ try{ return localStorage.getItem(k); }catch(e){} } return k in mem ? mem[k] : null; },
     // Unlike get(), this does not mistake an inaccessible persistent store for
     // an absent value. Used by the legacy outbox before warning or writing.

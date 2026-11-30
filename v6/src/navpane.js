@@ -86,18 +86,15 @@ const NAVP = {
   enabled(user){ return !!user && NAVP.prefs(user).layout==='pane'; },
   narrow(){ try{ return (window.innerWidth||1280) < NAV_PANE_MIN; }catch(e){ return false; } },
 
-  /* Runtime auto-fold tracking:
-     - _tempOpen: a rail tap holds the pane expanded through redraws and scroll
-       restoration, until actual navigation or deliberate workspace engagement.
-     - _workspaceEngaged: true after actual navigation, or using a feature on
-       #content; an unheld pane may also auto-fold on workspace scrolling. */
+  /* Runtime auto-fold tracking: a rail selection holds the pane open across
+     redraws and programmatic scroll restoration until deliberate scrolling or
+     an explicit fold. The preference can pin it open. */
   _tempOpen: false,
   _workspaceEngaged: false,
   _listenersBound: false,
 
-  /* Natural / automatic folding: folds automatically into the sleek widescreen
-     icon rail when scrolling or using features on the workspace, inside modules,
-     or on tablets, and returns smoothly when the user expands or hovers the rail. */
+  /* The icon rail may be selected initially on compact screens or modules;
+     selecting a destination holds it open until a deliberate workspace scroll. */
   effectiveRail(user, view){
     if(!user) return false;
     const pr = NAVP.prefs(user);
@@ -152,20 +149,26 @@ const NAVP = {
     if(colBtn && colBtn.setAttribute){
       colBtn.setAttribute('aria-pressed', railOn ? 'true' : 'false');
       colBtn.setAttribute('title', railOn ? 'Expand navigation pane' : 'Fold the pane to icons');
+      colBtn.setAttribute('aria-label', railOn ? 'Expand navigation pane' : 'Fold navigation pane');
       const sp = colBtn.querySelector && colBtn.querySelector('.np-l');
       if(sp) sp.textContent = railOn ? 'Expand' : 'Fold';
     }
   },
 
-  /* Automatically fold the left navigation panel whenever the user starts
-     scrolling or using features on the main workspace (#content). */
+  /* Automatically fold the left navigation panel on workspace scrolling. */
   foldForWorkspace(reason){
-    if(NAVP._tempOpen && reason === 'scroll') return false;
+    // Workspace actions and focus must not fold the pane. Only an actual
+    // workspace scroll gesture (or the explicit fold control) may do so.
+    if(!['scroll','wheel','touch-scroll','keyboard-scroll','scrollbar','rail-btn'].includes(reason)) return false;
+    // Navigation can restore scroll position programmatically. A held-open pane
+    // closes on a deliberate scroll gesture, not that synthetic restoration.
+    if(NAVP._tempOpen && reason==='scroll') return false;
     if(NAVP._hoveringPane && reason !== 'rail-btn') return false;
     const user = (typeof AUTH!=='undefined' && AUTH.user) ? AUTH.user : null;
-    if(!user || !NAVP.enabled(user)) return false;
+    if(!user || !NAVP.enabled(user) || NAVP.narrow()) return false;
     const pr = NAVP.prefs(user);
-    if(!pr.autoFold && pr.railExplicit && !pr.rail) return false;
+    if(!pr.autoFold && reason !== 'rail-btn') return false;
+    if(!NAVP._tempOpen && NAVP._workspaceEngaged && NAVP.effectiveRail(user)) return false;
     NAVP._tempOpen = false;
     NAVP._workspaceEngaged = true;
     if(typeof APPX!=='undefined' && APPX.navOpen) APPX.navOpen = false;
@@ -225,17 +228,23 @@ const NAVP = {
       }
     }, { capture:true, passive:true });
 
-    /* 3. Using any feature, button, filter, tab, form field, or clicking on the #content white space */
-    ['pointerdown', 'mousedown', 'focusin', 'input', 'change'].forEach(ev => {
-      document.addEventListener(ev, (e)=>{
-        const t = e && e.target;
-        if(ev==='focusin' && e.isTrusted!==true) return;
-        if(!t || isInsideNavOrModal(t)) return;
-        if(t.closest && t.closest('#content')){
-          NAVP.foldForWorkspace('workspace-' + ev);
-        }
-      }, { capture:true, passive:true });
-    });
+    document.addEventListener('keydown', (e)=>{
+      const t=e && e.target;
+      if(!t || isInsideNavOrModal(t) || !t.closest || !t.closest('#content')) return;
+      // Space and arrow keys operate controls as well as scrolling. Do not
+      // collapse the pane while someone is using a control or custom widget.
+      if(e.defaultPrevented || t.closest('input,textarea,select,button,a,summary,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="slider"],[role="tab"],[role="menuitem"],[role="listbox"]')) return;
+      if(['PageDown','PageUp','ArrowDown','ArrowUp','Home','End',' '].includes(e.key)) NAVP.foldForWorkspace('keyboard-scroll');
+    }, {capture:true});
+    document.addEventListener('pointerdown', (e)=>{
+      const t=e && e.target;
+      if(!t || isInsideNavOrModal(t) || !t.closest) return;
+      const scroller=t.closest('#content');
+      if(!scroller || t!==scroller || !scroller.getBoundingClientRect) return;
+      const rect=scroller.getBoundingClientRect();
+      if(scroller.scrollHeight>scroller.clientHeight && scroller.offsetWidth>scroller.clientWidth && e.clientX>=rect.left+scroller.clientWidth) NAVP.foldForWorkspace('scrollbar');
+    }, {capture:true,passive:true});
+    // Workspace clicks, typing and focus do not fold the pane.
   },
 
   setPref(user, key, value){
@@ -261,17 +270,13 @@ const NAVP = {
     if(next){ NAVP._tempOpen = false; }
   },
   enableAutoFold(user){
-    const pr = NAVP.prefs(user);
-    const nextAuto = !pr.autoFold;
-    NAVP.setPref(user, 'navAutoFold', nextAuto);
-    NAVP.setPref(user, 'navRailExplicit', !nextAuto);
-    if(nextAuto){
-      NAVP.setPref(user, 'navRail', false);
-      NAVP._tempOpen = false;
-    } else {
-      NAVP.setPref(user, 'navRail', false);
-      NAVP._workspaceEngaged = false;
-    }
+    const nextAuto = !NAVP.prefs(user).autoFold;
+    DB.db.personalPrefs = DB.db.personalPrefs || {};
+    const p = DB.db.personalPrefs[user.id] = DB.db.personalPrefs[user.id] || {};
+    Object.assign(p, {navAutoFold:nextAuto, navRailExplicit:!nextAuto, navRail:false});
+    DB.save(); // One persistence operation rather than three full-store saves.
+    NAVP._tempOpen = false;
+    if(!nextAuto) NAVP._workspaceEngaged = false;
   },
 
   /* The pane. `here(id)` says whether a page is the one on screen. */
@@ -294,7 +299,7 @@ const NAVP = {
           ${(!open && gcount)?`<span class="tcount np-gc">${gcount}</span>`:''}<span class="np-chev">${ic('chevron',14)}</span>
         </button>
         <div class="np-items" role="group" aria-label="${esc(g.displayLabel||g.label)}">
-          ${g.items.map(i=>`<button class="np-i ${here(i.id)?'on':''}" data-act="go" data-v="${esc(i.id)}" title="${esc(i.label)}" ${here(i.id)?'aria-current="page"':''}>
+          ${g.items.map(i=>`<button class="np-i ${here(i.id)?'on':''}" data-act="go" data-v="${esc(i.id)}" title="${esc(i.label)}" aria-label="${esc(i.label)}" ${here(i.id)?'aria-current="page"':''}>
             ${ic(i.icon,18)}<span class="np-l">${esc(i.label)}</span>${i.count?`<span class="tcount ${i.tone==='crit'?'crit':''}">${i.count}</span>`:''}
           </button>`).join('')}
         </div>
@@ -307,14 +312,14 @@ const NAVP = {
              coloured tag was a FLEX SIBLING of the logo and the identity text,
              so on a 300px pane it stole ~120px from the title column and
              "Ministry Area Console" collapsed to "Ministry Area ...". The tag
-             now has its own strip with the close control opposite it, the
-             identity gets the full width, and the signed-in band gets a row of
+             now has its own strip, the identity gets the full width, and the
+             signed-in band gets a row of
              its own instead of being squeezed under the title. */
           const tag = (dept && (dept.short || dept.name)) || role.dept || 'Console';
           const tagFull = String(dept && dept.name || tag);
           return `<div class="np-brand-top">
             <span class="np-corr-tag" title="${esc(tagFull)} · ${esc(String(role.consoleTitle||role.name||''))}">${ic('building',10)}<span>${esc(String(tag))}</span></span>
-            <button class="np-x" data-act="nav-close" aria-label="Close navigation">${ic('x',16)}</button>
+            <button type="button" class="np-close" data-act="nav-close" aria-label="Close navigation">Close</button>
           </div>`;
         })()}
         <div class="np-brand-id">
@@ -330,10 +335,11 @@ const NAVP = {
       <div class="np-scroll">${body}</div>
       <div class="np-foot">
         <div class="np-foot-grid">
-          <button class="np-i np-foot-btn" data-act="wtheme-open" title="Workspace theme & studio">${ic('palette',16)}<span class="np-l">Theme</span></button>
-          <button class="np-i np-foot-btn" data-act="go" data-v="settings" title="Preferences">${ic('settings',16)}<span class="np-l">Prefs</span></button>
-          <button class="np-i np-foot-btn" data-act="nav-autofold" title="Toggle automatic folding when scrolling or working in the workspace" aria-pressed="${autoActive}">${ic('sparkles',16)}<span class="np-l">Auto ${autoActive?'ON':'OFF'}</span></button>
-          <button class="np-i np-foot-btn np-collapse" data-act="nav-rail" title="${effRail?'Expand navigation pane':'Fold the pane to icons'}" aria-pressed="${effRail}">${ic('panel',16)}<span class="np-l">${effRail?'Expand':'Fold'}</span></button>
+          <button class="np-i np-foot-btn" data-act="wtheme-open" title="Workspace theme & studio" aria-label="Workspace theme and studio">${ic('palette',16)}<span class="np-l">Theme</span></button>
+          <button class="np-i np-foot-btn" data-act="go" data-v="settings" title="Preferences" aria-label="Preferences">${ic('settings',16)}<span class="np-l">Prefs</span></button>
+          <button class="np-i np-foot-btn" data-act="nav-autofold" title="Toggle automatic folding when scrolling the workspace" aria-label="Automatic navigation folding" aria-pressed="${autoActive}">${ic('sparkles',16)}<span class="np-l">Auto ${autoActive?'ON':'OFF'}</span></button>
+          <button class="np-i np-foot-btn np-collapse" data-act="nav-rail" title="${effRail?'Expand navigation pane':'Fold the pane to icons'}" aria-label="${effRail?'Expand navigation pane':'Fold navigation pane'}" aria-pressed="${effRail}">${ic('panel',16)}<span class="np-l">${effRail?'Expand':'Fold'}</span></button>
+          <button class="np-i np-foot-btn np-guide" data-act="workspace-tips" title="Workspace guide" aria-label="Workspace guide">${ic('info',16)}<span class="np-l">Guide</span></button>
         </div>
         <div class="np-meta">${total} modules · v${esc((typeof APP!=='undefined'&&APP.version)||'6.8.0')}</div>
       </div>

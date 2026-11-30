@@ -314,10 +314,10 @@ const BMI_CLINICAL = {
 
     const tabs = [
       ['triage',    `Caseload & Acuity Register (${num(caseloadAll.length)})`],
-      ['assistant', `Clinical Red-Flag Triage (${num(alerts.length)})`],
+      ['assistant', 'Clinical decision support unavailable'],
       ['soap',      `SOAP Encounters & Vitals (${num(notes.length)})`],
-      ['regimens',  'ARV / TB / Pyridoxine & Rx'],
-      ['hospital',  `Hospital Continuum (${num(hospActive.length)})`],
+      ['regimens',  'Medication review unavailable'],
+      ['hospital',  `Hospital requests (${num(hospActive.length)})`],
       ['pdca120',   `120+ Day PDCA Escalations (${num(over120.length)})`],
       ...(user.roleId==='mcm' && RBAC.can(user,'condition.aggregate',{}).ok && RBAC.can(user,'condition.view',{}).ok
         ? [['surveillance','Public Health Review']] : [])
@@ -452,38 +452,8 @@ const BMI_CLINICAL = {
     }
 
     if(tab==='assistant'){
-      const critN = alerts.filter(a=>a.severity==='crit').length;
-      const watchN = alerts.length - critN;
-      body = card(`Clinical Decision-Support Red-Flag Register (${num(alerts.length)} active advisories)`,
-        `<div class="mcm-assist-banner">
-          <div class="row" style="gap:10px;align-items:flex-start">
-            <span class="mcm-assist-ic">${ic('sparkles',18)}</span>
-            <div>
-              <b>CareLink Deterministic Clinical Surveillance (MCM v2.5.0)</b>
-              <p class="xs muted" style="margin:3px 0 0">Shows limited prompts from recorded adherence and programme duration only. Nutrition screening is paused; absence of a prompt does not mean absence of clinical risk. Final judgment rests with a qualified clinician.</p>
-            </div>
-          </div>
-          <div class="row" style="gap:8px;flex-wrap:wrap">
-            ${badge(num(critN)+' Critical SLA','b-crit')}
-            ${badge(num(watchN)+' Clinical Watch','b-warn')}
-          </div>
-        </div>
-        <div class="tbl-scroll reg-tbl-wrap">${table([
-          {label:'Priority Tier', render:a=>badge(a.severity==='crit'?'Critical · Immediate':'Clinical Watch', a.severity==='crit'?'b-crit':'b-warn')},
-          {label:'Patient & Catchment', render:a=>`<div class="reg-entity-cell">
-              <span class="reg-avatar" style="background:${a.severity==='crit'?'#DC2626':'#D97706'}">${esc(initials(a.patient.name))}</span>
-              <div class="reg-entity-meta">
-                <button class="linkbtn reg-name-btn" data-act="go" data-v="patient" data-id="${esc(a.patient.id)}">${esc(a.patient.name)}</button>
-                <div class="reg-subline"><span class="mono">${esc(a.patient.code)}</span><span>·</span><span>${esc(areaName(a.patient.areaId))}</span></div>
-              </div>
-            </div>`},
-          {label:'Protocol Trigger', render:a=>`<b class="small">${esc(a.kind)}</b>`},
-          {label:'Recommended Clinical Action', render:a=>`<span class="small">${esc(a.detail)}</span>`},
-          {label:'Action', cls:'act', render:a=>`<div class="reg-act-pair">
-              <button class="btn btn-xs btn-primary" data-act="mcm-soap-modal" data-id="${esc(a.patient.id)}">Review &amp; SOAP</button>
-              <button class="btn btn-xs btn-ghost" data-act="go" data-v="patient" data-id="${esc(a.patient.id)}">File</button>
-            </div>`}
-        ], alerts.slice(0, 40), {emptyMsg:'No prompts from the limited rules above. This does not rule out clinical risks.'})}</div>`);
+      body = card('Clinical decision support unavailable',
+        `<div class="alert warn" role="alert"><div><b>Automated clinical priority is paused</b><span class="small">Legacy alerts use unvalidated assumptions and are not a clinical assessment. Consult an authorised clinician and do not delay urgent care.</span></div></div>`);
     }
 
     if(tab==='soap'){
@@ -528,54 +498,21 @@ const BMI_CLINICAL = {
     }
 
     if(tab==='regimens'){
-      const rxRows = (DB.db.clinicalRx||DB.db.prescriptions||[]).filter(r=>{
-        const p = (DB.db.patients||[]).find(x=>x.id===r.patientId);
-        return p && RBAC.patientVisible(user, p);
-      });
-      /* Include active patients on chronic ART/TB/NCD therapy when clinicalRx is sparse so clinician sees full regimen surveillance */
-      const regimenRows = rxRows.length ? rxRows.slice(0, 40).map(r => {
-        const p = (DB.db.patients||[]).find(x=>x.id===r.patientId);
-        return { p, med: r.medicine||r.drug||r.item||'Essential medicine', sig: r.dosage||r.sig||'As prescribed', status: r.status||'active', date: r.date||r.createdAt, adh: p?.clinical?.adherence||'Good' };
-      }) : caseloadAll.slice(0, 30).map(r => ({
-        p: r.p,
-        med: /tb/i.test(r.p.clinical?.diagnosis||'') ? 'RHZE / RH + Pyridoxine 50 mg Prophylaxis'
-          : (/hiv|art/i.test(r.p.clinical?.diagnosis||'') ? 'TLD (Tenofovir/Lamivudine/Dolutegravir) + Cotrimoxazole'
-          : (/diabet|hypertens/i.test(r.p.clinical?.diagnosis||'') ? 'Amlodipine / Metformin Chronic NCD Regimen'
-          : 'Supportive Micronutrient, Haematinic & Therapeutic Protocol')),
-        sig: 'Daily supervised household adherence & 30-day clinic refill check',
-        status: 'active',
-        date: r.lastV?.date || r.p.intake,
-        adh: r.adh
-      }));
-      body = card(`Active Clinical Regimens, ART/TB Adherence & Pyridoxine Safety Register (${num(regimenRows.length)})`,
-        `<div class="spread" style="margin-bottom:12px;gap:10px;flex-wrap:wrap">
-          <span class="small muted">Monitors essential prescriptions, HIV/ART refill continuity, and mandatory Pyridoxine co-administration for all TB regimens.</span>
-          <div class="row" style="gap:8px;flex-wrap:wrap">
-            ${RBAC.has(user,'pharmacy.view')?`<button class="btn btn-xs btn-ghost" data-act="go" data-v="pharmacy">${ic('package',13)} Open FEFO Pharmacy</button>`:''}
-            ${RBAC.has(user,'tb.view')?`<button class="btn btn-xs btn-primary" data-act="go" data-v="tbcare">${ic('shieldcheck',13)} TB &amp; Pyridoxine Control</button>`:''}
-          </div>
-        </div>
-        <div class="tbl-scroll reg-tbl-wrap">${table([
-          {label:'Patient & Area', render:r=>r.p?`<button class="linkbtn reg-name-btn" data-act="go" data-v="patient" data-id="${esc(r.p.id)}">${esc(r.p.name)}</button><div class="xs muted mono">${esc(r.p.code)} · ${esc(areaName(r.p.areaId))}</div>`:'-'},
-          {label:'Therapeutic Regimen & Prophylaxis', render:r=>`<b>${esc(r.med)}</b><div class="xs muted">${esc(r.sig)}</div>`},
-          {label:'Adherence Standing', render:r=>`<span class="mcm-adh-pill ${/poor/i.test(r.adh)?'crit':/fair/i.test(r.adh)?'warn':'ok'}">${esc(titleCase(r.adh))}</span>`},
-          {label:'Status', render:r=>badge(titleCase(r.status||'active'), r.status==='dispensed'||r.status==='active'?'b-ok':'b-info')},
-          {label:'Last Verified', cls:'mono', render:r=>esc(fmtDate(r.date))},
-          {label:'', cls:'act', render:r=>r.p?`<button class="btn btn-xs btn-ghost" data-act="mcm-soap-modal" data-id="${esc(r.p.id)}">Review Rx</button>`:''}
-        ], regimenRows, {emptyMsg:'Open Pharmacy or Patient Chart to prescribe or review medications.'})}</div>`);
+      body = card('Medication regimen review unavailable',
+        `<div class="alert warn" role="alert"><div><b>Do not infer medicines or adherence from diagnoses</b><span class="small">The legacy regimen display is paused because it could show inferred medicines or unverified status. Check the actual prescription and consult an authorised clinician. Do not delay urgent care.</span></div></div>`);
     }
 
     if(tab==='hospital'){
-      body = card(`Hospital Referrals, Admissions & Post-Discharge Continuum (${num(hospActive.length)})`,
+      body = card(`Hospital requests (${num(hospActive.length)})`,
         `<div class="tbl-scroll reg-tbl-wrap">${table([
           {label:'Referral / Request', render:r=>`<b class="mono">${esc(r.no||r.code||r.id)}</b><div class="xs muted">${esc(fmtDate(r.createdAt||r.submittedAt))}</div>`},
           {label:'Patient & Area', render:r=>{ const p=(DB.db.patients||[]).find(x=>x.id===r.patientId); return p?`<button class="linkbtn reg-name-btn" data-act="go" data-v="patient" data-id="${esc(p.id)}">${esc(p.name)}</button><div class="xs muted mono">${esc(p.code)} · ${esc(areaName(p.areaId))}</div>`:esc(r.patientId); }},
-          {label:'Partner Facility & Clinical Reason', render:r=>`<b>${esc(r.facility||'County Referral Hospital')}</b><div class="xs muted">${esc(r.reason||'Specialist outpatient / inpatient review')}</div>`},
-          {label:'Priority', render:r=>badge(titleCase(r.priority||'routine'), r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-info')},
+          {label:'Partner Facility & Clinical Reason', render:r=>`<b>${esc(r.facility||'Facility not recorded')}</b><div class="xs muted">${esc(r.reason||'Reason not recorded')}</div>`},
+          {label:'Priority', render:r=>badge(titleCase(r.priority||'not recorded'), r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-info')},
           {label:'Workflow Status', render:r=>badge(titleCase(r.status), r.status==='approved'||r.status==='reconciled'?'b-ok':'b-warn')},
           {label:'Action', cls:'act', render:()=>`<button class="btn btn-xs btn-ghost" data-act="go" data-v="requests">Open Queue</button>`}
-        ], hospActive.slice(0,35), {emptyMsg:'No active hospital episodes open.'})}</div>`,
-        { sub:'Coordinated jointly between Medical Case Managers, Hospital Focal Persons, and Ministry Area Caregivers.' });
+        ], hospActive.slice(0,35), {emptyMsg:'No open requests shown; admission and discharge status are not established.'})}</div>`,
+        { sub:'Requests do not establish attendance, admission, discharge or completed care. Verify with the authorised clinical process.' });
     }
 
     if(tab==='pdca120'){

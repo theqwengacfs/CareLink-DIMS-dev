@@ -265,9 +265,11 @@ test('6. Standard Foundation Daylight default on Samsung A11+ 5G / Wi-Fi Tablet 
     NAVP._hoveringPane = false;
     NAVP.foldForWorkspace('workspace-click');
     const afterWorkspaceClickRail = NAVP.effectiveRail(AUTH.user, 'home');
+    NAVP.foldForWorkspace('wheel');
+    const afterWorkspaceScrollRail = NAVP.effectiveRail(AUTH.user, 'home');
 
     const desktopModuleRail = NAVP.effectiveRail(AUTH.user, 'patients');
-    return { resolved, railOnHome, desktopHomeInitialRail, afterScrollRail, shellFoldedInDom, afterManualExpandRail, staysOpenWhileHoveringPane, afterWorkspaceClickRail, desktopModuleRail };
+    return { resolved, railOnHome, desktopHomeInitialRail, afterScrollRail, shellFoldedInDom, afterManualExpandRail, staysOpenWhileHoveringPane, afterWorkspaceClickRail, afterWorkspaceScrollRail, desktopModuleRail };
   })()`);
   ok('Samsung Tab A11+ 5G / Wi-Fi Tablet restores standard Foundation Daylight (foundation) by default (Harbour Dark removed as default)', tabCheck.resolved === 'foundation', tabCheck.resolved);
   ok('Tablet folds left navigation pane automatically to icon rail', tabCheck.railOnHome === true);
@@ -275,8 +277,8 @@ test('6. Standard Foundation Daylight default on Samsung A11+ 5G / Wi-Fi Tablet 
     tabCheck.desktopHomeInitialRail === false && tabCheck.afterScrollRail === true, JSON.stringify(tabCheck));
   ok('Live DOM .shell & #npane update in-place to widescreen rail on workspace scroll without losing focus',
     tabCheck.shellFoldedInDom === true, JSON.stringify(tabCheck));
-  ok('Hovering/scrolling inside #npane never triggers accidental fold, while clicking workspace features folds cleanly',
-    tabCheck.afterManualExpandRail === false && tabCheck.staysOpenWhileHoveringPane === true && tabCheck.afterWorkspaceClickRail === true && tabCheck.desktopModuleRail === true, JSON.stringify(tabCheck));
+  ok('Navigation remains open on workspace clicks and folds on deliberate workspace scrolling',
+    tabCheck.afterManualExpandRail === false && tabCheck.staysOpenWhileHoveringPane === true && tabCheck.afterWorkspaceClickRail === false && tabCheck.afterWorkspaceScrollRail === true && tabCheck.desktopModuleRail === true, JSON.stringify(tabCheck));
 });
 
 /* 7. Executive Console, Global Expenditure Against Budget, C-DIMS Coins & CareLink AI Workflow Engine */
@@ -287,8 +289,8 @@ test('7. Symmetrical Executive Console, Global Expenditure Against Budget, C-DIM
     execHtml.includes('exec-meta-strip') && execHtml.includes('Sitting Agenda') && execHtml.includes('Action & Follow-Up Matrix'));
 
   const coinsHtml = String(run(`contentFor('recognition', {}, AUTH.user)`));
-  ok('C-DIMS Coins workspace renders hero crest, podium, 5-pillar breakdown & perks catalogue',
-    coinsHtml.includes('coins-hero-crest') && coinsHtml.includes('coins-podium') && coinsHtml.includes('perks-grid'));
+  ok('C-DIMS Coins workspace withholds unvalidated scores, standings and redemptions',
+    coinsHtml.includes('Recognition and redemptions paused') && !coinsHtml.includes('coins-podium') && !coinsHtml.includes('perks-grid'));
 
   as('finance.kisumu');
   const finHtml = String(run(`contentFor('finance', {}, AUTH.user)`));
@@ -505,7 +507,7 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
     const htmlDis = PAT_DISCHARGE.renderOfficialTemplateHTML(pDis, AUTH.user, 'discharge');
     const d120 = PAT_DISCHARGE.compileOfficialPdcaData(p120, AUTH.user, '120day');
     return {
-      has120Title: html120.includes('Patient PDCA 120-Day Report') && html120.includes('ESTIMATED DATE OF DISCHARGE'),
+      has120Title: html120.includes('Patient PDCA — Blank Template') && html120.includes('ESTIMATED DATE OF DISCHARGE'),
       hasDisTitle: htmlDis.includes('Patient PDCA Discharge Summary Report') && htmlDis.includes('CONFIRMED DATE OF DISCHARGE'),
       hasStages: ['cdims-stage-dx','cdims-stage-p','cdims-stage-d','cdims-stage-rx','cdims-stage-c','cdims-stage-a'].every(c => html120.includes(c) && htmlDis.includes(c)),
       mergeFieldsReady: Boolean(d120.patient_name && CARE_RULES.FIELDS.every(([key])=>typeof d120.fields[key]==='string') && Array.isArray(d120.challenges) && Array.isArray(d120.interventions) && Array.isArray(d120.treatments) && Array.isArray(d120.check_findings) && Array.isArray(d120.act_actions)),

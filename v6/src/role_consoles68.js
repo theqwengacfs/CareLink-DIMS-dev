@@ -513,7 +513,7 @@ const ROLE_CONSOLES_68 = {
           headline: 'Indicator Precision, Validation Rules & Monday Automated Reporting',
           summary: 'Identifies completeness or anthropometry anomalies without silently altering clinical records — routing findings to the responsible department with full audit traceability.',
           tiles: [
-            { v:'reports', icon:'file', title:'Monday & Monthly Reports', sub:'Immutable versioned snapshots', count:num((db.reports || []).length) },
+            { v:'reports', icon:'file', title:'Monday & Monthly Reports', sub:'Archive paused pending privacy review', count:num((db.reports || []).length) },
             { v:'targets', icon:'target', title:'2027–2031 KPI Targets', sub:`${num(indCount)} defined indicators`, count:num(indCount), tone:'ok' },
             { v:'patients', icon:'users', title:'Cohort Completeness Check', sub:`${num(dq.length)} validation flags`, count:num(dq.length), tone:dq.length ? 'warn' : 'ok' },
             { v:'costing', tab:'overview', icon:'chart', title:'Outcome vs Cost Analytics', sub:'Patient-days & recovery velocity' }
@@ -532,7 +532,7 @@ const ROLE_CONSOLES_68 = {
           tiles: [
             { v:'executive', icon:'globe', title:'Cross-County Cohort Matrix', sub:'Kisumu & Homa Bay longitudinal view' },
             { v:'intlmedical', icon:'activity', title:'120+ Day Outcome Tracker', sub:'Extended care & recovery evidence' },
-            { v:'reports', icon:'archive', title:'Verified Report Archive', sub:`${num(dq.length)} open cross-check items`, count:num(dq.length), tone:dq.length ? 'warn' : 'ok' },
+            { v:'reports', icon:'archive', title:'Report Archive', sub:`Archive paused · ${num(dq.length)} open cross-check items`, count:num(dq.length), tone:'warn' },
             { v:'govpartner', icon:'shieldcheck', title:'De-Identified Impact Pack', sub:'k ≥ 5 privacy-safe aggregates' }
           ]
         };
@@ -576,14 +576,13 @@ const ROLE_CONSOLES_68 = {
 
       /* 23. STAFF WELFARE OFFICER */
       case 'welfare': {
-        const openW = (db.welfareActs || []).filter(w => w.status === 'open').length;
         return {
           color: '#BE185D',
           code: 'STAFF WELFARE, WELLBEING & MUTUAL SUPPORT',
           headline: 'Caregiver Psychosocial Support, Benevolent Drives & Workplace Wellbeing',
           summary: 'Dedicated people-care console supporting frontline caregivers and office teams through transparent welfare contributions, OHS check-ins, and peer recognition.',
           tiles: [
-            { v:'welfare', icon:'heart', title:'Active Welfare Drives', sub:`${num(openW)} open team initiatives`, count:num(openW), tone:'info' },
+            { v:'welfare', icon:'heart', title:'Staff welfare', sub:'Records unavailable pending review', tone:'warn' },
             { v:'staff', icon:'users', title:'Team Roster & Milestones', sub:'Kisumu & Homa Bay colleagues' },
             { v:'messages', icon:'send', title:'Welfare Broadcasts & Check-In', sub:'Support frontline field staff' },
             { v:'reports', icon:'file', title:'Welfare Stewardship Summary', sub:'Internal member accountability' }

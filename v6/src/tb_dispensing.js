@@ -151,6 +151,7 @@ const TBCARE = {
 
   /* A caregiver asks. */
   request(user, {patientId, supplyId='PYR10', reason='', neededBy=''}){
+    return {ok:false,msg:'TB dispensing and stock actions are paused pending clinical review. Use the authorised process; do not delay urgent care.'};
     const el = this.eligibility(user, {patientId, supplyId, reason});
     if(!el.ok) return el;
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
@@ -197,6 +198,7 @@ const TBCARE = {
 
   /* The case manager answers. Feedback is mandatory on anything but a clean approval. */
   review(user, id, decision, {feedback='', qty=null, supplyId='', declineReason=''}){
+    return {ok:false,msg:'TB dispensing and stock actions are paused pending clinical review. Use the authorised process; do not delay urgent care.'};
     const r = this.requestById(user, id);
     if(!r) return { ok:false, msg:'That request is not in your scope.' };
     if(!RBAC.can(user,'tb.request.review',{countyId:r.countyId, areaId:r.areaId}).ok)
@@ -237,6 +239,7 @@ const TBCARE = {
 
   /* Dispense against an approved request: earliest expiry first, batch named. */
   dispense(user, id, {note='', batchId=''}){
+    return {ok:false,msg:'TB dispensing and stock actions are paused pending clinical review. Use the authorised process; do not delay urgent care.'};
     const r = this.requestById(user, id);
     if(!r) return { ok:false, msg:'That request is not in your scope.' };
     if(!RBAC.can(user,'tb.dispense',{countyId:r.countyId, areaId:r.areaId}).ok)
@@ -310,6 +313,7 @@ const TBCARE = {
   },
 
   recordCount(user, {countyId='', drugId=TB_PROTOCOL.drugId, physicalQty, batchNotes='', date=''}){
+    return {ok:false,msg:'TB dispensing and stock actions are paused pending clinical review. Use the authorised process; do not delay urgent care.'};
     if(!RBAC.can(user,'tb.stock.count',{countyId:countyId||user.countyId}).ok)
       return { ok:false, msg:'Your role may not record a physical TB stock count.' };
     const n = Math.round(Number(physicalQty));
@@ -344,6 +348,7 @@ const TBCARE = {
   },
 
   confirmCount(user, id, {note='', adjustStock=false}){
+    return {ok:false,msg:'TB dispensing and stock actions are paused pending clinical review. Use the authorised process; do not delay urgent care.'};
     const rec = (DB.db.tbStockCounts||[]).find(x=>x.id===id);
     if(!rec) return { ok:false, msg:'That count is not in your scope.' };
     if(!RBAC.can(user,'tb.stock.reconcile',{countyId:rec.countyId}).ok)
@@ -401,12 +406,14 @@ const TBCARE = {
   /* ---------------- panels ---------------- */
   patientPanel(user, p){
     if(!p || !RBAC.has(user,'tb.view')) return '';
+    return card('TB dispensing unavailable','The legacy schedule is not clinical advice. Verify the actual prescription with an authorised clinician; do not delay urgent care. Existing records are retained.');
     const isTb = /tb|tuberc/i.test(String((p.clinical||{}).diagnosis||'')) || (DB.db.patientConditions||[]).some(c=>c.patientId===p.id && /tb|tuberc/i.test(String(c.label||'')));
     if(!isTb && !RBAC.has(user,'tb.request.create')) return '';
     const nd = this.nextDue(p.id);
     const hist = this.history(p.id).slice(0,6);
     const tone = nd.status==='covered'? 'b-ok' : nd.status==='due-now'? 'b-warn' : 'b-crit';
     return card('TB dispensing control · pyridoxine', `
+      <div class="alert warn"><div><b>Legacy schedule is not clinical advice</b><span class="small">Do not use the calculated dates, status or quantities to prescribe or dispense. Verify the actual prescription and seek authorised clinical guidance.</span></div></div>
       <div class="tb-dose">
         <div class="tb-d">
           <span class="tb-l">Status</span>
@@ -428,12 +435,13 @@ const TBCARE = {
       ${RBAC.has(user,'tb.request.create')? `<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" data-act="tb-request-open" data-p="${esc(p.id)}">${ic('plus',14)} Request pyridoxine</button>
         <button class="btn btn-sm btn-ghost" data-act="go" data-v="tbcare" data-tab="schedule">${ic('calendar',14)} Dispensing schedule</button></div>`:''}`,
-      { sub:'One dose course sorts the patient for ten days; the next course is given on day 9 or day 10 so no dose is missed.' });
+      { sub:'Legacy recorded calculations are unverified and require clinical review.' });
   },
 
   /* ---------------- console ---------------- */
   render(user, params={}){
     if(!RBAC.has(user,'tb.view')) return deniedPanel('tb.view');
+    return pageHead('TB dispensing','Workflow unavailable') + card('TB dispensing and stock actions are paused','The legacy schedule is not clinical advice. Verify the actual prescription and use authorised clinical and stock processes. Do not delay urgent care. Existing records are retained.');
     applyRouteState(TB_STATE,params);
     const st = TB_STATE;
     const b = this.board(user);
@@ -448,10 +456,11 @@ const TBCARE = {
     const reqs = this.requests(user, {status:st.status, areaId:st.areaId, q:st.q});
 
     const head = pageHead('TB dispensing control',
-      'Pyridoxine for every TB patient: the caregiver asks, the case manager answers, the pharmacy dispenses on day 9 or 10, and every tablet reconciles against what was procured.',
+      'Legacy recorded calculations and dispensing entries require clinical and stock review.',
       `${canRequest?`<button class="btn btn-sm btn-primary" data-act="tb-request-open">${ic('plus',15)} Request pyridoxine</button>`:''}
        ${canCount?`<button class="btn btn-sm btn-ghost" data-act="tb-count-open">${ic('clipboard',15)} Record stock count</button>`:''}
        <button class="btn btn-sm btn-ghost" data-act="do-print">${ic('file',15)} Print</button>`)
+    + `<div class="alert warn"><div><b>Legacy schedule is not clinical advice</b><span class="small">Do not use calculated dates, status or quantities to prescribe or dispense. Verify the actual prescription and seek authorised clinical guidance. Do not delay urgent care for this system.</span></div></div>`
     + `<div class="tabs cost-tabs">${tabs.map(([id,label])=>`<button class="tab ${st.tab===id?'active':''}" data-act="tb-tab" data-tab="${id}">${esc(label)}</button>`).join('')}</div>`;
 
     let body='';
@@ -815,3 +824,6 @@ Object.assign(FORMS, {
   'tb-count': d => { ACTIONS['tb-count-submit'](); },
   'tb-confirm': d => { ACTIONS['tb-confirm-submit'](); }
 });
+
+// Also block stale or bookmarked actions, including already-open forms.
+for(const name of ['tb-request-open','tb-request-submit','tb-review-open','tb-review-submit','tb-dispense-open','tb-dispense-submit','tb-count-open','tb-count-submit','tb-confirm-open','tb-confirm-submit']) ACTIONS[name]=()=>toast('TB workflow paused','Use the authorised process; do not delay urgent care.','warn');

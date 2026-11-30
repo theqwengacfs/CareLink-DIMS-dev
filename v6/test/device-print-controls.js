@@ -11,6 +11,8 @@ assert.equal(snapshot({userAgent:'Windows NT Chrome/130'},1440).platform,'Window
 assert.equal(snapshot({userAgent:'Windows NT Chrome/130'},540).layout,'compact');
 assert.equal(snapshot({userAgent:'Windows NT Chrome/130'},1400).layout,'wide');
 run('DB.load();DB.seedDemo();');
+const originalQuery=ctx.document.querySelector.bind(ctx.document);
+ctx.document.querySelector=s=>s==='#content .report-doc'?null:originalQuery(s);
 // Every mapped blank form is a template, not a generated patient record.
 // Physical pagination still requires browser and printer acceptance.
 run(`DB.db.patients=[{name:'Synthetic stray patient',code:'SYN-STRAY'}, {id:'synthetic-patient',name:'Synthetic patient',code:'SYN-1'}];`);
@@ -56,12 +58,13 @@ ctx.document.getElementById=()=>settings;
 ctx.document.head={appendChild(node){settings=node;}};
 ctx.document.body.classList={add:x=>modes.add(x),remove:x=>modes.delete(x)};
 ctx.window.addEventListener=(event,fn)=>{events[event]=fn;};
+ctx.window.removeEventListener=(event,fn)=>{if(events[event]===fn)delete events[event];};
 ctx.window.print=()=>{printed++;};
 run('PRINT_CONTROL.execute("A4","landscape")');
 assert.equal(printed,1);
 assert.match(settings.textContent,/size:A4 landscape/);
 assert.ok(modes.has('print-workspace'),'print mode stays active until the dialog finishes');
-events.afterprint();assert.ok(!modes.has('print-workspace'));
+events.afterprint();assert.ok(!modes.has('print-workspace'));assert.equal(events.focus,undefined,'paired focus listener is removed after printing');
 run('PRINT_CONTROL.execute("<script>","portrait")');assert.equal(printed,1,'invalid page settings do not reach CSS or printing');
 const source=fs.readFileSync('v6/src/office_actions.js','utf8');
 assert.ok(source.includes("window.addEventListener('afterprint',clean,{once:true})"));

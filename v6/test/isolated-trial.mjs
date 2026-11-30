@@ -120,6 +120,43 @@ assert.equal((await staff.call('state',{token:staffToken})).body.code,'password_
 r=await staff.call('auth/change-password',{method:'POST',token:staffToken,body:{current:account.password,password:'Trial#Private2028!'}});assert.equal(r.status,200,JSON.stringify(r.body));
 r=await staff.call('state/collection?name=patients&limit=1',{token:staffToken});assert.equal(r.status,200,JSON.stringify(r.body));
 assert.equal(r.body.total,4000,'lead Kisumu MCM has its established two-county scope');
+
+// Exercise referral commands against the real server handler and mocked KV.
+// This is an isolated synthetic trial, not a hosted application or account test.
+process.env.CARELINK_WORKSPACE_FLOWS_TRIAL='experimental-v1';
+const referralAdminAccount=issued.find(u=>u.roleId==='countyadmin'&&u.countyId==='kisumu');
+const referralCccAccount=issued.find(u=>u.roleId==='ccc.clinician'&&u.countyId==='kisumu');
+assert.ok(referralAdminAccount&&referralCccAccount,'synthetic referral seats must be available');
+async function signedTrialSeat(seat){
+ const b=browser();let login=await b.call('auth/login',{method:'POST',body:{username:seat.username,password:seat.password}});
+ assert.equal(login.status,200,JSON.stringify(login.body));const t=login.body.token;
+ if(login.body.mustChange){const changed=await b.call('auth/change-password',{method:'POST',token:t,body:{current:seat.password,password:'Synthetic#Private2041!'+seat.roleId}});assert.equal(changed.status,200,JSON.stringify(changed.body));}
+ return {b,t};
+}
+const referralAdmin=await signedTrialSeat(referralAdminAccount),referralCcc=await signedTrialSeat(referralCccAccount);
+const workflow=(browserClient,token,command,payload,requestId)=>browserClient.call('workspace-flows',{method:'POST',token,body:{command,payload,requestId}});
+const decoded=()=>{const raw=JSON.parse(kv.get('carelink_trial_cloud_v1'));return raw.format==='carelink-cloud-gzip-v1'?JSON.parse(zlib.gunzipSync(Buffer.from(raw.data,'base64'))):raw;};
+const beforeFlow=decoded(),accountsBefore=JSON.stringify([beforeFlow.creds,beforeFlow.db.users]);
+const deskId=beforeFlow.db.users.find(u=>u.username===referralCccAccount.username)?.id;assert.ok(deskId);
+const testPatient=beforeFlow.db.patients.find(p=>p.countyId==='kisumu'&&p.areaId&&p.id);assert.ok(testPatient);
+assert.equal((await workflow(referralAdmin.b,referralAdmin.t,'desk.authorize',{id:deskId},'synthetic-auth-001')).body.code,'desk_order');
+r=await workflow(staff,staffToken,'desk.permit',{id:deskId},'synthetic-permit-001');assert.equal(r.status,200,JSON.stringify(r.body));
+r=await workflow(referralAdmin.b,referralAdmin.t,'desk.authorize',{id:deskId},'synthetic-auth-002');assert.equal(r.status,200,JSON.stringify(r.body));
+r=await referralCcc.b.call('workspace-flows/patients?q='+encodeURIComponent(testPatient.id),{token:referralCcc.t});
+assert.equal(r.status,200,JSON.stringify(r.body));assert.ok(r.body.patients.some(p=>p.id===testPatient.id));
+const referralPayload={patientId:testPatient.id,facility:'Synthetic facility',notes:'Synthetic referral'};
+loseCasResponse=true;
+r=await workflow(referralCcc.b,referralCcc.t,'referral.submit',referralPayload,'synthetic-referral-001');assert.equal(r.status,503);
+const afterLost=kv.get('carelink_trial_cloud_v1');
+r=await workflow(referralCcc.b,referralCcc.t,'referral.submit',referralPayload,'synthetic-referral-001');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.duplicate,true);
+assert.equal(kv.get('carelink_trial_cloud_v1'),afterLost,'an exact retry after a lost acknowledgement must not create another referral');
+const flowState=decoded();assert.equal(flowState.workspaceFlowLedger.referrals.length,1);assert.equal(JSON.stringify([flowState.creds,flowState.db.users]),accountsBefore,'referral commands must not replace accounts or credentials');
+const referralId=flowState.workspaceFlowLedger.referrals[0].id;
+assert.equal((await workflow(referralAdmin.b,referralAdmin.t,'referral.approve',{id:referralId},'synthetic-approve-001')).status,403);
+r=await workflow(staff,staffToken,'referral.approve',{id:referralId},'synthetic-approve-002');assert.equal(r.status,200,JSON.stringify(r.body));
+assert.equal(decoded().workspaceFlowLedger.referrals[0].status,'approved');
+assert.equal((await stranger.call('workspace-flows/patients?q=synthetic')).status,401);
+delete process.env.CARELINK_WORKSPACE_FLOWS_TRIAL;
 const homaAccount=issued.find(u=>u.roleId==='caregiver'&&u.countyId==='homabay');assert.ok(homaAccount);
 const other=browser();
 r=await other.call('auth/login',{method:'POST',body:{username:homaAccount.username,password:homaAccount.password,loginAttemptId:'trial-second-attempt'}});assert.equal(r.status,200);const otherToken=r.body.token;

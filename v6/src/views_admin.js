@@ -255,27 +255,10 @@ function renderWorkPlans(user){
 }
 
 function renderWelfare(user){
-  const acts = DB.db.welfareActs; const contribs = DB.db.contributions;
-  return pageHead('Staff welfare','Contributions, disbursements and outstanding balances - restricted to the Welfare Officer.')
-  + `<div class="grid g3" style="margin-bottom:16px">
-      ${kpi('Open activities', num(acts.filter(a=>a.status==='open').length),'Collecting contributions','info','heart')}
-      ${kpi('Received', money(contribs.filter(c=>c.status==='received').reduce((n,c)=>n+c.amount,0)),'Across all activities','ok','wallet')}
-      ${kpi('Outstanding', num(contribs.filter(c=>c.status==='outstanding').length),'Contributions pending','warn','clock')}
-    </div>`
-  + `<div class="grid g2">
-    ${card('Activities', table([
-      {label:'Activity',render:a=>`<div class="cellname">${esc(a.title)}<span class="sm">${esc(a.type)} · deadline ${fmtDate(a.deadline)}</span></div>`},
-      {label:'Target',cls:'num',render:a=>money(a.targetAmount)},
-      {label:'Received',cls:'num',render:a=>money(contribs.filter(c=>c.activityId===a.id&&c.status==='received').reduce((n,c)=>n+c.amount,0))},
-      {label:'Status',render:a=>badge(titleCase(a.status),a.status==='open'?'b-info':'b-neutral')}
-    ], acts))}
-    ${card('Contribution register', table([
-      {label:'Employee',render:c=>esc(DB.db.employees.find(e=>e.id===c.employeeId)?.name||'-')},
-      {label:'Activity',render:c=>esc(DB.db.welfareActs.find(a=>a.id===c.activityId)?.title||'-')},
-      {label:'Amount',cls:'num',render:c=>money(c.amount)},
-      {label:'Status',render:c=>badge(titleCase(c.status),c.status==='received'?'b-ok':'b-warn')}
-    ], contribs))}
-  </div>`;
+  if(!RBAC.has(user,'welfare.view')) return deniedPanel('welfare.view');
+  // Do not show locally cached rows or imply that withheld data is zero.
+  return pageHead('Staff welfare','The legacy welfare register is unavailable pending privacy and policy review.')
+    + `<div class="card"><div class="card-b"><div class="alert warn">${ic('lock',16)}<div><b>Welfare records unavailable</b><span class="small">Existing records are retained; this screen cannot establish contributions, balances or disbursements. Use the authorised welfare process. This pause does not remove earlier copies or provide contributor self-access.</span></div></div></div></div>`;
 }
 
 /* ---------------- Fleet ---------------- */

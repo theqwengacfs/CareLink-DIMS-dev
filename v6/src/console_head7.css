@@ -321,7 +321,7 @@
   gap: 7px;
   overflow: visible;
   white-space: normal;
-  padding: 0;
+  padding: 2px;
   margin-top: 1px;
 }
 .app.shell .npane .np-brand .np-id .np-role-name > span {
@@ -330,10 +330,10 @@
   overflow-wrap: anywhere;
 }
 .app.shell .npane .np-brand .np-id .np-role-name .np-dot {
-  margin-top: 4px;
-  width: 9px;
-  height: 9px;
-  flex: 0 0 9px;
+  margin-top: 2px;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
   border-radius: 50%;
   box-shadow: none;
 }
@@ -562,4 +562,88 @@ html[data-colorscheme]:not([data-colorscheme="public"]) .shell .npane .np-brand 
 }
 @media (max-width: 760px) {
   html[data-wt="foundation"] .shell .npane .np-brand { padding-block: 12px !important; }
+}
+
+/* Document previews use the available viewport. The dialog body is the only
+   scrolling container, leaving its title and print/close controls reachable. */
+@media screen {
+  .modal.document-preview { width:min(96vw,1400px);max-width:1400px;height:94dvh;max-height:94dvh }
+  .modal.document-preview .modal-b { min-height:0;overflow:auto;background:var(--surface-2) }
+  .modal.document-preview .print-area { position:static;inset:auto;max-height:none;overflow:visible;max-width:1000px;margin:0 auto;padding:clamp(16px,3vw,32px);background:#fff;color:#111;box-shadow:0 3px 20px rgba(15,23,42,.12) }
+  .modal.document-preview .form-doc { max-width:none }
+  @media (max-width:640px) { .modal.document-preview { width:100%;max-width:100%;height:100dvh;max-height:100dvh } }
+}
+
+/* The rail is a class of the shell, not a descendant of the shell. */
+@media (min-width:1000px) {
+  .app.shell.np-rail .npane .np-brand { padding:12px 4px;gap:0;align-items:center;background:var(--console-c1-fill,var(--accent)) }
+  .app.shell.np-rail .npane .np-brand :is(.np-brand-top,.np-id,.np-account-name) { display:none !important }
+  .app.shell.np-rail .npane .np-brand .np-brand-id { justify-content:center;width:100% }
+  .app.shell.np-rail .npane .np-brand .np-brand-id > img { width:48px;height:48px;object-fit:contain }
+  .app.shell.np-rail .npane .np-brand::before { display:none }
+}
+
+/* Text accompanies every state; red here means broadcasting, not an error. */
+:is(html,html[data-banner]) .topbar.cbar .live-pill.broadcast { color:#93162b !important;background:#fff0f2 !important;border-color:#d87e8c !important }
+:is(html,html[data-banner]) .topbar.cbar .live-pill.ok { color:#125b3a !important;background:#e9f8ef !important;border-color:#75b994 !important }
+:is(html,html[data-banner]) .topbar.cbar .live-pill.warn { color:#755000 !important;background:#fff5d9 !important;border-color:#d1ad59 !important }
+:is(html,html[data-banner]) .topbar.cbar .live-pill:is(.broadcast,.ok,.warn) .live-t { color:inherit !important }
+/* The banner's white-text override must not make a pale source badge unreadable. */
+:is(html,html[data-banner]) .topbar.cbar .sync-chip .badge.b-ok { color:#125b3a !important;background:#e9f8ef !important;border-color:#75b994 !important }
+:is(html,html[data-banner]) .topbar.cbar .sync-chip .badge.b-warn { color:#755000 !important;background:#fff5d9 !important;border-color:#d1ad59 !important }
+:is(html,html[data-banner]) .topbar.cbar .sync-chip .badge.b-crit { color:#93162b !important;background:#fff0f2 !important;border-color:#d87e8c !important }
+:is(html,html[data-banner]) .topbar.cbar .sync-chip .badge.b-neutral { color:var(--ink) !important;background:var(--surface-2) !important;border-color:var(--line) !important }
+/* Both status labels are needed even on phones: live updates alone do not
+   confirm a shared save. The action row is allowed to wrap on narrow screens. */
+:is(html,html[data-banner]) .topbar.cbar .live-pill { max-width:none;overflow:visible }
+:is(html,html[data-banner]) .topbar.cbar .live-pill .live-t { display:inline !important;max-width:none;overflow:visible;white-space:nowrap }
+:is(html,html[data-banner]) .topbar.cbar .sync-chip { display:inline-flex !important;max-width:100% }
+:is(html,html[data-banner]) .topbar.cbar .sync-chip .badge { flex:0 1 auto;white-space:normal;overflow-wrap:anywhere }
+.topbar.cbar .live-pill.broadcast .live-dot { background:#b51f39;box-shadow:0 0 0 3px #f8cdd5;animation:livepulse 2s infinite }
+.topbar.cbar .live-pill.ok .live-dot { background:#125b3a }
+.topbar.cbar .live-pill.warn .live-dot { background:#755000 }
+@media (prefers-reduced-motion:reduce) { .topbar.cbar .live-pill.broadcast .live-dot { animation:none } }
+
+.finance-position { display:grid;gap:16px;min-width:0;container-type:inline-size }
+.finance-position-summary { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px }
+.finance-position-summary > div { display:flex;flex-direction:column;gap:4px;min-width:0;padding:15px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2) }
+.finance-position-summary span,.finance-position-summary small,.finance-position-metrics dt { color:var(--ink-2);font-size:12px }
+.finance-position-summary strong { color:var(--ink);font-size:clamp(17px,1.7vw,23px);overflow-wrap:anywhere;line-height:1.2 }
+.finance-position-metrics { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 }
+.finance-position-metrics > div { padding:10px 12px;border:1px solid var(--line);border-radius:10px;min-width:0 }
+.finance-position-metrics dd { margin:4px 0 0;font-weight:700;color:var(--ink);overflow-wrap:anywhere }
+.finance-position-breakdown h4 { margin:0 0 7px;font-size:13px;color:var(--ink) }
+.finance-position-breakdown ul { list-style:none;margin:0;padding:0 }
+.finance-position-breakdown li { display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px }
+.finance-position-breakdown li span { min-width:0;overflow-wrap:anywhere;color:var(--ink-2) }
+.finance-position-breakdown li strong { flex:0 1 auto;min-width:0;overflow-wrap:anywhere;color:var(--ink);text-align:right }
+@container (max-width:450px) { .finance-position-summary,.finance-position-metrics { grid-template-columns:1fr } }
+@media (max-width:480px) { .finance-position-summary,.finance-position-metrics { grid-template-columns:1fr } }
+.np-foot-grid .np-guide { grid-column:1 / -1 }
+/* The old desktop X was inert. On a mobile drawer provide a real, clearly
+   labelled close control in addition to the scrim and Escape. */
+.np-close { display:none }
+@media (max-width:999.98px) {
+  .app.shell .npane .np-brand .np-close { display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:58px;min-height:44px;padding:6px 10px;border:1px solid rgba(255,255,255,.75);border-radius:8px;background:#16294a;color:#fff;font:inherit;font-size:12px;font-weight:700;cursor:pointer }
+  .app.shell .npane .np-brand .np-close:focus-visible { outline:3px solid #fde047;outline-offset:2px }
+}
+/* Keep assistant content, suggestions and input usable in short phone windows.
+   Suggestions scroll horizontally instead of consuming the conversation area. */
+.ai-h > div:not(.av) { flex:1 1 0;min-width:0;overflow-wrap:anywhere }
+.ai-h .x { flex:0 0 36px;min-height:36px }
+.ai-body { min-height:0;flex:1 1 0 }
+.ai-in input { min-width:0 }
+.ai-in button { flex:0 0 42px }
+.ai-h .ai-draft-tag { background:#fff5d9;color:#755000;border-color:#d1ad59 }
+.ai-dept-card { background:var(--surface);color:var(--ink);border-color:var(--line) }
+.ai-dept-card b { color:var(--accent-fg) }
+.ai-dept-card div { color:var(--ink) }
+.ai-dept-card span { color:var(--ink-2) }
+@media (max-width:760px) {
+  .ai-dock { right:12px;bottom:12px;gap:8px }
+  .ai-panel { max-width:calc(100vw - 24px);height:min(620px,calc(100dvh - 92px)) }
+  .ai-h { padding:10px;gap:8px }
+  .ai-h .x { min-width:44px;min-height:44px;flex-basis:44px }
+  .ai-chips { flex:0 0 auto;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;padding:8px 10px;scrollbar-width:thin }
+  .ai-chip { flex:0 0 auto;white-space:nowrap }
 }

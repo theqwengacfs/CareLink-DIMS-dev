@@ -18,5 +18,5 @@ run('ACTIONS["record-visit"]({patient:repo.patientList(AUTH.user)[0].id})');
 assert.match(nodes.at(-1).innerHTML,/id="formDoc"/);assert.ok(!nodes.at(-1).innerHTML.includes('id="visitForm"'));
 for(const roleId of BOARD_ROLES){const snapshot=boardSnapshot({patients:[{name:'SYNTHETIC SECRET',countyId:'kisumu',status:'active'}],users:[],presence:{},transactions:[{amount:100,patientName:'SYNTHETIC SECRET'}]},{roleId,countyId:'kisumu',userId:'synthetic-user'});assert.deepEqual(snapshot.patients,[]);assert.deepEqual(snapshot.transactions,[]);assert.ok(!JSON.stringify(snapshot).includes('SYNTHETIC SECRET'));}
 assert.equal(executiveMember({users:[{username:'synthetic',status:'active'}]},{username:'synthetic',roleId:'caregiver'}),false);
-assert.equal(referralVisible({countyId:'kisumu',referredByUsername:'synthetic-other'},{username:'synthetic',roleId:'ccc.clinician'},{}),false);
+for(const roleId of ['ccc.clinician','mcm','caregiver','coordinator','assistant'])assert.equal(referralVisible({countyId:'kisumu',areaId:'nairobird',referredByUsername:'synthetic'}, {username:'synthetic',roleId,countyId:'kisumu'},{users:[{username:'synthetic',areaIds:['nairobird']}]}),false);
 console.log('Governance/referral/forms: 13 named partners, 7 separate oversight role types, unique seats, read-only aggregate scope, conditional forms and canonical home-visit routing passed.');
