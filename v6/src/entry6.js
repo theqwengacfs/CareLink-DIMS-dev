@@ -502,7 +502,9 @@ function renderLogin6(){
   const host = APPX.host;
   const pCount = (DB.db && DB.db.patients) ? DB.db.patients.length : 0;
   const uCount = (DB.db && DB.db.users) ? DB.db.users.length : 0;
-  const hostLine = trialEntryActive()
+  const hostLine = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
+    ? `<div class="lg-host ok">${ic('database',13)}<span>Development workspace · ${num(pCount)} patients · provisional accounts</span></div>`
+    : trialEntryActive()
     ? `<div class="lg-host warn">${ic('shield',13)}<span>TEAM TRIAL · SYNTHETIC DATA ONLY · Never enter real or confidential information.</span></div>`
     : isActivated
     ? `<div class="lg-host ok">${ic('shieldcheck',13)}<span>Production active · Issued staff accounts only</span></div>`
@@ -524,9 +526,9 @@ function renderLogin6(){
         <input class="input" id="lg-u" name="username" value="${esc(LOGIN6.usernameDraft||'')}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Assigned username or confirmed work email" required></div>
       <div class="field"><label for="lg-p">Password</label>
         <div class="pw-wrap"><input class="input" id="lg-p" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
-      <p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>
+      ${typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE ? '<p class="lg-note">Development sign-in examples: chief.admin, kisumu.assistant, mcm.kisumu, kisumu.admin and ccc.jootrh. Provisional password: LOMAMO2026.</p>' : '<p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>'}
       <label class="lg-check"><input type="checkbox" name="remember" checked> Keep session active on this device while in active use</label>
-      <p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>
+      ${typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE ? '' : '<p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>'}
       <button class="btn btn-primary btn-block" type="submit" ${LOGIN6.busy?'disabled':''}>${LOGIN6.busy?'Verifying...':'Sign In to CareLink C-DIMS'} ${ic('chevron',16)}</button>
     </form>
     <div class="lg-links">
@@ -1218,7 +1220,10 @@ Object.assign(FORMS, {
       }
       // Device admission is tied to the server-issued cookie and approval code,
       // not a label typed at sign-in. Do not require staff to name their device.
-      let res = await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+      let res = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
+        ? AUTH.login(username,password)
+        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+      if(res.ok && typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) try{sessionStorage.setItem('carelink.development.user',AUTH.user.username);}catch(_e){}
       if(!res.ok){
         // Never fall back to a cached verifier after *any* server refusal.
         // Neither local time nor this device establishes a managed offline grant.

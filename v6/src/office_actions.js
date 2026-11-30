@@ -93,7 +93,7 @@ const FORMS_ACTIONS = {
     const fd=new FormData(f); const kind=fd.get('kind');
     const r=FORMSX.saveDraft(AUTH.user,{kind,id:fd.get('recordId'),patientId:fd.get('patientId'),data:formDataFrom(fd)});
     if(!r.ok) return toast('Not saved',r.msg,'err');
-    closeModal(true); toast('Draft saved',r.msg,'ok'); render();
+    closeModal(true); toast('Draft saved',typeof SYNTHETIC_DRAFT!=='undefined' && SYNTHETIC_DRAFT?'Fictional draft held in this tab only; refreshing will discard it.':r.msg,'ok'); render();
   },
   'submit-form':()=>{
     const f=document.querySelector('#formDoc');
@@ -101,7 +101,7 @@ const FORMS_ACTIONS = {
     const fd=new FormData(f); const kind=fd.get('kind');
     const r=FORMSX.submit(AUTH.user,{kind,id:fd.get('recordId'),patientId:fd.get('patientId'),data:formDataFrom(fd)});
     if(!r.ok) return toast('Not submitted',r.msg,'err');
-    closeModal(true); toast('Submitted',r.msg,'ok'); render();
+    closeModal(true); toast('Submitted',typeof SYNTHETIC_DRAFT!=='undefined' && SYNTHETIC_DRAFT?'Fictional form submitted for verification in this tab only.':r.msg,'ok'); render();
   },
   'verify-form':(d)=>{
     openModal({title:'Verify against the paper copy', narrow:true,
@@ -116,7 +116,7 @@ const FORMS_ACTIONS = {
     const fd=new FormData(document.querySelector('#vfForm'));
     const r=FORMSX.verify(AUTH.user, fd.get('id'), fd.get('note')||'');
     if(!r.ok) return toast('Not verified',r.msg,'err');
-    closeModal(true); toast('Verified',r.msg,'ok'); render();
+    closeModal(true); toast('Verified',typeof SYNTHETIC_DRAFT!=='undefined' && SYNTHETIC_DRAFT?'Fictional verification recorded in this tab only.':r.msg,'ok'); render();
   },
   'return-form':(d)=>{
     openModal({title:'Return for correction', narrow:true,
