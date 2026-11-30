@@ -22,7 +22,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
-import {readWorkspaceFlows,workspaceFlowCommand} from './workspace-flows.mjs';
+import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand} from './workspace-flows.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -5180,6 +5180,18 @@ async function handleRequest(req, res) {
     appendServerAudit(state,actor,deviceBound?'sync_trial.device_batch':'sync_trial.batch','sync_trial','trial','Synthetic batch receipt trial; no clinical content.');
     await saveCloudState(state);
     return sendJson(res,200,{ok:true,duplicate:false,receipts:result.receipts});
+  }
+
+  /* Trial-only, authenticated paged patient lookup for referral forms. */
+  if(route==='workspace-flows/patients' && method==='GET'){
+    if(!TRIAL_MODE || process.env.CARELINK_WORKSPACE_FLOWS_TRIAL!=='experimental-v1')
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
+    const rawOffset=urlObj.searchParams.get('offset')||'0';
+    const offset=/^\d+$/.test(rawOffset)?Number(rawOffset):NaN;
+    const result=searchWorkspacePatients(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},urlObj.searchParams.get('q'),offset);
+    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
   }
 
   /* Preliminary backend, deliberately restricted to the isolated synthetic

@@ -7,6 +7,14 @@ const local=(u,c)=>u.countyId && u.countyId===c;
 function fresh(ledger){
  if(ledger==null)return {desks:[],referrals:[],reports:[],receipts:[]};
  if(!ledger || typeof ledger!=='object'||['desks','referrals','reports','receipts'].some(k=>!Array.isArray(ledger[k])))return null;
+ for(const key of ['desks','referrals','reports','receipts']){
+  const ids=new Set();
+  for(const row of ledger[key]){
+   if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id||ids.has(row.id))return null;
+   ids.add(row.id);
+   if(key==='reports' && (!Array.isArray(row.publications)||row.publications.some(p=>!p||typeof p!=='object'||typeof p.id!=='string')))return null;
+  }
+ }
  return structuredClone(ledger);
 }
 export function readWorkspaceFlows(ledger,scope,db){
@@ -21,8 +29,27 @@ export function readWorkspaceFlows(ledger,scope,db){
   return publications.length?[{id:r.id,publications}]:[];
  });
  const people=staff.map(x=>({id:x.id,name:x.name,username:x.username,roleId:x.roleId,countyId:x.countyId}));
- const patients=scope.roleId==='ccc.clinician'&&l.desks.some(d=>d.id===scope.userId&&d.authorizedBy)?(db.patients||[]).filter(p=>local(scope,p.countyId)).slice(0,200).map(p=>({id:p.id,name:p.name,code:p.code,areaId:p.areaId})):[];
- return {ok:true,desks,referrals,reports,people,patients};
+ return {ok:true,desks,referrals,reports,people};
+}
+/* Server-side, bounded search instead of returning the first 200 patients.
+   The trial desk must be currently authorized; ambiguous patient IDs are
+   omitted. Searches require a term and results are returned in bounded pages. */
+export function searchWorkspacePatients(ledger,scope,db,query,offset=0){
+ const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
+ const actor=(db.users||[]).find(x=>active(x)&&x.id===scope.userId&&x.username===scope.username);
+ const desk=l.desks.find(d=>d.id===scope.userId&&d.countyId===scope.countyId&&d.permittedBy&&d.authorizedBy);
+ if(!actor||scope.roleId!=='ccc.clinician'||actor.roleId!==scope.roleId||actor.countyId!==scope.countyId||!desk)
+  return deny(403,'desk_not_authorized','A currently authorized desk is required.');
+ const term=clean(query,100).toLocaleLowerCase();
+ if(term.length<3)return deny(400,'query_short','Enter at least three characters.');
+ if(!Number.isSafeInteger(offset)||offset<0||offset>100000)return deny(400,'offset_invalid','Invalid search position.');
+ const patients=Array.isArray(db.patients)?db.patients:[], counts=new Map();
+ for(const p of patients)if(p&&typeof p.id==='string'&&p.id)counts.set(p.id,(counts.get(p.id)||0)+1);
+ const results=patients.filter(p=>p&&counts.get(p.id)===1&&local(scope,p.countyId)&&
+  [p.id,p.code,p.name].some(value=>typeof value==='string'&&value.toLocaleLowerCase().includes(term)))
+  .sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''))||a.id.localeCompare(b.id));
+ const page=results.slice(offset,offset+50).map(p=>({id:p.id,name:p.name,code:p.code,areaId:p.areaId}));
+ return {ok:true,patients:page,nextOffset:offset+page.length<results.length?offset+page.length:null};
 }
 export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,digest,now,id}){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');

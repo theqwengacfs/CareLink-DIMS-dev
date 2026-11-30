@@ -3813,9 +3813,11 @@ Object.assign(ACTIONS,{
   'dev-referral-new':()=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician')return;
     if(!DEV_REFERRALS.desks()[AUTH.user.id]?.authorizedBy)return toast('Desk not yet authorised','The MCM permits the county administrator to authorise this desk first.','warn');
-    const patients=(DB.db.patients||[]).filter(p=>p.countyId===AUTH.user.countyId).slice(0,200);
+    // Every patient in the desk's county is selectable. The old first-200
+    // truncation silently made most of the development register unreachable.
+    const patients=(DB.db.patients||[]).filter(p=>p.countyId===AUTH.user.countyId);
     openModal({title:'New CCC / PSC referral',sub:'Submitted to the Medical Case Manager for review.',wide:true,
-      body:`<form id="devReferralForm">${field('Patient','patientId','select',{required:true,options:patients.map(p=>({v:p.id,l:p.code+' · '+p.name+' · '+areaName(p.areaId)}))})}${field('Facility','facility','text',{required:true,value:AUTH.user.facility||AUTH.user.jobTitle||''})}${field('Referral observations and support requested','notes','textarea',{required:true})}</form>`,
+      body:`<form id="devReferralForm">${field('Patient','patientId','select',{required:true,hint:'All patients in this county are listed.',options:patients.map(p=>({v:p.id,l:p.code+' · '+p.name+' · '+areaName(p.areaId)}))})}${field('Facility','facility','text',{required:true,value:AUTH.user.facility||AUTH.user.jobTitle||''})}${field('Referral observations and support requested','notes','textarea',{required:true})}</form>`,
       footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-referral-submit">Submit for MCM review</button>'});
   },
   'dev-referral-submit':()=>{

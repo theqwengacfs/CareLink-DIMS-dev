@@ -4,7 +4,8 @@ import {createTeamPreviewServer} from '../experimental/team-preview/server.mjs';
 const modules=process.env.RULES_LAB_BROWSER_MODULES,load=modules?createRequire(`${modules}/package.json`):createRequire(import.meta.url);
 const {chromium}=load('playwright-core'),bundled=modules?load('@sparticuz/chromium'):null;
 const executablePath=process.env.CHROMIUM_PATH||(bundled?await bundled.executablePath():undefined);if(!executablePath)throw Error('Set CHROMIUM_PATH or RULES_LAB_BROWSER_MODULES.');
-const dir=await mkdtemp(path.join(os.tmpdir(),'carelink-dev-browser-'));const server=await createTeamPreviewServer({stateFile:path.join(dir,'state.json'),seedPatients:80});await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;
+const patientCount=Number(process.env.DEVELOPMENT_TEST_PATIENTS||80);
+const dir=await mkdtemp(path.join(os.tmpdir(),'carelink-dev-browser-'));const server=await createTeamPreviewServer({stateFile:path.join(dir,'state.json'),seedPatients:patientCount});await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;
 const browser=await chromium.launch({executablePath,headless:true,args:bundled?bundled.args.filter(a=>!['--disable-web-security','--allow-running-insecure-content'].includes(a)):['--no-sandbox']});
 try{
  const page=await browser.newPage({viewport:{width:Number(process.env.DEVELOPMENT_TEST_WIDTH||1280),height:850}});const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
@@ -16,10 +17,16 @@ try{
   await wait(u=>AUTH.user?.username===u,user);await saved();
  }
  async function signOut(){if(await page.locator('.modal-back').count()){await page.keyboard.press('Escape');await page.locator('.modal-back').first().waitFor({state:'detached'});}await page.locator('[data-act="toggle-user-menu"]').click();await page.locator('[data-act="logout"]').click();await saved();}
- await page.goto(base+'/',{waitUntil:'load'});await wait(()=>DB.db && DB.db.patients);assert.equal(await page.evaluate(()=>DB.db.patients.length),80);
+ await page.goto(base+'/',{waitUntil:'load'});await wait(()=>DB.db && DB.db.patients);assert.equal(await page.evaluate(()=>DB.db.patients.length),patientCount);
  await signIn('mcm.kisumu');await page.locator('[data-act="dev-referrals"]').first().click();await page.locator('[data-act="dev-desk-permit"][data-id="u-ccc-jootrh"]').click();await saved();await page.reload();await wait(()=>AUTH.user?.username==='mcm.kisumu');assert.equal(await page.evaluate(()=>!!DEV_REFERRALS.desks()['u-ccc-jootrh']?.permittedBy),true);await signOut();
  await signIn('kisumu.admin');await page.locator('[data-act="dev-referrals"]').first().click();await page.locator('[data-act="dev-desk-authorize"][data-id="u-ccc-jootrh"]').click();await saved();await signOut();
- await signIn('ccc.jootrh');await page.locator('[data-act="dev-referrals"]').first().click();await page.locator('[data-act="dev-referral-new"]').first().click();await page.locator('#devReferralForm [name="facility"]').fill('Development clinic');await page.locator('#devReferralForm [name="notes"]').fill('Example support request');await page.locator('[data-act="dev-referral-submit"]').click();await saved();const id=await page.evaluate(()=>DEV_REFERRALS.rows()[0].id);assert.equal(await page.evaluate(id=>DEV_REFERRALS.rows().find(r=>r.id===id).status,id),'submitted');await signOut();
+ await signIn('ccc.jootrh');await page.locator('[data-act="dev-referrals"]').first().click();await page.locator('[data-act="dev-referral-new"]').first().click();
+ const countyPatientIds=await page.evaluate(()=>DB.db.patients.filter(p=>p.countyId===AUTH.user.countyId).map(p=>p.id));
+ if(patientCount>=520)assert.ok(countyPatientIds.length>200,'the large fixture must exercise the former 200-patient limit');
+ const shownIds=await page.locator('#devReferralForm [name="patientId"] option').evaluateAll(options=>options.map(o=>o.value));
+ assert.deepEqual(shownIds,countyPatientIds,'referral form must list the full scoped register, not only its first 200');
+ const lastPatient=countyPatientIds.at(-1);await page.locator('#devReferralForm [name="patientId"]').selectOption(lastPatient);
+ await page.locator('#devReferralForm [name="facility"]').fill('Development clinic');await page.locator('#devReferralForm [name="notes"]').fill('Example support request');await page.locator('[data-act="dev-referral-submit"]').click();await saved();const id=await page.evaluate(()=>DEV_REFERRALS.rows()[0].id);assert.equal(await page.evaluate(id=>DEV_REFERRALS.rows().find(r=>r.id===id).status,id),'submitted');assert.equal(await page.evaluate(id=>DEV_REFERRALS.rows().find(r=>r.id===id).patientId,id),lastPatient);await signOut();
  await signIn('mcm.kisumu');await page.locator('[data-act="dev-referrals"]').first().click();await page.locator(`[data-act="dev-referral-approve"][data-id="${id}"]`).click();await saved();await page.reload();await wait(id=>DEV_REFERRALS.rows().find(r=>r.id===id)?.status==='approved',id);
  await page.locator('[data-act="go"][data-v="reports"]').last().click();await page.locator('[data-act="dev-report-edit"]').first().click();
  await page.locator('#devReportForm [name="title"]').fill('Department update');await page.locator('#devReportForm [name="body"]').fill('Original report text');await page.locator('#devReportForm [name="recipientId"]').selectOption('u-kisumu-admin');await page.locator('[data-act="dev-report-save"]').click();await saved();

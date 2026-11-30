@@ -1,6 +1,6 @@
 /* Isolated synthetic unit tests. This is not hosted workflow acceptance. */
 import assert from 'node:assert/strict';
-import {readWorkspaceFlows,workspaceFlowCommand} from '../../api/workspace-flows.mjs';
+import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand} from '../../api/workspace-flows.mjs';
 import {clinicalFixture} from './clinical-api-fixture.mjs';
 const accounts=[
  {id:'mcm',username:'mcm',roleId:'mcm',countyId:'kisumu'},
@@ -22,6 +22,21 @@ assert.equal(send('admin','desk.authorize',{id:'ccc'}).code,'desk_order');
 assert.equal(send('other','desk.permit',{id:'ccc'}).status,403);
 assert.equal(send('mcm','desk.permit',{id:'ccc'}).ok,true);
 assert.equal(send('admin','desk.authorize',{id:'ccc'}).ok,true);
+// Search all 4,444 synthetic rows in bounded pages, never an arbitrary first
+// 200; callers in another county, without a desk or with an ambiguous patient
+// ID cannot use it to retrieve those rows.
+const largeDb={...db,patients:Array.from({length:4444},(_,i)=>({id:`synthetic-${String(i).padStart(4,'0')}`,name:`Synthetic case ${String(i).padStart(4,'0')}`,code:`SYN-${i}`,countyId:i%2?'kisumu':'homabay',areaId:'a'}))};
+largeDb.patients.push({...largeDb.patients[1]});
+assert.equal(searchWorkspacePatients(ledger,scope('ccc'),largeDb,'sy').code,'query_short');
+assert.equal(searchWorkspacePatients(ledger,scope('admin'),largeDb,'synthetic').status,403);
+assert.equal(searchWorkspacePatients(null,scope('ccc'),largeDb,'synthetic').status,403);
+assert.equal(searchWorkspacePatients(ledger,scope('ccc'),largeDb,'synthetic',-1).code,'offset_invalid');
+let offset=0,found=[];
+do {const result=searchWorkspacePatients(ledger,scope('ccc'),largeDb,'synthetic',offset);assert.equal(result.ok,true);assert.ok(result.patients.length<=50);found.push(...result.patients);offset=result.nextOffset;}while(offset!==null);
+assert.equal(found.length,2221);assert.ok(found.some(p=>p.id==='synthetic-4443'));assert.ok(!found.some(p=>p.id==='synthetic-0001'));
+assert.equal(searchWorkspacePatients(ledger,scope('ccc'),largeDb,'synthetic-4442').patients.length,0,'other-county patient is not returned');
+assert.equal(searchWorkspacePatients(ledger,scope('ccc'),largeDb,'synthetic-4443').patients.length,1);
+assert.equal(searchWorkspacePatients({...ledger,desks:[...ledger.desks,ledger.desks[0]]},scope('ccc'),largeDb,'synthetic').code,'workflow_invalid');
 const payload={patientId:'patient',facility:'Synthetic hospital',notes:'Synthetic referral'};
 const first=send('ccc','referral.submit',payload,'synthetic-referral-1');assert.equal(first.ok,true);
 assert.equal(send('ccc','referral.submit',payload,'synthetic-referral-1').duplicate,true);
@@ -40,6 +55,8 @@ const visible=readWorkspaceFlows(ledger,scope('recipient'),db).reports[0];
 assert.equal(visible.body,'Version two');assert.equal(visible.publications[0].body,'Version one');
 const fixture=await clinicalFixture();
 for(const token of ['',fixture.tokens.chief]){
- const r=await fixture.call('workspace-flows',{token});assert.equal(r.status,404,'experimental endpoint is unavailable in live namespace');
+ for(const path of ['workspace-flows','workspace-flows/patients?q=synthetic']){
+  const r=await fixture.call(path,{token});assert.equal(r.status,404,'experimental endpoint is unavailable in live namespace');
+ }
 }
 console.log('Experimental workspace workflow unit checks passed; live route remains disabled.');
