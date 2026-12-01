@@ -428,6 +428,42 @@ global.fetch = async (input, init = {}) => {
     );
   }
 
+  /* A loopback host is this machine. It must never be rewritten to the official
+     hosted API: a local development server would otherwise read and write the
+     live installation from a developer's own browser. */
+  {
+    const localClient = makeCtx({
+      location: { hash: '', protocol: 'http:', origin: 'http://127.0.0.1:4174', host: '127.0.0.1:4174', hostname: '127.0.0.1', port: '4174', pathname: '/carelink-v6.html' },
+      navigator: { userAgent: 'loopback-test' },
+      sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+      fetch: async () => { throw new Error('loopback tests must not reach the network'); },
+    });
+    for (const [label, host] of [['127.0.0.1', '127.0.0.1'], ['localhost', 'localhost']]) {
+      assert.equal(
+        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '4174'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
+        'api/auth/login',
+        `${label} must keep the same-origin api/... route instead of the official hosted backend`,
+      );
+      assert.equal(
+        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '3000'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
+        'api/auth/login',
+        `${label}:3000 must also stay same-origin`,
+      );
+      assert.equal(
+        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '5173'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
+        'api/auth/login',
+        `${label}:5173 must also stay same-origin`,
+      );
+    }
+    /* A packaged shell has no same-origin API, so there the official origin is
+       still the only reachable backend. */
+    assert.equal(
+      localClient.run(`(()=>{ location.protocol = 'file:'; location.hostname = ''; location.port = ''; const u = SYNC.resolveApiUrl('api/auth/login'); location.protocol = 'http:'; return u; })()`),
+      'https://care-link-dims-dev-three.vercel.app/api/auth/login',
+      'a file: shell must still resolve api/... against the official origin',
+    );
+  }
+
   /* 11. Pre-activation setup under chief.admin allows signing in as system.admin (and clears prior lockouts + onboarding loop) */
   {
     kv.clear();

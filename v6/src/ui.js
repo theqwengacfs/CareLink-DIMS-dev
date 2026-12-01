@@ -456,6 +456,11 @@ function alertBox(kind, title, body){
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
 function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false}){
+  /* A dismissed sheet plays a closing frame before it leaves the DOM, so a
+     caller that closes one sheet and immediately opens another can briefly have
+     two dialogs on screen. Remove any closing frame first: only one sheet may
+     ever be open, and no stale one may intercept a click or be read as current. */
+  if(!stack || !modalStack.length) $$('.modal-back').forEach(el=>{ try{ el.remove(); }catch(e){} });
   if(!stack && modalStack.length) closeAllModals();
   const back = document.createElement('div');
   back.className='modal-back';

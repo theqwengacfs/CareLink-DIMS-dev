@@ -221,6 +221,26 @@ ok('a closed sheet is always removed, even if no animation ever runs',
   /if\(calm \|\| !back\.classList/.test(ui) && ui.includes('function closeAllModals') &&
   /while\(modalStack\.length\)\{ dismissSheet\(modalStack\.pop\(\)\); \}/.test(ui));
 
+ok('opening a sheet clears any stale closing frame instead of stacking a second dialog',
+  /if\(!stack \|\| !modalStack\.length\) \$\$\('\.modal-back'\)\.forEach\(el=>\{ try\{ el\.remove\(\); \}catch\(e\)\{\} \}\);/.test(ui));
+ok('an ordinary close still plays its closing frame rather than removing it at once',
+  /while\(modalStack\.length\)\{ dismissSheet\(modalStack\.pop\(\)\); \}\s*\n\s*\$\$\('\.modal-back'\)\.forEach\(dismissSheet\);/.test(ui));
+
+const sheetReopened = run(`(() => {
+  AUTH.user = DB.db.users.find(u => u.username === 'caregiver.nyalenda');
+  ACTIONS['new-assessment']();
+  closeAllModals();
+  ACTIONS['new-assessment']();
+  const afterReopen = modalStack.length;
+  ACTIONS['new-assessment']();
+  const afterSecondOpen = modalStack.length;
+  closeAllModals();
+  return { afterReopen, afterSecondOpen, after: modalStack.length };
+})()`);
+ok('closing one sheet and immediately opening another never stacks two dialogs',
+  sheetReopened.afterReopen === 1 && sheetReopened.afterSecondOpen === 1 && sheetReopened.after === 0,
+  JSON.stringify(sheetReopened));
+
 const sheetClosed = run(`(() => {
   AUTH.user = DB.db.users.find(u => u.username === 'caregiver.nyalenda');
   ACTIONS['new-assessment']();

@@ -26,7 +26,7 @@ try{
  assert.equal(await page.locator('#patient-audit .patient-metadata').count(),1);
  assert.match(await page.locator('#patient-audit .patient-metadata').innerText(),/Not shared/);
  assert.doesNotMatch(await page.locator('#patient-audit .patient-metadata-card').innerText(),/100% beneficiary metadata completeness|Verified telephone/);
- assert.match(await page.locator('#coins-audit').innerText(),/does not independently verify accuracy, timeliness, effectiveness or efficiency/);
+ assert.match(await page.locator('#coins-audit').innerText(),/Documentation counts do not independently verify accuracy, timeliness, effectiveness or efficiency/);
  assert.equal(await page.locator('#exec-audit .exec-action-matrix button[data-act="exec-done"]').count(),1);
  for(const [viewport,width] of [[1280,900],[1280,420],[1024,300],[390,350],[320,288]]){
   await page.setViewportSize({width:viewport,height:850});
