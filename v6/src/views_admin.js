@@ -447,14 +447,15 @@ function renderUsers(user){
       {label:'Role / Designation',render:u=>`${badge(roleObj(u.roleId)?.name||u.roleId,'b-neutral','nodot')}<div class="xs muted">${esc(u.jobTitle||'')}</div>`},
       {label:'Department',render:u=>`<span class="small">${esc(deptName(u.departmentId))}</span>`},
       {label:'County',render:u=>`<span class="small">${esc(u.countyId?countyName(u.countyId):'Head Office')}</span>`},
-      {label:'Activation',render:u=>u.status==='locked'?badge('Locked','b-crit'):(u.mustChange||u.status==='pending_activation'?badge('Pending 1st Login','b-warn'):badge('Activated','b-ok'))},
+      {label:'Activation',render:u=>u.unconfirmed||u.status==='unconfirmed'?badge('Unconfirmed seat','b-warn'):u.status==='locked'?badge('Locked','b-crit'):(u.active===false||['inactive','revoked'].includes(u.status))?badge('Inactive','b-crit'):(u.mustChange||u.status==='pending_activation'?badge('Pending 1st Login','b-warn'):badge('Activated','b-ok'))},
       {label:'Last login',render:u=>u.lastLogin?`<span class="xs">${fmtDateTime(u.lastLogin)}</span>`:'<span class="xs muted">Awaiting sign-in</span>'},
       {label:'',cls:'act',render:u=>`<div class="row" style="gap:5px;justify-content:flex-end">
         ${canSilentOverride&&u.id!==realActor.id?`<button class="btn btn-xs btn-ghost" data-act="silent-override-start" data-id="${esc(u.id)}" title="Inspect workspace & left-panel navigation silently (logged to System Audit)">${ic('eye',12)} Silent Override</button>`:''}
+        ${user.roleId==='chief'&&user.id===realActor?.id&&u.roleId==='ccc.clinician'&&(OFFICIAL_ROSTER||[]).some(r=>r.username===u.username&&r.roleId==='ccc.clinician'&&r.unconfirmed)?`${u.unconfirmed&&u.status==='unconfirmed'?`<button class="btn btn-xs btn-ghost" data-act="referral-seat-confirm" data-id="${esc(u.id)}">Confirm clinician</button>`:''}<button class="btn btn-xs btn-ghost" data-act="referral-seat-recover" data-id="${esc(u.id)}">Recover initial credential</button>`:''}
         ${RBAC.has(user,'user.manage')&&u.id!==user.id?`<button class="btn btn-xs btn-ghost" data-act="manage-user" data-id="${u.id}">Manage</button>`:''}
       </div>`}
     ], us),
-    {foot:`<span>${ic('lock',13)} Passwords are stored only as salted one-way hashes so not even the Chief System Administrator knows any user's personal password. Silent overrides are permanently audited.</span>`});
+    {foot:`<span>${ic('lock',13)} Personal passwords are stored as salted one-way hashes and are not disclosed to the Chief System Administrator. An unused initial clinician credential has an encrypted, time-limited recovery copy. Silent overrides are permanently audited.</span>`});
 }
 
 function renderRoles(user){

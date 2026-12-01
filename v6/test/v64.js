@@ -204,7 +204,7 @@ test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column l
   const lvHtml = String(run(`contentFor('leave',{},AUTH.user)`));
   ok('HR Leave console renders EPPH v2.2 6-Column Leave Balance Ledger & >=14d annual notice rule',
     /6-Column Staff Leave Balance Ledger/i.test(lvHtml) && /14 days/.test(lvHtml));
-  const shortNotice = J(`LEAVE.check({employeeId:'ls-allan', type:'annual', from:todayISO().slice(0,8)+'28', to:todayISO().slice(0,8)+'29', emergency:false})`);
+  const shortNotice = J(`LEAVE.check({employeeId:'ls-allan', type:'annual', from:new Date(new Date(todayISO()).getTime()+86400000).toISOString().slice(0,10), to:new Date(new Date(todayISO()).getTime()+2*86400000).toISOString().slice(0,10), emergency:false})`);
   ok('LEAVE.check warns when annual leave has <14 days notice',
     Array.isArray(shortNotice.warnings) && shortNotice.warnings.some(w=>/14 days/.test(w)));
   return true;
@@ -230,8 +230,8 @@ test('12. CCC referral-only isolation, Gov zero-PII dashboard & International Me
   ok('CCC Clinician sees cccdesk & repeat, NEVER full patient register or finance',
     cccNav.includes('cccdesk') && !cccNav.includes('patients') && !cccNav.includes('finance'));
   const cccHtml = String(run(`contentFor('cccdesk',{},AUTH.user)`));
-  ok('CCC Desk states the referral workflow is paused pending review',
-    /CCC \/ PSC/i.test(cccHtml) && cccHtml.includes('Referral workflow paused') && !cccHtml.includes('ccc-new-referral-modal'));
+  ok('CCC Desk offers the online referral workflow without legacy submission controls',
+    /CCC \/ PSC/i.test(cccHtml) && cccHtml.includes('Check online referral desk') && !cccHtml.includes('ccc-new-referral-modal'));
   ok('CCC Clinician is denied full patient register',
     String(run(`contentFor('patients',{},AUTH.user)`)).includes('Access denied'));
 

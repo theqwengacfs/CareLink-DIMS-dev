@@ -628,6 +628,14 @@ const RBAC = {
     // role definitions; a delegation cannot turn a field role into the MCM.
     if(user.roleId==='mcm')set.add('patient.enrol');else set.delete('patient.enrol');
     if(user.roleId==='coordinator')set.add('patient.view.clinical');
+    // The online referral desk has its own server-side role and facility
+    // checks. Keep its navigation available to these existing roles even when
+    // the installation still carries an older role catalogue. An explicit
+    // denial remains authoritative; this does not grant any facility access.
+    if(['mcm','countyadmin','ccc.clinician','caregiver','coordinator','chw'].includes(user.roleId)){
+      const denied=Array.isArray(ov.deny)&&ov.deny.some(p=>p==='*'||p==='ccc.*'||p==='ccc.desk');
+      if(denied)set.delete('ccc.desk');else set.add('ccc.desk');
+    }
     return set;
   },
 

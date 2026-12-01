@@ -1,0 +1,81 @@
+/* Synthetic mock-KV test of a single clinician-seat confirmation. Never
+   connects to a hosted installation or activates an actual staff member. */
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import {clinicalFixture} from './clinical-api-fixture.mjs';
+const f=await clinicalFixture({referralDesk:true});
+const chief=f.tokens.chief,mcm=f.tokens['mcm.kisumu'],admin=f.tokens['kisumu.admin'];
+const username='ccc.jootrh',seatId='synthetic-unconfirmed-clinician',facilityId='synthetic-facility';
+f.change(s=>{
+ s.db.users.push({id:seatId,username,name:'Synthetic unconfirmed seat',roleId:'ccc.clinician',countyId:'kisumu',areaIds:[],status:'unconfirmed',active:false,unconfirmed:true});
+ s.db.referralEntities=[{id:facilityId,name:'Synthetic facility',county:'Kisumu',active:true,status:'verified'}];
+});
+const before=f.state(),otherCreds=JSON.stringify(before.creds),otherUsers=JSON.stringify(before.db.users.filter(u=>u.id!==seatId));
+const post=(route,token,body)=>f.call(route,{method:'POST',token,body});
+const payload={username,name:'Synthetic Clinician',password:f.passwords.chief,confirm:'CONFIRM CLINICIAN'};
+let reads=0;const originalFetch=globalThis.fetch;globalThis.fetch=(...args)=>{reads++;return originalFetch(...args);};
+process.env.VERCEL_ENV='preview';assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,404);assert.equal(reads,0,'preview must not read the shared root');
+process.env.VERCEL_ENV='production';process.env.CARELINK_HOSTED_REFERRALS='disabled-v1';
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,404);assert.equal((await post('admin/referral-seat/recover',chief,payload)).status,404);assert.equal(reads,0,'rollback must not read the shared root');
+delete process.env.CARELINK_HOSTED_REFERRALS;globalThis.fetch=originalFetch;
+assert.equal((await post('admin/referral-seat/confirm',mcm,payload)).status,403);
+assert.equal((await post('admin/referral-seat/confirm',chief,{...payload,password:'wrong'})).status,403);
+assert.equal((await post('admin/referral-seat/confirm',chief,{...payload,confirm:''})).status,400);
+assert.equal((await post('admin/referral-seat/confirm',chief,{...payload,username:'director'})).status,409);
+f.change(s=>{s.db.users.push({...s.db.users.find(u=>u.id===seatId),id:'duplicate-seat'});});
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'ambiguous seat must not be changed');
+f.change(s=>{s.db.users=s.db.users.filter(u=>u.id!=='duplicate-seat');s.db.users.find(u=>u.id===seatId).hash='synthetic-legacy-hash';});
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'legacy local credential material must be preserved');
+f.change(s=>{delete s.db.users.find(u=>u.id===seatId).hash;s.creds['synthetic-alias']={id:seatId,username:'synthetic-alias'};});
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'credential alias for the same identity must not be overwritten');
+f.change(s=>{delete s.creds['synthetic-alias'];s.creds['CCC.JOOTRH']={id:'other-id',username:'CCC.JOOTRH'};});
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'case variant credentials must not be duplicated');
+f.change(s=>{delete s.creds['CCC.JOOTRH'];s.audit=Array(5000).fill({synthetic:true});});
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,503,'full audit history must not be truncated');
+f.change(s=>{s.audit=before.audit;});
+f.onCommit(()=>f.change(s=>{s.db.meta.syntheticConcurrentMarker='preserved';}));
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'a stale confirmation must not overwrite a concurrent change');
+assert.equal(f.state().db.meta.syntheticConcurrentMarker,'preserved');assert.equal(f.state().creds[username],undefined);
+f.loseNextCommitResponse();assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,503);
+let state=f.state();assert.equal(state.db.users.find(u=>u.id===seatId).unconfirmed,false);assert.ok(state.creds[username]);
+assert.equal(JSON.stringify(Object.fromEntries(Object.entries(state.creds).filter(([k])=>k!==username))),otherCreds,'other credentials are retained');
+assert.equal(JSON.stringify(state.db.users.filter(u=>u.id!==seatId)),otherUsers,'other users are retained');
+assert.equal(state.workspaceFlowLedger,undefined,'confirming a seat never grants a referral desk');
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'repeat cannot replace a credential');
+assert.equal((await post('admin/referral-seat/recover',mcm,{username,password:f.passwords.chief})).status,403);
+assert.equal((await post('admin/referral-seat/recover',chief,{username,password:'wrong'})).status,403);
+let r=await post('admin/referral-seat/recover',chief,{username,password:f.passwords.chief});assert.equal(r.status,200,JSON.stringify(r.body));
+const issued=r.body.issued;assert.equal(issued.username,username);assert.ok(issued.tempPassword);
+assert.equal(JSON.stringify(f.state().referralSeatPacks).includes(issued.tempPassword),false,'recovery copy is encrypted');
+const savedCred=structuredClone(f.state().creds[username]),savedPack=structuredClone(f.state().referralSeatPacks[username]);
+for(const mutate of [s=>{s.creds[username].revokedAt='2030-01-01T00:00:00Z';},s=>{s.creds[username].temporary.expiresAt=Date.now()-1;},s=>{s.creds[username].temporary.expiresAt='invalid';},s=>{s.referralSeatPacks[username].expiresAt=Date.now()-1;}]){
+ f.change(mutate);assert.equal((await post('admin/referral-seat/recover',chief,{username,password:f.passwords.chief})).status,404,'revoked, malformed or expired credentials must not be recovered');
+ f.change(s=>{s.creds[username]=structuredClone(savedCred);s.referralSeatPacks[username]=structuredClone(savedPack);});
+}
+const rogue=await f.call('state',{method:'PUT',token:chief,body:{patches:[{c:'referralSeatPacks',id:username,set:{value:'tampered'}}]}});
+assert.equal(rogue.body.rejected[0].reason,'server_owned_security');
+const snapshot=await f.call('state',{token:chief});assert.equal(snapshot.body.db.referralSeatPacks,undefined,'recovery material is not exposed as a collection');
+f.change(s=>{s.db.meta.syntheticPadding='x'.repeat(140000);});
+assert.equal((await post('admin/referral-seat/recover',chief,{username,password:f.passwords.chief})).status,200);
+const live=f.kv.get('carelink_cloud_v66'),current=f.state(),head=JSON.parse(live).head;
+assert.ok(head.referralSeatRecoveryDigest,'compressed head records the credential recovery digest');
+const old=structuredClone(current);delete old.referralSeatPacks;
+const shardJson=JSON.stringify(old),shardKey='synthetic-seat-old-shard';
+f.kv.set(shardKey,zlib.gzipSync(Buffer.from(shardJson)).toString('base64'));
+const manifest=JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:current.rev,saved:current.saved,shardCount:1,shardKeys:['synthetic-seat-missing'],shardDigests:['bad'],prevShardKeys:[shardKey],snapshotDigest:crypto.createHash('sha256').update(shardJson).digest('hex'),head});
+const {__resetCloudCachesForTests}=await import('../../api/index.js');
+try{f.kv.set('carelink_cloud_v66',manifest);__resetCloudCachesForTests();assert.equal((await post('admin/referral-seat/recover',chief,{username,password:f.passwords.chief})).status,503,'reconstruction without the recovery pack must fail');assert.equal(f.kv.get('carelink_cloud_v66'),manifest);}
+finally{f.kv.set('carelink_cloud_v66',live);__resetCloudCachesForTests();}
+const signIn=await f.call('auth/login',{method:'POST',body:{username,password:issued.tempPassword}});assert.equal(signIn.status,200,JSON.stringify(signIn.body));
+const clinician=signIn.body.token;
+assert.equal((await post('admin/referral-seat/recover',chief,{username,password:f.passwords.chief})).status,404,'a used credential cannot be recovered');
+r=await f.call('auth/change-password',{method:'POST',token:clinician,body:{current:issued.tempPassword,password:'Synthetic#ClinicianPrivate2032!'}});assert.equal(r.status,200,JSON.stringify(r.body));
+assert.equal((await f.call('workspace-flows/patients?q=synthetic',{token:clinician})).status,403,'a confirmed account has no referral desk without both grants');
+const op=(token,command,payload,requestId)=>post('workspace-flows',token,{command,payload,requestId});
+assert.equal((await op(mcm,'desk.permit',{id:seatId,facilityId},'synthetic-seat-permit')).status,200);
+assert.equal((await op(admin,'desk.authorize',{id:seatId,facilityId},'synthetic-seat-authorize')).status,200);
+assert.equal((await f.call('workspace-flows/patients?q=SYNTHETIC-long',{token:clinician})).status,200);
+assert.equal((await post('admin/referral-seat/confirm',chief,payload)).status,409,'a private credential cannot be replaced');
+delete process.env.VERCEL_ENV;
+console.log('Clinician seat: chief attestation, preserved accounts, lost-response recovery and separate facility grants passed against mock KV.');
