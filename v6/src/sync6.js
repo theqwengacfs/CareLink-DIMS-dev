@@ -61,11 +61,14 @@ const SYNC = {
       let s = String(url || '');
       if(s.startsWith('/api/')) s = s.slice(1);
       const origin = (typeof CANONICAL_HOST !== 'undefined' && CANONICAL_HOST.origin) ? CANONICAL_HOST.origin : 'https://care-link-dims-dev-three.vercel.app';
+      /* A loopback host is this machine, never a phone. The old check sent every
+         local development server other than :3000/:5173 straight to the official
+         hosted backend, so signing in on 127.0.0.1 contacted production. Only a
+         packaged shell (capacitor:/file:) has no same-origin API to use. */
       const isNative = typeof location !== 'undefined' && (
         location.protocol === 'capacitor:' ||
         location.protocol === 'file:' ||
-        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform)) ||
-        (location.hostname === 'localhost' && location.port !== '3000' && location.port !== '5173')
+        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform))
       );
       if(isNative && /^api\//.test(s)){
         return origin + '/' + s;

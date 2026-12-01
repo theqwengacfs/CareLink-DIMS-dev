@@ -48,7 +48,8 @@
     "preview:team": "node v6/experimental/team-preview/server.mjs",
     "test:team-preview": "node v6/test/team-preview-server.mjs",
     "test:workspace-flows-experimental": "node v6/test/referral-recovery.mjs && node v6/test/referral-hosted-ui.mjs && node v6/test/workspace-flows-experimental.mjs && node v6/test/hosted-referral-api.mjs && node v6/test/hosted-referral-seat-api.mjs",
-    "test:browser:team-preview": "node v6/test/team-preview-browser.mjs"
+    "test:browser:team-preview": "node v6/test/team-preview-browser.mjs",
+    "test:browser:all": "node v6/test/browser-suites.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",

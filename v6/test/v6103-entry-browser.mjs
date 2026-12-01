@@ -308,7 +308,12 @@ try{
   const viewGeometry=await page.evaluate(()=>{const s=document.querySelector('.app.shell'),c=document.querySelector('#content'),b=document.querySelector('.topbar');return {top:c.getBoundingClientRect().top,bar:b.getBoundingClientRect().bottom,scroll:s.scrollTop};});
   assert.ok(viewGeometry.top<=viewGeometry.bar+8 && viewGeometry.top>=viewGeometry.bar-1,JSON.stringify(viewGeometry));
   await page.evaluate(()=>NAVP.expandTemporarily());
-  await page.locator('#content').click({position:{x:20,y:20}});await page.waitForSelector('.app.shell.np-rail');
+  /* A click into the workspace is not a scroll gesture: the held expansion must
+     survive it, and the next deliberate scroll is what folds the pane. */
+  await page.locator('#content').click({position:{x:20,y:20}});await page.waitForTimeout(150);
+  assert.equal(await page.locator('.app.shell').evaluate(el=>el.classList.contains('np-rail')),false,'a workspace click leaves a held expansion open');
+  await page.locator('#content').hover({position:{x:20,y:20}});await page.mouse.wheel(0,180);
+  await page.waitForSelector('.app.shell.np-rail');
   // One-account confidential export through the real Chief form/download path.
   await page.evaluate(()=>go('staffaccounts'));await page.waitForFunction(()=>ENTRY_ADMIN.rosterLoaded&&!ENTRY_ADMIN.busy);
   await page.locator('[data-act="entry-export-open"][data-username="caregiver.ombeyi"]').click();
