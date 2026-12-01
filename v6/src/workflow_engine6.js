@@ -224,7 +224,11 @@ const WORKFLOW_ENGINE = {
     if (this._cache.sig !== sig) {
       this._cache = { sig, byKey: Object.create(null), prioByKey: Object.create(null) };
     }
-    const pKey = `${user.id}:${user.roleId}:${user.countyId}:${(user.permOverrides?.grant||[]).join(',')}:${(user.permOverrides?.deny||[]).join(',')}`;
+    /* A malformed override must not throw here: a single bad row would take
+       down the whole task view for that account. Coerce to an empty list; the
+       permission decisions themselves fail closed elsewhere. */
+    const ovList = v => Array.isArray(v) ? v : [];
+    const pKey = `${user.id}:${user.roleId}:${user.countyId}:${ovList(user.permOverrides?.grant).join(',')}:${ovList(user.permOverrides?.deny).join(',')}`;
     if (this._cache.prioByKey[pKey]) return this._cache.prioByKey[pKey];
     const db = DB.db;
     const tasks = [];
