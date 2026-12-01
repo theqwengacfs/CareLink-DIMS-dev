@@ -157,5 +157,47 @@ assert.deepEqual(reasons(await fixture.call('state', {
   body: { patches: [{ c: 'accountRequests', id: 'synthetic-queue-row', set: { status: 'approved' } }] },
 })), ['account_queue_server_owned'], 'a field role cannot decide a request');
 
+/* Gating the write is only half the boundary: the stored rows were still
+   returned to every signed-in role. Budgets, payroll/contract fields, leave
+   reasons and supplier contacts must not be readable by a role that may not
+   change them, while the owning role and the person's own row stay visible. */
+fixture.change((s) => {
+  s.db.budgets = [{ id: 'synthetic-read-budget', note: 'SYNTHETIC-READ-BUDGET', amount: 1 }];
+  s.db.employees = [{ id: 'synthetic-read-emp', userId: 'fx-someone-else',
+    username: 'someone.else', contract: 'SYNTHETIC-READ-CONTRACT' }];
+  s.db.leaveRequests = [{ id: 'synthetic-read-leave', userId: 'fx-someone-else',
+    reason: 'SYNTHETIC-READ-LEAVE-REASON' }];
+  s.db.adminOpsSuppliers = [{ id: 'synthetic-read-supplier', contact: 'SYNTHETIC-READ-CONTACT' }];
+});
+const readState = async (user) => JSON.stringify((await fixture.call('state', { token: fixture.tokens[user] })).body);
+const leaked = await readState(caregiver);
+for (const secret of ['SYNTHETIC-READ-BUDGET', 'SYNTHETIC-READ-CONTRACT',
+  'SYNTHETIC-READ-LEAVE-REASON', 'SYNTHETIC-READ-CONTACT']) {
+  assert.equal(leaked.includes(secret), false, `a field role must not receive ${secret}`);
+}
+/* An ungoverned-but-owned row is still readable: a person keeps their own
+   record even without the capability that governs the collection. */
+fixture.change((s) => {
+  const id = s.db.users.find((u) => u.username === caregiver).id;
+  s.db.leaveRequests = [{ id: 'synthetic-own-leave', userId: id, reason: 'SYNTHETIC-OWN-LEAVE' },
+    { id: 'synthetic-other-leave', userId: 'fx-someone-else', reason: 'SYNTHETIC-OTHER-LEAVE' }];
+});
+const ownView = await readState(caregiver);
+assert.equal(ownView.includes('SYNTHETIC-OWN-LEAVE'), true, 'a person keeps their own leave record');
+assert.equal(ownView.includes('SYNTHETIC-OTHER-LEAVE'), false, "another person's leave stays withheld");
+/* The HR role is the legitimate owner of the staff register, so the same
+   filter must not lock it out. The fixture resolves the role from the
+   credential record, so both are updated the way a real role change would. */
+fixture.change((s) => {
+  const uname = 'synthetic-director.localtest';
+  s.db.users.find((u) => u.username === uname).roleId = 'hr';
+  s.creds[uname].roleId = 'hr';
+  s.db.employees = [{ id: 'synthetic-hr-emp-1', contract: 'SYNTHETIC-HR-CONTRACT-1' },
+    { id: 'synthetic-hr-emp-2', contract: 'SYNTHETIC-HR-CONTRACT-2' }];
+});
+const hrView = await readState('synthetic-director.localtest');
+assert.equal(hrView.includes('SYNTHETIC-HR-CONTRACT-1'), true, 'HR must still read the staff register');
+assert.equal(hrView.includes('SYNTHETIC-HR-CONTRACT-2'), true, 'HR must still read the whole register');
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, and forged request records are refused.');

@@ -2654,6 +2654,24 @@ function scopedDbForSession(db, state, sess) {
         (Array.isArray(e.visibleTo) && e.visibleTo.map(String).includes(scope.userId));
     });
   }
+  /* The write gate on these collections is not enough on its own: budgets,
+     payroll fields, leave reasons and supplier contacts were still being
+     returned to every signed-in role. Read access follows the same capability
+     that governs the write, so a role that may not change a record does not
+     receive it either. Records a person owns are kept: their own leave, their
+     own employee row and their own requests. */
+  for (const [name, cap] of COLLECTION_CAPABILITY) {
+    if (!Array.isArray(copy[name])) continue;
+    if (capabilityAllowed(capabilityAccount(state, sess), cap,
+      COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())
+      || SYSTEM_ADMIN_ROLES.has(scope.roleId)) continue;
+    copy[name] = copy[name].filter(row => row && (
+      String(row.userId || '') === scope.userId ||
+      String(row.employeeId || '') === scope.userId ||
+      String(row.requestedBy || '') === scope.userId ||
+      String(row.ownerId || '') === scope.userId ||
+      String(row.username || '').toLowerCase() === scope.username));
+  }
   return copy;
 }
 
