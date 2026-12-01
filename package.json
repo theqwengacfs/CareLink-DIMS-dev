@@ -43,6 +43,7 @@
     "test:browser:visual-three": "node v6/test/visual-three-browser.mjs",
     "test:browser:workspace-visual": "node v6/test/account-identity-browser.mjs && node v6/test/workspace-visual-browser.mjs",
     "test:synthetic-demo-4444": "node --max-old-space-size=1400 v6/test/synthetic-demo-4444.cjs",
+    "test:synthetic-4444-capacity": "node --max-old-space-size=4096 v6/test/synthetic-4444-capacity.cjs",
     "test:rules-lab": "node v6/test/synthetic-rules-lab.mjs && node v6/test/synthetic-rules-lab-server.mjs",
     "lab:rules": "node v6/experimental/rules-lab/server.mjs",
     "preview:team": "node v6/experimental/team-preview/server.mjs",
