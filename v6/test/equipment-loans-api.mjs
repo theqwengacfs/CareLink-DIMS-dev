@@ -27,8 +27,35 @@ assert.equal((await command(custodian,'register',{countyId:'kisumu',name:'Synthe
 let asset=(await ok(custodian,'register',{countyId:'kisumu',name:'Synthetic charger',count:1,legacyItemId:'synthetic-asset',confirmPhysicalCount:true})).record;
 assert.equal((await command(custodian,'register',{countyId:'kisumu',name:'Duplicate',count:1,legacyItemId:'synthetic-asset',confirmPhysicalCount:true})).status,409);
 assert.equal((await read(caregiver)).body.assets[0].available,1);
+/* The legacy asset register must not accept an unrelated authenticated role.
+   A finance account holds no inventory.manage, so its edit is refused with a
+   named reason and the stored row is untouched. */
 const legacyEdit=await f.call('state',{method:'PUT',token:f.tokens[finance],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:500}}]}});
-assert.equal(legacyEdit.body.rejected.length,0,'legacy inventory write authorization remains an identified gap');
+assert.equal(legacyEdit.body.rejected.length,1,'an unrelated role cannot rewrite legacy inventory');
+assert.equal(legacyEdit.body.rejected[0].reason,'inventory_authority_required');
+assert.equal(f.state().db.inventoryItems.find(i=>i.id==='synthetic-asset').qty,99,'the refused patch left the stored row intact');
+/* A role that does hold inventory.manage may still adjust it. */
+const permittedEdit=await f.call('state',{method:'PUT',token:f.tokens['kisumu.admin'],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:120}}]}});
+assert.equal(permittedEdit.body.rejected.length,0,JSON.stringify(permittedEdit.body));
+assert.equal(f.state().db.inventoryItems.find(i=>i.id==='synthetic-asset').qty,120,'the permitted adjustment is stored');
+/* An explicit account denial wins over the role grant, and a malformed
+   override is treated as no permission rather than as an accident of parsing. */
+f.change(s=>{const u=s.db.users.find(x=>x.username==='kisumu.admin');u.permOverrides={deny:['inventory.manage'],grant:[]};});
+const deniedEdit=await f.call('state',{method:'PUT',token:f.tokens['kisumu.admin'],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:999}}]}});
+assert.equal(deniedEdit.body.rejected[0]?.reason,'inventory_authority_required','an explicit denial overrides the role');
+assert.equal(f.state().db.inventoryItems.find(i=>i.id==='synthetic-asset').qty,120);
+f.change(s=>{const u=s.db.users.find(x=>x.username==='kisumu.admin');u.permOverrides={deny:['inventory.*'],grant:['inventory.manage']};});
+assert.equal((await f.call('state',{method:'PUT',token:f.tokens['kisumu.admin'],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:999}}]}})).body.rejected[0]?.reason,'inventory_authority_required','a wildcard denial also wins');
+f.change(s=>{const u=s.db.users.find(x=>x.username==='kisumu.admin');u.permOverrides={deny:'inventory.manage',grant:[]};});
+assert.equal((await f.call('state',{method:'PUT',token:f.tokens['kisumu.admin'],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:999}}]}})).body.rejected[0]?.reason,'inventory_authority_required','a malformed override grant is refused');
+/* An administrator can delegate the capability to a named account. */
+f.change(s=>{const u=s.db.users.find(x=>x.username==='synthetic-finance.localtest');u.permOverrides={deny:[],grant:['inventory.manage']};});
+const grantedEdit=await f.call('state',{method:'PUT',token:f.tokens[finance],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:130}}]}});
+assert.equal(grantedEdit.body.rejected.length,0,JSON.stringify(grantedEdit.body));
+assert.equal(f.state().db.inventoryItems.find(i=>i.id==='synthetic-asset').qty,130,'a delegated grant is honoured');
+f.change(s=>{const u=s.db.users.find(x=>x.username==='synthetic-finance.localtest');delete u.permOverrides;});
+f.change(s=>{const u=s.db.users.find(x=>x.username==='kisumu.admin');delete u.permOverrides;});
+assert.equal((await f.call('state',{method:'PUT',token:f.tokens[finance],body:{patches:[{c:'inventoryItems',id:'synthetic-asset',set:{qty:999}}]}})).body.rejected[0]?.reason,'inventory_authority_required','removing the grant restores the refusal');
 assert.equal((await read(caregiver)).body.assets[0].available,1,'legacy edits do not alter counted loan capacity');
 assert.equal((await read(homa)).body.assets.length,0);
 assert.equal((await command(homa,'request',{assetId:asset.id,quantity:1,purpose:'Synthetic task',dueDate:'2099-01-01'})).status,403);

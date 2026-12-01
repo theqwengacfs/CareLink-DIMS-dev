@@ -1944,6 +1944,26 @@ function authorizedDossier(record, db) {
     version.patientId===record.patientId && version.cycleId===record.cycleId && version.by===record.authorizedBy &&
     JSON.stringify(version.fields)===JSON.stringify(record.fields));
 }
+/* Legacy inventory rows are the Foundation's physical asset register. Until a
+   server-owned equipment command owns them, only the roles whose current
+   account carries `inventory.manage` may change a row, and an explicit account
+   denial always wins over a role grant. Quantities are held work: a silent
+   refusal could lose a genuine adjustment, so the refusal names the reason. */
+const INVENTORY_WRITE_ROLES = new Set(['chief', 'countyadmin', 'mediahead', 'procurement', 'procure', 'it', 'admin']);
+function inventoryWriteAllowed(state, sess) {
+  const scope = principalScope(state, sess);
+  const user = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find(u => u && String(u.username || '').toLowerCase() === scope.username);
+  if (!user) return false;
+  const overrides = user.permOverrides;
+  if (overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides))) return false;
+  const deny = overrides?.deny, grant = overrides?.grant;
+  if ((deny != null && !Array.isArray(deny)) || (grant != null && !Array.isArray(grant))) return false;
+  const covers = p => p === 'inventory.manage' || p === 'inventory.*' || p === '*';
+  if ((deny || []).some(covers)) return false;
+  return INVENTORY_WRITE_ROLES.has(scope.roleId) || (grant || []).some(covers);
+}
+
 function clinicalPatchPolicy(patch, db, sess) {
   const current=(Array.isArray(db[patch.c])?db[patch.c]:[]).find(r=>r?.id===patch.id);
   const set=safeObject(patch.set), next={...(current||{}),...set};
@@ -5570,6 +5590,11 @@ async function handleRequest(req, res) {
       // Legacy pharmacy and TB mutations have no reviewed server-owned command.
       if(['clinicalRx','stockLots','stockMoves','tbRequests','tbDispenses','tbStockCounts','tbFindings'].includes(p.c)){
         rejected.push({index,c:p.c,id:p.id,reason:'pharmacy_tb_workflow_paused'});continue;
+      }
+      // The legacy asset register is still a client-owned collection. Keep the
+      // rows, but require the current account's inventory.manage permission.
+      if(p.c==='inventoryItems' && !inventoryWriteAllowed(state,sess)){
+        rejected.push({index,c:p.c,id:p.id,reason:'inventory_authority_required'});continue;
       }
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
