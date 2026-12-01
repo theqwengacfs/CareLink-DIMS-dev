@@ -5703,8 +5703,16 @@ async function handleRequest(req, res) {
         // by this check; the complete form permission model remains open.
         if (p.c === 'formRecords' && ((!p.del && idx < 0) || (idx >= 0 && ['draft','returned'].includes(col[idx].status)))) {
           const account = (state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === sess.username);
-          const denied = account?.permOverrides?.deny;
-          if (Array.isArray(denied) && denied.includes('form.create')) {
+          // A malformed override must not become an accidental grant: an
+          // unrecognisable restriction refuses the write instead of skipping
+          // the denial, matching conditionCapability and mcmNoteVisibility.
+          const overrides = account?.permOverrides;
+          const malformed = overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides));
+          const denied = overrides?.deny;
+          const deniedList = Array.isArray(denied) ? denied : [];
+          const malformedDeny = denied != null && !Array.isArray(denied);
+          if (malformed || malformedDeny ||
+              deniedList.some(p => p === 'form.create' || p === 'form.*' || p === '*')) {
             rejected.push({index, c:p.c, id:p.id, reason:'form_create_denied'});
             continue;
           }
