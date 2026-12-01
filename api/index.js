@@ -1952,6 +1952,8 @@ function authorizedDossier(record, db) {
 const INVENTORY_WRITE_ROLES = new Set(['chief', 'countyadmin', 'mediahead', 'procurement', 'procure', 'it', 'admin']);
 function inventoryWriteAllowed(state, sess) {
   const scope = principalScope(state, sess);
+  // Match the equipment-ledger contract: an unresolved identity is not staff.
+  if (!scope.userId || !scope.username) return false;
   const user = (Array.isArray(state.db?.users) ? state.db.users : [])
     .find(u => u && String(u.username || '').toLowerCase() === scope.username);
   if (!user) return false;
