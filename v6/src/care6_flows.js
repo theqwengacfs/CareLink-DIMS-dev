@@ -1008,6 +1008,7 @@ const ROLE_CTX = {
       caregiver: {
         'Overview':'My Field Care Desk',
         'Patients & field':'My Assigned Households',
+        'Partner & referral':'Approved Household Referrals',
         'Ministry & teams':'My Ministry Area Team',
         'Hospital operations':'Hospital Escorts & Clinics',
         'Care centre':'Homestay & Respite Handover',
@@ -1018,6 +1019,7 @@ const ROLE_CTX = {
       chw: {
         'Overview':'My CHV Community Desk',
         'Patients & field':'My Community Households',
+        'Partner & referral':'Approved Community Referrals',
         'Ministry & teams':'Area Outreach Team',
         'Hospital operations':'Clinic Escort Requests',
         'Care centre':'Respite & Care Handover',
@@ -1028,6 +1030,7 @@ const ROLE_CTX = {
       coordinator: {
         'Overview':`${cLabel} Area Coordination`,
         'Patients & field':'Area Households & Visits',
+        'Partner & referral':'Approved Area Referrals',
         'Ministry & teams':'Area Caregivers & Visit Days',
         'Hospital operations':'Area Hospital Referrals',
         'Care centre':'Care Centre Placements',
@@ -1245,20 +1248,20 @@ const ROLE_CTX = {
         pdca:'30-Day & 120-Day PDCA', households:'Households & Care Chains', programdays:'Household Programme Days',
         teams:'My Area Team & Visit Days', care:'Homestay Bed & Handover', careplans:'Beneficiary Care Plans',
         reports:'My Area Visit Summary', recognition:'My C-DIMS Coins', weather:'Field Weather Board',
-        repeat:'Returning Beneficiary Check', calendar:'My Visit & Clinic Calendar',
+        repeat:'Returning Beneficiary Check', cccdesk:'Approved Household Referrals', calendar:'My Visit & Clinic Calendar',
         messages:'Area Team & Nurse Inbox', settings:'My Tablet & Field Preferences', leave:'My Leave & Reliever Plan',
         handover:'Household Reliever Handover', workplans:'My Monthly Field Plan'
       },
       chw: {
         home:'CHV Community Home', smartflow:'CHV Household Smart Workflow', monday:`${cShort} Monday Field Sync`,
         patients:'My Community Households', visits:'Household Wellness Visits', drafts:'My Community Drafts',
-        calendar:'Community Visit Calendar', messages:'Coordinator & Nurse Inbox', settings:'My CHV Preferences',
+        cccdesk:'Approved Community Referrals', calendar:'Community Visit Calendar', messages:'Coordinator & Nurse Inbox', settings:'My CHV Preferences',
         leave:'My Availability & Leave'
       },
       coordinator: {
         home:`${cShort} Area Coordinator Home`, smartflow:'Area Coordination Smart QA', monday:`${cShort} Monday Area Agenda`,
         attention:'Area Household Escalations', patients:'Ministry Area Caseload', visits:'Area Caregiver Visits',
-        bmiboard:'Area BMI & Nutrition Watch', pdca:'Area PDCA & Graduation Queue', teams:'Area Caregiver Teams & Days',
+        bmiboard:'Area BMI & Nutrition Watch', pdca:'Area PDCA & Graduation Queue', teams:'Area Caregiver Teams & Days', cccdesk:'Approved Area Referrals',
         drafts:'Area Coordination Drafts', calendar:'Area Visit & Sitting Calendar', messages:'Caregiver & County Inbox',
         settings:'Coordinator Console Settings'
       },

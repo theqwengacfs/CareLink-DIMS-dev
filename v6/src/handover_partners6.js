@@ -188,8 +188,7 @@ const HANDOVER_PARTNERS = {
   renderCccDesk(user, params={}){
     if(!RBAC.can(user,'ccc.desk',{}).ok) return deniedPanel('ccc.desk');
     if(typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) return DEV_REFERRALS.render(user);
-    return pageHead('CCC / PSC & Hospital Clinician Referral Desk', 'Referral submission, feedback and history are paused pending clinical and privacy review.') +
-      card('Referral workflow paused', '<p>Do not enter or send patient information here. Use your organisation’s authorised alternative process. No notification or referral is transmitted from this screen. Existing online records are retained but unavailable pending review.</p>');
+    return HOSTED_REFERRALS.page(user);
   },
 
   /* =====================================================================

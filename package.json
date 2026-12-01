@@ -18,7 +18,7 @@
     "test:surface": "node tools/audit-surface-ink.cjs",
     "test:themes": "node tools/audit-theme-catalogue.cjs",
     "test:tabs": "node tools/audit-tab-ink.cjs",
-    "test:clinical": "node v6/test/clinical-workflow.js && node v6/test/clinical-api.mjs && node v6/test/cycle-file-api.mjs && node v6/test/audit-state-preservation.mjs && node v6/test/audit-retention.mjs && node v6/test/cloud-save-readable-limits.mjs && node v6/test/clinical-soap-api.mjs && node v6/test/clinical-soap-correction-unit.mjs && node v6/test/clinical-soap-correction-api.mjs && node v6/test/clinical-sync.js && node v6/test/clinical-ui.js",
+    "test:clinical": "node v6/test/clinical-workflow.js && node v6/test/clinical-api.mjs && node v6/test/cycle-file-api.mjs && node v6/test/audit-state-preservation.mjs && node v6/test/audit-retention.mjs && node v6/test/cloud-save-readable-limits.mjs && node v6/test/cloud-large-shard-retention.mjs && node v6/test/clinical-soap-api.mjs && node v6/test/clinical-soap-correction-unit.mjs && node v6/test/clinical-soap-correction-api.mjs && node v6/test/clinical-sync.js && node v6/test/clinical-ui.js",
     "test:equipment-loans": "node v6/test/equipment-loans-api.mjs && node v6/test/equipment-loans-ui.mjs",
     "test:state-patch-accounting": "node v6/test/state-patch-accounting.mjs",
     "test:experimental-queue": "node v6/test/experimental-encrypted-queue.mjs && node v6/test/experimental-operation-journal.mjs && node v6/test/experimental-batch-journal.mjs && node v6/test/experimental-device-transport.mjs",
@@ -47,7 +47,7 @@
     "lab:rules": "node v6/experimental/rules-lab/server.mjs",
     "preview:team": "node v6/experimental/team-preview/server.mjs",
     "test:team-preview": "node v6/test/team-preview-server.mjs",
-    "test:workspace-flows-experimental": "node v6/test/workspace-flows-experimental.mjs",
+    "test:workspace-flows-experimental": "node v6/test/referral-recovery.mjs && node v6/test/referral-hosted-ui.mjs && node v6/test/workspace-flows-experimental.mjs && node v6/test/hosted-referral-api.mjs && node v6/test/hosted-referral-seat-api.mjs",
     "test:browser:team-preview": "node v6/test/team-preview-browser.mjs"
   },
   "dependencies": {

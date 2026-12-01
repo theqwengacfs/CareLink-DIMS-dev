@@ -22,7 +22,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
-import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand} from './workspace-flows.mjs';
+import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,cancelWorkspaceFlow} from './workspace-flows.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -1135,6 +1135,12 @@ function soapRecoveryDigest(state) {
 function equipmentLoanRecoveryDigest(state) {
   return sha256Hex(JSON.stringify(state.equipmentLoanLedger));
 }
+function workspaceFlowRecoveryDigest(state) {
+  return sha256Hex(JSON.stringify(state.workspaceFlowLedger));
+}
+function referralSeatRecoveryDigest(state) {
+  return sha256Hex(JSON.stringify(state.referralSeatPacks));
+}
 function devotionRecoveryDigest(state) {
   return sha256Hex(JSON.stringify(['devotionRosters','devotionMeetings','mondaySittingMinutes','devotionCommandReceipts']
     .map(name=>state.db?.[name])));
@@ -1195,6 +1201,10 @@ function recoverySnapshotMatchesHead(state, head) {
   // A prior loan snapshot may lack the operation receipt even when the
   // manifest's revision is current. Do not reconstruct it as current.
   if(head.equipmentLoanRecoveryDigest && equipmentLoanRecoveryDigest(state)!==head.equipmentLoanRecoveryDigest)return false;
+  // A referral ledger includes both decisions and idempotency receipts. Never
+  // adopt a candidate missing a committed decision, revocation or receipt.
+  if(head.workspaceFlowRecoveryDigest && workspaceFlowRecoveryDigest(state)!==head.workspaceFlowRecoveryDigest)return false;
+  if(head.referralSeatRecoveryDigest && referralSeatRecoveryDigest(state)!==head.referralSeatRecoveryDigest)return false;
   // A recovered devotion record and its retry receipts must come from the
   // same snapshot; otherwise retrying may repeat a previously committed action.
   if(head.devotionRecoveryDigest && devotionRecoveryDigest(state)!==head.devotionRecoveryDigest)return false;
@@ -1384,6 +1394,8 @@ function buildStateHead(state) {
     referenceMasterDigest: state.db && state.db.meta && state.db.meta.referenceMaster && state.db.meta.referenceMaster.digest || null,
     ...(state.soapCommandReceipts!==undefined ? {soapRecoveryDigest:soapRecoveryDigest(state)} : {}),
     ...(state.equipmentLoanLedger!==undefined ? {equipmentLoanRecoveryDigest:equipmentLoanRecoveryDigest(state)} : {}),
+    ...(state.workspaceFlowLedger!==undefined ? {workspaceFlowRecoveryDigest:workspaceFlowRecoveryDigest(state)} : {}),
+    ...(state.referralSeatPacks!==undefined ? {referralSeatRecoveryDigest:referralSeatRecoveryDigest(state)} : {}),
     ...(state.db?.devotionCommandReceipts!==undefined ? {devotionRecoveryDigest:devotionRecoveryDigest(state)} : {}),
     devices: state.devices || {},
     devicePolicyInstalled: Boolean(state.devicePolicyInstalled),
@@ -1754,12 +1766,16 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
   const writeNonce = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
   const prevShardKeys = Array.isArray(state._activeShardKeys) ? state._activeShardKeys : [];
   const retiredShardKeys = Array.isArray(state._prevShardKeys) ? state._prevShardKeys : [];
+  // The reader supports up to 64 parts. Never retain only a prefix of the
+  // previous generation: a truncated snapshot cannot be reconstructed.
+  if(prevShardKeys.length>64 || prevShardKeys.some(k=>typeof k!=='string'||!k))
+    throw new CloudStorageError('kv_invalid_state','The previous shard list is invalid; nothing was saved or replaced.');
   const shards = [];
   const shardKeys = [];
   const shardDigests = [];
   // For the interactive owner tool, smaller sequential uploads and a longer
   // timeout avoid saturating slow connections. Stay within the reader's 64-part
-  // limit, the 16-part previous-generation recovery limit, and the normal
+  // limit, the owner tool's conservative 16-part upload limit and the normal
   // maximum value size; no active key is modified here.
   const shardSize = ownerRecovery ? Math.max(128 * 1024, Math.ceil(b64.length / 16)) : CLOUD_SHARD_SIZE;
   if (shardSize > CLOUD_SHARD_SIZE) throw new CloudStorageError('kv_payload_too_large', 'The database is too large to save safely in 16 recovery shards. No recovery was committed.');
@@ -1782,7 +1798,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
     await Promise.all(shards.map((part, idx) => writeKvString(shardKeys[idx], part)));
   }
   const headObj = headSnapshot || buildStateHead(state);
-  const keepPrev = prevShardKeys.filter((k) => !shardKeys.includes(k)).slice(0, 16);
+  const keepPrev = prevShardKeys.filter((k) => !shardKeys.includes(k));
   let manifestPayload = JSON.stringify({
     format: CLOUD_SHARDED_FORMAT,
     shardCount: shards.length,
@@ -1965,7 +1981,7 @@ function clinicalPatchPolicy(patch, db, sess) {
 function sanitizeDbForClient(db) {
   if (!db || typeof db !== 'object') return db;
   const copy = { ...db };
-  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','mailboxes']) delete copy[key];
+  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes']) delete copy[key];
   if (Array.isArray(db.users)) {
     copy.users = db.users.map((u) => {
       const clean = { ...u };
@@ -3588,6 +3604,18 @@ async function handleRequest(req, res) {
       error:'Setup reset is paused to preserve existing data. Keep the online store and browser data intact and arrange authorized recovery review.'});
   }
 
+  // A disabled referral endpoint must not load the shared database merely to
+  // return 404. This also prevents preview deployments from reading the shared
+  // production KV root via these paths when a hosted flag is present.
+  if(['admin/referral-seat/confirm','admin/referral-seat/recover'].includes(route)&&
+     (TRIAL_MODE||process.env.VERCEL_ENV!=='production'||process.env.CARELINK_HOSTED_REFERRALS==='disabled-v1'))
+    return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+  if(['workspace-flows','workspace-flows/patients','workspace-flows/receipt','workspace-flows/cancel'].includes(route)){
+    const trialEnabled=TRIAL_MODE&&process.env.CARELINK_WORKSPACE_FLOWS_TRIAL==='experimental-v1';
+    const hostedEnabled=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&process.env.CARELINK_HOSTED_REFERRALS!=='disabled-v1';
+    if(!trialEnabled&&!hostedEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+  }
+
   const sinceParam = route === 'state' && method === 'GET' ? Number(urlObj.searchParams.get('since') || '0') : 0;
   const isHeadRoute = (
     ((route === 'health' || route === 'bootstrap' || route === 'rev' || route === 'session/whoami' || route === 'public/statistics' || route === 'public/status') && method === 'GET') ||
@@ -3875,6 +3903,63 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,domain:TRIAL_MODE ? 'lomamo.example' : OFFICIAL_EMAIL_DOMAIN,config:systemConfig(state),rows:staffExportRoster(sess, state).map(seat => ({
       ...credentialExportRow(state,seat), credentialStatus:state.creds[seat.username]?.revokedAt ? 'revoked' : state.creds[seat.username]?.privateSetAt ? 'private password set' : 'not yet issued / temporary'
     }))});
+  }
+  /* Confirm one existing placeholder seat without rebuilding accounts or
+     granting a referral desk. The Chief attests the actual person; the MCM and
+     county administrator still control the separate facility authorization. */
+  if (route === 'admin/referral-seat/confirm' && method === 'POST') {
+    const sess=await getSession(state,req),body=await readJsonBody(req);
+    if(!chiefReauthenticated(state,sess,body.password))return sendJson(res,403,{ok:false,code:'reauth_failed',error:'Chief session and private password required.'});
+    if(!state.setup||!isGloballyActivated(state))return sendJson(res,409,{ok:false,code:'not_activated',error:'The installation must be activated first.'});
+    const username=typeof body.username==='string'?body.username.trim().toLowerCase():'';
+    const seats=officialStructure.roster.filter(r=>r.username===username&&r.roleId==='ccc.clinician'&&r.unconfirmed===true);
+    const users=Array.isArray(state.db?.users)?state.db.users:[],matches=users.filter(u=>u&&typeof u.username==='string'&&u.username.toLowerCase()===username);
+    const seat=seats.length===1?seats[0]:null,user=matches.length===1?matches[0]:null;
+    const name=typeof body.name==='string'?body.name.trim():'';
+    if(body.confirm!=='CONFIRM CLINICIAN'||name.length<3||name.length>120||/[\r\n\x00-\x1f]/.test(name))
+      return sendJson(res,400,{ok:false,code:'confirmation_required',error:'Enter the confirmed clinician name and the explicit attestation.'});
+    if(!seat||!user||user.username!==username||typeof user.id!=='string'||!user.id||users.filter(u=>u&&u.id===user.id).length!==1||user.roleId!==seat.roleId||user.countyId!==seat.countyId||user.unconfirmed!==true||user.status!=='unconfirmed'||user.active===true||user.privacyPasswordSet||user.privacyPasswordAt||user.hash||user.salt)
+      return sendJson(res,409,{ok:false,code:'seat_not_available',error:'The existing unconfirmed seat is unavailable or ambiguous; no account was changed.'});
+    if(Object.entries(state.creds).some(([key,cred])=>key.toLowerCase()===username||(cred&&((typeof cred.username==='string'&&cred.username.toLowerCase()===username)||cred.id===user.id))))
+      return sendJson(res,409,{ok:false,code:'credential_exists',error:'A credential already exists for this seat or identity; it was not changed.'});
+    if(state.referralSeatPacks!==undefined&&(!state.referralSeatPacks||typeof state.referralSeatPacks!=='object'||Array.isArray(state.referralSeatPacks)))
+      return sendJson(res,503,{ok:false,code:'seat_recovery_invalid',error:'Seat recovery records require review; nothing was saved.'});
+    if(state.referralSeatPacks&&Object.hasOwn(state.referralSeatPacks,username))return sendJson(res,409,{ok:false,code:'seat_recovery_exists',error:'An existing seat recovery record was preserved; arrange account review.'});
+    if(!Array.isArray(state.audit)||state.audit.length>=5000||(state.db.audit!==undefined&&(!Array.isArray(state.db.audit)||state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; nothing was saved.'});
+    const tempPassword=generateStrongPassword(),{salt,digest}=hashPassword(tempPassword),now=nowISO();
+    const temporary=temporaryMetadata(state,sess.username);
+    state.creds[username]={id:user.id,username,name,roleId:seat.roleId,countyId:seat.countyId,areaIds:[],departmentId:seat.dept,
+      email:'',salt,digest,mustChange:true,temporary,sessionEpoch:crypto.randomBytes(16).toString('hex'),issuedAt:now,issuedBy:sess.username,updatedAt:now};
+    Object.assign(user,{name,unconfirmed:false,status:'active',active:true,mustChange:true,mustChangePassword:true,dpaFirstLoginRequired:true,provisioned:true,demo:false,seatConfirmedBy:sess.userId,seatConfirmedAt:now});
+    const issued={username,name,tempPassword,expiresAt:new Date(temporary.expiresAt).toISOString()};
+    state.referralSeatPacks=state.referralSeatPacks||{};
+    state.referralSeatPacks[username]=sealCredentialPack([issued],body.password,sess.username);
+    state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
+    state.deltas.push({rev:state.rev,at:now,actor:sess.username,patches:[{c:'users',id:user.id,set:{name,unconfirmed:false,status:'active',active:true,mustChange:true,mustChangePassword:true,dpaFirstLoginRequired:true,provisioned:true,demo:false,seatConfirmedBy:sess.userId,seatConfirmedAt:now}}]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+    appendServerAudit(state,sess.userId,'referral_seat.confirmed','user',user.id,'Chief confirmed one clinician seat; referral desk permission is not granted.',{deviceId:sess.deviceId});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,issued});
+  }
+  if (route === 'admin/referral-seat/recover' && method === 'POST') {
+    const sess=await getSession(state,req),body=await readJsonBody(req);
+    if(!chiefReauthenticated(state,sess,body.password))return sendJson(res,403,{ok:false,code:'reauth_failed',error:'Chief session and private password required.'});
+    const username=typeof body.username==='string'?body.username.trim().toLowerCase():'';
+    const seat=officialStructure.roster.find(r=>r.username===username&&r.roleId==='ccc.clinician'&&r.unconfirmed===true);
+    const pack=seat&&state.referralSeatPacks&&Object.hasOwn(state.referralSeatPacks,username)?state.referralSeatPacks[username]:null;
+    const rows=seat?openCredentialPack(pack,body.password,sess.username):null;
+    const cred=Object.hasOwn(state.creds,username)?state.creds[username]:null;
+    const row=Array.isArray(rows)&&rows.length===1&&rows[0]?.username===username?rows[0]:null;
+    const users=Array.isArray(state.db?.users)?state.db.users:[],matches=users.filter(u=>u&&typeof u.username==='string'&&u.username.toLowerCase()===username);
+    const user=matches.length===1?matches[0]:null;
+    if(!row||!cred||!user||user.username!==username||user.id!==cred.id||users.filter(u=>u&&u.id===user.id).length!==1||user.roleId!==seat.roleId||user.countyId!==seat.countyId||user.unconfirmed||user.active===false||user.status!=='active'||cred.roleId!==seat.roleId||cred.countyId!==seat.countyId||cred.revokedAt||!cred.mustChange||cred.privateSetAt||!cred.temporary||cred.temporary.usedAt||!Number.isFinite(Number(cred.temporary.expiresAt))||Number(cred.temporary.expiresAt)<=Date.now()||typeof row.tempPassword!=='string'||!verifyPassword(row.tempPassword,cred.salt,cred.digest))
+      return sendJson(res,404,{ok:false,code:'pack_unavailable',error:'No unused, unexpired clinician credential is available for recovery.'});
+    if(!Array.isArray(state.audit)||state.audit.length>=5000||(state.db.audit!==undefined&&(!Array.isArray(state.db.audit)||state.db.audit.length>=5000)))
+      return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; nothing was saved.'});
+    state.rev=(state.rev||0)+1;
+    appendServerAudit(state,sess.userId,'referral_seat.credential_recovered','user',cred.id,'Chief recovered an unused clinician temporary credential.',{deviceId:sess.deviceId});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,issued:row});
   }
   if (route === 'admin/staff-accounts/mailbox' && method === 'POST') {
     if (TRIAL_MODE) return sendJson(res,403,{ok:false,code:'trial_mailbox_disabled',error:'Real staff mailbox attestations are disabled in the synthetic trial.'});
@@ -5190,9 +5275,51 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,duplicate:false,receipts:result.receipts});
   }
 
-  /* Trial-only, authenticated paged patient lookup for referral forms. */
+  /* The hosted referral path uses existing activated accounts and facilities.
+     Preview deployments must not address the shared production ledger. An
+     explicit disabled-v1 setting remains available for operational rollback.
+     Report commands remain trial-only. */
+  const trialWorkspaceFlows=TRIAL_MODE&&process.env.CARELINK_WORKSPACE_FLOWS_TRIAL==='experimental-v1';
+  const hostedReferrals=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&
+    process.env.CARELINK_HOSTED_REFERRALS!=='disabled-v1'&&state.setup&&isGloballyActivated(state);
+  const workspaceFlowsEnabled=trialWorkspaceFlows||hostedReferrals;
+
+  /* The caller can check only their own request; no payload, patient details
+     or receipt digest is returned. */
+  if(route==='workspace-flows/receipt' && method==='GET'){
+    if(!workspaceFlowsEnabled)
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
+    const result=workspaceFlowReceipt(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},urlObj.searchParams.get('requestId'));
+    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
+  }
+
+  /* Reserve a pending request ID as cancelled using the same root CAS as
+     command commits. A concurrent commit wins or conflicts; it is never undone. */
+  if(route==='workspace-flows/cancel' && method==='POST'){
+    if(!workspaceFlowsEnabled)
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
+    const scope=principalScope(state,sess),body=await readJsonBody(req),requestId=String(body.requestId||'');
+    const result=cancelWorkspaceFlow(state.workspaceFlowLedger,scope,state.db||{},requestId,nowISO());
+    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
+    if(result.changed){
+      if(!Array.isArray(state.audit)||state.audit.length>=5000||
+         (state.db.audit!==undefined&&(!Array.isArray(state.db.audit)||state.db.audit.length>=5000)))
+        return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; no changes were saved.'});
+      state.workspaceFlowLedger=result.ledger;state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
+      state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
+      appendServerAudit(state,scope.userId,'workspace_flow.cancel','workspace_flow','request','Pending request cancelled.');
+      await saveCloudState(state);
+    }
+    return sendJson(res,200,{ok:true,requestId,outcome:result.outcome,command:result.command});
+  }
+
+  /* Authenticated, scoped paged patient lookup for referral forms. */
   if(route==='workspace-flows/patients' && method==='GET'){
-    if(!TRIAL_MODE || process.env.CARELINK_WORKSPACE_FLOWS_TRIAL!=='experimental-v1')
+    if(!workspaceFlowsEnabled)
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
@@ -5202,19 +5329,22 @@ async function handleRequest(req, res) {
     return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
   }
 
-  /* Preliminary backend, deliberately restricted to the isolated synthetic
-     namespace: no hosted UI, migration, or production access is provided yet. */
+  /* Server-owned workflow ledger. The hosted switch exposes only referral and
+     desk commands; report workflows stay unavailable on the hosted path. */
   if(route==='workspace-flows' && (method==='GET'||method==='POST')){
-    if(!TRIAL_MODE || process.env.CARELINK_WORKSPACE_FLOWS_TRIAL!=='experimental-v1')
+    if(!workspaceFlowsEnabled)
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
     const scope=principalScope(state,sess);
     if(method==='GET'){
       const result=readWorkspaceFlows(state.workspaceFlowLedger,scope,state.db||{});
+      if(hostedReferrals&&result.ok)result.reports=[];
       return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
     }
     const body=await readJsonBody(req),payload=safeObject(body.payload),command=clipString(body.command||'',80),requestId=String(body.requestId||'');
+    if(hostedReferrals&&!['desk.permit','desk.authorize','desk.revoke','referral.submit','referral.approve','referral.feedback','referral.legacy_link','referral.legacy_unlink'].includes(command))
+      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const result=workspaceFlowCommand(state.workspaceFlowLedger,scope,state.db||{},command,payload,{
       requestId,digest:sha256Hex(JSON.stringify(payload)),now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID()
     });
@@ -5425,7 +5555,7 @@ async function handleRequest(req, res) {
         rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial'].includes(p.c)) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
