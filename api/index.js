@@ -1950,20 +1950,98 @@ function authorizedDossier(record, db) {
    denial always wins over a role grant. Quantities are held work: a silent
    refusal could lose a genuine adjustment, so the refusal names the reason. */
 const INVENTORY_WRITE_ROLES = new Set(['chief', 'countyadmin', 'mediahead', 'procurement', 'procure', 'it', 'admin']);
-function inventoryWriteAllowed(state, sess) {
+
+/* Resolve the current account and its permission override once, so every
+   capability check below reads the same record. Returns null when the caller
+   is not a resolvable, current account or when the override is unreadable —
+   a malformed override is never permission. */
+function capabilityAccount(state, sess) {
   const scope = principalScope(state, sess);
   // Match the equipment-ledger contract: an unresolved identity is not staff.
-  if (!scope.userId || !scope.username) return false;
+  if (!scope.userId || !scope.username) return null;
   const user = (Array.isArray(state.db?.users) ? state.db.users : [])
     .find(u => u && String(u.username || '').toLowerCase() === scope.username);
-  if (!user) return false;
+  if (!user) return null;
   const overrides = user.permOverrides;
-  if (overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides))) return false;
+  if (overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides))) return null;
   const deny = overrides?.deny, grant = overrides?.grant;
-  if ((deny != null && !Array.isArray(deny)) || (grant != null && !Array.isArray(grant))) return false;
-  const covers = p => p === 'inventory.manage' || p === 'inventory.*' || p === '*';
-  if ((deny || []).some(covers)) return false;
-  return INVENTORY_WRITE_ROLES.has(scope.roleId) || (grant || []).some(covers);
+  if ((deny != null && !Array.isArray(deny)) || (grant != null && !Array.isArray(grant))) return null;
+  return { scope, deny: deny || [], grant: grant || [] };
+}
+/* An explicit denial always wins, including a wildcard; a grant cannot by
+   itself lift a role that never held the capability unless the collection is
+   delegated on purpose. */
+function capabilityAllowed(account, cap, roles, { delegable = false } = {}) {
+  if (!account) return false;
+  const covers = p => p === cap || p === `${cap.split('.')[0]}.*` || p === '*';
+  if (account.deny.some(covers)) return false;
+  if (roles.has(account.scope.roleId)) return true;
+  return delegable && account.grant.some(covers);
+}
+function inventoryWriteAllowed(state, sess) {
+  return capabilityAllowed(capabilityAccount(state, sess),
+    'inventory.manage', INVENTORY_WRITE_ROLES, { delegable: true });
+}
+
+/* Non-patient collections the generic patch path must not leave open. Each is
+   bound to the capability the application already uses to govern that screen,
+   read from the client's own RBAC catalogue so the two cannot drift apart.
+   Without this, any signed-in role could rewrite staff, budgets, leave
+   decisions, publications and the public request queues. */
+const COLLECTION_CAPABILITY = new Map([
+  ['libraryItems', 'library.manage'], ['libraryBorrows', 'library.manage'], ['borrowRequests', 'library.manage'],
+  ['interns', 'intern.manage'],
+  ['ohsIncidents', 'ohs.manage'], ['ohsChecks', 'ohs.manage'],
+  ['indicators', 'indicator.manage'], ['dataElements', 'indicator.manage'],
+  ['leaveRequests', 'hr.leave.approve'], ['leaveCover', 'hr.leave.approve'],
+  ['employees', 'hr.manage'],
+  ['budgets', 'finance.budget.manage'],
+  ['announcements', 'media.publish'], ['publications', 'media.publish'], ['mediaProjects', 'media.publish'],
+  ['enquiries', 'pr.publish'], ['stakeholders', 'pr.publish'],
+  ['meetings', 'meeting.manage'],
+  ['adminOpsSuppliers', 'procurement.manage'], ['adminOpsSocieties', 'procurement.manage'],
+  ['handoverPartners', 'team.manage'],
+]);
+const COLLECTION_CAPABILITY_ROLES = (() => {
+  const table = {
+    'library.manage': ['mediahead', 'program.admin', 'it'],
+    'intern.manage': ['countyadmin', 'mcm', 'hr', 'program.admin', 'program.assistant'],
+    'ohs.manage': ['countyadmin', 'hr', 'welfare', 'program.admin'],
+    'indicator.manage': ['chief', 'me', 'program.admin', 'intldata'],
+    'hr.leave.approve': ['director', 'countyadmin', 'hr', 'depthead'],
+    'hr.manage': ['hr'],
+    'finance.budget.manage': ['countyadmin', 'finance'],
+    'media.publish': ['mediahead'],
+    'pr.publish': ['pr'],
+    'meeting.manage': ['assistant', 'mediahead'],
+    'procurement.manage': ['procurement'],
+    'team.manage': ['chief', 'director', 'countyadmin', 'hr', 'program.admin'],
+  };
+  const out = new Map();
+  for (const [cap, roles] of Object.entries(table)) out.set(cap, new Set(roles));
+  return out;
+})();
+/* The Chief System Administrator holds the system-administration superset
+   (user/role/org/system config) rather than every departmental capability in
+   the client catalogue, so a departmental gate must not lock the founding
+   administrator out of the installation they are responsible for. An explicit
+   account denial still wins, because capabilityAccount returns null then. */
+const SYSTEM_ADMIN_ROLES = new Set(['chief']);
+function collectionWriteRefusal(state, sess, collection) {
+  const cap = COLLECTION_CAPABILITY.get(collection);
+  if (!cap) return '';
+  /* Recognise the system administrator from the resolved session role, so a
+     legacy installation whose chief predates the users collection is still
+     administered by its own chief. An explicit denial still wins below. */
+  const scope = principalScope(state, sess);
+  if (SYSTEM_ADMIN_ROLES.has(scope.roleId)) {
+    const denied = (Array.isArray(state.db?.users) ? state.db.users : [])
+      .find(u => u && String(u.username || '').toLowerCase() === scope.username)?.permOverrides?.deny;
+    if (!Array.isArray(denied) || !denied.some(p => p === '*' || p === 'system.*' || p === cap)) return '';
+  }
+  const account = capabilityAccount(state, sess);
+  const roles = COLLECTION_CAPABILITY_ROLES.get(cap) || new Set();
+  return capabilityAllowed(account, cap, roles) ? '' : 'collection_authority_required';
 }
 
 function clinicalPatchPolicy(patch, db, sess) {
@@ -2468,10 +2546,28 @@ function scopedDbForSession(db, state, sess) {
     ? patients
     : (CLINICAL_READ_ROLES.has(scope.roleId)
       ? patients.filter((p) => patientInPrincipalScope(p, scope)) : []);
+  /* Only the roles that actually review provisioning see the whole queue; the
+     wider account-administration set is about changing existing accounts, not
+     reading applicants' details. */
+  const reviewsAccounts = scope.roleId === 'chief' || scope.roleId === 'countyadmin';
   if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
     for (const name of ['pendingActivations', 'emergencyCodes']) if (Array.isArray(copy[name])) copy[name] = [];
+    /* The provision and recovery queues name applicants, their requested job,
+       their county and who reviewed them. They are not a staff directory for
+       every signed-in role: the applicant's own entry is kept for the
+       reference lookup, and the rest are withheld. */
     for (const name of ['accountRequests', 'recoveryRequests']) if (Array.isArray(copy[name])) {
-      copy[name] = copy[name].map(item => { const safe = { ...item }; delete safe.code; delete safe.activationCode; return safe; });
+      copy[name] = copy[name]
+        .filter(item => item && String(item.username || '').toLowerCase() === scope.username)
+        .map(item => { const safe = { ...item }; delete safe.code; delete safe.activationCode; return safe; });
+    }
+  } else if (!reviewsAccounts) {
+    /* Account administrators who are not reviewers keep only a county-scoped
+       view of open requests; applicants' usernames and codes stay withheld. */
+    for (const name of ['accountRequests', 'recoveryRequests']) if (Array.isArray(copy[name])) {
+      copy[name] = copy[name]
+        .filter(item => item && item.countyId === scope.countyId)
+        .map(item => { const safe = { ...item }; delete safe.code; delete safe.activationCode; delete safe.username; return safe; });
     }
   }
   const patientIds = new Set(visiblePatients.map((p) => String(p.id)));
@@ -5598,6 +5694,10 @@ async function handleRequest(req, res) {
       if(p.c==='inventoryItems' && !inventoryWriteAllowed(state,sess)){
         rejected.push({index,c:p.c,id:p.id,reason:'inventory_authority_required'});continue;
       }
+      // Staff, budget, leave, publication and public-request collections are
+      // not patient data and were previously writable by any signed-in role.
+      const collectionRefusal=collectionWriteRefusal(state,sess,p.c);
+      if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
       if (p.c === 'personalPrefs') {
@@ -5651,6 +5751,24 @@ async function handleRequest(req, res) {
         }
         applied.push(p);
         continue;
+      }
+      /* The provision/recovery queues are written by the server's own public
+         routes and by the account-administration screens. A client patch must
+         not forge a request record (which a reviewer could action) or a
+         decision on one, and the queue must not be an enumerable staff list
+         for any signed-in role. */
+      if (['accountRequests', 'recoveryRequests'].includes(p.c) && !(p.c === 'accountRequests' && canAdminAccounts)) {
+        rejected.push({index, c:p.c, id:p.id, reason:'account_queue_server_owned'});continue;
+      }
+      if (canAdminAccounts && ['accountRequests', 'recoveryRequests'].includes(p.c)) {
+        const current = (Array.isArray(state.db[p.c]) ? state.db[p.c] : []).find(x=>x && String(x.id || '') === String(p.id || ''));
+        // A decision names a reviewer; reserve that field rather than letting a
+        // patch rewrite who approved a request.
+        const attempted = safeObject(p.set);
+        if (p.del || ['reviewedBy','reviewedAt','generatedUsername'].some(k => Object.hasOwn(attempted, k))) {
+          rejected.push({index, c:p.c, id:p.id, reason:'account_queue_server_owned'});continue;
+        }
+        void current;
       }
       if (['pendingActivations', 'emergencyCodes'].includes(p.c)) {
         const current = (Array.isArray(state.db[p.c]) ? state.db[p.c] : []).find(x=>x && String(x.id || '') === String(p.id || ''));
