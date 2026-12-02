@@ -157,6 +157,42 @@ assert.deepEqual(reasons(await fixture.call('state', {
   body: { patches: [{ c: 'accountRequests', id: 'synthetic-queue-row', set: { status: 'approved' } }] },
 })), ['account_queue_server_owned'], 'a field role cannot decide a request');
 
+/* The asset register had the same write/read asymmetry: a caregiver could not
+   change it after the earlier gate, but still received every serial number and
+   monetary value. The register's own on-screen notice says device identifiers
+   and values stay on the office host, so a view-only role gets the row without
+   them. */
+fixture.change((s) => {
+  s.db.inventoryItems = [
+    { id: 'synthetic-inv-1', item: 'Synthetic Laptop', serial: 'SYNTHETIC-SERIAL-AAA',
+      value: 'SYNTHETIC-VALUE-1', qty: 2, loc: 'Synthetic safe' },
+  ];
+});
+const readInventory = async (user) => {
+  const r = await fixture.call('state', { token: fixture.tokens[user] });
+  return { rows: r.body.db?.inventoryItems || [], raw: JSON.stringify(r.body) };
+};
+const caregiverInv = await readInventory(caregiver);
+assert.equal(caregiverInv.rows.length, 0, 'a role without inventory.view receives no register rows');
+assert.equal(caregiverInv.raw.includes('SYNTHETIC-SERIAL-AAA'), false);
+assert.equal(caregiverInv.raw.includes('SYNTHETIC-VALUE-1'), false);
+const managerInv = await readInventory(countyAdmin);
+assert.equal(managerInv.rows.length, 1, 'an inventory.manage role still reads the register');
+assert.equal(managerInv.raw.includes('SYNTHETIC-SERIAL-AAA'), true, 'the manager keeps device identifiers');
+assert.equal(managerInv.raw.includes('SYNTHETIC-VALUE-1'), true, 'the manager keeps recorded values');
+/* A view-only role keeps the operational row but loses the identifier and the
+   monetary value, which is exactly what the register notice promises. */
+fixture.change((s) => {
+  const uname = 'synthetic-director.localtest';
+  s.db.users.find((u) => u.username === uname).roleId = 'assistant';
+  s.creds[uname].roleId = 'assistant';
+});
+const viewOnlyInv = await readInventory('synthetic-director.localtest');
+assert.equal(viewOnlyInv.rows.length, 1, 'a view-only role still sees the asset rows it governs');
+assert.equal(viewOnlyInv.rows[0].item, 'Synthetic Laptop', 'the operational fields survive for a view-only role');
+assert.equal(viewOnlyInv.raw.includes('SYNTHETIC-SERIAL-AAA'), false, 'a view-only role does not receive serial numbers');
+assert.equal(viewOnlyInv.raw.includes('SYNTHETIC-VALUE-1'), false, 'a view-only role does not receive recorded values');
+
 /* Gating the write is only half the boundary: the stored rows were still
    returned to every signed-in role. Budgets, payroll/contract fields, leave
    reasons and supplier contacts must not be readable by a role that may not

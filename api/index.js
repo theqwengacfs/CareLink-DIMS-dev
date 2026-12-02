@@ -1950,6 +1950,12 @@ function authorizedDossier(record, db) {
    denial always wins over a role grant. Quantities are held work: a silent
    refusal could lose a genuine adjustment, so the refusal names the reason. */
 const INVENTORY_WRITE_ROLES = new Set(['chief', 'countyadmin', 'mediahead', 'procurement', 'procure', 'it', 'admin']);
+/* Roles that may see the asset register at all, from the client catalogue's
+   inventory.view. A view-only role gets the row without the device identifier
+   and monetary value, which the register's own on-screen notice says are kept
+   on the office host rather than published with the application. */
+const INVENTORY_VIEW_ROLES = new Set(['chief', 'countyadmin', 'assistant', 'mediahead', 'procurement', 'procure', 'vehicle', 'program.admin', 'program.assistant', 'it', 'admin']);
+const INVENTORY_SENSITIVE_FIELDS = ['serial', 'value', 'imei', 'plate', 'chassis', 'regNo', 'registration'];
 
 /* Resolve the current account and its permission override once, so every
    capability check below reads the same record. Returns null when the caller
@@ -1981,6 +1987,14 @@ function capabilityAllowed(account, cap, roles, { delegable = false } = {}) {
 function inventoryWriteAllowed(state, sess) {
   return capabilityAllowed(capabilityAccount(state, sess),
     'inventory.manage', INVENTORY_WRITE_ROLES, { delegable: true });
+}
+function inventoryView(state, sess) {
+  const account = capabilityAccount(state, sess);
+  const scope = principalScope(state, sess);
+  const manage = capabilityAllowed(account, 'inventory.manage', INVENTORY_WRITE_ROLES, { delegable: true });
+  const view = manage || INVENTORY_VIEW_ROLES.has(scope.roleId)
+    || Boolean(account && account.grant.some(p => p === 'inventory.view' || p === 'inventory.*' || p === '*'));
+  return { view, manage, account };
 }
 
 /* Non-patient collections the generic patch path must not leave open. Each is
@@ -2660,6 +2674,18 @@ function scopedDbForSession(db, state, sess) {
      that governs the write, so a role that may not change a record does not
      receive it either. Records a person owns are kept: their own leave, their
      own employee row and their own requests. */
+  if (Array.isArray(copy.inventoryItems)) {
+    const inv = inventoryView(state, sess);
+    if (!inv.view) copy.inventoryItems = [];
+    else if (!inv.manage && !SYSTEM_ADMIN_ROLES.has(scope.roleId)) {
+      copy.inventoryItems = copy.inventoryItems.map(row => {
+        if (!row || typeof row !== 'object') return null;
+        const safe = { ...row };
+        for (const f of INVENTORY_SENSITIVE_FIELDS) delete safe[f];
+        return safe;
+      });
+    }
+  }
   for (const [name, cap] of COLLECTION_CAPABILITY) {
     if (!Array.isArray(copy[name])) continue;
     if (capabilityAllowed(capabilityAccount(state, sess), cap,
