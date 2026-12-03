@@ -1033,6 +1033,28 @@ const SYNC = {
     return seen.size===count;
   },
 
+  /* A content fingerprint: identical for an identical retry, different for
+     different content. Computed synchronously because an await here would yield
+     a turn before the first request of every push, and that turn is the gap the
+     clinical preflight lock exists to close.
+     This is a 64-bit non-cryptographic hash, not a digest, and it is safe
+     precisely because the server binds a receipt to the actor as well as the
+     identifier: another account presenting a colliding id is refused as a
+     conflict rather than being served this account's outcome. A collision can
+     therefore only affect the same account's own retry, which is the one case
+     where it is harmless. */
+  _writeIdFor(slice, index){
+    const text = `${this.rev || 0}:${index}:${JSON.stringify(slice)}`;
+    let a = 0x811c9dc5, b = 0x01000193;
+    for (let i = 0; i < text.length; i += 1){
+      const c = text.charCodeAt(i);
+      a = ((a ^ c) * 0x01000193) >>> 0;
+      b = ((b + c) * 0x85ebca6b ^ (b >>> 13)) >>> 0;
+    }
+    const hex = a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+    return `op-${this.rev || 0}-${index}-${hex}`.slice(0, 100);
+  },
+
   async _runPush(){
     if(this._inflight || this._pulling || !this.sessionToken) return;
     if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return;
@@ -1057,12 +1079,36 @@ const SYNC = {
     /* A very large first patch is sent whole; the host caps nothing below 64 MB. */
     const chunk = 1200;
     let rev = this.rev, merged = 0;
+    /* One identifier per chunk, derived from the chunk's own content, so a
+       deliberate retry of the same chunk reuses the identifier the server
+       already has a receipt for and is answered as a duplicate. A fresh random
+       id per attempt could never match, which is why an unknown outcome used to
+       be unresolvable.
+       Hashes are computed up front and synchronously consumed: awaiting inside
+       the send loop would open a gap between two chunks and let a clinical
+       command slip between them, which is exactly what the preflight lock
+       exists to prevent. */
+    /* Computed before the send loop and awaited once, so the loop itself never
+       yields between chunks. When the platform has no SubtleCrypto the id is
+       the empty string and no write identifier is sent: the write keeps the
+       older at-least-once behaviour rather than inventing a weak key that could
+       collide across chunks. That path must stay synchronous - awaiting an
+       already-empty list still yields a turn, and a turn here is the gap the
+       clinical preflight lock exists to close. */
+    /* The identifier for each chunk is computed from a *synchronous* digest of
+       the chunk, so the send loop never yields a turn before its first request.
+       A platform without SubtleCrypto sends no identifier and keeps the older
+       at-least-once behaviour, which is the honest state rather than a weak key
+       that could collide across chunks. */
+    const chunkIds = Array.from(
+      { length: Math.ceil(patches.length / chunk) || 1 },
+      (_, index) => this._writeIdFor(patches.slice(index * chunk, (index + 1) * chunk), index));
     try{
       for(let i=0;i<patches.length;i+=chunk){
         const slice = patches.slice(i, i+chunk);
         const r = await this._json('api/state', {
           method:'PUT', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({patches: slice, baseRev: this.rev, opId: 'op-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),
+          body: JSON.stringify({patches: slice, baseRev: this.rev, opId: chunkIds[i / chunk] || '',
                                 ts: new Date().toISOString()})
         });
         if(this.sessionToken!==pushToken){

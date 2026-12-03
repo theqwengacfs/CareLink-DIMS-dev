@@ -463,5 +463,64 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   assert.ok(checked >= 8, `at least eight capabilities were cross-checked, got ${checked}`);
 }
 
+/* ---------- generic writes are idempotent when given an identifier ---- *
+ * The clinical command path had actor-bound receipts; the generic patch path
+ * had none, so a response lost after the commit left the client's held work
+ * "unknown" and a replay duplicated it. Same identifier and same content must
+ * return the recorded outcome; different content or a different account must
+ * be a conflict.
+ */
+{
+  const write = (user, opId, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user], body: { opId, patches },
+  });
+  const opId = 'synthetic-write-receipt-0001';
+  const batch = (id, plate) => [{ c: 'vehicles', id, set: { id, plate, note: `SYNTHETIC-${id}` } }];
+
+  const first = await write(countyAdmin, opId, batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(first.status, 200, 'the first write is accepted');
+  assert.equal(first.body.opId, opId, 'the identifier is echoed back');
+  const countAfterFirst = (fixture.state().db.vehicles || []).filter((v) => v.id === 'synthetic-receipt-vehicle').length;
+  assert.equal(countAfterFirst, 1, 'the row exists once after the first write');
+
+  /* The response was lost; the client replays the identical batch. */
+  const replay = await write(countyAdmin, opId, batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(replay.status, 200, 'a replay is acknowledged, not errored');
+  assert.equal(replay.body.duplicate, true, 'the replay is identified as a duplicate');
+  assert.deepEqual(replay.body.patches, [], 'a duplicate returns no patch contents');
+  const countAfterReplay = (fixture.state().db.vehicles || []).filter((v) => v.id === 'synthetic-receipt-vehicle').length;
+  assert.equal(countAfterReplay, 1, 'a replay must not apply the write twice');
+
+  /* Same identifier, different content: a conflict, not a silent replay. */
+  const changed = await write(countyAdmin, opId, batch('synthetic-receipt-other', 'SYNTH-RECEIPT-2'));
+  assert.equal(changed.status, 409, 'changed content under the same identifier is refused');
+  assert.equal(changed.body.code, 'request_id_conflict', 'the refusal names the conflict');
+  assert.equal((fixture.state().db.vehicles || []).some((v) => v.id === 'synthetic-receipt-other'), false,
+    'the conflicting write was not applied');
+
+  /* Another account must not be able to consume or replay the identifier. */
+  const stolen = await write('synthetic-finance.localtest', opId, batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(stolen.status, 409, 'another account cannot reuse the identifier');
+  assert.equal((stolen.body.patches || []).length, 0, 'the refusal leaks no patch contents');
+
+  /* A malformed identifier is refused rather than silently ignored. */
+  const malformed = await write(countyAdmin, 'short', batch('synthetic-receipt-bad', 'SYNTH-BAD'));
+  assert.equal(malformed.status, 400, 'a malformed identifier is refused');
+  assert.equal(malformed.body.code, 'request_id_invalid');
+
+  /* Older clients send no identifier and must keep working. */
+  const legacy = await write(countyAdmin, undefined, batch('synthetic-receipt-legacy', 'SYNTH-LEGACY'));
+  assert.equal(legacy.status, 200, 'a write without an identifier still succeeds');
+  assert.equal(legacy.body.opId, undefined, 'no identifier is invented for the client');
+
+  /* The receipt table is server-owned: a client cannot patch it, or it could
+     forge an acknowledgement for work that never happened. */
+  const forge = await write(countyAdmin, 'synthetic-write-receipt-0002', [
+    { c: 'stateWriteReceipts', id: 'forged', set: { id: 'forged', actor: 'x', digest: 'y' } },
+  ]);
+  assert.ok((forge.body.rejected || []).some((r) => r.reason === 'server_owned_security'),
+    'the receipt table cannot be written by a client');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, and forged request records are refused.');

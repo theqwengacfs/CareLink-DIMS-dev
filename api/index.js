@@ -2150,6 +2150,44 @@ function approvalRefusal(state, sess, patch) {
   return '';
 }
 
+/* ------------------------------------------------------------------ *
+ * Durable idempotency receipts for the generic patch path
+ *
+ * The clinical command path has had actor-bound, digest-bound receipts for a
+ * while; the generic `PUT /api/state` had none, so a response lost after the
+ * commit left the client's held work "unknown" with no way to find out whether
+ * it landed. Replaying it duplicated the rows. These are the same rules the
+ * clinical path uses, applied to a batch:
+ *
+ *   - the identifier is chosen by the client before sending, so a retry reuses
+ *     it rather than minting a new operation;
+ *   - the receipt records the actor and a digest of the batch, so the same id
+ *     with different content - or from a different account - is a conflict, not
+ *     a silent replay;
+ *   - a duplicate returns the recorded outcome, never a second application.
+ *
+ * The table is server-owned (clients cannot patch it) and bounded, so it
+ * cannot be used to grow the state without limit.
+ * ------------------------------------------------------------------ */
+const STATE_WRITE_RECEIPT_MAX = 5000;
+const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
+
+function stateWriteReceipts(db) {
+  if (!Array.isArray(db.stateWriteReceipts)) db.stateWriteReceipts = [];
+  return db.stateWriteReceipts;
+}
+
+/* What is stored for a duplicate is deliberately the *outcome*, not the batch:
+   a replay must be told what happened, not handed back the private contents of
+   a write that may since have fallen outside the account's scope. */
+function stateWriteReceiptResponse(receipt) {
+  return {
+    ok: true, duplicate: true, refreshRequired: true,
+    rev: receipt.commitRev, saved: receipt.at,
+    applied: receipt.applied, rejected: receipt.rejected, patches: [],
+  };
+}
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
@@ -5856,6 +5894,30 @@ async function handleRequest(req, res) {
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
     state.db = state.db || { meta: { schema: 6, version: '6.11.4' } };
+
+    /* A stable client-chosen identifier makes a retry a retry. Older clients do
+       not send one, so the path still works; they simply keep the weaker
+       at-least-once behaviour and are told so in the response. */
+    const scopeForReceipt = principalScope(state, sess);
+    const suppliedId = body.opId !== undefined && body.opId !== null;
+    if (suppliedId && !(typeof body.opId === 'string' && STATE_WRITE_ID.test(body.opId))) {
+      return sendJson(res, 400, { ok:false, code:'request_id_invalid',
+        error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore; no changes were applied.' });
+    }
+    const writeId = suppliedId ? body.opId : '';
+    const writeDigest = writeId ? sha256Hex(JSON.stringify(patches)) : '';
+    if (writeId) {
+      const receipts = stateWriteReceipts(state.db);
+      const prior = receipts.find((r) => r && r.id === writeId);
+      if (prior) {
+        if (prior.actor !== scopeForReceipt.userId || prior.digest !== writeDigest) {
+          return sendJson(res, 409, { ok:false, code:'request_id_conflict',
+            error:'This write identifier was already used for different content; no changes were applied.' });
+        }
+        return sendJson(res, 200, stateWriteReceiptResponse(prior));
+      }
+    }
+
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
     const applied = [];
     const rejected = [];
@@ -5867,7 +5929,7 @@ async function handleRequest(req, res) {
         rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts'].includes(p.c)) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
@@ -6162,16 +6224,32 @@ async function handleRequest(req, res) {
       appendServerAudit(state, sess.userId || sess.username, 'sync.patch_rejected', 'collection', collections.join(','),
         `${rejected.length} patch(es) refused for role ${sess.roleId}; reason(s): ${reasons.join(', ')}.`);
     }
-    await saveCloudState(state);
-    // These indexed processing outcomes describe this response only; they are
-    // not durable, idempotent receipts and do not assert that the legacy merge
-    // preserved every incoming field. They let clients account for each input
-    // even when several patches share the same collection and record ID.
+    // These indexed processing outcomes describe this response only; they let
+    // clients account for each input even when several patches share the same
+    // collection and record ID.
     const refusedByIndex = new Map(rejected.map(item => [item.index, item.reason]));
     const results = patches.map((_, index) => refusedByIndex.has(index)
       ? {index, status:'rejected', reason:refusedByIndex.get(index)}
       : {index, status:'processed'});
-    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved });
+    /* Record the receipt in the SAME save as the write it acknowledges. If the
+       two were separate saves, a crash between them would leave the write
+       applied with no receipt - exactly the unknown outcome a receipt exists
+       to remove. */
+    if (writeId) {
+      const receipts = stateWriteReceipts(state.db);
+      receipts.push({
+        id: writeId, actor: scopeForReceipt.userId || scopeForReceipt.username,
+        digest: writeDigest, commitRev: state.rev, at: state.saved || nowISO(),
+        applied: results.filter((r) => r.status === 'processed').length,
+        rejected: rejected.length,
+      });
+      if (receipts.length > STATE_WRITE_RECEIPT_MAX) {
+        receipts.splice(0, receipts.length - STATE_WRITE_RECEIPT_MAX);
+      }
+    }
+    await saveCloudState(state);
+    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved,
+      ...(writeId ? { opId: writeId } : {}) });
   }
 
   /* 7. Chief System Administrator Audited Silent Override */
