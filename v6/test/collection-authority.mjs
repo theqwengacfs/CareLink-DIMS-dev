@@ -513,6 +513,21 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   assert.equal(legacy.status, 200, 'a write without an identifier still succeeds');
   assert.equal(legacy.body.opId, undefined, 'no identifier is invented for the client');
 
+  /* The receipt table names the actor and commit revision of other accounts'
+     writes, and no screen reads it. It must be withheld on every state
+     transport, not merely protected against writes. */
+  const receiptView = await fixture.call('state', { method: 'GET', token: fixture.tokens[countyAdmin] });
+  assert.equal((receiptView.body.db.stateWriteReceipts || []).length, 0,
+    'write receipts are not published to clients');
+  assert.doesNotMatch(JSON.stringify(receiptView.body),
+    /synthetic-write-receipt-0001/, 'a receipt identifier is not disclosed in a snapshot');
+  /* The replay still works after the write, because the server answers from its
+     own copy rather than from anything the client can see. */
+  const replayAfterHide = await write(countyAdmin, opId,
+    batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(replayAfterHide.body.duplicate, true,
+    'a receipt remains usable while being invisible to the client');
+
   /* The receipt table is server-owned: a client cannot patch it, or it could
      forge an acknowledgement for work that never happened. */
   const forge = await write(countyAdmin, 'synthetic-write-receipt-0002', [

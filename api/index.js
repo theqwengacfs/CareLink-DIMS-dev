@@ -2749,6 +2749,11 @@ function scopedDbForSession(db, state, sess) {
   // reliable per-entry audience. Withhold them on every state transport just
   // as on the paused audit endpoint; do not alter the persisted records.
   copy.audit=[];
+  // Write receipts are server bookkeeping: they name the actor and the commit
+  // revision of other accounts' writes. No screen reads them, and the receipt
+  // path answers a replay from the server's own copy, so there is nothing to
+  // gain by publishing them and an activity record to lose.
+  if(Object.hasOwn(copy,'stateWriteReceipts'))copy.stateWriteReceipts=[];
   if(Object.hasOwn(copy,'mergeJournal'))copy.mergeJournal=[];
   // Historical browser backups serialize entire snapshots (including audit,
   // clinical fields and other counties), and have no trustworthy audience.
