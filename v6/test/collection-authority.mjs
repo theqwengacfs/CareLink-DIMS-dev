@@ -570,6 +570,34 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     assert.equal(anonLookup.status, 401, 'the lookup requires a session');
   }
 
+  /* A document row is created by an uploader. The client gates the upload on
+     `media.upload`, but the generic endpoint let any signed-in role forge a
+     document row - including one marked approved - for any patient in its own
+     scope. */
+  {
+    const docPatch = (id) => [{ c: 'documents', id, set: { id, patientId: 'long', countyId: 'kisumu', title: `SYNTH-${id}` } }];
+    const upload = await fixture.call('state', {
+      method: 'PUT', token: fixture.tokens[caregiver], body: { patches: docPatch('synthetic-doc-upload') },
+    });
+    assert.deepEqual(reasons(upload), [], 'a field role holding media.upload can attach a document in scope');
+
+    for (const [user, label] of [[countyAdmin, 'a county administrator'], ['synthetic-director.localtest', 'a director']]) {
+      const attempt = await fixture.call('state', {
+        method: 'PUT', token: fixture.tokens[user], body: { patches: docPatch(`synthetic-doc-${user.replace(/\W/g, '-')}`) },
+      });
+      assert.ok(reasons(attempt).includes('collection_authority_required'),
+        `${label} cannot create a document row without the upload capability`);
+    }
+
+    /* Scope still applies to the role that may upload. */
+    const outOfScope = await fixture.call('state', {
+      method: 'PUT', token: fixture.tokens[caregiver],
+      body: { patches: [{ c: 'documents', id: 'synthetic-doc-far', set: { id: 'synthetic-doc-far', patientId: 'homa', countyId: 'homabay', title: 'SYNTH-DOC-FAR' } }] },
+    });
+    assert.ok(reasons(outOfScope).includes('clinical_scope_denied'),
+      'an uploader still cannot attach a document to a patient outside its scope');
+  }
+
   /* A notice is addressed *to* people. Following the publish capability for
      reads meant only the media head could see any notice at all, including one
      addressed to a caregiver's own county, which makes the feature useless for

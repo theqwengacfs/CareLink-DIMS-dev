@@ -2021,6 +2021,15 @@ const COLLECTION_CAPABILITY = new Map([
   ['leaveRequests', 'hr.leave.approve'], ['leaveCover', 'hr.leave.approve'],
   ['employees', 'hr.manage'],
   ['budgets', 'finance.budget.manage'],
+  /* A document is uploaded by the field roles and read by media/pr plus the
+     clinical readers; the client already gates the upload action on
+     `media.upload` and the media screens on `media.view`, but the generic
+     endpoint let any signed-in role forge a document row - including one marked
+     `publication:'approved'` - for any patient in its own scope. The upload
+     capability is the one the client actually uses, so it governs the write.
+     Reading stays on patient scope: widening it to unlinked documents is the
+     sharing model that item 3 defers to the storage/scanner decision. */
+  ['documents', 'media.upload'],
   ['announcements', 'media.publish'], ['publications', 'media.publish'], ['mediaProjects', 'media.publish'],
   ['enquiries', 'pr.publish'], ['stakeholders', 'pr.publish'],
   ['meetings', 'meeting.manage'],
@@ -2053,6 +2062,10 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
     'hr.manage': ['hr'],
     'finance.budget.manage': ['countyadmin', 'finance'],
     'media.publish': ['mediahead'],
+    /* The client gates a document upload on this capability, so it is the
+       uploaders - field roles and the nurses - who may create a document row,
+       not whatever role happened to be signed in. */
+    'media.upload': ['caregiver', 'chw', 'liaison', 'nurse'],
     'pr.publish': ['pr'],
     'meeting.manage': ['assistant', 'mediahead'],
     'procurement.manage': ['procurement'],
