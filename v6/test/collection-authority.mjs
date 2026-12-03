@@ -741,6 +741,96 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'an account-level denial beats a role that holds the capability');
 }
 
+/* ---------------------------------------------------------------------------
+   A delete is the one operation where a duplicate is destructive.
+
+   Receipts are bounded at 5,000 writes. Evicting one is harmless for a create
+   or an edit - replaying it re-asserts values the client believed it had sent,
+   and the record simply stays. A delete carries no content, only a record name.
+   Once its receipt is gone, a client retrying after a lost response cannot be
+   told apart from a newer instruction, so before this guard the retry removed a
+   row that had been written *after* the original delete. This was reproduced,
+   not assumed: the row was recreated, the receipt aged out, the stale retry
+   arrived, and the row was destroyed.
+
+   The guard is one entry per deleted record rather than per write, so it is
+   bounded by how many records have ever been deleted. It must refuse only the
+   same operation arriving twice; a person genuinely deleting a row a second
+   time is a new operation and must still be obeyed.
+   --------------------------------------------------------------------------- */
+{
+  const delOpId = 'op-synthetic-delete-0001';
+  const recreateOpId = 'op-synthetic-recreate-01';
+  const laterDeleteOpId = 'op-synthetic-delete-0002';
+  const deleteRow = { c: 'documents', id: 'synthetic-delete-doc', del: true };
+  const createRow = (title) => ({
+    c: 'documents', id: 'synthetic-delete-doc',
+    set: { id: 'synthetic-delete-doc', patientId: 'long', title },
+  });
+  const receiptWrite = (opId, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[caregiver], body: { patches, opId },
+  });
+  const rowOf = () => (fixture.state().db.documents || []).find((r) => r && r.id === 'synthetic-delete-doc');
+  const tombstones = () => fixture.state().db.stateDeleteTombstones || [];
+  /* Age the receipt table out the way real traffic does: 5,001 receipts leave
+     only the newest 5,000, so the identifier under test is evicted. */
+  const ageOutReceipts = (tag) => fixture.change((state) => {
+    state.db.stateWriteReceipts = state.db.stateWriteReceipts || [];
+    for (let i = 0; i < 5001; i += 1) {
+      state.db.stateWriteReceipts.push({
+        id: `${tag}-${String(i).padStart(8, '0')}`, actor: 'synthetic-actor', digest: 'synthetic-digest',
+        commitRev: 1, at: '2026-01-01T00:00:00.000Z', applied: 0, rejected: 0,
+      });
+    }
+    if (state.db.stateWriteReceipts.length > 5000) {
+      state.db.stateWriteReceipts.splice(0, state.db.stateWriteReceipts.length - 5000);
+    }
+  });
+
+  await receiptWrite('op-synthetic-create-0001', [createRow('SYNTHETIC-DELETE-V1')]);
+  const firstDelete = await receiptWrite(delOpId, [deleteRow]);
+  assert.deepEqual(reasons(firstDelete), [], 'a permitted delete applies');
+  assert.equal(rowOf(), undefined, 'the deleted row is gone');
+  assert.equal(tombstones().length, 1, 'a committed delete records the operation that performed it');
+
+  await receiptWrite(recreateOpId, [createRow('SYNTHETIC-DELETE-V2')]);
+  assert.ok(rowOf(), 'the row is recreated after the delete');
+
+  ageOutReceipts('synthetic-aged-receipt');
+  const evicted = await fixture.call(`state/receipt?opId=${delOpId}`, { method: 'GET', token: fixture.tokens[caregiver] });
+  assert.equal(evicted.body.known, false, 'the delete receipt has aged out, which is what removes the ordinary guard');
+
+  const staleRelay = await receiptWrite(delOpId, [deleteRow]);
+  assert.ok(reasons(staleRelay).includes('stale_operation_replayed'),
+    'the same delete arriving twice is refused once its receipt has aged out');
+  assert.ok(rowOf() && rowOf().title === 'SYNTHETIC-DELETE-V2',
+    'a retried delete must not destroy a row written after it');
+  assert.equal(tombstones().length, 1, 'a refused retry does not disturb the recorded delete');
+
+  /* Refusing the duplicate must not become refusing deletion. */
+  const realSecondDelete = await receiptWrite(laterDeleteOpId, [deleteRow]);
+  assert.deepEqual(reasons(realSecondDelete), [], 'a new delete of the same row is a new instruction, not a replay');
+  assert.equal(rowOf(), undefined, 'the new delete applies');
+  assert.equal(tombstones().find((entry) => entry.id === 'synthetic-delete-doc').op, laterDeleteOpId,
+    'the record keeps only the newest destructive operation');
+
+  /* The bookkeeping names another account's operation, so it is server-only. */
+  const snapshot = await fixture.call('state', { method: 'GET', token: fixture.tokens[countyAdmin] });
+  assert.equal(Object.hasOwn(snapshot.body.db || {}, 'stateDeleteTombstones'), false,
+    'the deletion ledger is withheld from snapshots');
+  assert.ok(!JSON.stringify(snapshot.body).includes(laterDeleteOpId),
+    'a deletion identifier is not disclosed to clients');
+  const paged = await fixture.call('state/collection?name=documents', { method: 'GET', token: fixture.tokens[caregiver] });
+  assert.ok(!JSON.stringify(paged.body).includes('stateDeleteTombstones'),
+    'the deletion ledger is withheld from paged reads');
+  const forgeTombstone = await receiptWrite('op-synthetic-forge-00001', [
+    { c: 'stateDeleteTombstones', id: 'forged', set: { id: 'forged', c: 'documents' } },
+  ]);
+  assert.ok(reasons(forgeTombstone).includes('server_owned_security'),
+    'a client cannot write the deletion ledger');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, forged request records are refused, '
-  + 'and paper-form entry is separated from verification authority.');
+  + 'paper-form entry is separated from verification authority, and a replayed '
+  + 'delete cannot destroy a row written after it.');

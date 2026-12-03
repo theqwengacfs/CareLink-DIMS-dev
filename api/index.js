@@ -2249,13 +2249,66 @@ function approvalRefusal(state, sess, patch) {
    once a receipt is evicted by 5,000 later writes, a replay of that old id is
    applied again. The window is deliberately far wider than any plausible retry
    (a retry is seconds, not thousands of writes), but a client must not treat
-   the identifier as an eternal one-shot receipt, and the docs say so. */
+   the identifier as an eternal one-shot receipt, and the docs say so.
+   Eviction is not equally bad for every kind of write, and the difference is
+   what the deletion tombstones below are for. Replaying an evicted create or
+   edit re-asserts values the client believed it had written: the record keeps
+   existing and the replay is the same last-write-wins the endpoint already
+   documents for concurrent edits. Replaying an evicted *delete* is not that.
+   It carries no content, only a record name, so it cannot tell "finish
+   deleting the row I deleted a moment ago" from "delete the row that has been
+   written since my first attempt". The second destroys work that was never in
+   the replaying client's history, so each delete leaves behind the identifier
+   that performed it, per record rather than per write. That is the same
+   actor/digest-bound receipt idea narrowed to the one operation where a
+   duplicate is destructive, and it is bounded by how many records have ever
+   been deleted rather than by how much is written. */
 const STATE_WRITE_RECEIPT_MAX = 5000;
 const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
+/* One tombstone per deleted (collection, record), not per write, so the table
+   is bounded by how many records have ever been deleted rather than by how
+   much is written. */
+const STATE_DELETE_TOMBSTONE_MAX = 5000;
 
 function stateWriteReceipts(db) {
   if (!Array.isArray(db.stateWriteReceipts)) db.stateWriteReceipts = [];
   return db.stateWriteReceipts;
+}
+
+function stateDeleteTombstones(db) {
+  if (!Array.isArray(db.stateDeleteTombstones)) db.stateDeleteTombstones = [];
+  return db.stateDeleteTombstones;
+}
+
+function deleteTombstoneKey(collection, id) {
+  return `${String(collection)}\u0000${String(id)}`;
+}
+
+/* The newest destructive operation for a record, or null if it has never been
+   deleted. Oldest entries are the ones dropped when the table is full: a later
+   delete of the same record replaces the older entry in place, so a live
+   tombstone is never the one evicted. */
+function deleteTombstoneFor(db, collection, id) {
+  const key = deleteTombstoneKey(collection, id);
+  const tombstones = stateDeleteTombstones(db);
+  for (let i = tombstones.length - 1; i >= 0; i -= 1) {
+    const entry = tombstones[i];
+    if (entry && deleteTombstoneKey(entry.c, entry.id) === key) return entry;
+  }
+  return null;
+}
+
+function recordDeleteTombstone(db, collection, id, opId, actor, at) {
+  const key = deleteTombstoneKey(collection, id);
+  const tombstones = stateDeleteTombstones(db);
+  const existing = tombstones.findIndex((entry) => entry && deleteTombstoneKey(entry.c, entry.id) === key);
+  const entry = { c: String(collection), id: String(id), op: opId || '', actor: actor || '', at: at || '' };
+  if (existing >= 0) tombstones.splice(existing, 1);
+  tombstones.push(entry);
+  if (tombstones.length > STATE_DELETE_TOMBSTONE_MAX) {
+    tombstones.splice(0, tombstones.length - STATE_DELETE_TOMBSTONE_MAX);
+  }
+  return entry;
 }
 
 /* What is stored for a duplicate is deliberately the *outcome*, not the batch:
@@ -2375,7 +2428,7 @@ function clinicalPatchPolicy(patch, db, sess) {
 function sanitizeDbForClient(db) {
   if (!db || typeof db !== 'object') return db;
   const copy = { ...db };
-  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes']) delete copy[key];
+  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes','stateDeleteTombstones']) delete copy[key];
   if (Array.isArray(db.users)) {
     copy.users = db.users.map((u) => {
       const clean = { ...u };
@@ -6107,7 +6160,7 @@ async function handleRequest(req, res) {
         rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts','stateDeleteTombstones'].includes(p.c)) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
@@ -6326,7 +6379,18 @@ async function handleRequest(req, res) {
       }
 
       if (p.del) {
+        /* A retry of a delete whose receipt has aged out must not take a row
+           that has been written since. The delete carries no content, so the
+           only thing that can tell the two apart is our own record of which
+           operation last removed this record: if it is this operation, this is
+           the same delete arriving twice, not a new instruction. */
+        const tombstone = deleteTombstoneFor(state.db, p.c, p.id);
+        if (writeId && tombstone && tombstone.op === writeId) {
+          rejected.push({index, c:p.c, id:p.id, reason:'stale_operation_replayed'});
+          continue;
+        }
         if (idx >= 0) col.splice(idx, 1);
+        if (writeId) recordDeleteTombstone(state.db, p.c, p.id, writeId, scopeForReceipt.userId || scopeForReceipt.username, nowISO());
         applied.push(p);
         continue;
       }
