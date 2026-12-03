@@ -564,8 +564,10 @@ function reportProvenance(user=AUTH.user){
   return {userId:user?.id||'',username:user?.username||'',name:user?.displayName||user?.name||'Not recorded',department:department?.name||'Department not recorded',at:new Date().toISOString()};
 }
 function reportProvenanceText(p=reportProvenance(),action='Generated'){
-  return `${action} by: ${p.name}${p.username?' (@'+p.username+')':''} · Department: ${p.department} · ${p.at}`;
+  return `${action} by: ${p.name}${p.username?' (@'+p.username+')':''} · Department: ${p.department} · ${fmtDateTime(p.at)}`;
 }
 function reportProvenanceHTML(p=reportProvenance(),action='Generated'){
-  return `<div class="report-provenance" data-report-provenance="${esc(action)}"><strong>${esc(action)} by:</strong> ${esc(p.name)}${p.username?' (@'+esc(p.username)+')':''}<br><strong>Department:</strong> ${esc(p.department)} · <time>${esc(p.at)}</time></div>`;
+  /* The visible time is Kenyan civil time; the exact instant stays in the
+     machine-readable attribute so a copy can still be matched to a record. */
+  return `<div class="report-provenance" data-report-provenance="${esc(action)}"><strong>${esc(action)} by:</strong> ${esc(p.name)}${p.username?' (@'+esc(p.username)+')':''}<br><strong>Department:</strong> ${esc(p.department)} · <time datetime="${esc(p.at)}">${esc(fmtDateTime(p.at))}</time></div>`;
 }
