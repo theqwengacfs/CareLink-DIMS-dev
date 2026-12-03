@@ -513,6 +513,25 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   assert.equal(legacy.status, 200, 'a write without an identifier still succeeds');
   assert.equal(legacy.body.opId, undefined, 'no identifier is invented for the client');
 
+  /* Read containment and delta containment must agree. A collection withheld
+     from a full snapshot must also be withheld from the delta that describes the
+     same commit; otherwise the same record arrives through the side door. */
+  {
+    const hiddenBase = (await fixture.call('state', { method: 'GET', token: fixture.tokens[caregiver] })).body.rev;
+    await fixture.call('state', {
+      method: 'PUT', token: fixture.tokens[countyAdmin], body: { patches: [
+        { c: 'visits', id: 'synthetic-delta-visible', set: { id: 'synthetic-delta-visible', patientId: 'long', countyId: 'kisumu', notes: 'SYNTH-DELTA-VISIBLE' } },
+        { c: 'budgets', id: 'synthetic-delta-hidden', set: { id: 'synthetic-delta-hidden', note: 'SYNTH-DELTA-HIDDEN', amount: 5 } },
+      ] },
+    });
+    const delta = await fixture.call(`state?since=${hiddenBase}`, { method: 'GET', token: fixture.tokens[caregiver] });
+    const deltaText = JSON.stringify(delta.body);
+    assert.ok(deltaText.includes('SYNTH-DELTA-VISIBLE'),
+      'the delta still carries a collection the role may read');
+    assert.ok(!deltaText.includes('SYNTH-DELTA-HIDDEN'),
+      'a collection withheld from a snapshot is withheld from the delta too');
+  }
+
   /* The receipt table names the actor and commit revision of other accounts'
      writes, and no screen reads it. It must be withheld on every state
      transport, not merely protected against writes. */
