@@ -2232,6 +2232,11 @@ function approvalRefusal(state, sess, patch) {
  * The table is server-owned (clients cannot patch it) and bounded, so it
  * cannot be used to grow the state without limit.
  * ------------------------------------------------------------------ */
+/* Bounded, and the bound is a real limit rather than an implementation detail:
+   once a receipt is evicted by 5,000 later writes, a replay of that old id is
+   applied again. The window is deliberately far wider than any plausible retry
+   (a retry is seconds, not thousands of writes), but a client must not treat
+   the identifier as an eternal one-shot receipt, and the docs say so. */
 const STATE_WRITE_RECEIPT_MAX = 5000;
 const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
 
