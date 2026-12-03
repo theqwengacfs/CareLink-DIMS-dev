@@ -148,44 +148,67 @@ export async function readCollection(adapter, name, manifest = null) {
  * the exact manifest value that was read. A concurrent writer therefore either
  * loses the swap and changes nothing, or wins and its whole change is visible.
  */
-export async function commitCollections(adapter, changes, { rev = 0, now = new Date().toISOString() } = {}) {
+export async function commitCollections(adapter, changes, {
+  rev = 0, now = new Date().toISOString(), maxAttempts = 1,
+} = {}) {
   if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
     throw new CollectionStoreError('changes_invalid', 'A commit needs a map of collection name to rows.');
   }
-  const before = await adapter.read(MANIFEST_KEY);
-  const current = parseManifest(before);
-  const collections = { ...((current && current.collections) || {}) };
-  const written = [];
-
-  for (const [name, rows] of Object.entries(changes)) {
-    assertName(name);
-    const { payload, digest, bytes, count } = serialiseCollection(name, rows);
-    const key = contentKey(name, digest);
-    /* Writing the same content twice is harmless: the key is its digest. */
-    await adapter.write(key, payload);
-    collections[name] = { digest, bytes, count, updatedAt: now };
-    written.push({ name, key, digest });
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
+    throw new CollectionStoreError('attempts_invalid', 'maxAttempts must be a whole number between 1 and 10.');
   }
+  /* Retry is OPT-IN and off by default, because it is only safe for a caller
+     that merges named collections. A caller that read a collection and then
+     wrote it back ("read the total, add one, save it") must NOT be retried:
+     the retry would re-apply a value computed from the superseded state and
+     silently discard whatever the winning writer did. Such a caller should
+     pass maxAttempts: 1 (the default) and handle the refusal itself. */
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const before = await adapter.read(MANIFEST_KEY);
+    const current = parseManifest(before);
+    const collections = { ...((current && current.collections) || {}) };
+    const written = [];
 
-  const nextRev = Math.max(Number(current?.rev) || 0, Number(rev) || 0) + 1;
-  const manifest = {
-    format: STORE_FORMAT,
-    rev: nextRev,
-    saved: now,
-    collections,
-    ...(current ? { previousRev: current.rev } : {}),
-  };
-  const payload = JSON.stringify(manifest);
+    for (const [name, rows] of Object.entries(changes)) {
+      assertName(name);
+      const { payload, digest, bytes, count } = serialiseCollection(name, rows);
+      const key = contentKey(name, digest);
+      /* Writing the same content twice is harmless: the key is its digest, so
+         a retry re-writes identical bytes at an identical address. */
+      await adapter.write(key, payload);
+      collections[name] = { digest, bytes, count, updatedAt: now };
+      written.push({ name, key, digest });
+    }
 
-  /* Retain the manifest we are replacing so rollback is a pointer swap. */
-  if (before !== null && before !== undefined && before !== '') {
-    await adapter.write(`${PREVIOUS_MANIFEST_KEY}:${nextRev}`, before);
+    const nextRev = Math.max(Number(current?.rev) || 0, Number(rev) || 0) + 1;
+    const manifest = {
+      format: STORE_FORMAT,
+      rev: nextRev,
+      saved: now,
+      collections,
+      ...(current ? { previousRev: current.rev } : {}),
+    };
+    const payload = JSON.stringify(manifest);
+
+    /* Retain the manifest we are replacing so rollback is a pointer swap. */
+    if (before !== null && before !== undefined && before !== '') {
+      await adapter.write(`${PREVIOUS_MANIFEST_KEY}:${nextRev}`, before);
+    }
+    const swapped = await adapter.compareAndSwap(MANIFEST_KEY, before === undefined ? null : before, payload);
+    if (swapped) return { manifest, written, rev: nextRev, attempts: attempt };
+
+    lastError = new CollectionStoreError('store_conflict',
+      'The collection manifest changed while this save was running. Nothing was applied.', 409);
+    if (attempt < maxAttempts) {
+      /* The content keys written above are immutable and already correct for
+         this attempt; only the pointer swap has to be retried. A short backoff
+         with jitter stops two writers from colliding on every round. */
+      const backoff = 5 * attempt + Math.floor(Math.random() * 10);
+      await new Promise((resolve) => setTimeout(resolve, backoff));
+    }
   }
-  const swapped = await adapter.compareAndSwap(MANIFEST_KEY, before === undefined ? null : before, payload);
-  if (!swapped) {
-    throw new CollectionStoreError('store_conflict', 'The collection manifest changed while this save was running. Nothing was applied.', 409);
-  }
-  return { manifest, written, rev: nextRev };
+  throw lastError;
 }
 
 /* Roll back to the manifest that this revision replaced. Refuses when there is

@@ -524,3 +524,95 @@ console.log('Collection store: 12 groups pass - isolation, digests, CAS, rollbac
 }
 
 console.log('Collection store: 13 groups pass - including a whole-collection rebuild that keeps the analytics screens working.');
+
+/* ---------- 14. retry is opt-in and must not clobber a winner ---------- */
+{
+  /* An adapter whose CAS fails a set number of times, to simulate a writer
+     that lost the race while another request committed in between. */
+  function racingKv({ failCount = 0, onFail = null } = {}) {
+    const redis = fakeRedis();
+    let remaining = failCount;
+    const adapter = createAdapter({
+      read: (k) => redis.command(['GET', k]),
+      write: (k, v) => redis.command(['SET', k, v]),
+      del: (k) => redis.command(['DEL', k]),
+      compareAndSwap: async (k, expected, next) => {
+        if (remaining > 0) {
+          remaining -= 1;
+          if (onFail) await onFail();
+          return false;
+        }
+        return (await redis.command(['EVAL', CAS_LUA, '1', k, expected, next])) === 1;
+      },
+    });
+    return { redis, adapter };
+  }
+
+  /* Default: one attempt, refusal surfaced, nothing retried. */
+  const single = racingKv({ failCount: 1 });
+  await assert.rejects(
+    () => commitCollections(single.adapter, { patients: [{ id: 'a' }] }),
+    (e) => e.code === 'store_conflict',
+    'a refusal is surfaced by default rather than retried');
+  assert.equal(await readManifest(single.adapter), null, 'a refused first commit applies no manifest');
+
+  /* Opt-in retry succeeds after a transient race. */
+  const retrying = racingKv({ failCount: 1 });
+  const committed = await commitCollections(retrying.adapter, { patients: [{ id: 'a' }] }, { maxAttempts: 3 });
+  assert.equal(committed.attempts, 2, 'the commit was retried once and then succeeded');
+  assert.equal((await readCollection(retrying.adapter, 'patients')).rows.length, 1, 'the retried commit is applied');
+
+  /* THE IMPORTANT ONE: a writer loses the race, another request commits a
+     DIFFERENT collection in between, and the retry must keep both. This is
+     what "merges named collections" is supposed to mean. */
+  {
+    const redis = fakeRedis();
+    let casCalls = 0;
+    const adapter = createAdapter({
+      read: (k) => redis.command(['GET', k]),
+      write: (k, v) => redis.command(['SET', k, v]),
+      del: (k) => redis.command(['DEL', k]),
+      compareAndSwap: async (k, expected, next) => {
+        casCalls += 1;
+        if (casCalls === 2) {
+          /* The first attempt of the second commit loses. Before refusing,
+             a competing writer commits a different collection through the
+             same store, exactly as a second request would. */
+          await redis.command(['EVAL', CAS_LUA, '1', k, expected, next]);
+          await commitCollections(adapter, { pdcas: [{ id: 'p1' }] });
+          return false;
+        }
+        return (await redis.command(['EVAL', CAS_LUA, '1', k, expected, next])) === 1;
+      },
+    });
+    const first = await commitCollections(adapter, { visits: [{ id: 'v1' }] });
+    assert.equal(first.rev, 1, 'the first commit lands');
+    const retried = await commitCollections(adapter, { patients: [{ id: 'pt1' }] }, { maxAttempts: 3 });
+    assert.equal(retried.attempts, 2, 'the losing commit retried once');
+    const manifestAfter = await readManifest(adapter);
+    assert.ok(manifestAfter.collections.patients, 'the retried collection is in the manifest');
+    assert.ok(manifestAfter.collections.pdcas, "the competing writer's collection survives the retry");
+    assert.ok(manifestAfter.collections.visits, 'the earlier collection survives too');
+    assert.equal(manifestAfter.collections.patients.digest,
+      (await readCollection(adapter, 'patients')).digest,
+      'the manifest points at the retried content');
+    assert.equal((await readCollection(adapter, 'pdcas')).rows.length, 1,
+      "the competing writer's content is still readable");
+  }
+
+  /* Bounded: exhausting the attempts raises the last refusal, not a hang. */
+  const hopeless = racingKv({ failCount: 99 });
+  await assert.rejects(
+    () => commitCollections(hopeless.adapter, { patients: [{ id: 'z' }] }, { maxAttempts: 2 }),
+    (e) => e.code === 'store_conflict', 'exhausted retries surface the refusal');
+
+  /* Argument validation. */
+  await assert.rejects(
+    () => commitCollections(hopeless.adapter, { patients: [] }, { maxAttempts: 0 }),
+    (e) => e.code === 'attempts_invalid', 'zero attempts is refused');
+  await assert.rejects(
+    () => commitCollections(hopeless.adapter, { patients: [] }, { maxAttempts: 99 }),
+    (e) => e.code === 'attempts_invalid', 'an unbounded attempt count is refused');
+}
+
+console.log('Collection store: 14 groups pass - including an opt-in retry that keeps a competing writer\'s commit.');
