@@ -522,5 +522,85 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'the receipt table cannot be written by a client');
 }
 
+/* ---------------------------------------------------------------------------
+   Paper-form authority. `form.create` (enter a paper form) and `form.verify`
+   (attest it against the original) are different capability sets, and the
+   server previously checked neither: only an explicit account-level deny was
+   honoured, so a role with no verification authority could write
+   `status:'verified'` and have a clinical store accept the attestation.
+   `submitted` means awaiting verification, not verified - conflating the two
+   is what let submitted -> verified skip every authority branch.
+   --------------------------------------------------------------------------- */
+{
+  const formPut = (user, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user], body: { patches },
+  });
+  const rows = () => Object.fromEntries((fixture.state().db.formRecords || []).map((r) => [r.id, r.status]));
+
+  fixture.change((state) => {
+    state.db.formRecords = [
+      { id: 'synthetic-form-submitted', patientId: 'long', countyId: 'kisumu', status: 'submitted' },
+      { id: 'synthetic-form-draft', patientId: 'long', countyId: 'kisumu', status: 'draft' },
+    ];
+  });
+
+  /* A caregiver enters paper forms but cannot attest them. */
+  const attest = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-submitted', set: { status: 'verified' } },
+  ]);
+  assert.ok(reasons(attest).includes('form_verify_required'),
+    'a role without form.verify cannot attest a paper form');
+  assert.equal(rows()['synthetic-form-submitted'], 'submitted', 'the refused attestation did not land');
+
+  /* Entering a draft is the capability the same role does hold. */
+  const draft = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-new', set: { patientId: 'long', countyId: 'kisumu', status: 'draft' } },
+  ]);
+  assert.deepEqual(reasons(draft), [], 'a role with form.create can still enter a draft');
+
+  /* Writing an attestation field is the attestation, whatever the status says
+     in the same patch; otherwise the field is a forgery hole around the check. */
+  const forgedField = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-draft', set: { verifiedBy: 'someone-else' } },
+  ]);
+  assert.ok(reasons(forgedField).includes('form_verify_required'),
+    'an attestation field cannot be written without verification authority');
+
+  /* Re-opening and deleting a verified record are verification decisions. */
+  fixture.change((state) => {
+    state.db.formRecords.find((r) => r.id === 'synthetic-form-submitted').status = 'verified';
+  });
+  const reopen = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-submitted', set: { status: 'draft' } },
+  ]);
+  assert.ok(reasons(reopen).includes('form_verify_required'),
+    're-opening a verified form needs verification authority');
+  const remove = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-submitted', del: true },
+  ]);
+  assert.ok(reasons(remove).includes('form_verify_required'),
+    'deleting a verified form needs verification authority');
+
+  /* The capability is real, not just a refusal: an authorised role verifies. */
+  const authorised = await formPut(countyAdmin, [
+    { c: 'formRecords', id: 'synthetic-form-draft', set: { status: 'verified' } },
+  ]);
+  assert.deepEqual(reasons(authorised), [], 'a role with form.verify can attest');
+  assert.equal(rows()['synthetic-form-draft'], 'verified', 'the authorised attestation landed');
+
+  /* An explicit account denial still beats a role that would otherwise qualify. */
+  fixture.change((state) => {
+    const account = state.db.users.find((u) => String(u.username || '').toLowerCase().startsWith('synthetic-assistant'));
+    account.permOverrides = { deny: ['form.verify'] };
+    state.db.formRecords.push({ id: 'synthetic-form-denied', patientId: 'long', countyId: 'kisumu', status: 'submitted' });
+  });
+  const denied = await formPut('synthetic-assistant.localtest', [
+    { c: 'formRecords', id: 'synthetic-form-denied', set: { status: 'verified' } },
+  ]);
+  assert.ok(reasons(denied).includes('form_verify_required'),
+    'an account-level denial beats a role that holds the capability');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
-  + 'the owning roles still write, denials win, and forged request records are refused.');
+  + 'the owning roles still write, denials win, forged request records are refused, '
+  + 'and paper-form entry is separated from verification authority.');

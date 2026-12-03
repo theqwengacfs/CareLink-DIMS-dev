@@ -2089,6 +2089,69 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
    administrator out of the installation they are responsible for. An explicit
    account denial still wins, because capabilityAccount returns null then. */
 const SYSTEM_ADMIN_ROLES = new Set(['chief']);
+/* Paper-form authority, derived from the client catalogue's own grants.
+   `form.create` is who may enter a paper form; `form.verify` is who may attest
+   it against the original. They are deliberately different sets: a caregiver
+   enters forms and cannot verify them. */
+const FORM_CREATE_ROLES = new Set(['assistant', 'caregiver', 'chw', 'liaison', 'mcm', 'nurse']);
+const FORM_VERIFY_ROLES = new Set(['assistant', 'chief', 'coordinator', 'countyadmin', 'mcm', 'nurse']);
+/* `submitted` means *awaiting* verification, not verified. Treating the two as
+   one state is what let submitted -> verified skip every authority branch. */
+const FORM_VERIFIED_STATUSES = new Set(['verified']);
+const FORM_ATTEST_FIELDS = ['verifiedBy', 'verifiedAt', 'verification'];
+
+/* The narrow denial check this replaces only caught an explicit account-level
+   `form.create` deny. A role without `form.verify` could still write
+   `status:'verified'` and have the store accept an attestation the person had
+   no authority to make. Returns a refusal reason, or '' when allowed. */
+function formAuthorityRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'formRecords') return '';
+  const scope = principalScope(state, sess);
+  const current = (Array.isArray(state.db?.formRecords) ? state.db.formRecords : [])
+    .find((r) => r && String(r.id) === String(patch.id));
+  const next = { ...(current || {}), ...(patch.set || {}) };
+  /* An explicit account denial always wins, whatever the role would allow. */
+  const account = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find((u) => u && String(u.username || '').toLowerCase() === scope.username);
+  const overrides = account?.permOverrides;
+  const malformed = overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides));
+  const denied = overrides?.deny;
+  const deniedList = Array.isArray(denied) ? denied : [];
+  const malformedDeny = denied != null && !Array.isArray(denied);
+  const denies = (cap) => malformed || malformedDeny
+    || deniedList.some((d) => d === cap || d === 'form.*' || d === '*');
+
+  const wasVerified = Boolean(current && FORM_VERIFIED_STATUSES.has(String(current.status)));
+  const becomesVerified = FORM_VERIFIED_STATUSES.has(String(next.status));
+  /* Touching an attestation field is the attestation, whatever the status says
+     in the same patch. */
+  const writesAttestation = Object.keys(patch.set || {}).some((k) => FORM_ATTEST_FIELDS.includes(k));
+  if (patch.del) {
+    /* Only an account that may verify may remove an already-verified record.
+       Discarding an unverified one is still an act of entering paper forms, so
+       it needs form.create - a plain allowed delete would otherwise let a
+       restricted account erase a draft it may no longer touch. */
+    if (wasVerified) {
+      return denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId) ? 'form_verify_required' : '';
+    }
+    return denies('form.create') || !FORM_CREATE_ROLES.has(scope.roleId) ? 'form_create_denied' : '';
+  }
+  if ((becomesVerified && !wasVerified) || writesAttestation) {
+    if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
+    return '';
+  }
+  if (wasVerified && !becomesVerified) {
+    /* Re-opening a verified form is a verification decision in reverse. */
+    if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
+    return '';
+  }
+  /* New or draft/returned entry needs form.create. */
+  if (!current || ['draft', 'returned'].includes(String(current.status))) {
+    if (denies('form.create') || !FORM_CREATE_ROLES.has(scope.roleId)) return 'form_create_denied';
+  }
+  return '';
+}
+
 /* Who may countersign a dual-control operation, mirroring the client's
    approverCaps in core.js. `system.restore`/`system.export` belong to the admin
    and IT role groups, `policy.manage` to media/admin/exec/audit, and
@@ -6074,25 +6137,13 @@ async function handleRequest(req, res) {
       /* Clinical records are authorized by the server against the patient's
          trusted county/area, not merely by client-side navigation guards. */
       if (PATIENT_LINKED_COLLECTIONS.has(p.c)) {
-        // Narrow containment for an explicit account-level denial. Scope alone
-        // must not authorize new forms or draft/returned edits after revocation.
-        // Submitted-form verification has separate authority and is not solved
-        // by this check; the complete form permission model remains open.
-        if (p.c === 'formRecords' && ((!p.del && idx < 0) || (idx >= 0 && ['draft','returned'].includes(col[idx].status)))) {
-          const account = (state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === sess.username);
-          // A malformed override must not become an accidental grant: an
-          // unrecognisable restriction refuses the write instead of skipping
-          // the denial, matching conditionCapability and mcmNoteVisibility.
-          const overrides = account?.permOverrides;
-          const malformed = overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides));
-          const denied = overrides?.deny;
-          const deniedList = Array.isArray(denied) ? denied : [];
-          const malformedDeny = denied != null && !Array.isArray(denied);
-          if (malformed || malformedDeny ||
-              deniedList.some(p => p === 'form.create' || p === 'form.*' || p === '*')) {
-            rejected.push({index, c:p.c, id:p.id, reason:'form_create_denied'});
-            continue;
-          }
+        /* Scope authorizes which patient; capability authorizes the act. The
+           previous check only caught an explicit account denial, so a role
+           without `form.verify` could still attest a paper form. */
+        const formRefusal = formAuthorityRefusal(state, sess, p);
+        if (formRefusal) {
+          rejected.push({index, c:p.c, id:p.id, reason:formRefusal});
+          continue;
         }
         const financialWrite = ['transactions', 'adminOpsPayg'].includes(p.c) && financialPatchInScope(p, state, sess);
         const clinicalWrite = CLINICAL_WRITE_ROLES.has(sess.roleId) && patchInPrincipalScope(p, state, sess);
