@@ -8,6 +8,8 @@ import {
   MANIFEST_KEY, PREVIOUS_MANIFEST_KEY, contentKey, NON_ADDRESSABLE,
   createKvAdapter, CHUNK_BYTES, CAS_LUA,
   planRetention, applyRetention, RETAINED_MANIFESTS,
+  canPartitionRevisions, partitionRevisions, writeRevisionPartition, readRevisionGroup,
+  REVISION_GROUP_MAX,
 } from '../../api/collection-store.mjs';
 
 const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
@@ -367,3 +369,81 @@ console.log('Collection store: 10 groups pass - isolation, digests, CAS, rollbac
 }
 
 console.log('Collection store: 11 groups pass - isolation, digests, CAS, rollback, migration, a real KV adapter and bounded retention.');
+
+/* ---------- 12. per-record addressing for the largest collection --------- */
+{
+  const redis = fakeRedis();
+  const kv = createKvAdapter({ command: redis.command });
+  const rows = Array.from({ length: 3000 }, (_, i) => ({
+    id: `rev-${i}`, reviewId: `review-${i % 300}`, version: i, note: 'r'.repeat(60),
+  }));
+
+  /* Refusals are as important as the happy path: a collection that cannot be
+     proved lossless must not be partitioned at all. */
+  assert.equal(canPartitionRevisions(rows.slice(0, REVISION_GROUP_MAX)), false,
+    'a small collection is not worth partitioning');
+  assert.equal(canPartitionRevisions(rows.map((r, i) => (i === 7 ? { ...r, reviewId: undefined } : r))), false,
+    'a row without a review is refused');
+  assert.equal(canPartitionRevisions(rows.map((r, i) => (i === 7 ? { ...r, reviewId: 42 } : r))), false,
+    'a non-string review id is refused');
+  assert.equal(canPartitionRevisions(null), false, 'a non-list is refused');
+  assert.equal(canPartitionRevisions(rows.map((r, i) => (i === 7 ? null : r))), false,
+    'a null row is refused');
+
+  const { groups, count } = partitionRevisions(rows);
+  assert.equal(count, 3000, 'the partition reports every row');
+  assert.equal(Object.keys(groups).length, 300, 'the partition groups by review');
+  assert.equal(Object.values(groups).flat().length, 3000, 'no row is lost');
+
+  /* Write, then read back one review at a time. */
+  const written = await writeRevisionPartition(kv, rows);
+  assert.equal(written.groups, 300, 'every review group is written');
+  const one = await readRevisionGroup(kv, 'review-7');
+  assert.equal(one.rows.length, 10, 'one review reads only its own revisions');
+  assert.ok(one.rows.every((r) => r.reviewId === 'review-7'), 'no other review leaks in');
+  assert.equal(one.digest.length, 64, 'the group carries a digest');
+  assert.deepEqual(one.rows, groups['review-7'], 'the read matches the partition exactly');
+
+  /* Reading one review must not touch the others' keys. */
+  const before = redis.stats().commands;
+  await readRevisionGroup(kv, 'review-8');
+  assert.equal(redis.stats().commands - before, 1, 'one review read is a single KV command');
+
+  /* A review with no revisions is empty, not an error. */
+  const none = await readRevisionGroup(kv, 'review-does-not-exist');
+  assert.deepEqual(none.rows, [], 'an absent review reads as no revisions');
+
+  /* A group whose stored rows belong to another review is corruption. */
+  const goodRaw = await kv.read(`carelink_store_v2_c:careReviewRevisions:by:review-9`);
+  const tampered = JSON.parse(goodRaw);
+  tampered.rows[0].reviewId = 'review-99';
+  await kv.write('carelink_store_v2_c:careReviewRevisions:by:review-9', JSON.stringify(tampered));
+  await assert.rejects(() => readRevisionGroup(kv, 'review-9'),
+    (e) => e.code === 'partition_corrupt', 'a mis-filed revision is reported, not returned');
+
+  /* A duplicate that lands in the same group as its twin survives a length
+     check but is a real loss: the same revision would be served twice and the
+     other would be gone. The losslessness check must reject it. */
+  const sameGroupDup = rows.map((r) => ({ ...r }));
+  /* Index 0 and index 300 both belong to review-0, so copying the whole row
+     makes one revision appear twice in the same group - the case a length
+     check cannot see. */
+  sameGroupDup[300] = { ...sameGroupDup[0] };
+  assert.equal(canPartitionRevisions(sameGroupDup), false,
+    'a duplicate inside one review group is refused');
+  assert.equal(sameGroupDup[0].reviewId, sameGroupDup[300].reviewId,
+    'the duplicate really is in the same group');
+  /* Two genuinely different rows are both kept even when they share a group
+     and differ by one field. */
+  const nearDup = rows.map((r) => ({ ...r }));
+  nearDup[301] = { ...nearDup[1], note: 'different' };
+  assert.equal(canPartitionRevisions(nearDup), true,
+    'rows differing by one field are not treated as duplicates');
+
+  assert.throws(() => partitionRevisions(rows.slice(0, 10)),
+    (e) => e.code === 'partition_unsafe', 'partitioning refuses an unsafe collection');
+  await assert.rejects(() => readRevisionGroup(kv, ''),
+    (e) => e.code === 'partition_invalid', 'a read without a review is refused');
+}
+
+console.log('Collection store: 12 groups pass - isolation, digests, CAS, rollback, migration, a real KV adapter, bounded retention and per-record addressing.');

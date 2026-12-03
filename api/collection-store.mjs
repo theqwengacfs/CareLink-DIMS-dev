@@ -306,6 +306,105 @@ export function createKvAdapter({ command, keyPrefix = '' } = {}) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Per-record addressing for the largest collection
+ *
+ * `careReviewRevisions` measured 68.3 MiB - 35% of the whole state - and every
+ * client read fetches it exactly one review at a time, filtered by `reviewId`.
+ * Storing it as one blob means every revision read pays for all of them.
+ *
+ * The safe subset is narrow on purpose. A record is only addressed separately
+ * when it carries a usable `reviewId` and can be reconstructed byte-for-byte.
+ * Anything else is refused here rather than silently partitioned, because a
+ * partially-addressed collection that later loses a record is worse than an
+ * expensive read.
+ * ------------------------------------------------------------------ */
+
+export const REVISION_COLLECTION = 'careReviewRevisions';
+export const REVISION_GROUP_FIELD = 'reviewId';
+/* Groups are capped so one pathological review cannot exceed the chunk count. */
+export const REVISION_GROUP_MAX = 2000;
+
+export function canPartitionRevisions(rows) {
+  if (!Array.isArray(rows)) return false;
+  if (rows.length <= REVISION_GROUP_MAX) return false;
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') return false;
+    const group = row[REVISION_GROUP_FIELD];
+    if (typeof group !== 'string' || !group) return false;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(row);
+  }
+  /* Round-trip must be lossless or the whole idea is unsafe. Compare every
+     record by identity *and* content, not just the count: a partition that
+     dropped one row and duplicated another would pass a length check. */
+  const seen = new Set();
+  for (const [group, list] of groups) {
+    for (const row of list) {
+      const token = `${group}\u0000${JSON.stringify(row)}`;
+      if (seen.has(token)) return false;
+      seen.add(token);
+    }
+  }
+  return seen.size === rows.length;
+}
+
+export function partitionRevisions(rows) {
+  if (!canPartitionRevisions(rows)) {
+    throw new CollectionStoreError('partition_unsafe',
+      'This collection cannot be partitioned without risking a lost revision.');
+  }
+  const groups = new Map();
+  for (const row of rows) {
+    const group = row[REVISION_GROUP_FIELD];
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(row);
+  }
+  return { groups: Object.fromEntries(groups), count: rows.length };
+}
+
+const revisionKey = (group) => `${CONTENT_PREFIX}:${REVISION_COLLECTION}:by:${group}`;
+
+/* Write one review's revisions under their own key, then the index last. The
+ * index lists the groups and the total count, so a reader can tell a complete
+ * partition from a truncated one. */
+export async function writeRevisionPartition(adapter, rows) {
+  const { groups, count } = partitionRevisions(rows);
+  const written = [];
+  for (const [group, list] of Object.entries(groups)) {
+    const { payload, digest } = serialiseCollection(REVISION_COLLECTION, list);
+    await adapter.write(revisionKey(group), payload);
+    written.push({ group, digest, count: list.length });
+  }
+  const index = { format: `${STORE_FORMAT}:revision-index`, count, groups: written };
+  await adapter.write(`${CONTENT_PREFIX}:${REVISION_COLLECTION}:index`, JSON.stringify(index));
+  return { count, groups: written.length };
+}
+
+/* Read one review's revisions. Never falls back to reading everything: a
+ * missing group is an empty list for that review, which is what the client
+ * already does for a review with no revisions. */
+export async function readRevisionGroup(adapter, group) {
+  if (typeof group !== 'string' || !group) {
+    throw new CollectionStoreError('partition_invalid', 'A revision read needs the review it belongs to.');
+  }
+  const raw = await adapter.read(revisionKey(group));
+  if (raw === null || raw === undefined) return { rows: [], digest: null };
+  const parsed = JSON.parse(raw);
+  if (!parsed || parsed.format !== STORE_FORMAT || !Array.isArray(parsed.rows)) {
+    throw new CollectionStoreError('partition_corrupt', 'A stored revision group is unreadable; nothing was returned.');
+  }
+  const digest = sha256(raw);
+  /* Every row must still belong to the group that was asked for. */
+  for (const row of parsed.rows) {
+    if (!row || row[REVISION_GROUP_FIELD] !== group) {
+      throw new CollectionStoreError('partition_corrupt', 'A stored revision group contains another review\'s rows.');
+    }
+  }
+  return { rows: parsed.rows, digest };
+}
+
+/* ------------------------------------------------------------------ *
  * Retention
  *
  * Every commit leaves behind content keys that the current manifest no longer

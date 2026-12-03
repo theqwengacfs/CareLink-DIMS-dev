@@ -43,3 +43,37 @@ console.log(`  (monolithic must also gzip-decode: ${(gz.length/1048576).toFixed(
 assert.ok(sizes[one]/raw < 0.15, `reading ${one} must be a fraction of the state (${(sizes[one]/raw*100).toFixed(1)}%)`);
 assert.ok(total > 0 && Object.keys(sizes).length > 5, 'the candidate must have several collections to address');
 console.log('\ncollection-store capacity: a single-collection read is a fraction of the monolithic state.');
+
+/* ---- per-record addressing for careReviewRevisions ---- *
+ * The largest collection is read exactly one review at a time, so the useful
+ * question is not "how big is the collection" but "how much of it does one
+ * review need". Measured on the same candidate, no network. */
+(async () => {
+  const {canPartitionRevisions, partitionRevisions} = await import('/home/user/CareLink-DIMS-dev/api/collection-store.mjs');
+  const revisions = db.careReviewRevisions || [];
+  const whole = Buffer.byteLength(JSON.stringify(revisions));
+  console.log(`careReviewRevisions: ${revisions.length} rows, ${(whole/1048576).toFixed(1)} MiB`);
+  assert.ok(revisions.length > 2000, 'the candidate must actually exercise partitioning');
+
+  const t = process.hrtime.bigint();
+  const ok = canPartitionRevisions(revisions);
+  const checkMs = Number(process.hrtime.bigint() - t) / 1e6;
+  assert.equal(ok, true, 'the candidate revisions must be safely partitionable');
+
+  const {groups} = partitionRevisions(revisions);
+  const names = Object.keys(groups);
+  const sizes = names.map((g) => Buffer.byteLength(JSON.stringify(groups[g])));
+  const biggest = Math.max(...sizes);
+  const mean = sizes.reduce((a, b) => a + b, 0) / sizes.length;
+  console.log(`  partitioned: ${names.length} reviews, mean ${(mean/1024).toFixed(0)} KiB, largest ${(biggest/1024).toFixed(0)} KiB, check ${checkMs.toFixed(0)} ms`);
+  const ratio = biggest / whole;
+  console.log(`  one review read = ${(ratio*100).toFixed(2)}% of the collection`);
+  assert.ok(ratio < 0.05, `one review read must be a small fraction, got ${(ratio*100).toFixed(1)}%`);
+
+  /* Every row must survive the partition exactly once. */
+  const rebuilt = names.flatMap((g) => groups[g]);
+  assert.equal(rebuilt.length, revisions.length, 'partitioning loses no revision');
+  const ids = new Set(rebuilt.map((r) => r.id));
+  assert.equal(ids.size, revisions.length, 'partitioning duplicates no revision');
+  console.log('  partition is lossless');
+})().catch((e) => { console.error(e); process.exit(1); });
