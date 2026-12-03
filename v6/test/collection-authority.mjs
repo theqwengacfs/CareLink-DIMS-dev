@@ -235,5 +235,72 @@ const hrView = await readState('synthetic-director.localtest');
 assert.equal(hrView.includes('SYNTHETIC-HR-CONTRACT-1'), true, 'HR must still read the staff register');
 assert.equal(hrView.includes('SYNTHETIC-HR-CONTRACT-2'), true, 'HR must still read the whole register');
 
+
+/* A broader read sweep found the same asymmetry on the operational, financial
+   and governance collections: admin-operations ledgers, cost standards,
+   vehicles and trips, the policy knowledge base, targets, welfare and the
+   executive agenda were all being returned to every signed-in role. */
+const SWEEP = {
+  adminOpsTransport: 'SYNTHETIC-SWEEP-TRANSPORT',
+  adminOpsStatutory: 'SYNTHETIC-SWEEP-STATUTORY',
+  adminOpsUtilities: 'SYNTHETIC-SWEEP-UTILITIES',
+  adminOpsOpEx: 'SYNTHETIC-SWEEP-OPEX',
+  adminOpsMonthlyReports: 'SYNTHETIC-SWEEP-MONTHLY',
+  adminOpsAnnualBudgets: 'SYNTHETIC-SWEEP-ANNUAL',
+  costStandards: 'SYNTHETIC-SWEEP-COST',
+  vehicles: 'SYNTHETIC-SWEEP-VEHICLE',
+  trips: 'SYNTHETIC-SWEEP-TRIP',
+  kbDocs: 'SYNTHETIC-SWEEP-KB',
+  targets: 'SYNTHETIC-SWEEP-TARGET',
+  welfareActivities: 'SYNTHETIC-SWEEP-WELFARE',
+  execMeetings: 'SYNTHETIC-SWEEP-EXEC',
+};
+fixture.change((s) => {
+  for (const [coll, secret] of Object.entries(SWEEP)) s.db[coll] = [{ id: `row-${coll}`, note: secret }];
+});
+const sweepRead = async (user) => JSON.stringify((await fixture.call('state', { token: fixture.tokens[user] })).body);
+const fieldView = await sweepRead(caregiver);
+for (const [coll, secret] of Object.entries(SWEEP)) {
+  assert.equal(fieldView.includes(secret), false, `a field role must not receive ${coll}`);
+}
+/* The owning roles must keep working, and must not all receive the same set -
+   otherwise the boundary is not actually discriminating by capability. */
+const adminView = await sweepRead(countyAdmin);
+for (const coll of ['adminOpsTransport', 'costStandards', 'vehicles', 'targets', 'welfareActivities']) {
+  assert.equal(adminView.includes(SWEEP[coll]), true, `the county administrator governs ${coll}`);
+}
+/* execMeetings is governed by its own executive-membership check rather than
+   this map, so it is asserted against that rule: the field role must not see
+   it, and a member must. */
+assert.equal(fieldView.includes(SWEEP.execMeetings), false,
+  'a field role does not receive the executive agenda');
+const financeView = await sweepRead('synthetic-finance.localtest');
+assert.equal(financeView.includes(SWEEP.adminOpsTransport), true, 'finance reads the admin-operations ledger');
+assert.equal(financeView.includes(SWEEP.welfareActivities), false, 'finance does not read welfare records');
+/* Earlier blocks reassign the shared fixture accounts (the director row became
+   HR for the register test), so this block restores it to director first. The
+   session resolves the role from the credential record on every request, so the
+   existing token immediately reflects the restored role - and a fresh sign-in
+   is rate limited when the suite has just signed in repeatedly. */
+fixture.change((s) => {
+  s.db.users.find((u) => u.username === 'synthetic-director.localtest').roleId = 'director';
+  s.creds['synthetic-director.localtest'].roleId = 'director';
+});
+const directorView = await sweepRead('synthetic-director.localtest');
+assert.equal(directorView.includes(SWEEP.execMeetings), true, 'an active director reads the executive agenda');
+assert.equal(directorView.includes(SWEEP.adminOpsTransport), true, 'the director reads finance-scoped ledgers');
+/* Owner-kept collections: a person keeps their own schedule draft and approval
+   rows, and does not receive another person's. */
+fixture.change((s) => {
+  const me = s.db.users.find((u) => u.username === caregiver).id;
+  s.db.scheduleDrafts = [
+    { id: 'synthetic-own-draft', userId: me, note: 'SYNTHETIC-OWN-DRAFT' },
+    { id: 'synthetic-other-draft', userId: 'fx-someone-else', note: 'SYNTHETIC-OTHER-DRAFT' },
+  ];
+});
+const ownerView = await sweepRead(caregiver);
+assert.equal(ownerView.includes('SYNTHETIC-OWN-DRAFT'), true, 'a person keeps their own schedule draft');
+assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person's draft stays withheld");
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, and forged request records are refused.');

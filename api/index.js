@@ -2015,6 +2015,19 @@ const COLLECTION_CAPABILITY = new Map([
   ['meetings', 'meeting.manage'],
   ['adminOpsSuppliers', 'procurement.manage'], ['adminOpsSocieties', 'procurement.manage'],
   ['handoverPartners', 'team.manage'],
+  /* Admin-operations ledgers hold transport, statutory, utility, operating and
+     monthly/annual figures; they belong to the finance view, not to everyone. */
+  ['adminOpsTransport', 'finance.view'], ['adminOpsStatutory', 'finance.view'],
+  ['adminOpsUtilities', 'finance.view'], ['adminOpsOpEx', 'finance.view'],
+  ['adminOpsMonthlyReports', 'finance.view'], ['adminOpsAnnualBudgets', 'finance.view'],
+  ['costStandards', 'cost.ledger'],
+  ['vehicles', 'vehicle.view'], ['trips', 'vehicle.view'],
+  ['kbDocs', 'library.read'],
+  ['targets', 'report.targets.view'],
+  ['welfareActivities', 'welfare.view'],
+  /* Owned per person: the owner-keeping rule leaves each person their own row. */
+  ['scheduleDrafts', 'team.view'],
+  ['approvals', 'team.view'],
 ]);
 const COLLECTION_CAPABILITY_ROLES = (() => {
   const table = {
@@ -2030,6 +2043,15 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
     'meeting.manage': ['assistant', 'mediahead'],
     'procurement.manage': ['procurement'],
     'team.manage': ['chief', 'director', 'countyadmin', 'hr', 'program.admin'],
+    /* Operational, financial and governance collections that the client
+       already gates but the state read did not. */
+    'finance.view': ['president', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
+    'cost.ledger': ['chief', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
+    'vehicle.view': ['countyadmin', 'vehicle'],
+    'library.read': ['mcm', 'nurse', 'mediahead', 'me', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'intldata'],
+    'exec.agenda': ['president', 'director', 'program.admin', 'program.assistant'],
+    'report.targets.view': ['chief', 'president', 'director', 'countyadmin', 'coordinator', 'mcm', 'mediahead', 'finance', 'me', 'auditor', 'hr', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'homestay', 'intldata'],
+    'welfare.view': ['countyadmin', 'hr', 'welfare'],
   };
   const out = new Map();
   for (const [cap, roles] of Object.entries(table)) out.set(cap, new Set(roles));
