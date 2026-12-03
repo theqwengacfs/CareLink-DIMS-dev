@@ -6,6 +6,24 @@ const provenance=JSON.parse(run('JSON.stringify(reportProvenance())'));
 assert.equal(provenance.department,'Medical & Clinical Services');
 assert.equal(provenance.name,'Synthetic <Exporter>');
 const stamp=run('reportProvenanceHTML()');assert(stamp.includes('Synthetic &lt;Exporter&gt;'));assert(!stamp.includes('<Exporter>'));
+/* A printed document is filed by officers reading Kenyan civil time. The
+   stored instant is absolute; only the rendering is localised. An earlier
+   build printed the raw UTC ISO string, so a sheet produced at 02:30 EAT on
+   4 December was stamped "3 Dec" - the wrong date on a clinical document. */
+{
+  const at='2026-12-03T23:30:00.000Z'; /* 02:30 EAT the next morning */
+  const synthetic={name:'Synthetic Exporter',username:'synthetic.exporter',department:'Medical & Clinical Services',at};
+  const text=run(`reportProvenanceText(${JSON.stringify(synthetic)})`);
+  assert.match(text,/04 Dec 2026, 02:30/,'a printed stamp shows Kenyan civil time, not the UTC date');
+  assert.doesNotMatch(text,/2026-12-03T23:30/,'a printed stamp is not a raw ISO instant');
+  const html=run(`reportProvenanceHTML(${JSON.stringify(synthetic)})`);
+  assert.match(html,/datetime="2026-12-03T23:30:00\.000Z"/,'the exact instant stays machine-readable');
+  assert.match(html,/>04 Dec 2026, 02:30</,'the visible time is civil time');
+  assert.match(html,/Synthetic Exporter/);
+  /* Escaping must not have been lost to the formatting change. */
+  const unsafe=run(`reportProvenanceHTML({name:'Synthetic <Exporter>',username:'x',department:'D',at:'${at}'})`);
+  assert.ok(unsafe.includes('Synthetic &lt;Exporter&gt;')&&!unsafe.includes('<Exporter>'));
+}
 const shell=run(`reportShell({title:'Synthetic report',sub:'Synthetic',meta:[],body:'<p>Recorded result</p>'})`);
 assert(shell.includes('Department:'));assert(shell.includes('Medical &amp; Clinical Services'));assert(shell.includes('synthetic.exporter'));
 run(`globalThis.__layout={fields:Object.fromEntries(CARE_RULES.FIELDS.map(([k])=>[k,'Recorded '+k])),report:{id:'synthetic-report',version:1},patient_code:'SYN-1',report_title:'Synthetic PDCA',cycleId:'synthetic-cycle',status:'draft',mode:'120day'};`);

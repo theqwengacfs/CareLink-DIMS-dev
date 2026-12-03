@@ -19,7 +19,13 @@ const fmtDate = (v, opt={}) => {
   const d = new Date(v); if(isNaN(d)) return '-';
   return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',...opt});
 };
-const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); };
+/* Displayed times are Kenyan civil time, the clock the officers who file these
+   documents read. The stored value stays an absolute UTC instant; only the
+   rendering is localised. Left to the device, a laptop still on UTC renders a
+   document produced at 02:30 EAT as the previous day, which is the wrong date
+   on a filed clinical sheet. */
+const CARE_TZ = 'Africa/Nairobi';
+const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:CARE_TZ}); };
 const daysBetween = (a,b=new Date()) => Math.floor((new Date(b) - new Date(a))/DAY);
 const todayISO = () => new Date().toISOString();
 const dateOnly = v => v? new Date(v).toISOString().slice(0,10):'';
