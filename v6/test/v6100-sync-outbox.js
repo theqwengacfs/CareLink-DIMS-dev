@@ -288,10 +288,23 @@ function hostedCtx() {
       SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{c:'visits',id:'synthetic-new',reason:'scope_denied'}]}});`);
     await c.run('SYNC.push()');
     check('normal push retains HTTP 200 refused rows in browser storage when no box exists', c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===1 && APPX.dirty && /refused/.test(SYNC.message)`));
+    check('the refusal names the reason code the server gave', c.run(`/scope_denied/.test(SYNC.message)`));
     const original=c.ctx.localStorage.getItem('carelink.sync.outbox');
     c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic later work'});`);
     await c.run('SYNC.push()');
     check('a later normal push is paused without replacing the held box', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`/paused/.test(SYNC.message) && /may be lost/.test(SYNC.message) && SYNC.patches().length===2`));
+  }
+  {
+    /* A delete that arrived twice is refused so that a row written afterwards
+       survives. Telling the operator "refused ... remain unsaved" about it
+       would send them to retry work that is already correct, so the one reason
+       that means "nothing was lost" has to say so in words. */
+    const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-new',notes:'Synthetic unsaved work'});APPX.dirty=true;
+      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'visits',id:'synthetic-new',reason:'stale_operation_replayed'}]}});`);
+    await c.run('SYNC.push()');
+    check('a replayed delete is explained, not just coded', c.run(`/already applied/.test(SYNC.message) && /nothing written since was removed/.test(SYNC.message)`));
+    check('the replayed-delete message does not read as data loss', c.run(`!/scope_denied/.test(SYNC.message) && SYNC.state==='error'`));
   }
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();

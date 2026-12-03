@@ -1271,8 +1271,16 @@ const SYNC = {
       if(rejected.length && remaining.length && !existingHeld) this.holdWork();
       const held = this.heldOutbox();
       this.state = rejected.length || held ? 'error' : merged ? 'merge' : 'connected';
+      /* Reasons reach the operator as codes. One of them means the opposite of
+         loss and must not be left to read like a failure: a delete that arrived
+         twice is refused so that a record written afterwards survives. Saying
+         "refused, remain unsaved" about a duplicate delete would send someone
+         to retry work that is already correct. */
+      const reasonText = ([...new Set(rejected.map(p=>p.reason))]).map((reason) => reason === 'stale_operation_replayed'
+        ? 'a delete was already applied and has not been repeated, so nothing written since was removed'
+        : reason).join(', ');
       this.message = rejected.length
-        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${[...new Set(rejected.map(p=>p.reason))].join(', ')}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
+        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${reasonText}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
         : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';

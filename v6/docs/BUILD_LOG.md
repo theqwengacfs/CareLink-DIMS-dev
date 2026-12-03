@@ -14,6 +14,80 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.4b — five defects found by probing, not by reading
+
+**The work.** A round of adversarial probing against the deployed build, in the
+order the outstanding register lists the doable items. Each defect was
+reproduced in a synthetic fixture before it was fixed, and each fix carries
+negative controls that fail a named assertion when reverted.
+
+### Release notes
+
+- **A stale delete could destroy a row written after it.** The write-receipt
+  table is bounded at 5,000 entries. Evicting a receipt is harmless for a
+  replayed create or edit — the replay is the last-write-wins the endpoint
+  already documents. A replayed *delete* carries no content, only a record
+  name, so once its receipt aged out nothing distinguished "finish the delete I
+  started" from "delete the row written since". Reproduced: a row was deleted,
+  recreated, its receipt aged out, and the stale retry removed the recreated
+  row. Each committed delete now records the identifier that performed it, one
+  entry per deleted record rather than per write, so the ledger is bounded by
+  how many records have ever been deleted. A delete matching the recorded
+  identifier is refused `stale_operation_replayed`; a *new* delete of the same
+  row still applies, which is asserted specifically because a guard that
+  refused re-deletion would be worse than the defect. The ledger is withheld
+  from snapshots, paged reads and deltas and is not client-writable.
+- **Long tables did not paginate when printed.** `.tbl th` ships
+  `position:sticky` and `white-space:nowrap` for the screen, and nothing
+  repeated `<thead>` across pages: a table longer than a page printed with
+  unlabelled columns, one sticky band over page one, and clipped headings. The
+  print block now claims the page width, repeats `thead`/`tfoot`, refuses to
+  split a row, and returns the sticky nowrap header to normal flow. Five of the
+  six declarations are load-bearing under control; the sticky-position one is
+  an honest guard because `audit6.css` already resets it.
+- **Documents were stamped with the wrong civil date.** A printed sheet carried
+  the raw UTC ISO string, so a document produced at 02:30 EAT on 4 December was
+  stamped 3 December. Displayed times now resolve to `Africa/Nairobi` through
+  `fmtDateTime`; the exact instant stays in `<time datetime="…">` for matching a
+  printout to its record.
+- **Six server-state tables answered `processed` to a patch that did nothing.**
+  `sessions`, `revokedSessions`, `deltas`, `mergeJournal`, `presence` and
+  `weatherCache` are top-level server state; a generic patch naming one fell
+  through to the ordinary array upsert and was acknowledged while changing
+  nothing that any code reads. They are now refused
+  `server_state_not_client_owned`, creates and deletes alike. The list is
+  restricted to names that are *only* server-maintained, because
+  `accountRequests`, `recoveryRequests`, `credentialExports`, `devices` and
+  `mailboxes` are written by real administrator screens — a first attempt named
+  them and a test caught the breakage.
+- **The public header could not reflow at 400% zoom.** The search input carries
+  `min-width:min(280px,52vw)` and the ≤640px rule then *set* the floor to 100%
+  instead of lowering it; the input is a plain child of a plain `div` in a flex
+  row, so nothing could absorb the difference. The input now has a
+  `max-width:100%` ceiling with `border-box` sizing, the wrapper and its flex
+  row may shrink, and the phone rule sets `width:100%` with `min-width:0`.
+- **A replayed delete no longer reads like data loss.** Refusal reasons reached
+  the operator as raw codes; `stale_operation_replayed` now says that the delete
+  was already applied and nothing written since was removed.
+
+### Verification
+
+`npm run test:all` green, `npm run build` green, repository-only privacy green
+(**identity comparison not run**), `git diff --check` clean. `collection-authority`
+gained the delete-replay and server-state blocks; `device-print-controls` gained
+the pagination rules; `report-layout-provenance` the civil-time stamp;
+`v6110-mobile-layout` the reflow block (52 checks); `v6100-sync-outbox` 105 → 108.
+
+### Build notes
+
+Merged as PRs #120–#124 and deployed to production. Item 1 is **narrowed, not
+closed**: creates and edits still rely on the bounded receipt window, the
+tombstone ledger is itself capped at 5,000 records, identifier-less deletes keep
+the older behaviour, and an aged-out *create* retry can still revert a later
+edit — that is indistinguishable from documented last-write-wins and was left
+alone rather than narrowed by guessing at policy. Item 9's physical half (printer
+output, preview sizing on real hardware, network printing) remains open.
+
 ## v6.11.4a — one version number, everywhere
 
 **The report.** "Make sure everything including version number is accurately and

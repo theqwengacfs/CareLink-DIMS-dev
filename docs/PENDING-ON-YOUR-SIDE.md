@@ -5,8 +5,8 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Last verified against the deployed system: **v6.11.0**, preferred host
-> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.0`).
+> Last verified against the deployed system: **v6.11.4**, preferred host
+> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.4`, rev 505).
 
 ---
 
@@ -53,7 +53,9 @@
 
 | # | To confirm | Why |
 |---|---|---|
-| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation with **36 accounts** and no patient rows loaded (rev 373 as of v6.10.0, confirmed live; the register figure is unchanged). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
+| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation with **36 accounts** and no patient rows loaded (**rev 505 confirmed live on v6.11.4**; the 4,000-patient register is not imported). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
+| 12c | **Try to break the delete protections once on a real browser.** Delete a row you created, let someone recreate it, then re-send the old delete — the app should refuse it and say the delete was already applied. Server-side this is proven by synthetic tests; seeing it once on a real device is the acceptance | The guard exists because a replayed delete once destroyed a row written after it. The test suite proves the protocol; only your screen proves the *message* reads clearly to a person under time pressure |
+| 12d | **Print one long table** (a register or a report with more than a page of rows) and confirm page 2 carries the column headings | Pagination is now a stylesheet rule (`thead` repeats per page, rows do not split). Whether a particular printer driver honours it is only visible on paper — this is the physical half of item 9 |
 | 12b | Name a **reviewer** for the public statistics (`settings.publicStatistics.<figure>.reviewedBy`) | Until a figure carries a named official's review, the portal keeps showing the labelled cumulative totals and prints no live number. That is by design (B5). |
 
 ## 4. Verification that needs an approved private process
