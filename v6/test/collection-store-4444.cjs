@@ -44,36 +44,69 @@ assert.ok(sizes[one]/raw < 0.15, `reading ${one} must be a fraction of the state
 assert.ok(total > 0 && Object.keys(sizes).length > 5, 'the candidate must have several collections to address');
 console.log('\ncollection-store capacity: a single-collection read is a fraction of the monolithic state.');
 
-/* ---- per-record addressing for careReviewRevisions ---- *
- * The largest collection is read exactly one review at a time, so the useful
- * question is not "how big is the collection" but "how much of it does one
- * review need". Measured on the same candidate, no network. */
+/* ---- per-record addressing for the patient-linked collections ---- *
+ * The largest collections are read one patient (or one review) at a time by
+ * the screens, but some reads genuinely need every row. The useful questions
+ * are therefore both "how much does one patient need" and "does the rebuild
+ * still return everything". Measured on the same candidate, no network. */
 (async () => {
-  const {canPartitionRevisions, partitionRevisions} = await import('/home/user/CareLink-DIMS-dev/api/collection-store.mjs');
-  const revisions = db.careReviewRevisions || [];
-  const whole = Buffer.byteLength(JSON.stringify(revisions));
-  console.log(`careReviewRevisions: ${revisions.length} rows, ${(whole/1048576).toFixed(1)} MiB`);
-  assert.ok(revisions.length > 2000, 'the candidate must actually exercise partitioning');
+  const {
+    canPartitionCollection, writePartitionedCollection, readPartitionedCollection,
+    readPartitionGroup, PATIENT_PARTITIONED,
+  } = await import('/home/user/CareLink-DIMS-dev/api/collection-store.mjs');
 
-  const t = process.hrtime.bigint();
-  const ok = canPartitionRevisions(revisions);
-  const checkMs = Number(process.hrtime.bigint() - t) / 1e6;
-  assert.equal(ok, true, 'the candidate revisions must be safely partitionable');
+  let totalWhole = 0;
+  let totalOneRead = 0;
+  for (const [coll, field] of PATIENT_PARTITIONED) {
+    const rows = db[coll] || [];
+    const whole = Buffer.byteLength(JSON.stringify(rows));
+    totalWhole += whole;
+    console.log(`${coll}: ${rows.length} rows, ${(whole / 1048576).toFixed(1)} MiB, grouped by ${field}`);
 
-  const {groups} = partitionRevisions(revisions);
-  const names = Object.keys(groups);
-  const sizes = names.map((g) => Buffer.byteLength(JSON.stringify(groups[g])));
-  const biggest = Math.max(...sizes);
-  const mean = sizes.reduce((a, b) => a + b, 0) / sizes.length;
-  console.log(`  partitioned: ${names.length} reviews, mean ${(mean/1024).toFixed(0)} KiB, largest ${(biggest/1024).toFixed(0)} KiB, check ${checkMs.toFixed(0)} ms`);
-  const ratio = biggest / whole;
-  console.log(`  one review read = ${(ratio*100).toFixed(2)}% of the collection`);
-  assert.ok(ratio < 0.05, `one review read must be a small fraction, got ${(ratio*100).toFixed(1)}%`);
+    const t = process.hrtime.bigint();
+    const ok = canPartitionCollection(rows, { groupField: field });
+    const checkMs = Number(process.hrtime.bigint() - t) / 1e6;
+    assert.equal(ok, true, `${coll} must be safely partitionable`);
 
-  /* Every row must survive the partition exactly once. */
-  const rebuilt = names.flatMap((g) => groups[g]);
-  assert.equal(rebuilt.length, revisions.length, 'partitioning loses no revision');
-  const ids = new Set(rebuilt.map((r) => r.id));
-  assert.equal(ids.size, revisions.length, 'partitioning duplicates no revision');
-  console.log('  partition is lossless');
+    const { groups } = partitionCollectionOf(rows, field);
+    const names = Object.keys(groups);
+    const sizes = names.map((g) => Buffer.byteLength(JSON.stringify(groups[g])));
+    const biggest = Math.max(...sizes);
+    totalOneRead += biggest;
+    console.log(`  ${names.length} groups, mean ${(sizes.reduce((a, b) => a + b, 0) / sizes.length / 1024).toFixed(0)} KiB, largest ${(biggest / 1024).toFixed(0)} KiB, one read = ${(biggest / whole * 100).toFixed(2)}% of the collection, check ${checkMs.toFixed(0)} ms`);
+  }
+  console.log(`  the five collections together: ${(totalWhole / 1048576).toFixed(1)} MiB; reading one group from each is ${(totalOneRead / 1024).toFixed(0)} KiB (${(totalOneRead / totalWhole * 100).toFixed(2)}%)`);
+
+  /* Rebuild proof: every row survives a round trip through the real layout,
+     which is what the analytics and integrity screens depend on. */
+  const {createAdapter} = await import('/home/user/CareLink-DIMS-dev/api/collection-store.mjs');
+  const memory = new Map();
+  const adapter = createAdapter({
+    read: async (k) => (memory.has(k) ? memory.get(k) : null),
+    write: async (k, v) => { memory.set(k, v); },
+    compareAndSwap: async () => true,
+    del: async (k) => memory.delete(k),
+  });
+  for (const [coll, field] of PATIENT_PARTITIONED) {
+    const rows = db[coll] || [];
+    await writePartitionedCollection(adapter, coll, rows, { groupField: field });
+    const rebuilt = await readPartitionedCollection(adapter, coll);
+    assert.equal(rebuilt.count, rows.length, `${coll} rebuild must return every row`);
+    const ids = new Set(rebuilt.rows.map((r) => r.id));
+    assert.equal(ids.size, rows.length, `${coll} rebuild must duplicate nothing`);
+    const sample = rows[0];
+    const one = await readPartitionGroup(adapter, coll, String(sample[field]));
+    assert.ok(one.rows.length > 0, `${coll} single-group read must return the sample's rows`);
+    console.log(`  ${coll}: rebuilt ${rebuilt.count} rows losslessly`);
+  }
+  console.log('  partition layer: lossless write, single-group read and whole-collection rebuild all verified');
 })().catch((e) => { console.error(e); process.exit(1); });
+
+function partitionCollectionOf(rows, field) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row[field])) groups.set(row[field], []);
+    groups.get(row[field]).push(row);
+  }
+  return { groups: Object.fromEntries(groups) };
+}

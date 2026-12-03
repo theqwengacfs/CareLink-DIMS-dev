@@ -324,14 +324,37 @@ export const REVISION_GROUP_FIELD = 'reviewId';
 /* Groups are capped so one pathological review cannot exceed the chunk count. */
 export const REVISION_GROUP_MAX = 2000;
 
-export function canPartitionRevisions(rows) {
-  if (!Array.isArray(rows)) return false;
-  if (rows.length <= REVISION_GROUP_MAX) return false;
+/* Patient-linked collections that every client path reads one patient at a
+ * time. Listed explicitly rather than inferred: a collection joins this set
+ * only when a measurement and a code reading both say its rows belong to one
+ * patient, and the whole-collection reconstruct path below keeps the analytics
+ * readers working.
+ *
+ * `visits` and `pdcas` are here precisely because that was checked: both have
+ * real whole-collection readers (programme statistics, the geo map, integrity
+ * checks), so partitioning them without a rebuild would have silently emptied
+ * those screens. */
+export const PATIENT_PARTITIONED = new Map([
+  ['careReviewRevisions', 'reviewId'],
+  ['visits', 'patientId'],
+  ['pdcas', 'patientId'],
+  ['careReviews', 'patientId'],
+  ['careCycles', 'patientId'],
+]);
+
+/* A group name is part of a key, so it must not be able to contain a colon or
+ * escape the collection prefix. */
+const GROUP_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
+
+export function canPartitionCollection(rows, { groupField, minRows = REVISION_GROUP_MAX } = {}) {
+  if (!Array.isArray(rows) || !groupField) return false;
+  if (rows.length <= minRows) return false;
   const groups = new Map();
   for (const row of rows) {
     if (!row || typeof row !== 'object') return false;
-    const group = row[REVISION_GROUP_FIELD];
+    const group = row[groupField];
     if (typeof group !== 'string' || !group) return false;
+    if (!GROUP_NAME.test(group)) return false;
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(row);
   }
@@ -349,59 +372,125 @@ export function canPartitionRevisions(rows) {
   return seen.size === rows.length;
 }
 
-export function partitionRevisions(rows) {
-  if (!canPartitionRevisions(rows)) {
+/* Kept as the original narrow entry point so the review-revision tests and any
+   future caller keep working unchanged. */
+export const canPartitionRevisions = (rows) =>
+  canPartitionCollection(rows, { groupField: REVISION_GROUP_FIELD });
+
+export function partitionCollection(rows, { groupField, minRows = REVISION_GROUP_MAX } = {}) {
+  if (!canPartitionCollection(rows, { groupField, minRows })) {
     throw new CollectionStoreError('partition_unsafe',
-      'This collection cannot be partitioned without risking a lost revision.');
+      'This collection cannot be partitioned without risking a lost record.');
   }
   const groups = new Map();
   for (const row of rows) {
-    const group = row[REVISION_GROUP_FIELD];
+    const group = row[groupField];
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(row);
   }
   return { groups: Object.fromEntries(groups), count: rows.length };
 }
 
-const revisionKey = (group) => `${CONTENT_PREFIX}:${REVISION_COLLECTION}:by:${group}`;
-
-/* Write one review's revisions under their own key, then the index last. The
- * index lists the groups and the total count, so a reader can tell a complete
- * partition from a truncated one. */
-export async function writeRevisionPartition(adapter, rows) {
-  const { groups, count } = partitionRevisions(rows);
-  const written = [];
-  for (const [group, list] of Object.entries(groups)) {
-    const { payload, digest } = serialiseCollection(REVISION_COLLECTION, list);
-    await adapter.write(revisionKey(group), payload);
-    written.push({ group, digest, count: list.length });
-  }
-  const index = { format: `${STORE_FORMAT}:revision-index`, count, groups: written };
-  await adapter.write(`${CONTENT_PREFIX}:${REVISION_COLLECTION}:index`, JSON.stringify(index));
-  return { count, groups: written.length };
+export function partitionRevisions(rows) {
+  return partitionCollection(rows, { groupField: REVISION_GROUP_FIELD });
 }
 
-/* Read one review's revisions. Never falls back to reading everything: a
- * missing group is an empty list for that review, which is what the client
- * already does for a review with no revisions. */
-export async function readRevisionGroup(adapter, group) {
-  if (typeof group !== 'string' || !group) {
-    throw new CollectionStoreError('partition_invalid', 'A revision read needs the review it belongs to.');
+const groupKey = (collection, group) => `${CONTENT_PREFIX}:${collection}:by:${group}`;
+const indexKey = (collection) => `${CONTENT_PREFIX}:${collection}:index`;
+
+/* Write every group under its own key, then the index last. The index records
+ * the group count and the total, so a reader can tell a complete partition
+ * from a truncated one. */
+export async function writePartitionedCollection(adapter, collection, rows, { groupField } = {}) {
+  const field = groupField || PATIENT_PARTITIONED.get(collection) || REVISION_GROUP_FIELD;
+  const { groups, count } = partitionCollection(rows, { groupField: field });
+  const written = [];
+  for (const [group, list] of Object.entries(groups)) {
+    const base = serialiseCollection(collection, list);
+    /* Record the grouping field inside the payload: a reader then verifies
+       membership from the data rather than from a guessed property name. */
+    const payload = JSON.stringify({ ...JSON.parse(base.payload), group, groupField: field });
+    const digest = sha256(payload);
+    await adapter.write(groupKey(collection, group), payload);
+    written.push({ group, digest, count: list.length });
   }
-  const raw = await adapter.read(revisionKey(group));
+  const index = { format: `${STORE_FORMAT}:partition-index`, collection, groupField: field, count, groups: written };
+  await adapter.write(indexKey(collection), JSON.stringify(index));
+  return { count, groups: written.length, collection };
+}
+
+export async function readPartitionIndex(adapter, collection) {
+  const raw = await adapter.read(indexKey(collection));
+  if (raw === null || raw === undefined) return null;
+  const parsed = JSON.parse(raw);
+  if (!parsed || parsed.format !== `${STORE_FORMAT}:partition-index` || parsed.collection !== collection) {
+    throw new CollectionStoreError('partition_corrupt', 'A partition index does not belong to this collection.');
+  }
+  return parsed;
+}
+
+/* Read one group. Never falls back to reading everything: an absent group is
+ * an empty list, which is what a client already does for a patient with no
+ * rows. */
+export async function readPartitionGroup(adapter, collection, group) {
+  if (typeof group !== 'string' || !group) {
+    throw new CollectionStoreError('partition_invalid', 'A partition read needs the group it belongs to.');
+  }
+  if (!GROUP_NAME.test(group)) {
+    throw new CollectionStoreError('partition_invalid', 'That group name cannot address a partition.');
+  }
+  const raw = await adapter.read(groupKey(collection, group));
   if (raw === null || raw === undefined) return { rows: [], digest: null };
   const parsed = JSON.parse(raw);
   if (!parsed || parsed.format !== STORE_FORMAT || !Array.isArray(parsed.rows)) {
-    throw new CollectionStoreError('partition_corrupt', 'A stored revision group is unreadable; nothing was returned.');
+    throw new CollectionStoreError('partition_corrupt', 'A stored partition group is unreadable; nothing was returned.');
   }
   const digest = sha256(raw);
-  /* Every row must still belong to the group that was asked for. */
+  /* The group field is recorded in the stored payload, so the check never has
+     to guess which property identifies the group. A row missing it, or
+     carrying another group's value, is corruption - not something to skip. */
+  const field = parsed.groupField;
+  if (typeof field !== 'string' || !field) {
+    throw new CollectionStoreError('partition_corrupt', 'A stored partition group does not say which field groups it.');
+  }
   for (const row of parsed.rows) {
-    if (!row || row[REVISION_GROUP_FIELD] !== group) {
-      throw new CollectionStoreError('partition_corrupt', 'A stored revision group contains another review\'s rows.');
+    if (!row || typeof row !== 'object' || row[field] !== group) {
+      throw new CollectionStoreError('partition_corrupt', "A stored partition group contains another group's rows.");
     }
   }
   return { rows: parsed.rows, digest };
+}
+
+/* Whole-collection rebuild for the analytics and integrity readers. This is
+ * the path that makes partitioning safe: a screen that genuinely needs every
+ * row still gets every row, in a deterministic order, instead of silently
+ * seeing only the groups that happened to load. */
+export async function readPartitionedCollection(adapter, collection) {
+  const index = await readPartitionIndex(adapter, collection);
+  if (!index) return { rows: [], count: 0, complete: true };
+  const rows = [];
+  for (const entry of index.groups) {
+    const { rows: groupRows } = await readPartitionGroup(adapter, collection, entry.group);
+    if (groupRows.length !== entry.count) {
+      throw new CollectionStoreError('partition_corrupt',
+        `${collection} group ${entry.group} holds ${groupRows.length} rows but the index records ${entry.count}.`);
+    }
+    rows.push(...groupRows);
+  }
+  if (rows.length !== index.count) {
+    throw new CollectionStoreError('partition_corrupt',
+      `${collection} rebuilt ${rows.length} rows but the index records ${index.count}.`);
+  }
+  return { rows, count: rows.length, complete: true };
+}
+
+/* The narrow review helpers stay available under their original names. */
+const revisionKey = (group) => groupKey(REVISION_COLLECTION, group);
+export async function writeRevisionPartition(adapter, rows) {
+  return writePartitionedCollection(adapter, REVISION_COLLECTION, rows, { groupField: REVISION_GROUP_FIELD });
+}
+export async function readRevisionGroup(adapter, group) {
+  return readPartitionGroup(adapter, REVISION_COLLECTION, group);
 }
 
 /* ------------------------------------------------------------------ *

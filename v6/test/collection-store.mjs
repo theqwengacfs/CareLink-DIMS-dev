@@ -9,7 +9,9 @@ import {
   createKvAdapter, CHUNK_BYTES, CAS_LUA,
   planRetention, applyRetention, RETAINED_MANIFESTS,
   canPartitionRevisions, partitionRevisions, writeRevisionPartition, readRevisionGroup,
-  REVISION_GROUP_MAX,
+  REVISION_GROUP_MAX, PATIENT_PARTITIONED,
+  canPartitionCollection, partitionCollection, writePartitionedCollection,
+  readPartitionGroup, readPartitionedCollection, readPartitionIndex,
 } from '../../api/collection-store.mjs';
 
 const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
@@ -447,3 +449,78 @@ console.log('Collection store: 11 groups pass - isolation, digests, CAS, rollbac
 }
 
 console.log('Collection store: 12 groups pass - isolation, digests, CAS, rollback, migration, a real KV adapter, bounded retention and per-record addressing.');
+
+/* ---------- 13. patient-partitioned collections and the rebuild ---------- *
+ * `visits` and `pdcas` cannot simply be split: the geo map, programme
+ * statistics and integrity checks read them whole. Partitioning is only safe
+ * because there is a rebuild path, and this block is what proves it.
+ */
+{
+  const redis = fakeRedis();
+  const kv = createKvAdapter({ command: redis.command });
+  const makeVisits = () => {
+    const rows = [];
+    for (let p = 0; p < 60; p += 1) {
+      for (let v = 0; v < 40; v += 1) {
+        rows.push({ id: `visit-${p}-${v}`, patientId: `patient-${p}`, date: `2026-01-${String((v % 28) + 1).padStart(2, '0')}`, notes: 'v'.repeat(50) });
+      }
+    }
+    return rows;
+  };
+  const visits = makeVisits();
+
+  /* Every mapped collection must have a declared group field. */
+  assert.equal(PATIENT_PARTITIONED.get('visits'), 'patientId');
+  assert.equal(PATIENT_PARTITIONED.get('careReviewRevisions'), 'reviewId');
+
+  const written = await writePartitionedCollection(kv, 'visits', visits);
+  assert.equal(written.groups, 60, 'one key per patient');
+  assert.equal(written.count, 2400, 'every visit is written');
+
+  /* A single patient read is one command and one patient's rows. */
+  const before = redis.stats().commands;
+  const one = await readPartitionGroup(kv, 'visits', 'patient-7');
+  assert.equal(one.rows.length, 40, 'one patient reads only their visits');
+  assert.ok(one.rows.every((r) => r.patientId === 'patient-7'), 'no other patient leaks in');
+  assert.equal(redis.stats().commands - before, 1, 'a single patient read is one KV command');
+
+  /* THE CRITICAL ONE: the whole-collection rebuild the analytics screens need. */
+  const rebuilt = await readPartitionedCollection(kv, 'visits');
+  assert.equal(rebuilt.count, visits.length, 'the rebuild returns every row');
+  assert.equal(new Set(rebuilt.rows.map((r) => r.id)).size, visits.length, 'no row is duplicated');
+  const origIds = new Set(visits.map((r) => r.id));
+  assert.ok(rebuilt.rows.every((r) => origIds.has(r.id)), 'the rebuild invents no row');
+  /* Deterministic order, so a report built from it does not shuffle. */
+  const again = await readPartitionedCollection(kv, 'visits');
+  assert.deepEqual(again.rows.map((r) => r.id), rebuilt.rows.map((r) => r.id),
+    'the rebuild is deterministic');
+
+  /* A truncated group is reported, never silently returned short. */
+  const index = await readPartitionIndex(kv, 'visits');
+  assert.equal(index.count, 2400);
+  const victim = index.groups[3];
+  const raw = await kv.read(`carelink_store_v2_c:visits:by:${victim.group}`);
+  const tampered = JSON.parse(raw);
+  tampered.rows.pop();
+  await kv.write(`carelink_store_v2_c:visits:by:${victim.group}`, JSON.stringify(tampered));
+  await assert.rejects(() => readPartitionedCollection(kv, 'visits'),
+    (e) => e.code === 'partition_corrupt',
+    'a group that lost a row makes the rebuild fail rather than return a short answer');
+  await kv.write(`carelink_store_v2_c:visits:by:${victim.group}`, raw);
+
+  /* A group name that could climb out of its prefix is refused. */
+  await assert.rejects(() => readPartitionGroup(kv, 'visits', '../../creds'),
+    (e) => e.code === 'partition_invalid', 'a key-escaping group name is refused');
+  await assert.rejects(() => writePartitionedCollection(kv, 'visits', visits.map((r, i) => (
+    i === 0 ? { ...r, patientId: 'bad:group' } : r))),
+    (e) => e.code === 'partition_unsafe', 'a group name containing a colon is refused at write time');
+
+  /* A collection that is not mapped can still be partitioned explicitly. */
+  const explicit = await writePartitionedCollection(kv, 'careReviews', [
+    { id: 'r1', patientId: 'patient-1' }, { id: 'r2', patientId: 'patient-2' },
+  ].concat(Array.from({ length: 2100 }, (_, i) => ({ id: `r-${i}`, patientId: `patient-${i % 30}` }))),
+  { groupField: 'patientId' });
+  assert.equal(explicit.collection, 'careReviews', 'an explicit group field is honoured');
+}
+
+console.log('Collection store: 13 groups pass - including a whole-collection rebuild that keeps the analytics screens working.');
