@@ -153,9 +153,16 @@ function hosted() {
     };
     const original=reloaded.ctx.localStorage.getItem('carelink.sync.outbox');
     assert.equal(await reloaded.run('SYNC.attemptOutbox()'),false);
-    assert.equal(reloaded.requests.length,0,'legacy work cannot be replayed without per-operation receipts');
+    /* The assertion that matters is that nothing is *resent*. A read-only
+       receipt check is allowed and is the whole point of the lookup; a write is
+       not, because the earlier chunk may already have landed. This host answers
+       without a `known` flag, so the check cannot confirm anything and the box
+       must survive untouched. */
+    assert.equal(reloaded.requests.some(r => r.init && r.init.method === 'PUT'), false,
+      'legacy work cannot be replayed without per-operation receipts');
     assert.equal(reloaded.run('SYNC.heldOutbox()'),2);
-    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original);
+    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original,
+      'an unconfirmable box is preserved byte for byte');
     assert.match(reloaded.run('SYNC.message'),/recovery is paused/);
   });
   await check('an explicit KV retry can probe recovery; cooldown expiry alone never claims the provider quota reset',async()=>{

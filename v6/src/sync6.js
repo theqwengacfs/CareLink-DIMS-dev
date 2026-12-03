@@ -980,12 +980,29 @@ const SYNC = {
         return patches.length;
       }
     }
+    /* Record the identifiers this work was sent under, so a lost response can
+       later be *confirmed* rather than resent. Recomputed here from the same
+       synchronous fingerprint the push used, which is why a retry of identical
+       content produces the identical identifier and a receipt can match it. */
+    const opIds = [];
+    try{
+      const chunk = 1200;
+      for(let i = 0; i < patches.length; i += chunk)
+        opIds.push(this._writeIdFor(patches.slice(i, i + chunk), i / chunk));
+    }catch(e){ /* an identifier is optional; a box without them is simply unconfirmable */ }
+    /* Only an *unknown* outcome is worth confirming later. Work held after a
+       definite refusal (401, 403, quota, validation) is known not to have
+       landed; asking the server about it would spend the very quota or link the
+       refusal was caused by, and could never return a receipt anyway. */
+    const unknownOutcome = Boolean(this._unknownPushOutcome);
     this.outbox = Object.assign({}, this.outbox, {
       patches,
       rev: this.rev,
       savedAt: new Date().toISOString(),
       authFailed: false,
-      username
+      username,
+      opIds: opIds.filter(id => typeof id === 'string' && id),
+      unknownOutcome
     });
     this._outboxStorageFailed = !this.writeOutbox();
     if(this._outboxStorageFailed){
@@ -996,16 +1013,73 @@ const SYNC = {
     return patches.length;
   },
 
-  /* The generic endpoint has no durable per-operation receipts. Even an HTTP
-     success with no refusals cannot prove that every held patch was applied,
-     and replay after an unknown outcome can duplicate earlier writes. Keep
-     legacy boxes unchanged and do not send them until a reviewed recovery
-     protocol exists. This does not prevent normal pushes from resending a diff. */
+  /* Replay is still paused: sending held work that may already have landed can
+     duplicate a clinical row, and nothing here can undo that.
+     What is now safe is the opposite operation - *confirming* rather than
+     sending. Each held chunk carries the identifier it was sent under, and the
+     server can be asked whether that identifier has a receipt. Only when every
+     chunk is positively confirmed is the box cleared; any unconfirmed chunk
+     leaves the box untouched and says so.
+     So this reduces "unknown, ask a person" to "confirmed, nothing to ask" in
+     the cases that can actually be proven, and never converts unknown into a
+     write. A box written before identifiers existed has nothing to confirm and
+     is left exactly as it was. */
   async attemptOutbox(){
     const box = this.loadOutbox();
     if(!box || !this.sessionToken) return false;
+    const ids = Array.isArray(box.opIds) ? box.opIds.filter(id => typeof id === 'string' && id) : [];
+    /* Confirmation is bound to the person who typed the work, for the same
+       reason replay is: this browser may now be signed in as someone else, and
+       another account has no business asking the server about this one's
+       writes. Their session would get nothing back - the lookup is actor-bound -
+       but it should not be sent at all. */
+    let currentUser = null;
+    try{ currentUser = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
+    const ownedByCurrentUser = Boolean(currentUser && box.username && box.username === currentUser);
+    /* Confirm only work whose fate is genuinely unknown. A box held from a
+       definite refusal - or one written before identifiers existed - has
+       nothing a server could confirm, and asking would waste a request. */
+    if(!ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
+      this.state='error';
+      this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
+      this.bump();
+      return false;
+    }
+    /* A box that predates receipt identifiers cannot be confirmed either, and
+       guessing would be worse than saying so. */
+    let confirmed = 0, unconfirmed = 0, unknown = 0;
+    for(const opId of ids){
+      let answer = null;
+      try{
+        const r = await this._json(`api/state/receipt?opId=${encodeURIComponent(opId)}`, { method:'GET' });
+        if(r && r.ok && r.body && typeof r.body.known === 'boolean') answer = r.body;
+      }catch(e){ answer = null; }
+      if(!answer){ unknown += 1; continue; }
+      if(answer.known) confirmed += 1; else unconfirmed += 1;
+    }
+    if(unknown){
+      this.state='error';
+      this.message='Automatic recovery is paused. Browser-held work could not be checked right now; some changes may already be on the shared source. Nothing has been resent or cleared. Keep this browser data; checking will be retried when the server is reachable.';
+      this.bump();
+      return false;
+    }
+    if(confirmed === ids.length){
+      /* Every chunk has a server receipt, so the held copy is a duplicate of
+         work already on the shared source. Clearing it removes the block that
+         was stopping later edits from being retained, which is the real cost of
+         leaving it. Nothing is sent. */
+      try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
+      this.outbox = null;
+      this._unknownPushOutcome = false;
+      this._outboxBlocked = false;
+      this._outboxStorageFailed = false;
+      this.state='ok';
+      this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the duplicate copy has been cleared. Nothing was resent.`;
+      this.bump();
+      return true;
+    }
     this.state='error';
-    this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
+    this.message=`Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and ask an authorized administrator to review it.`;
     this.bump();
     return false;
   },
