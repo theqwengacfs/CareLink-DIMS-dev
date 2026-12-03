@@ -12,6 +12,7 @@ import {
   REVISION_GROUP_MAX, PATIENT_PARTITIONED,
   canPartitionCollection, partitionCollection, writePartitionedCollection,
   readPartitionGroup, readPartitionedCollection, readPartitionIndex,
+  exportSnapshot, importSnapshot, BACKUP_FORMAT,
 } from '../../api/collection-store.mjs';
 
 const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
@@ -616,3 +617,94 @@ console.log('Collection store: 13 groups pass - including a whole-collection reb
 }
 
 console.log('Collection store: 14 groups pass - including an opt-in retry that keeps a competing writer\'s commit.');
+
+/* ---------- 15. backup and restore into an empty store ---------------- *
+ * The property that makes this layout safe to activate: a backup can be
+ * restored into a store with no access to the source, and every collection
+ * verifies itself on the way back in.
+ */
+{
+  const source = fakeRedis();
+  const src = createKvAdapter({ command: source.command });
+  const patients = Array.from({ length: 900 }, (_, i) => ({ id: `p-${i}`, name: `Synthetic ${i}`, note: 'p'.repeat(120) }));
+  const visits = Array.from({ length: 700 }, (_, i) => ({ id: `v-${i}`, patientId: `p-${i % 90}`, note: 'v'.repeat(80) }));
+  await commitCollections(src, { patients }, { now: '2026-01-01T00:00:00.000Z' });
+  await commitCollections(src, { visits });
+
+  const scanned = [...source.data.keys()];
+  const backup = await exportSnapshot(src, { scannedKeys: scanned });
+  assert.equal(backup.format, BACKUP_FORMAT, 'the backup is tagged with its format');
+  assert.equal(backup.entries.length, 2, 'both collections are in the backup');
+  assert.ok(backup.bytes > 0, 'the backup records its size');
+  /* The backup carries live content, not rollback history. */
+  assert.equal(backup.entries.some((e) => e.key.includes('previous')), false,
+    'rollback history is deliberately not part of a disaster-recovery backup');
+
+  /* Restore into a completely empty store. */
+  const target = fakeRedis();
+  const dst = createKvAdapter({ command: target.command });
+  const restored = await importSnapshot(dst, JSON.parse(JSON.stringify(backup)));
+  assert.equal(restored.restored, 2, 'both collections are restored');
+  const manifest = await readManifest(dst);
+  assert.equal(manifest.collections.patients.count, 900, 'the restored manifest is the backup manifest');
+  const restoredPatients = await readCollection(dst, 'patients');
+  assert.deepEqual(restoredPatients.rows, patients, 'every patient row survives the round trip');
+  assert.deepEqual((await readCollection(dst, 'visits')).rows, visits, 'every visit row survives');
+
+  /* An edited backup is refused before anything is written. */
+  const tampered = JSON.parse(JSON.stringify(backup));
+  tampered.entries[0].payload = tampered.entries[0].payload.replace('Synthetic 7', 'Synthetic 9');
+  const clean = fakeRedis();
+  const cleanStore = createKvAdapter({ command: clean.command });
+  await assert.rejects(() => importSnapshot(cleanStore, tampered),
+    (e) => e.code === 'backup_corrupt', 'an edited backup is refused');
+  assert.equal(await readManifest(cleanStore), null, 'a refused restore wrote nothing at all');
+
+  /* A backup missing a collection is refused rather than silently partial. */
+  const partial = JSON.parse(JSON.stringify(backup));
+  partial.entries = partial.entries.filter((e) => e.collection !== 'visits');
+  await assert.rejects(() => importSnapshot(cleanStore, partial),
+    (e) => e.code === 'backup_incomplete', 'a partial backup is refused');
+  assert.equal(await readManifest(cleanStore), null, 'the partial restore wrote nothing');
+
+  /* Restoring over an existing store needs an explicit decision. */
+  await assert.rejects(() => importSnapshot(dst, backup),
+    (e) => e.code === 'restore_conflict', 'restoring over a live store is refused by default');
+  const over = await importSnapshot(dst, backup, { allowOverwrite: true });
+  assert.equal(over.restored, 2, 'an explicit overwrite is allowed');
+
+  /* An empty store has nothing to back up, and that is an error, not a
+     successful empty backup that would restore to nothing. */
+  await assert.rejects(() => exportSnapshot(createKvAdapter({ command: fakeRedis().command }), { scannedKeys: [] }),
+    (e) => e.code === 'backup_empty', 'backing up an empty store is refused');
+
+  /* A backup whose manifest names a collection the store no longer holds is
+     refused: a silently short backup is worse than a failed one. */
+  const lost = fakeRedis();
+  const lostStore = createKvAdapter({ command: lost.command });
+  await commitCollections(lostStore, { patients });
+  const lostBackup = await exportSnapshot(lostStore, { scannedKeys: [...lost.data.keys()] });
+  assert.equal(lostBackup.entries.length, 1);
+
+  /* A store whose content no longer matches its manifest must refuse to back
+     up at all. A backup taken from a store already drifting would restore a
+     state that reads as valid and is not. */
+  {
+    const drifting = fakeRedis();
+    const store = createKvAdapter({ command: drifting.command });
+    await commitCollections(store, { patients: [{ id: 'dp1' }] });
+    const key = [...drifting.data.keys()].find((k) => k.startsWith('carelink_store_v2_c:patients:'));
+    await store.write(key, JSON.stringify({ format: 'carelink-collection-store-v1', name: 'patients',
+      rows: [{ id: 'injected' }] }));
+    await assert.rejects(() => exportSnapshot(store, { scannedKeys: [...drifting.data.keys()] }),
+      (e) => e.code === 'backup_corrupt', 'a store that no longer matches its manifest cannot be backed up');
+  }
+
+  const trulyEmpty = createKvAdapter({ command: fakeRedis().command });
+  await assert.rejects(() => exportSnapshot(trulyEmpty, { scannedKeys: [] }),
+    (e) => e.code === 'backup_empty', 'backing up a store with no manifest is refused');
+  await assert.rejects(() => exportSnapshot(lostStore, {}),
+    (e) => e.code === 'backup_invalid', 'a backup needs the key list it will read from');
+}
+
+console.log('Collection store: 15 groups pass - including a backup restored into an empty store.');

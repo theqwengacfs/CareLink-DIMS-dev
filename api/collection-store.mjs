@@ -591,6 +591,101 @@ export async function applyRetention(adapter, plan, { limit = 500 } = {}) {
   return { deleted, remaining: Math.max(0, plan.orphans.length - deleted.length) };
 }
 
+/* ------------------------------------------------------------------ *
+ * Backup and restore
+ *
+ * A backup is the manifest plus every content key the manifest names, and it
+ * must be restorable into an *empty* store with no access to the source. That
+ * is the property that makes the layout safe to activate: content is immutable
+ * and addressed by its own digest, so a backup is a set of bytes that verify
+ * themselves on the way back in.
+ *
+ * The snapshot deliberately carries the manifest and the live content only -
+ * not the `previous:` history - because rollback history is not the thing a
+ * disaster recovery needs, and restoring it could resurrect a state the
+ * operator had deliberately rolled away from.
+ * ------------------------------------------------------------------ */
+
+export const BACKUP_FORMAT = 'carelink-collection-backup-v1';
+
+export async function exportSnapshot(adapter, { scannedKeys } = {}) {
+  if (!Array.isArray(scannedKeys)) {
+    throw new CollectionStoreError('backup_invalid', 'A backup needs the list of stored keys to read from.');
+  }
+  const manifestRaw = await adapter.read(MANIFEST_KEY);
+  if (manifestRaw === null || manifestRaw === undefined) {
+    throw new CollectionStoreError('backup_empty', 'There is no manifest to back up.');
+  }
+  const manifest = parseManifest(manifestRaw);
+  const entries = [];
+  for (const [name, entry] of Object.entries(manifest.collections)) {
+    const key = contentKey(name, entry.digest);
+    const raw = await adapter.read(key);
+    if (raw === null || raw === undefined) {
+      throw new CollectionStoreError('backup_incomplete',
+        `The collection ${name} is missing from the store; the backup would be incomplete.`);
+    }
+    const digest = sha256(raw);
+    if (digest !== entry.digest) {
+      throw new CollectionStoreError('backup_corrupt',
+        `The collection ${name} does not match the digest in the manifest; the backup was refused.`);
+    }
+    entries.push({ key, collection: name, digest, payload: raw });
+  }
+  return {
+    format: BACKUP_FORMAT,
+    manifest: manifestRaw,
+    rev: manifest.rev,
+    saved: manifest.saved,
+    entries,
+    bytes: entries.reduce((n, e) => n + Buffer.byteLength(e.payload), 0),
+  };
+}
+
+/* Restore into a store that may be empty. Every entry is verified against its
+ * digest before the manifest is written, so a truncated or edited backup is
+ * refused instead of producing a store that reads as valid but is not. */
+export async function importSnapshot(adapter, backup, { allowOverwrite = false } = {}) {
+  if (!backup || backup.format !== BACKUP_FORMAT || !Array.isArray(backup.entries) || !backup.manifest) {
+    throw new CollectionStoreError('backup_invalid', 'That is not a collection-store backup.');
+  }
+  const manifest = parseManifest(backup.manifest);
+  const existing = await adapter.read(MANIFEST_KEY);
+  if (existing !== null && existing !== undefined && !allowOverwrite) {
+    throw new CollectionStoreError('restore_conflict',
+      'The target store already has a manifest; restoring would replace it.', 409);
+  }
+
+  /* Verify everything before writing anything. */
+  for (const entry of backup.entries) {
+    if (typeof entry?.key !== 'string' || typeof entry?.payload !== 'string') {
+      throw new CollectionStoreError('backup_invalid', 'A backup entry is malformed.');
+    }
+    if (sha256(entry.payload) !== entry.digest) {
+      throw new CollectionStoreError('backup_corrupt',
+        `A backup entry for ${entry.collection || entry.key} does not match its digest; nothing was restored.`);
+    }
+    const named = manifest.collections[entry.collection];
+    if (!named || named.digest !== entry.digest) {
+      throw new CollectionStoreError('backup_invalid',
+        'A backup entry does not belong to the manifest in the same backup; nothing was restored.');
+    }
+  }
+  const covered = new Set(backup.entries.map((e) => e.collection));
+  for (const name of Object.keys(manifest.collections)) {
+    if (!covered.has(name)) {
+      throw new CollectionStoreError('backup_incomplete',
+        `The backup does not contain ${name}; nothing was restored.`);
+    }
+  }
+
+  /* Write content first, the manifest last: an interrupted restore leaves the
+     target in its previous state rather than in a half-restored one. */
+  for (const entry of backup.entries) await adapter.write(entry.key, entry.payload);
+  await adapter.write(MANIFEST_KEY, backup.manifest);
+  return { restored: backup.entries.length, rev: manifest.rev, bytes: backup.bytes || 0 };
+}
+
 /* Split a monolithic state object into addressable collections. Security
  * material is kept out of the addressable set and must be carried by whatever
  * owns it, so this refuses rather than silently dropping it. */
