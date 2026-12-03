@@ -531,4 +531,27 @@ await check('inline login snapshots withhold retained legacy audit contents',asy
  assert.ok(f.state().db.audit.some(r=>r.id==='synthetic-login-audit'),'stored history remains intact');
  assert.ok(f.state().db.backups.some(r=>r.id==='synthetic-login-backup'),'stored backup remains intact');
 });
+await check('a window that signs itself out is not told its account was taken over',async()=>{
+ /* A retired window asks why it is signed out. "Somebody signed this account in
+    on another browser" is the right answer for a takeover and the wrong answer
+    for a person who simply logged out, and it used to be given for both.
+    This check signs in on a clean installation of its own, because any token the
+    shared fixture already issued may have been retired by an earlier group -
+    and a revocation observed there would be that group's, not this one's. */
+ const solo=await clinicalFixture({referralDesk:false});
+ try{
+  const user='caregiver.nairobird';
+  const token=solo.tokens[user];
+  assert.equal((await solo.call('session/whoami',{method:'GET',token})).status,200,'the session is live before sign-out');
+  assert.equal((await solo.call('auth/logout',{method:'POST',token})).status,200);
+  const after=await solo.call('session/whoami',{method:'GET',token});
+  assert.equal(after.status,401,'a signed-out token cannot read a session');
+  assert.equal(after.body.code,'session_signed_out','a deliberate sign-out is reported as one');
+  assert.match(String(after.body.error||''),/signed out/i);
+  assert.doesNotMatch(String(after.body.error||''),/another browser/i,
+    'a person who logged out is not told their account was taken over');
+  assert.ok(Object.values(solo.state().selfSignedOutSessions||{}).length>0,
+    'the sign-out reason is recorded server-side rather than inferred');
+ }finally{ /* isolated installation; nothing to undo */ }
+});
 console.log(`Clinical API: ${checks} policy groups passed`);

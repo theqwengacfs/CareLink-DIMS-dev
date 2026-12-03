@@ -314,5 +314,54 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
       {c:'patients',id:'synthetic-p1',set:{careCycleId:'synthetic-next-cycle',clinical:{chiefComplaints:'Synthetic actual new-cycle complaint'}}}]);`);
   assert.equal(c.run('DB.db.careReviews[0].status'),'submitted');assert.equal(c.run('DB.db.patients[0].clinical.chiefComplaints'),'Synthetic actual new-cycle complaint');assert.equal(c.run('SYNC.patches().length'),0);
  });
+ await check('held work is confirmed or escalated, never resent',async()=>{
+  /* A box whose chunks all have server receipts is a duplicate of work already
+     applied. It can be cleared on that evidence alone - and clearing it matters,
+     because leaving it blocks later edits from being retained. */
+  const c=hosted(),seen=[];
+  c.ctx.__transport=async(url,opts)=>{seen.push({url,method:opts&&opts.method});return reply({ok:true,known:true,applied:1,rejected:0});};
+  c.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  c.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-one',set:{id:'synthetic-held-one'}}],username:'mcm.kisumu',opIds:['op-12-0-aabbccddeeff0011'],unknownOutcome:true}));`);
+  assert.equal(await c.run('SYNC.attemptOutbox()'),true,"a confirmed box is cleared");
+  assert.equal(c.run(`Store.get('carelink.sync.outbox')===null`),true,'the confirmed duplicate is removed');
+  assert.ok(seen.length>0 && seen.every(r=>r.method!=='PUT'||r.method===undefined),'confirmation never writes');
+  assert.equal(seen.some(r=>r.method==='PUT'),false,'a confirmed box is not resent');
+
+  /* One unconfirmed chunk is enough to keep the whole box: a partial clear would
+     drop work that may never have landed. */
+  const c2=hosted();
+  c2.ctx.__transport=async(url)=>reply({ok:true,known:url.includes('aaaa')});
+  c2.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  c2.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-two',set:{id:'synthetic-held-two'}}],username:'mcm.kisumu',opIds:['op-12-0-aaaaaaaaaaaa','op-12-0-bbbbbbbbbbbb'],unknownOutcome:true}));`);
+  assert.equal(await c2.run('SYNC.attemptOutbox()'),false,'a partly confirmed box is kept');
+  assert.equal(c2.run(`Store.get('carelink.sync.outbox')!==null`),true,'the unconfirmed chunk is not discarded');
+  assert.match(c2.run('SYNC.message'),/unconfirmed/);
+
+  /* Unknown is never treated as confirmed: an unreachable server, a malformed
+     answer and a box with no identifiers all leave the box alone. */
+  for(const [label,transport,box] of [
+    ['offline',async()=>{throw new Error('offline');},{patches:[{c:'visits',id:'synthetic-held-three',set:{id:'synthetic-held-three'}}],username:'mcm.kisumu',opIds:['op-12-0-1122334455667788'],unknownOutcome:true}],
+    ['malformed answer',async()=>reply({ok:true}),{patches:[{c:'visits',id:'synthetic-held-four',set:{id:'synthetic-held-four'}}],username:'mcm.kisumu',opIds:['op-12-0-2233445566778899'],unknownOutcome:true}],
+    ['legacy box with no identifiers',async()=>reply({ok:true,known:true}),{patches:[{c:'visits',id:'synthetic-held-five',set:{id:'synthetic-held-five'}}],username:'mcm.kisumu'}],
+  ]){
+    const cx=hosted();
+    cx.ctx.__transport=transport;
+    cx.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+    cx.run(`Store.set('carelink.sync.outbox',${JSON.stringify(JSON.stringify(box))});`);
+    assert.equal(await cx.run('SYNC.attemptOutbox()'),false,`${label} does not confirm held work`);
+    assert.equal(cx.run(`Store.get('carelink.sync.outbox')!==null`),true,`${label} keeps the held work`);
+  }
+
+  /* Work held after a *definite* refusal is known not to have landed, so there
+     is nothing to confirm and no request should be spent asking - especially
+     when the refusal was a quota, where the request itself is the harm. */
+  const definite=hosted();let definiteCalls=0;
+  definite.ctx.__transport=async()=>{definiteCalls++;return reply({ok:true,known:true});};
+  definite.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  definite.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-six',set:{id:'synthetic-held-six'}}],username:'mcm.kisumu',opIds:['op-12-0-3344556677889900'],unknownOutcome:false}));`);
+  assert.equal(await definite.run('SYNC.attemptOutbox()'),false);
+  assert.equal(definiteCalls,0,'a definite refusal is not worth a confirmation request');
+  assert.equal(definite.run(`Store.get('carelink.sync.outbox')!==null`),true,'the refused work is still kept');
+ });
  console.log(`Clinical sync: ${checks} policy groups passed`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

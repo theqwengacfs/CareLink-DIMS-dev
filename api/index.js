@@ -2021,6 +2021,15 @@ const COLLECTION_CAPABILITY = new Map([
   ['leaveRequests', 'hr.leave.approve'], ['leaveCover', 'hr.leave.approve'],
   ['employees', 'hr.manage'],
   ['budgets', 'finance.budget.manage'],
+  /* A document is uploaded by the field roles and read by media/pr plus the
+     clinical readers; the client already gates the upload action on
+     `media.upload` and the media screens on `media.view`, but the generic
+     endpoint let any signed-in role forge a document row - including one marked
+     `publication:'approved'` - for any patient in its own scope. The upload
+     capability is the one the client actually uses, so it governs the write.
+     Reading stays on patient scope: widening it to unlinked documents is the
+     sharing model that item 3 defers to the storage/scanner decision. */
+  ['documents', 'media.upload'],
   ['announcements', 'media.publish'], ['publications', 'media.publish'], ['mediaProjects', 'media.publish'],
   ['enquiries', 'pr.publish'], ['stakeholders', 'pr.publish'],
   ['meetings', 'meeting.manage'],
@@ -2053,6 +2062,10 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
     'hr.manage': ['hr'],
     'finance.budget.manage': ['countyadmin', 'finance'],
     'media.publish': ['mediahead'],
+    /* The client gates a document upload on this capability, so it is the
+       uploaders - field roles and the nurses - who may create a document row,
+       not whatever role happened to be signed in. */
+    'media.upload': ['caregiver', 'chw', 'liaison', 'nurse'],
     'pr.publish': ['pr'],
     'meeting.manage': ['assistant', 'mediahead'],
     'procurement.manage': ['procurement'],
@@ -2254,6 +2267,39 @@ function stateWriteReceiptResponse(receipt) {
     rev: receipt.commitRev, saved: receipt.at,
     applied: receipt.applied, rejected: receipt.rejected, patches: [],
   };
+}
+
+/* A notice is addressed *to* people, so its read rule is its audience, not the
+   capability that governs publishing it. Following the write capability meant
+   only the media head could see any notice at all - including one addressed to
+   a caregiver's own county - which makes the feature unusable for everyone it
+   exists to inform. The shapes here mirror the client's AUDIENCES; an unknown
+   shape reaches nobody rather than everybody.
+   A notice with no audience field predates the rule and is treated as reaching
+   everyone, because that was the only behaviour it could have had. */
+const NOTICE_AUDIENCES = new Set(['everyone', 'county', 'department', 'area', 'role', 'people']);
+function noticeReaches(state, notice, scope, account) {
+  if (!notice || typeof notice !== 'object') return false;
+  const shape = notice.audience == null ? 'everyone' : String(notice.audience);
+  const deptOf = (u) => String((u && (u.departmentId || u.dept)) || '');
+  switch (shape) {
+    case 'everyone':
+      return true;
+    case 'county':
+      return String(notice.countyId || '') !== '' && String(notice.countyId) === scope.countyId;
+    case 'department':
+      return deptOf(notice) !== '' && deptOf(notice) === deptOf(account);
+    case 'area':
+      return String(notice.areaId || '') !== '' && scope.areaIds.includes(String(notice.areaId));
+    case 'role':
+      return String(notice.roleId || '') !== '' && String(notice.roleId) === scope.roleId;
+    case 'people': {
+      const named = Array.isArray(notice.userIds) ? notice.userIds.map(String) : [];
+      return named.includes(scope.userId) || named.includes(scope.username);
+    }
+    default:
+      return false;
+  }
 }
 
 function collectionWriteRefusal(state, sess, collection, patch = null) {
@@ -2927,6 +2973,14 @@ function scopedDbForSession(db, state, sess) {
   }
   for (const [name, cap] of COLLECTION_CAPABILITY) {
     if (!Array.isArray(copy[name])) continue;
+    /* A notice is read by the people it addresses, whatever role they hold.
+       Publishing stays gated by the write capability. */
+    if (name === 'announcements') {
+      copy[name] = copy[name].filter((row) => noticeReaches(state, row, scope,
+        (Array.isArray(state.db && state.db.users) ? state.db.users : [])
+          .find((u) => u && String(u.username || '').toLowerCase() === scope.username)));
+      continue;
+    }
     if (cap !== OWNER_ONLY && (capabilityAllowed(capabilityAccount(state, sess), cap,
       COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())
       || SYSTEM_ADMIN_ROLES.has(scope.roleId))) continue;
@@ -4933,8 +4987,23 @@ async function handleRequest(req, res) {
     if (state.sessions) delete state.sessions[sess.token];
     state.revokedSessions = state.revokedSessions || {};
     pruneSessions(state);
+    /* Record that this particular revocation was a deliberate sign-out by the
+       person themselves. Without it a window that asks "why am I signed out?"
+       cannot tell "I signed out" from "somebody signed this account in on
+       another browser", and it was reporting the second for both - telling a
+       person their account was taken over when they had simply logged out. */
     state.revokedSessions[sess.token] = Date.now();
-    if (sess.sessionId) state.revokedSessions[`sid:${sess.sessionId}`] = Date.now();
+    if (sess.sessionId) {
+      state.revokedSessions[`sid:${sess.sessionId}`] = Date.now();
+      state.selfSignedOutSessions = state.selfSignedOutSessions || {};
+      state.selfSignedOutSessions[`sid:${sess.sessionId}`] = Date.now();
+      if (Object.keys(state.selfSignedOutSessions).length > 500) {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        for (const [key, at] of Object.entries(state.selfSignedOutSessions)) {
+          if (!(Number(at) >= cutoff)) delete state.selfSignedOutSessions[key];
+        }
+      }
+    }
     if (!state._shardedManifest) {
       appendServerAudit(state, sess.userId || sess.username, 'auth.logout', 'user', sess.userId || sess.username, 'Signed out from online database');
     }
@@ -5009,6 +5078,13 @@ async function handleRequest(req, res) {
          from the signed token alone and never grants access. */
       const wsigned = verifySignedSessionToken(extractRequestToken(req));
       if (wsigned && wsigned.sid && state.revokedSessions && Object.hasOwn(state.revokedSessions, `sid:${wsigned.sid}`)) {
+        /* A deliberate sign-out is reported as one. Only a retired session that
+           was *not* signed out by its owner is described as a takeover; saying
+           otherwise tells someone their account was compromised when it was
+           not, which is both alarming and untrue. */
+        if (state.selfSignedOutSessions && Object.hasOwn(state.selfSignedOutSessions, `sid:${wsigned.sid}`)) {
+          return sendJson(res, 401, { ok: false, code: 'session_signed_out', error: 'This window was signed out. Sign in again to continue.' });
+        }
         return sendJson(res, 401, { ok: false, code: 'session_superseded', error: 'This account signed in on another browser, so this window was signed out.' });
       }
     }
@@ -5951,6 +6027,35 @@ async function handleRequest(req, res) {
     await saveCloudState(state);
     return sendJson(res,200,{ok:true,rec:result.rec,rev:state.rev,saved:state.saved,
       patches:scopedPatchesForSession(result.patches,state,sess)});
+  }
+
+  /* A client that lost a response must be able to ask whether its write landed,
+     instead of guessing. Without this the only options are "replay and risk a
+     duplicate" or "stop and ask a person", and the legacy outbox chose the
+     second because nothing else was safe.
+     Lookup is bound to the actor: an identifier that belongs to someone else is
+     answered as unknown, never as "not found" versus "exists", so this cannot be
+     used to probe for another account's write identifiers. It is deliberately
+     read-only - it never writes, never replays and never returns patch contents,
+     because the answer a caller needs is "did it apply", not "what did I send". */
+  if (route === 'state/receipt' && method === 'GET') {
+    const sess = await getSession(state, req);
+    if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to check a write receipt.' });
+    const requested = String(urlObj.searchParams.get('opId') || '');
+    if (!STATE_WRITE_ID.test(requested)) {
+      return sendJson(res, 400, { ok:false, code:'request_id_invalid',
+        error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore.' });
+    }
+    const scopeForLookup = principalScope(state, sess);
+    const receipt = stateWriteReceipts(state.db)
+      .find((r) => r && r.id === requested && r.actor === (scopeForLookup.userId || scopeForLookup.username));
+    /* Unknown covers "never arrived", "evicted from the bounded table" and
+       "belongs to another account" alike. A caller must treat unknown as "do not
+       assume it applied", which is exactly the honest answer in all three. */
+    if (!receipt) return sendJson(res, 200, { ok:true, known:false, opId:requested,
+      note:'No receipt for this identifier under the current account. It may never have been applied, or the receipt may have aged out of the bounded table.' });
+    return sendJson(res, 200, { ok:true, known:true, opId:requested,
+      rev: receipt.commitRev, saved: receipt.at, applied: receipt.applied, rejected: receipt.rejected });
   }
 
   if (route === 'state' && method === 'PUT') {
