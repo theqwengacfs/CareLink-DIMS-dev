@@ -2256,6 +2256,39 @@ function stateWriteReceiptResponse(receipt) {
   };
 }
 
+/* A notice is addressed *to* people, so its read rule is its audience, not the
+   capability that governs publishing it. Following the write capability meant
+   only the media head could see any notice at all - including one addressed to
+   a caregiver's own county - which makes the feature unusable for everyone it
+   exists to inform. The shapes here mirror the client's AUDIENCES; an unknown
+   shape reaches nobody rather than everybody.
+   A notice with no audience field predates the rule and is treated as reaching
+   everyone, because that was the only behaviour it could have had. */
+const NOTICE_AUDIENCES = new Set(['everyone', 'county', 'department', 'area', 'role', 'people']);
+function noticeReaches(state, notice, scope, account) {
+  if (!notice || typeof notice !== 'object') return false;
+  const shape = notice.audience == null ? 'everyone' : String(notice.audience);
+  const deptOf = (u) => String((u && (u.departmentId || u.dept)) || '');
+  switch (shape) {
+    case 'everyone':
+      return true;
+    case 'county':
+      return String(notice.countyId || '') !== '' && String(notice.countyId) === scope.countyId;
+    case 'department':
+      return deptOf(notice) !== '' && deptOf(notice) === deptOf(account);
+    case 'area':
+      return String(notice.areaId || '') !== '' && scope.areaIds.includes(String(notice.areaId));
+    case 'role':
+      return String(notice.roleId || '') !== '' && String(notice.roleId) === scope.roleId;
+    case 'people': {
+      const named = Array.isArray(notice.userIds) ? notice.userIds.map(String) : [];
+      return named.includes(scope.userId) || named.includes(scope.username);
+    }
+    default:
+      return false;
+  }
+}
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
@@ -2927,6 +2960,14 @@ function scopedDbForSession(db, state, sess) {
   }
   for (const [name, cap] of COLLECTION_CAPABILITY) {
     if (!Array.isArray(copy[name])) continue;
+    /* A notice is read by the people it addresses, whatever role they hold.
+       Publishing stays gated by the write capability. */
+    if (name === 'announcements') {
+      copy[name] = copy[name].filter((row) => noticeReaches(state, row, scope,
+        (Array.isArray(state.db && state.db.users) ? state.db.users : [])
+          .find((u) => u && String(u.username || '').toLowerCase() === scope.username)));
+      continue;
+    }
     if (cap !== OWNER_ONLY && (capabilityAllowed(capabilityAccount(state, sess), cap,
       COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())
       || SYSTEM_ADMIN_ROLES.has(scope.roleId))) continue;
