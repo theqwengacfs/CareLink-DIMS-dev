@@ -2060,10 +2060,13 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
     /* Operational, financial and governance collections that the client
        already gates but the state read did not. */
     'finance.view': ['president', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
-    'cost.ledger': ['chief', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
+    /* costing.js treats cost.ledger and finance.view as interchangeable at
+       every read site, so they are kept identical here or a role could read
+       the ledger on one path and not the other. */
+    'cost.ledger': ['president', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
     'vehicle.view': ['countyadmin', 'vehicle'],
-    'library.read': ['mcm', 'nurse', 'mediahead', 'me', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'intldata'],
-    'exec.agenda': ['president', 'director', 'program.admin', 'program.assistant'],
+    'library.read': ['mcm', 'nurse', 'mediahead', 'me', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'intldata', 'program'],
+    'exec.agenda': ['president', 'director', 'program.admin', 'program.assistant', 'program'],
     'report.targets.view': ['chief', 'president', 'director', 'countyadmin', 'coordinator', 'mcm', 'mediahead', 'finance', 'me', 'auditor', 'hr', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'homestay', 'intldata'],
     'welfare.view': ['countyadmin', 'hr', 'welfare'],
     /* org_teams.js grants team.view to every role ("Everyone may see who

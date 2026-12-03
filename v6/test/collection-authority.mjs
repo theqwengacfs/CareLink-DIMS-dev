@@ -7,7 +7,10 @@
    unrelated field role is refused with a named reason. */
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { clinicalFixture } from './clinical-api-fixture.mjs';
+
+const serverSource = readFileSync(new URL('../../api/index.js', import.meta.url), 'utf8');
 
 const require = createRequire(import.meta.url);
 const fixture = await clinicalFixture();
@@ -388,6 +391,76 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   })), [], 'an authorised approver can countersign');
   assert.equal((fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1').status,
     'approved', 'the correctly signed request is approved');
+}
+
+/* ---------- the server's role sets must match the client catalogue ------ *
+ * Every earlier increment hand-copied role names. That is how `scheduleDrafts`
+ * ended up gated on a capability every role holds, and how three role sets
+ * drifted from the catalogue they were supposed to mirror. This derives the
+ * holders straight from the client source, so a future edit to either side
+ * fails here instead of silently widening or narrowing access.
+ */
+{
+  const read = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8');
+  const client = read('data.js') + read('data6.js');
+  const rules = read('access_rules.js');
+  const dept = {};
+  const perms = {};
+  for (const m of client.matchAll(/id:\s*'([a-z.]+)'[\s\S]{0,300}?dept:'([a-z]+)'/g)) {
+    if (!dept[m[1]]) dept[m[1]] = m[2];
+  }
+  for (const m of client.matchAll(/id:\s*'([a-z.]+)'[\s\S]{0,700}?perms:\[([^\]]*)\]/g)) {
+    const set = new Set(m[2].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean));
+    perms[m[1]] = perms[m[1]] ? new Set([...perms[m[1]], ...set]) : set;
+  }
+  for (const block of ['V6_ROLE_GRANTS', 'ROLE_ADDITIONS']) {
+    const found = client.match(new RegExp(`const ${block} = \\{([\\s\\S]*?)\\n\\};`));
+    if (!found) continue;
+    for (const m of found[1].matchAll(/([a-z.]+):\s*\[([^\]]*)\]/g)) {
+      const add = m[2].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean);
+      perms[m[1]] = perms[m[1]] || new Set();
+      for (const c of add) perms[m[1]].add(c);
+    }
+  }
+  /* Wildcard grants are real: the Finance Officer holds `finance.*`, which is
+     why omitting them made that role look unable to read its own ledger. */
+  for (const set of Object.values(perms)) {
+    if (set.has('finance.*')) {
+      for (const c of ['finance.view', 'finance.budget.manage', 'finance.commit', 'finance.pay', 'finance.reconcile', 'finance.report']) set.add(c);
+    }
+    if (set.has('system.*')) {
+      for (const c of ['system.config', 'system.backup', 'system.restore', 'system.export', 'system.audit']) set.add(c);
+    }
+  }
+  const capDept = {};
+  const block = rules.match(/const CAP_DEPT = \{([\s\S]*?)\n\};/);
+  if (block) {
+    for (const m of block[1].matchAll(/'([a-z.]+)':\s*\[([^\]]*)\]/g)) {
+      capDept[m[1]] = m[2].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean);
+    }
+  }
+  const holdersOf = (cap) => Object.keys(perms)
+    .filter((id) => perms[id].has(cap) && (!capDept[cap] || capDept[cap].includes(dept[id])))
+    .sort();
+  const serverTable = serverSource.slice(
+    serverSource.indexOf('const COLLECTION_CAPABILITY_ROLES'),
+    serverSource.indexOf('const COLLECTION_CAPABILITY_ROLES') + 3000);
+  assert.ok(serverTable.length > 100, 'the server role table was located');
+
+  /* Only capability-gated collections are checked; OWNER_ONLY has no role set
+     by design, and a capability with no catalogue entry cannot be derived. */
+  let checked = 0;
+  for (const [, cap] of serverTable.matchAll(/'([a-z][a-z.]*)':\s*\[/g)) {
+    const holders = holdersOf(cap);
+    if (holders.length === 0) continue; /* cost.ledger, report.targets.view: no literal catalogue entry */
+    const literal = serverTable.match(new RegExp(`'${cap.replace(/\./g, '\\.')}':\\s*\\[([^\\]]*)\\]`));
+    if (!literal) continue;
+    const declared = literal[1].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean).sort();
+    assert.deepEqual(declared, holders,
+      `${cap}: the server role set must equal the client catalogue's holders`);
+    checked += 1;
+  }
+  assert.ok(checked >= 8, `at least eight capabilities were cross-checked, got ${checked}`);
 }
 
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
