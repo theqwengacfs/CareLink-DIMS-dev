@@ -830,6 +830,80 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'a client cannot write the deletion ledger');
 }
 
+/* ---------------------------------------------------------------------------
+   Server state that lives beside the client database.
+
+   `sessions`, `revokedSessions`, `deltas`, `mergeJournal`, `presence` and
+   `weatherCache` exist as *top-level* server state, and the service answers
+   from there. A generic patch naming one of them used to fall through to the
+   ordinary array upsert: it was acknowledged `processed`, and it changed
+   nothing that anything reads. A client was told its write had been applied
+   when it had not, and could replace the key with an array of its choosing.
+
+   The client never sends these - sync6.patches() skips presence, mergeJournal,
+   weatherCache and audit outright, and presence has its own route - so
+   refusing them by name cannot break a real screen.
+   --------------------------------------------------------------------------- */
+{
+  const serverState = ['sessions', 'revokedSessions', 'deltas', 'mergeJournal', 'presence', 'weatherCache'];
+  const putPatch = (patch, opId) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[caregiver], body: { patches: [patch], opId },
+  });
+  /* A real session row, so the check is not vacuous on an empty fixture. */
+  const sessionToken = 'synthetic-session-secret-0001';
+  fixture.change((state) => {
+    state.sessions = state.sessions || {};
+    state.sessions[sessionToken] = {
+      username: 'caregiver.nairobird', userId: 'fx-caregiver', roleId: 'caregiver',
+      countyId: 'kisumu', deviceId: 'synthetic-device-serial-0001',
+    };
+  });
+
+  let op = 0;
+  for (const collection of serverState) {
+    const create = await putPatch(
+      { c: collection, id: 'synthetic-server-state', set: { id: 'synthetic-server-state', note: 'SYNTHETIC' } },
+      `op-synthetic-state-${String(++op).padStart(4, '0')}`,
+    );
+    assert.ok(reasons(create).includes('server_state_not_client_owned'),
+      `${collection}: a client create must be refused by name, not silently dropped`);
+    assert.equal(create.body.results[0].status, 'rejected',
+      `${collection}: the per-index result must say refused, not processed`);
+
+    const remove = await putPatch(
+      { c: collection, id: 'synthetic-server-state', del: true },
+      `op-synthetic-state-${String(++op).padStart(4, '0')}`,
+    );
+    assert.ok(reasons(remove).includes('server_state_not_client_owned'),
+      `${collection}: a client delete must be refused by name`);
+  }
+
+  /* The stored session row is untouched, and no read path republishes it. */
+  assert.ok(fixture.state().sessions[sessionToken], 'the stored session survives a refused patch');
+  for (const [who, token] of [['caregiver', fixture.tokens[caregiver]], ['countyadmin', fixture.tokens[countyAdmin]]]) {
+    const snapshot = await fixture.call('state', { method: 'GET', token });
+    const text = JSON.stringify(snapshot.body);
+    assert.equal(Object.hasOwn(snapshot.body.db || {}, 'sessions'), false,
+      `${who}: a snapshot does not carry the session table`);
+    assert.equal(text.includes(sessionToken), false, `${who}: no session token is disclosed`);
+    assert.equal(text.includes('synthetic-device-serial-0001'), false, `${who}: no session device id is disclosed`);
+    const paged = await fixture.call('state/collection?name=sessions', { method: 'GET', token });
+    assert.equal(paged.status, 404, `${who}: a session table cannot be enumerated by name`);
+  }
+
+  /* Refusing these must not disturb ordinary writes or the delta feed. The
+     feed is capped, so the earlier blocks in this file have already filled it;
+     "it grew" would be the wrong check. The newest entry is the right one. */
+  const ordinary = await fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[countyAdmin],
+    body: { patches: [{ c: 'budgets', id: 'synthetic-after-refusal', set: { id: 'synthetic-after-refusal', amount: 7 } }] },
+  });
+  assert.deepEqual(reasons(ordinary), [], 'an ordinary governed write still applies');
+  const newest = (fixture.state().deltas || []).slice(-1)[0];
+  assert.ok(newest && (newest.patches || []).some((p) => p && p.id === 'synthetic-after-refusal'),
+    'the server still records the ordinary write in its delta feed after refusing a state patch');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, forged request records are refused, '
   + 'paper-form entry is separated from verification authority, and a replayed '

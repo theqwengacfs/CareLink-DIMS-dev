@@ -2355,7 +2355,31 @@ function noticeReaches(state, notice, scope, account) {
   }
 }
 
+/* Names that exist twice: once as top-level server state (`state.sessions`,
+   `state.revokedSessions`, `state.deltas`, ...) and - for some of them - once
+   inside the client database, where the generic patch path can reach. A patch
+   naming one of these used to fall through to the ordinary array upsert, be
+   acknowledged `processed`, and change nothing, because nothing reads
+   `db.sessions`: the service answers from the top-level value. The client was
+   therefore told its write had been applied when it had not, which is the one
+   thing an acknowledgement may never be wrong about. Worse, a patch could
+   replace such a key with an array of its choosing; load normalises it back,
+   but the stored value was still damaged in between.
+   These are refused by name. Nothing legitimate writes them through a browser
+   patch: the session, revocation, delta and journal tables are maintained by
+   the server's own code paths. */
+const SERVER_STATE_ONLY = new Set([
+  'sessions', 'revokedSessions', 'loginFailures', 'deltas', 'mergeJournal',
+  'presence', 'weatherCache', 'activations', 'emergencies', 'masterImports',
+]);
+/* The queues and credentials an administrator *does* write through the generic
+   patch path - accountRequests, recoveryRequests, credentialExports,
+   devices, mailboxes - are already refused by collectionWriteRefusal or the
+   server-owned list, with their own reasons. They are deliberately not named
+   here, because a blanket refusal would break the admin screens that use them. */
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
+  if (SERVER_STATE_ONLY.has(collection)) return 'server_state_not_client_owned';
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
   if (cap === OWNER_ONLY) {
