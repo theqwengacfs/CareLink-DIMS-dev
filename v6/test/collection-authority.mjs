@@ -532,6 +532,44 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
       'a collection withheld from a snapshot is withheld from the delta too');
   }
 
+  /* A lost response must be resolvable by asking, not by guessing. The lookup
+     is read-only, actor-bound, and returns no patch contents. */
+  {
+    const lookId = 'synthetic-lookup-receipt-01';
+    const lookPatch = [{ c: 'budgets', id: 'synthetic-lookup-budget', set: { id: 'synthetic-lookup-budget', note: 'SYNTH-LOOKUP-CONTENT', amount: 3 } }];
+    const lookWrite = await write(countyAdmin, lookId, lookPatch);
+    assert.equal(lookWrite.status, 200, 'the write carrying a lookup receipt succeeds');
+
+    const mine = await fixture.call(`state/receipt?opId=${lookId}`, { method: 'GET', token: fixture.tokens[countyAdmin] });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.known, true, 'the author can confirm a write landed');
+    assert.equal(mine.body.applied, 1, 'the receipt reports what applied');
+    assert.equal(mine.body.rejected, 0);
+    assert.doesNotMatch(JSON.stringify(mine.body), /SYNTH-LOOKUP-CONTENT/,
+      'a receipt never returns the contents that were written');
+    /* Content leakage is prevented structurally, not by a filter: the receipt
+       row stores the outcome only, so there is no copy of the batch to leak. */
+    assert.doesNotMatch(JSON.stringify(fixture.state().db.stateWriteReceipts || []),
+      /SYNTH-LOOKUP-CONTENT/, 'a receipt row does not retain the batch it acknowledged');
+
+    /* Another account must not be able to tell "someone else's write" from
+       "no such write", or this becomes an identifier probe. */
+    const foreign = await fixture.call(`state/receipt?opId=${lookId}`, { method: 'GET', token: fixture.tokens[caregiver] });
+    const absent = await fixture.call('state/receipt?opId=synthetic-never-written-01', { method: 'GET', token: fixture.tokens[caregiver] });
+    assert.equal(foreign.body.known, false, "another account cannot confirm this receipt");
+    assert.deepEqual(Object.keys(foreign.body).sort(), Object.keys(absent.body).sort(),
+      'a foreign receipt is indistinguishable from one that does not exist');
+
+    /* Not a write path: the same identifier cannot be cleared or overwritten here. */
+    const stillApplied = await write(countyAdmin, lookId, lookPatch);
+    assert.equal(stillApplied.body.duplicate, true, 'lookup leaves the receipt intact for a real replay');
+
+    const malformedLookup = await fixture.call('state/receipt?opId=short', { method: 'GET', token: fixture.tokens[countyAdmin] });
+    assert.equal(malformedLookup.status, 400);
+    const anonLookup = await fixture.call(`state/receipt?opId=${lookId}`, { method: 'GET', token: '' });
+    assert.equal(anonLookup.status, 401, 'the lookup requires a session');
+  }
+
   /* The receipt table names the actor and commit revision of other accounts'
      writes, and no screen reads it. It must be withheld on every state
      transport, not merely protected against writes. */

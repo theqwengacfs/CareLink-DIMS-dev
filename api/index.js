@@ -5953,6 +5953,35 @@ async function handleRequest(req, res) {
       patches:scopedPatchesForSession(result.patches,state,sess)});
   }
 
+  /* A client that lost a response must be able to ask whether its write landed,
+     instead of guessing. Without this the only options are "replay and risk a
+     duplicate" or "stop and ask a person", and the legacy outbox chose the
+     second because nothing else was safe.
+     Lookup is bound to the actor: an identifier that belongs to someone else is
+     answered as unknown, never as "not found" versus "exists", so this cannot be
+     used to probe for another account's write identifiers. It is deliberately
+     read-only - it never writes, never replays and never returns patch contents,
+     because the answer a caller needs is "did it apply", not "what did I send". */
+  if (route === 'state/receipt' && method === 'GET') {
+    const sess = await getSession(state, req);
+    if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to check a write receipt.' });
+    const requested = String(urlObj.searchParams.get('opId') || '');
+    if (!STATE_WRITE_ID.test(requested)) {
+      return sendJson(res, 400, { ok:false, code:'request_id_invalid',
+        error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore.' });
+    }
+    const scopeForLookup = principalScope(state, sess);
+    const receipt = stateWriteReceipts(state.db)
+      .find((r) => r && r.id === requested && r.actor === (scopeForLookup.userId || scopeForLookup.username));
+    /* Unknown covers "never arrived", "evicted from the bounded table" and
+       "belongs to another account" alike. A caller must treat unknown as "do not
+       assume it applied", which is exactly the honest answer in all three. */
+    if (!receipt) return sendJson(res, 200, { ok:true, known:false, opId:requested,
+      note:'No receipt for this identifier under the current account. It may never have been applied, or the receipt may have aged out of the bounded table.' });
+    return sendJson(res, 200, { ok:true, known:true, opId:requested,
+      rev: receipt.commitRev, saved: receipt.at, applied: receipt.applied, rejected: receipt.rejected });
+  }
+
   if (route === 'state' && method === 'PUT') {
     const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to write to the online database.' });
