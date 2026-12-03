@@ -70,11 +70,17 @@ function assertName(name) {
 
 /* An adapter over the existing KV primitives so tests can inject a fake store
  * and the real deployment can pass its own read/write/CAS functions. */
-export function createAdapter({ read, write, compareAndSwap }) {
+export function createAdapter({ read, write, compareAndSwap, del }) {
   if (typeof read !== 'function' || typeof write !== 'function' || typeof compareAndSwap !== 'function') {
     throw new CollectionStoreError('adapter_invalid', 'A collection store adapter needs read, write and compareAndSwap.');
   }
-  return { read, write, compareAndSwap };
+  /* Deletion is optional: only the retention sweep needs it. Carrying it
+     through here matters because this factory previously dropped it, which
+     made an adapter look incapable of deleting when it could. */
+  if (del !== undefined && typeof del !== 'function') {
+    throw new CollectionStoreError('adapter_invalid', 'The adapter del, when supplied, must be a function.');
+  }
+  return { read, write, compareAndSwap, ...(del ? { del } : {}) };
 }
 
 export const contentKey = (name, digest) => `${CONTENT_PREFIX}:${name}:${digest}`;
@@ -197,6 +203,181 @@ export async function rollback(adapter, { rev }) {
     throw new CollectionStoreError('store_conflict', 'The manifest changed while the rollback was running. Nothing was changed.', 409);
   }
   return { rolledBackTo: parseManifest(previousRaw) };
+}
+
+/* ------------------------------------------------------------------ *
+ * Real KV adapter
+ *
+ * The proof-of-concept adapter took three functions. A real store adds two
+ * constraints the fake never modelled:
+ *
+ *   - the KV refuses any single command above ~1 MB, so a collection whose
+ *     payload is larger than one chunk must be split across sibling keys;
+ *   - compare-and-swap must be atomic on the KV itself, not in this process,
+ *     so it is a Lua script that compares and sets in one round trip.
+ *
+ * Chunking rule: a payload of at most CHUNK_BYTES is one key with no header.
+ * A larger payload is stored as `<key>:c<n>` chunks plus a tiny `<key>:i`
+ * index naming the chunk count and the whole-payload digest. A reader that
+ * finds no `<key>:i` knows the value is single-key. Chunk keys are derived
+ * from the content digest, so they are immutable exactly like the content
+ * key itself; only the index and the manifest are mutable.
+ * ------------------------------------------------------------------ */
+
+export const CHUNK_BYTES = 700 * 1024; /* under the KV's ~1 MB command cap */
+export const CHUNK_COUNT_MAX = 64;
+
+/* Compare-and-swap on one key. Returns 1 when it swapped, 0 when the stored
+ * value no longer matched. Same semantics as the existing CLOUD_CAS_LUA. */
+export const CAS_LUA =
+  "local current=redis.call('GET',KEYS[1]); if current~=ARGV[1] then return 0 end; redis.call('SET',KEYS[1],ARGV[2]); return 1";
+
+/* Read a chunked or single value in one round trip: the index (if any), then
+ * its chunks. Kept as a script so the count cannot change between the two
+ * reads; a torn read is reported rather than returned. */
+export const CHUNKED_READ_LUA = [
+  "local idx=redis.call('GET',KEYS[1]..':i')",
+  "if not idx then return redis.call('GET',KEYS[1]) end",
+  "local parsed=cjson.decode(idx)",
+  "local out={}",
+  "for n=0,parsed.n-1 do",
+  "  local part=redis.call('GET',KEYS[1]..':c'..n)",
+  "  if not part then return redis.error_reply('chunk_missing') end",
+  "  out[#out+1]=part",
+  "end",
+  "return table.concat(out)",
+].join('\n');
+
+const chunkCount = (bytes) => Math.ceil(bytes / CHUNK_BYTES);
+
+/* The adapter the request path would use. `command` is the existing
+   runKvCommand(args) primitive, injected so this module stays testable and
+   keeps no transport of its own. */
+export function createKvAdapter({ command, keyPrefix = '' } = {}) {
+  if (typeof command !== 'function') {
+    throw new CollectionStoreError('adapter_invalid', 'A KV adapter needs a command function.');
+  }
+  const k = (key) => `${keyPrefix}${key}`;
+
+  const read = async (key) => {
+    const result = await command(['EVAL', CHUNKED_READ_LUA, '1', k(key)], 10000, 'read');
+    return typeof result === 'string' ? result : (result == null ? null : String(result));
+  };
+
+  const write = async (key, value) => {
+    const payload = String(value);
+    const bytes = Buffer.byteLength(payload);
+    if (bytes <= CHUNK_BYTES) {
+      /* Drop any stale chunk index so a previously chunked value cannot be
+         preferred over this one by a reader. The chunks themselves are
+         content-derived and harmless to leave for the retention sweep. */
+      await command(['DEL', k(`${key}:i`)], 10000);
+      await command(['SET', k(key), payload], 10000);
+      return;
+    }
+    const parts = chunkCount(bytes);
+    if (parts > CHUNK_COUNT_MAX) {
+      throw new CollectionStoreError('value_too_large',
+        `A value of ${bytes} bytes needs ${parts} chunks, above the ${CHUNK_COUNT_MAX} limit.`);
+    }
+    for (let n = 0; n < parts; n += 1) {
+      const slice = payload.slice(n * CHUNK_BYTES, (n + 1) * CHUNK_BYTES);
+      await command(['SET', k(`${key}:c${n}`), slice], 10000);
+    }
+    /* Remove a longer previous tail, then publish the index last so a reader
+       never sees a new index pointing at chunks that were not written. */
+    for (let n = parts; n < parts + CHUNK_COUNT_MAX; n += 1) {
+      const gone = await command(['DEL', k(`${key}:c${n}`)], 10000);
+      if (Number(gone) === 0) break;
+    }
+    await command(['SET', k(`${key}:i`), JSON.stringify({ n: parts, bytes })], 10000);
+    await command(['DEL', k(key)], 10000);
+  };
+
+  const compareAndSwap = async (key, expected, next) => {
+    const result = await command(
+      ['EVAL', CAS_LUA, '1', k(key), String(expected ?? ''), String(next)], 10000);
+    return Number(result) === 1;
+  };
+
+  const del = async (key) => Number(await command(['DEL', k(key)], 10000)) > 0;
+
+  return createAdapter({ read, write, compareAndSwap, del });
+}
+
+/* ------------------------------------------------------------------ *
+ * Retention
+ *
+ * Every commit leaves behind content keys that the current manifest no longer
+ * references, plus the retained `previous:` manifest. Nothing removes them, so
+ * a busy installation would accumulate them forever. The sweep is deliberately
+ * *advisory first*: `planRetention` returns what it would delete and never
+ * writes, so an operator can review a plan before anything is removed, and the
+ * caller supplies the scan function rather than this module guessing at a
+ * Redis `SCAN` contract it does not own.
+ * ------------------------------------------------------------------ */
+
+/* Keep this many retained manifests (one per revision) for rollback. */
+export const RETAINED_MANIFESTS = 10;
+
+export function planRetention({ manifest, scannedKeys, retainedManifests = RETAINED_MANIFESTS }) {
+  if (!manifest || typeof manifest.collections !== 'object') {
+    throw new CollectionStoreError('retention_invalid', 'A retention plan needs the current manifest.');
+  }
+  if (!Array.isArray(scannedKeys)) {
+    throw new CollectionStoreError('retention_invalid', 'A retention plan needs the list of stored keys.');
+  }
+  const live = new Set([MANIFEST_KEY]);
+  for (const [name, entry] of Object.entries(manifest.collections)) {
+    const key = contentKey(name, entry.digest);
+    live.add(key);
+    /* A chunked value's siblings are live while its base key is. */
+    live.add(`${key}:i`);
+    for (let n = 0; n < CHUNK_COUNT_MAX; n += 1) live.add(`${key}:c${n}`);
+  }
+
+  /* Retained manifests are numbered by the revision they back up. Keep the
+     newest `retainedManifests` of them; older ones can no longer be rolled
+     back to from the current pointer anyway. */
+  const previousRevs = scannedKeys
+    .map((key) => {
+      const match = key.startsWith(`${PREVIOUS_MANIFEST_KEY}:`)
+        ? Number(key.slice(PREVIOUS_MANIFEST_KEY.length + 1)) : NaN;
+      return Number.isInteger(match) ? { key, rev: match } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.rev - a.rev);
+  const keptPrevious = new Set(previousRevs.slice(0, retainedManifests).map((x) => x.key));
+  for (const key of keptPrevious) live.add(key);
+
+  const contentPrefix = `${CONTENT_PREFIX}:`;
+  const orphans = scannedKeys.filter((key) => !live.has(key) && (
+    key.startsWith(contentPrefix) || key.startsWith(`${PREVIOUS_MANIFEST_KEY}:`)));
+  return {
+    orphans,
+    live: [...live].filter((key) => scannedKeys.includes(key)),
+    keptPrevious: [...keptPrevious],
+    droppedPrevious: previousRevs.slice(retainedManifests).map((x) => x.key),
+  };
+}
+
+/* Apply a plan. Separate from planning so the destructive half is never
+   reached by accident, and so a dry run is the default the caller sees. */
+export async function applyRetention(adapter, plan, { limit = 500 } = {}) {
+  if (!plan || !Array.isArray(plan.orphans)) {
+    throw new CollectionStoreError('retention_invalid', 'Applying retention needs a plan from planRetention.');
+  }
+  /* Never fall back to writing an empty value: a blank content key is not a
+     deletion, it is corruption that would later read as a valid empty
+     collection. An adapter that cannot delete refuses instead. */
+  if (typeof adapter.del !== 'function') {
+    throw new CollectionStoreError('retention_unsupported', 'This adapter cannot delete keys; no sweep was performed.');
+  }
+  const deleted = [];
+  for (const key of plan.orphans.slice(0, limit)) {
+    if (await adapter.del(key)) deleted.push(key);
+  }
+  return { deleted, remaining: Math.max(0, plan.orphans.length - deleted.length) };
 }
 
 /* Split a monolithic state object into addressable collections. Security

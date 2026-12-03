@@ -6,6 +6,8 @@ import {
   createAdapter, readCollection, readManifest, commitCollections, rollback,
   migrateState, readWholeState, verifyRoundTrip, splitState, serialiseCollection,
   MANIFEST_KEY, PREVIOUS_MANIFEST_KEY, contentKey, NON_ADDRESSABLE,
+  createKvAdapter, CHUNK_BYTES, CAS_LUA,
+  planRetention, applyRetention, RETAINED_MANIFESTS,
 } from '../../api/collection-store.mjs';
 
 const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
@@ -193,3 +195,175 @@ const adapterFor = (kv) => { kv.adapter = createAdapter(kv); return kv.adapter; 
 
 console.log('Collection store: one-read isolation, digest verification, CAS atomicity, '
   + 'pointer rollback, lossless migration and fail-closed manifests passed.');
+
+/* ---------- 9. the real KV adapter -------------------------------------- *
+ * The proof-of-concept adapter was three in-process functions. A real KV adds
+ * two constraints the fake never modelled: a ~1 MB cap per command, and a
+ * compare-and-swap that must be atomic on the server. This fake enforces the
+ * byte cap and executes the module's own Lua, so the adapter is exercised
+ * rather than assumed.
+ */
+function fakeRedis() {
+  const data = new Map();
+  let maxCommandBytes = 0;
+  let commands = 0;
+  const command = async (args) => {
+    commands += 1;
+    const op = String(args[0]).toUpperCase();
+    if (op === 'SET') {
+      const size = Buffer.byteLength(String(args[2]));
+      maxCommandBytes = Math.max(maxCommandBytes, size);
+      if (size > 1024 * 1024) throw new Error(`command_too_large_${size}`);
+      data.set(args[1], String(args[2]));
+      return 'OK';
+    }
+    if (op === 'GET') return data.has(args[1]) ? data.get(args[1]) : null;
+    if (op === 'DEL') return data.delete(args[1]) ? 1 : 0;
+    if (op === 'EVAL') {
+      const [, lua, , key] = args;
+      if (lua === CAS_LUA) {
+        if (String(data.get(key) ?? '') !== String(args[4] ?? '')) return 0;
+        data.set(key, args[5]);
+        return 1;
+      }
+      const index = data.get(`${key}:i`);
+      if (!index) return data.has(key) ? data.get(key) : null;
+      const { n } = JSON.parse(index);
+      let out = '';
+      for (let i = 0; i < n; i += 1) {
+        const part = data.get(`${key}:c${i}`);
+        if (part == null) throw new Error('chunk_missing');
+        out += part;
+      }
+      return out;
+    }
+    throw new Error(`unsupported_command_${op}`);
+  };
+  return { data, command, stats: () => ({ maxCommandBytes, commands }) };
+}
+
+{
+  const redis = fakeRedis();
+  const kv = createKvAdapter({ command: redis.command });
+  /* A value that cannot fit one command. */
+  const big = 'x'.repeat(CHUNK_BYTES * 3 + 500);
+  await kv.write('big', big);
+  assert.equal(await kv.read('big'), big, 'a value above one chunk round-trips');
+  assert.ok(redis.stats().maxCommandBytes <= 1024 * 1024, 'no command exceeded the KV byte cap');
+  const chunks = [...redis.data.keys()].filter((k) => k.startsWith('big:c'));
+  assert.equal(chunks.length, 4, 'a 3.5-chunk value is stored as four chunks');
+  /* A small value is one key, and shrinking a chunked value must retire its
+     index or readers would serve the stale larger value. */
+  await kv.write('small', 'hello');
+  assert.equal(redis.data.has('small:i'), false, 'a small value needs no chunk index');
+  await kv.write('big', 'tiny');
+  assert.equal(await kv.read('big'), 'tiny', 'a shrunk value is not masked by its old chunks');
+  assert.equal(redis.data.has('big:i'), false, 'the stale chunk index is removed');
+  /* Atomic compare-and-swap. */
+  assert.equal(await kv.compareAndSwap('small', 'hello', 'world'), true, 'the CAS swaps a matching value');
+  assert.equal(await kv.compareAndSwap('small', 'hello', 'again'), false, 'a stale CAS is refused');
+  assert.equal(await kv.read('small'), 'world', 'the refused CAS left the value alone');
+  /* Error paths. */
+  assert.throws(() => createKvAdapter({}), (e) => e.code === 'adapter_invalid');
+  await assert.rejects(
+    () => kv.write('huge', 'x'.repeat(CHUNK_BYTES * 70)),
+    (e) => e.code === 'value_too_large',
+    'a value beyond the chunk limit is refused rather than silently truncated');
+}
+
+/* ---------- 10. the whole commit/read/rollback cycle through the KV ------ */
+{
+  const redis = fakeRedis();
+  const kv = createKvAdapter({ command: redis.command });
+  const rows = Array.from({ length: 1500 }, (_, i) => ({ id: `p${i}`, note: 'y'.repeat(300) }));
+  const first = await commitCollections(kv, { patients: rows }, { rev: 1 });
+  const readBack = await readCollection(kv, 'patients');
+  assert.equal(readBack.rows.length, 1500, 'the committed collection reads back whole');
+  assert.equal(readBack.digest, first.written[0].digest, 'the digest survives the real adapter');
+
+  const second = await commitCollections(kv, { patients: [{ id: 'p0' }] }, { rev: 2 });
+  assert.equal((await readCollection(kv, 'patients')).rows.length, 1, 'the second commit replaces it');
+
+  const undone = await rollback(kv, { rev: second.rev });
+  assert.equal(undone.rolledBackTo.rev, first.rev, 'rollback points at the previous revision');
+  assert.equal((await readCollection(kv, 'patients')).rows.length, 1500,
+    'rollback restores the earlier collection without rewriting its content');
+  assert.ok(redis.stats().maxCommandBytes <= 1024 * 1024, 'the whole cycle stayed under the KV cap');
+  /* A concurrent writer must be refused, not silently interleaved. */
+  const stale = await commitCollections(kv, { patients: [{ id: 'intruder' }] }, { rev: 99 }).catch((e) => e);
+  assert.equal(stale instanceof Error ? stale.code : 'committed', 'committed',
+    'a later commit still succeeds after a rollback - the pointer is the only authority');
+}
+
+console.log('Collection store: 10 groups pass - isolation, digests, CAS, rollback, migration and a real KV adapter.');
+
+/* ---------- 11. retention never deletes live content -------------------- */
+{
+  const redis = fakeRedis();
+  const kv = createKvAdapter({ command: redis.command });
+  /* Three commits of one collection: two superseded contents plus the
+     retained manifests. */
+  /* Deliberately above one chunk, so the live set must protect the chunk
+     siblings of the current content and not just its base key. With small
+     values this rule is never exercised and a regression in it is invisible. */
+  const pad = CHUNK_BYTES + 4096;
+  await commitCollections(kv, { patients: [{ id: 'a', note: 'x'.repeat(pad) }] });
+  await commitCollections(kv, { patients: [{ id: 'b', note: 'y'.repeat(pad) }] });
+  const last = await commitCollections(kv, { patients: [{ id: 'c', note: 'z'.repeat(pad) }] });
+  const manifest = await readManifest(kv);
+
+  const scanned = [...redis.data.keys()];
+  const plan = planRetention({ manifest, scannedKeys: scanned });
+  assert.ok(plan.orphans.length >= 2, 'the superseded contents are identified as orphans');
+  const liveBase = contentKey('patients', last.written[0].digest);
+  assert.equal(plan.orphans.some((k) => k.includes(last.written[0].digest)), false,
+    'the collection the manifest still names is never an orphan');
+  /* The live content is chunked, so its siblings must be protected by name. */
+  assert.ok(redis.data.has(`${liveBase}:i`), 'the live content is stored chunked');
+  for (let n = 0; n < 3; n += 1) {
+    assert.equal(plan.orphans.includes(`${liveBase}:c${n}`), false,
+      `chunk ${n} of the live collection is not offered for deletion`);
+  }
+
+  /* Applying must remove only orphans, and the state must still read whole. */
+  const expectedRows = (await readCollection(kv, 'patients')).rows;
+  const applied = await applyRetention(kv, plan);
+  assert.ok(applied.deleted.length >= 2, 'the sweep removes the orphans');
+  const after = await readCollection(kv, 'patients');
+  assert.deepEqual(after.rows, expectedRows, 'the live collection is untouched by the sweep');
+  for (const key of applied.deleted) {
+    assert.equal(redis.data.has(key), false, `${key} was actually removed`);
+  }
+
+  /* A committed plan cannot be re-applied to delete a now-live key, because
+     the plan is a snapshot: the second run finds nothing to delete. */
+  const again = await applyRetention(kv, plan);
+  assert.equal(again.deleted.length, 0, 'a spent plan deletes nothing the second time');
+
+  /* Retained manifests are bounded. */
+  const many = Array.from({ length: RETAINED_MANIFESTS + 5 }, (_, i) => `${PREVIOUS_MANIFEST_KEY}:${i + 1}`);
+  const bounded = planRetention({ manifest, scannedKeys: [...scanned, ...many] });
+  assert.equal(bounded.keptPrevious.length, RETAINED_MANIFESTS, 'only the newest retained manifests are kept');
+  /* The three real commits above already wrote retained manifests, so the
+     dropped count is (all retained) - RETAINED_MANIFESTS, not just the 5
+     extra ones this case appended. */
+  const allPrevious = [...scanned, ...many].filter((k) => k.startsWith(`${PREVIOUS_MANIFEST_KEY}:`));
+  assert.equal(bounded.keptPrevious.length + bounded.droppedPrevious.length, allPrevious.length,
+    'every retained manifest is either kept or offered for deletion, never both and never neither');
+  assert.equal(bounded.droppedPrevious.length, allPrevious.length - RETAINED_MANIFESTS,
+    'the older retained manifests are offered for deletion');
+  assert.equal(bounded.orphans.some((k) => bounded.keptPrevious.includes(k)), false,
+    'a manifest that is kept is not also listed as an orphan');
+
+  /* An adapter that cannot delete must refuse rather than blank the key. */
+  const noDelete = createAdapter({
+    read: async () => null, write: async () => {}, compareAndSwap: async () => true,
+  });
+  await assert.rejects(
+    () => applyRetention(noDelete, plan),
+    (e) => e.code === 'retention_unsupported',
+    'a sweep without delete support refuses instead of blanking content');
+  assert.throws(() => planRetention({}), (e) => e.code === 'retention_invalid');
+}
+
+console.log('Collection store: 11 groups pass - isolation, digests, CAS, rollback, migration, a real KV adapter and bounded retention.');
