@@ -4933,8 +4933,23 @@ async function handleRequest(req, res) {
     if (state.sessions) delete state.sessions[sess.token];
     state.revokedSessions = state.revokedSessions || {};
     pruneSessions(state);
+    /* Record that this particular revocation was a deliberate sign-out by the
+       person themselves. Without it a window that asks "why am I signed out?"
+       cannot tell "I signed out" from "somebody signed this account in on
+       another browser", and it was reporting the second for both - telling a
+       person their account was taken over when they had simply logged out. */
     state.revokedSessions[sess.token] = Date.now();
-    if (sess.sessionId) state.revokedSessions[`sid:${sess.sessionId}`] = Date.now();
+    if (sess.sessionId) {
+      state.revokedSessions[`sid:${sess.sessionId}`] = Date.now();
+      state.selfSignedOutSessions = state.selfSignedOutSessions || {};
+      state.selfSignedOutSessions[`sid:${sess.sessionId}`] = Date.now();
+      if (Object.keys(state.selfSignedOutSessions).length > 500) {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        for (const [key, at] of Object.entries(state.selfSignedOutSessions)) {
+          if (!(Number(at) >= cutoff)) delete state.selfSignedOutSessions[key];
+        }
+      }
+    }
     if (!state._shardedManifest) {
       appendServerAudit(state, sess.userId || sess.username, 'auth.logout', 'user', sess.userId || sess.username, 'Signed out from online database');
     }
@@ -5009,6 +5024,13 @@ async function handleRequest(req, res) {
          from the signed token alone and never grants access. */
       const wsigned = verifySignedSessionToken(extractRequestToken(req));
       if (wsigned && wsigned.sid && state.revokedSessions && Object.hasOwn(state.revokedSessions, `sid:${wsigned.sid}`)) {
+        /* A deliberate sign-out is reported as one. Only a retired session that
+           was *not* signed out by its owner is described as a takeover; saying
+           otherwise tells someone their account was compromised when it was
+           not, which is both alarming and untrue. */
+        if (state.selfSignedOutSessions && Object.hasOwn(state.selfSignedOutSessions, `sid:${wsigned.sid}`)) {
+          return sendJson(res, 401, { ok: false, code: 'session_signed_out', error: 'This window was signed out. Sign in again to continue.' });
+        }
         return sendJson(res, 401, { ok: false, code: 'session_superseded', error: 'This account signed in on another browser, so this window was signed out.' });
       }
     }
