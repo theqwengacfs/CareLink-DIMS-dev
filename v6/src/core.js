@@ -616,10 +616,17 @@ const RBAC = {
   permsFor(user){
     if(!user) return new Set();
     const base = this.expandedPerms(user.roleId);
-    const ov = user.permOverrides||{grant:[],deny:[]};
+    const ov = user.permOverrides;
+    /* A malformed override is not a grant. Refuse to derive permissions from
+       it, and never let it throw: a single bad row must not take down every
+       screen that asks which controls to draw. The server fails closed on the
+       same shapes, so an unrecognisable override grants nothing either way. */
+    if(ov!=null && (typeof ov!=='object' || Array.isArray(ov) ||
+       (ov.deny!=null && !Array.isArray(ov.deny)) || (ov.grant!=null && !Array.isArray(ov.grant))))
+      return new Set();
     const set = new Set(base);
-    (ov.deny||[]).forEach(p=>set.delete(p));
-    (ov.grant||[]).forEach(p=>{
+    (ov?.deny||[]).forEach(p=>set.delete(p));
+    (ov?.grant||[]).forEach(p=>{
       if(p.endsWith('.*')){ const pre=p.slice(0,-1); Object.keys(CAPS).forEach(c=>{ if(c.startsWith(pre)) set.add(c); }); }
       else set.add(p);
     });
@@ -633,7 +640,7 @@ const RBAC = {
     // the installation still carries an older role catalogue. An explicit
     // denial remains authoritative; this does not grant any facility access.
     if(['mcm','countyadmin','ccc.clinician','caregiver','coordinator','chw'].includes(user.roleId)){
-      const denied=Array.isArray(ov.deny)&&ov.deny.some(p=>p==='*'||p==='ccc.*'||p==='ccc.desk');
+      const denied=Array.isArray(ov?.deny)&&ov.deny.some(p=>p==='*'||p==='ccc.*'||p==='ccc.desk');
       if(denied)set.delete('ccc.desk');else set.add('ccc.desk');
     }
     return set;

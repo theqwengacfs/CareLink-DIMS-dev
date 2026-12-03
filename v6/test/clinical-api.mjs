@@ -266,6 +266,41 @@ await check('an explicit account denial blocks new scoped forms at the server, i
   assert.ok(f.state().db.formRecords.some(row=>row.id==='synthetic-after-revocation-removed'));
  }finally{f.change(s=>{const u=s.db.users.find(u=>u.username===cg);if(original===undefined)delete u.permOverrides;else u.permOverrides=original;});}
 });
+/* A malformed permission override must not read as permission. The fixture
+   account here holds clinical write scope, so the form.create gate is the only
+   thing standing between a restricted account and a new form record. */
+await check('a malformed form.create restriction fails closed instead of creating a form',async()=>{
+ const cg='caregiver.nairobird', target='kisumu.admin';
+ const original=f.state().db.users.find(u=>u.username===target).permOverrides;
+ const form=id=>({c:'formRecords',id,set:{status:'draft',patientId:'long'}});
+ const created=id=>(f.state().db.formRecords||[]).some(row=>row.id===id);
+ try{
+  f.change(s=>{s.db.users.find(u=>u.username===target).permOverrides={deny:['form.create']};});
+  const wellFormed=await f.call('state',{method:'PUT',token:f.tokens[target],body:{patches:[form('synthetic-malformed-wellformed')]}});
+  assert.deepEqual(wellFormed.body.rejected.map(r=>r.reason),['form_create_denied']);
+  assert.equal(created('synthetic-malformed-wellformed'),false);
+  // deny given as a bare string: previously skipped the denial entirely
+  f.change(s=>{s.db.users.find(u=>u.username===target).permOverrides={deny:'form.create'};});
+  const stringDeny=await f.call('state',{method:'PUT',token:f.tokens[target],body:{patches:[form('synthetic-malformed-string')]}});
+  assert.deepEqual(stringDeny.body.rejected.map(r=>r.reason),['form_create_denied']);
+  assert.equal(created('synthetic-malformed-string'),false);
+  // the whole override replaced by a non-object
+  f.change(s=>{s.db.users.find(u=>u.username===target).permOverrides='form.create';});
+  const scalarOverride=await f.call('state',{method:'PUT',token:f.tokens[target],body:{patches:[form('synthetic-malformed-scalar')]}});
+  assert.deepEqual(scalarOverride.body.rejected.map(r=>r.reason),['form_create_denied']);
+  assert.equal(created('synthetic-malformed-scalar'),false);
+  // wildcard denial also covers form creation
+  f.change(s=>{s.db.users.find(u=>u.username===target).permOverrides={deny:['*']};});
+  const wildcard=await f.call('state',{method:'PUT',token:f.tokens[target],body:{patches:[form('synthetic-malformed-wildcard')]}});
+  assert.deepEqual(wildcard.body.rejected.map(r=>r.reason),['form_create_denied']);
+  assert.equal(created('synthetic-malformed-wildcard'),false);
+  // and a cleared restriction still permits ordinary clinical entry
+  f.change(s=>{s.db.users.find(u=>u.username===target).permOverrides={deny:[]};});
+  const cleared=await f.call('state',{method:'PUT',token:f.tokens[target],body:{patches:[form('synthetic-malformed-cleared')]}});
+  assert.equal(cleared.body.rejected.length,0,JSON.stringify(cleared.body));
+  assert.equal(created('synthetic-malformed-cleared'),true);
+ }finally{f.change(s=>{const u=s.db.users.find(u=>u.username===target);if(original===undefined)delete u.permOverrides;else u.permOverrides=original;});}
+});
 await check('direct sync, forged before-state and alternate collections cannot enroll or authorize / transmit',async()=>{
  const cases=[{c:'patients',id:'return',before:{countyId:'kisumu',status:'approved_enrolment'},set:{status:'active',careCycleId:'forged'}},
   {c:'patients',id:'forged-identity',set:{id:'forged-identity',name:'Synthetic forbidden active intake',countyId:'kisumu',areaId:'nairobird',status:'active'}},
