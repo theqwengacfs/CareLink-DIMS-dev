@@ -270,7 +270,11 @@ await check('an explicit account denial blocks new scoped forms at the server, i
    account here holds clinical write scope, so the form.create gate is the only
    thing standing between a restricted account and a new form record. */
 await check('a malformed form.create restriction fails closed instead of creating a form',async()=>{
- const cg='caregiver.nairobird', target='kisumu.admin';
+ /* The account under test must actually hold form.create, or the check would
+    pass for the wrong reason. countyadmin holds form.verify but not
+    form.create - the client never offers it "Enter a form" - so this uses the
+    assistant account, which does hold it. */
+ const cg='caregiver.nairobird', target='synthetic-assistant.localtest';
  const original=f.state().db.users.find(u=>u.username===target).permOverrides;
  const form=id=>({c:'formRecords',id,set:{status:'draft',patientId:'long'}});
  const created=id=>(f.state().db.formRecords||[]).some(row=>row.id===id);

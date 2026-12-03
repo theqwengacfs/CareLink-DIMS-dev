@@ -2002,6 +2002,17 @@ function inventoryView(state, sess) {
    read from the client's own RBAC catalogue so the two cannot drift apart.
    Without this, any signed-in role could rewrite staff, budgets, leave
    decisions, publications and the public request queues. */
+/* A collection whose rows are private to the person who owns them. There is no
+   role that may read another person's rows, so this is deliberately NOT a
+   capability: `team.view` is granted to every role by org_teams.js, and listing
+   it here claimed a protection that did not exist. */
+const OWNER_ONLY = 'owner.only';
+/* Collections where any person may create and maintain their OWN row, while the
+   governing capability is what lets someone touch another person's. Dual
+   control is initiated by any person and countersigned by an authorised
+   approver, so requiring the approver capability to open a request would lock
+   out the very people the process is for. */
+const SELF_SERVICE_COLLECTIONS = new Set(['approvals']);
 const COLLECTION_CAPABILITY = new Map([
   ['libraryItems', 'library.manage'], ['libraryBorrows', 'library.manage'], ['borrowRequests', 'library.manage'],
   ['interns', 'intern.manage'],
@@ -2015,6 +2026,22 @@ const COLLECTION_CAPABILITY = new Map([
   ['meetings', 'meeting.manage'],
   ['adminOpsSuppliers', 'procurement.manage'], ['adminOpsSocieties', 'procurement.manage'],
   ['handoverPartners', 'team.manage'],
+  /* Admin-operations ledgers hold transport, statutory, utility, operating and
+     monthly/annual figures; they belong to the finance view, not to everyone. */
+  ['adminOpsTransport', 'finance.view'], ['adminOpsStatutory', 'finance.view'],
+  ['adminOpsUtilities', 'finance.view'], ['adminOpsOpEx', 'finance.view'],
+  ['adminOpsMonthlyReports', 'finance.view'], ['adminOpsAnnualBudgets', 'finance.view'],
+  ['costStandards', 'cost.ledger'],
+  ['vehicles', 'vehicle.view'], ['trips', 'vehicle.view'],
+  ['kbDocs', 'library.read'],
+  ['targets', 'report.targets.view'],
+  ['welfareActivities', 'welfare.view'],
+  /* Owned per person: the owner-keeping rule leaves each person their own row. */
+  ['scheduleDrafts', OWNER_ONLY],
+  /* Dual control is initiated by any person and countersigned by an authorised
+     approver, so the collection follows the approver capability rather than
+     every role. The owner rule keeps a requester's own request visible. */
+  ['approvals', 'finance.budget.manage'],
 ]);
 const COLLECTION_CAPABILITY_ROLES = (() => {
   const table = {
@@ -2030,6 +2057,27 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
     'meeting.manage': ['assistant', 'mediahead'],
     'procurement.manage': ['procurement'],
     'team.manage': ['chief', 'director', 'countyadmin', 'hr', 'program.admin'],
+    /* Operational, financial and governance collections that the client
+       already gates but the state read did not. */
+    'finance.view': ['president', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
+    /* costing.js treats cost.ledger and finance.view as interchangeable at
+       every read site, so they are kept identical here or a role could read
+       the ledger on one path and not the other. */
+    'cost.ledger': ['president', 'director', 'countyadmin', 'finance', 'procurement', 'auditor', 'program.admin'],
+    'vehicle.view': ['countyadmin', 'vehicle'],
+    'library.read': ['mcm', 'nurse', 'mediahead', 'me', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'intldata', 'program'],
+    'exec.agenda': ['president', 'director', 'program.admin', 'program.assistant', 'program'],
+    'report.targets.view': ['chief', 'president', 'director', 'countyadmin', 'coordinator', 'mcm', 'mediahead', 'finance', 'me', 'auditor', 'hr', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'homestay', 'intldata'],
+    'welfare.view': ['countyadmin', 'hr', 'welfare'],
+    /* org_teams.js grants team.view to every role ("Everyone may see who
+       covers their ministry area and when"), so this is not a confidentiality
+       gate. It is listed because the table must never silently resolve a
+       capability to an empty role set, which is how schedule drafts and
+       approvals became unreadable and unwritable by the people who own them. */
+    'team.view': ['caregiver', 'coordinator', 'mcm', 'intl.medical', 'countyadmin',
+      'finance', 'assistant', 'director', 'chief', 'president', 'hr', 'depthead',
+      'mediahead', 'me', 'pr', 'it', 'auditor', 'procurement', 'program.admin',
+      'program.assistant', 'intldata', 'homestay', 'vehicle', 'welfare', 'nurse'],
   };
   const out = new Map();
   for (const [cap, roles] of Object.entries(table)) out.set(cap, new Set(roles));
@@ -2041,9 +2089,186 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
    administrator out of the installation they are responsible for. An explicit
    account denial still wins, because capabilityAccount returns null then. */
 const SYSTEM_ADMIN_ROLES = new Set(['chief']);
-function collectionWriteRefusal(state, sess, collection) {
+/* Paper-form authority, derived from the client catalogue's own grants.
+   `form.create` is who may enter a paper form; `form.verify` is who may attest
+   it against the original. They are deliberately different sets: a caregiver
+   enters forms and cannot verify them. */
+const FORM_CREATE_ROLES = new Set(['assistant', 'caregiver', 'chw', 'liaison', 'mcm', 'nurse']);
+const FORM_VERIFY_ROLES = new Set(['assistant', 'chief', 'coordinator', 'countyadmin', 'mcm', 'nurse']);
+/* `submitted` means *awaiting* verification, not verified. Treating the two as
+   one state is what let submitted -> verified skip every authority branch. */
+const FORM_VERIFIED_STATUSES = new Set(['verified']);
+const FORM_ATTEST_FIELDS = ['verifiedBy', 'verifiedAt', 'verification'];
+
+/* The narrow denial check this replaces only caught an explicit account-level
+   `form.create` deny. A role without `form.verify` could still write
+   `status:'verified'` and have the store accept an attestation the person had
+   no authority to make. Returns a refusal reason, or '' when allowed. */
+function formAuthorityRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'formRecords') return '';
+  const scope = principalScope(state, sess);
+  const current = (Array.isArray(state.db?.formRecords) ? state.db.formRecords : [])
+    .find((r) => r && String(r.id) === String(patch.id));
+  const next = { ...(current || {}), ...(patch.set || {}) };
+  /* An explicit account denial always wins, whatever the role would allow. */
+  const account = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find((u) => u && String(u.username || '').toLowerCase() === scope.username);
+  const overrides = account?.permOverrides;
+  const malformed = overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides));
+  const denied = overrides?.deny;
+  const deniedList = Array.isArray(denied) ? denied : [];
+  const malformedDeny = denied != null && !Array.isArray(denied);
+  const denies = (cap) => malformed || malformedDeny
+    || deniedList.some((d) => d === cap || d === 'form.*' || d === '*');
+
+  const wasVerified = Boolean(current && FORM_VERIFIED_STATUSES.has(String(current.status)));
+  const becomesVerified = FORM_VERIFIED_STATUSES.has(String(next.status));
+  /* Touching an attestation field is the attestation, whatever the status says
+     in the same patch. */
+  const writesAttestation = Object.keys(patch.set || {}).some((k) => FORM_ATTEST_FIELDS.includes(k));
+  if (patch.del) {
+    /* Only an account that may verify may remove an already-verified record.
+       Discarding an unverified one is still an act of entering paper forms, so
+       it needs form.create - a plain allowed delete would otherwise let a
+       restricted account erase a draft it may no longer touch. */
+    if (wasVerified) {
+      return denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId) ? 'form_verify_required' : '';
+    }
+    return denies('form.create') || !FORM_CREATE_ROLES.has(scope.roleId) ? 'form_create_denied' : '';
+  }
+  if ((becomesVerified && !wasVerified) || writesAttestation) {
+    if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
+    return '';
+  }
+  if (wasVerified && !becomesVerified) {
+    /* Re-opening a verified form is a verification decision in reverse. */
+    if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
+    return '';
+  }
+  /* New or draft/returned entry needs form.create. */
+  if (!current || ['draft', 'returned'].includes(String(current.status))) {
+    if (denies('form.create') || !FORM_CREATE_ROLES.has(scope.roleId)) return 'form_create_denied';
+  }
+  return '';
+}
+
+/* Who may countersign a dual-control operation, mirroring the client's
+   approverCaps in core.js. `system.restore`/`system.export` belong to the admin
+   and IT role groups, `policy.manage` to media/admin/exec/audit, and
+   `patient.export` to the clinical and audit roles. */
+const APPROVER_CAPS = {
+  'database restore': ['system.restore', 'policy.manage'],
+  'full database export': ['system.export', 'policy.manage'],
+  'patient data export': ['patient.export', 'policy.manage'],
+};
+const APPROVER_ROLES = {
+  'system.restore': ['chief', 'countyadmin', 'it'],
+  'system.export': ['chief', 'countyadmin', 'it'],
+  'policy.manage': ['mediahead', 'countyadmin', 'director', 'program.admin', 'auditor'],
+  'patient.export': ['mcm', 'nurse', 'intl.medical', 'countyadmin', 'director', 'auditor', 'finance'],
+};
+
+/* The client refuses a self-countersignature, a duplicate signer and an
+   unauthorised approver. None of that was enforced on the server, so a
+   two-element `approvals` array could be written straight into a request and
+   read back as an approved dual-control decision. These are the same three
+   rules, applied to the stored row rather than to a button. */
+function approvalRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'approvals' || !patch.set) return '';
+  const scope = principalScope(state, sess);
+  const next = patch.set;
+  const signatures = Array.isArray(next.approvals) ? next.approvals : [];
+  const signerIds = signatures.map((x) => x && String(x.userId || '')).filter(Boolean);
+  if (new Set(signerIds).size !== signerIds.length) return 'approval_duplicate_signer';
+  /* The requester may appear once, as the initiator. The forgery this guards
+     against is the requester also appearing as the countersigner - or the same
+     person counted twice towards `required` - not the ordinary case where the
+     initiator's own entry stays in the array while somebody else signs. */
+  const requester = String(next.requestedBy || '');
+  if (requester && signatures.filter((x) => String(x && x.userId) === requester).length > 1) {
+    return 'approval_self_countersign';
+  }
+  /* A status of approved needs the required signatures from distinct people,
+     none of them the requester, each holding an approver capability. */
+  if (String(next.status) === 'approved') {
+    const required = Number(next.required) || 2;
+    const distinct = [...new Set(signerIds)].filter(Boolean);
+    const requester = String(next.requestedBy || '');
+    if (distinct.length < required) return 'approval_signatures_missing';
+    /* The requester's initiator entry is expected to be present; what must not
+       be present is a second entry for the requester acting as the approver.
+       Counting the initiator as one of the required distinct people would also
+       let a lone requester "approve" on their own, so the countersigners are
+       counted separately from the initiator. */
+    const countersigners = [...new Set(signatures
+      .filter((x) => x && String(x.userId || '') !== requester)
+      .map((x) => String(x.userId || '')).filter(Boolean))];
+    if (countersigners.length < required - 1) return 'approval_signatures_missing';
+    /* A countersignature must come from somebody other than the requester. */
+    if (countersigners.length === 0) return 'approval_self_countersign';
+    const caps = APPROVER_CAPS[String(next.type)] || [];
+    const permitted = caps.some((cap) => (APPROVER_ROLES[cap] || []).includes(scope.roleId));
+    if (!permitted) return 'approval_authority_required';
+  }
+  return '';
+}
+
+/* ------------------------------------------------------------------ *
+ * Durable idempotency receipts for the generic patch path
+ *
+ * The clinical command path has had actor-bound, digest-bound receipts for a
+ * while; the generic `PUT /api/state` had none, so a response lost after the
+ * commit left the client's held work "unknown" with no way to find out whether
+ * it landed. Replaying it duplicated the rows. These are the same rules the
+ * clinical path uses, applied to a batch:
+ *
+ *   - the identifier is chosen by the client before sending, so a retry reuses
+ *     it rather than minting a new operation;
+ *   - the receipt records the actor and a digest of the batch, so the same id
+ *     with different content - or from a different account - is a conflict, not
+ *     a silent replay;
+ *   - a duplicate returns the recorded outcome, never a second application.
+ *
+ * The table is server-owned (clients cannot patch it) and bounded, so it
+ * cannot be used to grow the state without limit.
+ * ------------------------------------------------------------------ */
+/* Bounded, and the bound is a real limit rather than an implementation detail:
+   once a receipt is evicted by 5,000 later writes, a replay of that old id is
+   applied again. The window is deliberately far wider than any plausible retry
+   (a retry is seconds, not thousands of writes), but a client must not treat
+   the identifier as an eternal one-shot receipt, and the docs say so. */
+const STATE_WRITE_RECEIPT_MAX = 5000;
+const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
+
+function stateWriteReceipts(db) {
+  if (!Array.isArray(db.stateWriteReceipts)) db.stateWriteReceipts = [];
+  return db.stateWriteReceipts;
+}
+
+/* What is stored for a duplicate is deliberately the *outcome*, not the batch:
+   a replay must be told what happened, not handed back the private contents of
+   a write that may since have fallen outside the account's scope. */
+function stateWriteReceiptResponse(receipt) {
+  return {
+    ok: true, duplicate: true, refreshRequired: true,
+    rev: receipt.commitRev, saved: receipt.at,
+    applied: receipt.applied, rejected: receipt.rejected, patches: [],
+  };
+}
+
+function collectionWriteRefusal(state, sess, collection, patch = null) {
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
+  if (cap === OWNER_ONLY) {
+    /* Writable only by the person the row belongs to. There is no role that may
+       write another person's draft, so this cannot be expressed as a grant. */
+    const scope = principalScope(state, sess);
+    const row = (patch && (patch.set || patch.before)) || {};
+    const mine = [row.userId, row.employeeId, row.ownerId, row.requestedBy]
+      .some(v => v != null && String(v) === scope.userId)
+      || String(row.username || '').toLowerCase() === scope.username;
+    return mine ? '' : 'collection_authority_required';
+  }
   /* Recognise the system administrator from the resolved session role, so a
      legacy installation whose chief predates the users collection is still
      administered by its own chief. An explicit denial still wins below. */
@@ -2055,7 +2280,16 @@ function collectionWriteRefusal(state, sess, collection) {
   }
   const account = capabilityAccount(state, sess);
   const roles = COLLECTION_CAPABILITY_ROLES.get(cap) || new Set();
-  return capabilityAllowed(account, cap, roles) ? '' : 'collection_authority_required';
+  if (capabilityAllowed(account, cap, roles)) return '';
+  /* A person may always act on their own row in a self-service collection, but
+     never on somebody else's - so an initiator can open a request and an
+     approver still needs the capability to countersign it. */
+  if (SELF_SERVICE_COLLECTIONS.has(collection) && patch) {
+    const row = patch.set || patch.before || {};
+    if ([row.requestedBy, row.userId, row.ownerId]
+      .some(v => v != null && String(v) === scope.userId)) return '';
+  }
+  return 'collection_authority_required';
 }
 
 function clinicalPatchPolicy(patch, db, sess) {
@@ -2520,6 +2754,11 @@ function scopedDbForSession(db, state, sess) {
   // reliable per-entry audience. Withhold them on every state transport just
   // as on the paused audit endpoint; do not alter the persisted records.
   copy.audit=[];
+  // Write receipts are server bookkeeping: they name the actor and the commit
+  // revision of other accounts' writes. No screen reads them, and the receipt
+  // path answers a replay from the server's own copy, so there is nothing to
+  // gain by publishing them and an activity record to lose.
+  if(Object.hasOwn(copy,'stateWriteReceipts'))copy.stateWriteReceipts=[];
   if(Object.hasOwn(copy,'mergeJournal'))copy.mergeJournal=[];
   // Historical browser backups serialize entire snapshots (including audit,
   // clinical fields and other counties), and have no trustworthy audience.
@@ -2688,9 +2927,9 @@ function scopedDbForSession(db, state, sess) {
   }
   for (const [name, cap] of COLLECTION_CAPABILITY) {
     if (!Array.isArray(copy[name])) continue;
-    if (capabilityAllowed(capabilityAccount(state, sess), cap,
+    if (cap !== OWNER_ONLY && (capabilityAllowed(capabilityAccount(state, sess), cap,
       COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())
-      || SYSTEM_ADMIN_ROLES.has(scope.roleId)) continue;
+      || SYSTEM_ADMIN_ROLES.has(scope.roleId))) continue;
     copy[name] = copy[name].filter(row => row && (
       String(row.userId || '') === scope.userId ||
       String(row.employeeId || '') === scope.userId ||
@@ -2745,8 +2984,30 @@ function scopedPatchesForSession(patches, state, sess) {
     if(row?.id==null)continue;const id=String(row.id);draftRows.set(id,draftRows.has(id)?null:row);
   }
   const events = state.db && Array.isArray(state.db.calendarEvents) ? state.db.calendarEvents : [];
+  /* The delta path is the second way a client learns a row exists, and it did
+     not carry the collection containment the state read applies: a caregiver
+     asking for changes since a revision received the very budget, leave or
+     supplier patch that the full read now withholds. Same rule, same owner
+     exceptions, so the two paths cannot disagree again. */
+  const collectionCaps = (() => {
+    const allowed = new Set();
+    for (const cap of new Set(COLLECTION_CAPABILITY.values())) {
+      if (capabilityAllowed(capabilityAccount(state, sess), cap,
+        COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())) allowed.add(cap);
+    }
+    return { allowed, admin: SYSTEM_ADMIN_ROLES.has(scope.roleId) };
+  })();
+  const deltaRowOwned = (patch) => {
+    const row = patch.set || patch.before || {};
+    return [row.userId, row.employeeId, row.requestedBy, row.ownerId].some(v =>
+        v != null && String(v) === scope.userId)
+      || String(row.username || '').toLowerCase() === scope.username;
+  };
   return (patches || []).flatMap((patch) => {
     if (!patch) return [patch];
+    const deltaCap = COLLECTION_CAPABILITY.get(patch.c);
+    if (deltaCap === OWNER_ONLY) { if (!deltaRowOwned(patch)) return []; }
+    else if (deltaCap && !collectionCaps.allowed.has(deltaCap) && !deltaRowOwned(patch)) return [];
     if(['audit','mergeJournal','backups','cccReferrals','reports','welfareActs','contributions','credits','rewardEvents','stockLots','stockMoves','tbStockCounts','tbFindings'].includes(patch.c))return [];
     if(BOARD_ROLES.has(sess.roleId)&&!['personalPrefs'].includes(patch.c))return [];
     if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
@@ -5706,6 +5967,30 @@ async function handleRequest(req, res) {
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
     state.db = state.db || { meta: { schema: 6, version: '6.11.4' } };
+
+    /* A stable client-chosen identifier makes a retry a retry. Older clients do
+       not send one, so the path still works; they simply keep the weaker
+       at-least-once behaviour and are told so in the response. */
+    const scopeForReceipt = principalScope(state, sess);
+    const suppliedId = body.opId !== undefined && body.opId !== null;
+    if (suppliedId && !(typeof body.opId === 'string' && STATE_WRITE_ID.test(body.opId))) {
+      return sendJson(res, 400, { ok:false, code:'request_id_invalid',
+        error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore; no changes were applied.' });
+    }
+    const writeId = suppliedId ? body.opId : '';
+    const writeDigest = writeId ? sha256Hex(JSON.stringify(patches)) : '';
+    if (writeId) {
+      const receipts = stateWriteReceipts(state.db);
+      const prior = receipts.find((r) => r && r.id === writeId);
+      if (prior) {
+        if (prior.actor !== scopeForReceipt.userId || prior.digest !== writeDigest) {
+          return sendJson(res, 409, { ok:false, code:'request_id_conflict',
+            error:'This write identifier was already used for different content; no changes were applied.' });
+        }
+        return sendJson(res, 200, stateWriteReceiptResponse(prior));
+      }
+    }
+
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
     const applied = [];
     const rejected = [];
@@ -5717,7 +6002,7 @@ async function handleRequest(req, res) {
         rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts'].includes(p.c)) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
@@ -5740,7 +6025,8 @@ async function handleRequest(req, res) {
       }
       // Staff, budget, leave, publication and public-request collections are
       // not patient data and were previously writable by any signed-in role.
-      const collectionRefusal=collectionWriteRefusal(state,sess,p.c);
+      const collectionRefusal=collectionWriteRefusal(state,sess,p.c,p)
+        || approvalRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
@@ -5861,25 +6147,13 @@ async function handleRequest(req, res) {
       /* Clinical records are authorized by the server against the patient's
          trusted county/area, not merely by client-side navigation guards. */
       if (PATIENT_LINKED_COLLECTIONS.has(p.c)) {
-        // Narrow containment for an explicit account-level denial. Scope alone
-        // must not authorize new forms or draft/returned edits after revocation.
-        // Submitted-form verification has separate authority and is not solved
-        // by this check; the complete form permission model remains open.
-        if (p.c === 'formRecords' && ((!p.del && idx < 0) || (idx >= 0 && ['draft','returned'].includes(col[idx].status)))) {
-          const account = (state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === sess.username);
-          // A malformed override must not become an accidental grant: an
-          // unrecognisable restriction refuses the write instead of skipping
-          // the denial, matching conditionCapability and mcmNoteVisibility.
-          const overrides = account?.permOverrides;
-          const malformed = overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides));
-          const denied = overrides?.deny;
-          const deniedList = Array.isArray(denied) ? denied : [];
-          const malformedDeny = denied != null && !Array.isArray(denied);
-          if (malformed || malformedDeny ||
-              deniedList.some(p => p === 'form.create' || p === 'form.*' || p === '*')) {
-            rejected.push({index, c:p.c, id:p.id, reason:'form_create_denied'});
-            continue;
-          }
+        /* Scope authorizes which patient; capability authorizes the act. The
+           previous check only caught an explicit account denial, so a role
+           without `form.verify` could still attest a paper form. */
+        const formRefusal = formAuthorityRefusal(state, sess, p);
+        if (formRefusal) {
+          rejected.push({index, c:p.c, id:p.id, reason:formRefusal});
+          continue;
         }
         const financialWrite = ['transactions', 'adminOpsPayg'].includes(p.c) && financialPatchInScope(p, state, sess);
         const clinicalWrite = CLINICAL_WRITE_ROLES.has(sess.roleId) && patchInPrincipalScope(p, state, sess);
@@ -6011,16 +6285,32 @@ async function handleRequest(req, res) {
       appendServerAudit(state, sess.userId || sess.username, 'sync.patch_rejected', 'collection', collections.join(','),
         `${rejected.length} patch(es) refused for role ${sess.roleId}; reason(s): ${reasons.join(', ')}.`);
     }
-    await saveCloudState(state);
-    // These indexed processing outcomes describe this response only; they are
-    // not durable, idempotent receipts and do not assert that the legacy merge
-    // preserved every incoming field. They let clients account for each input
-    // even when several patches share the same collection and record ID.
+    // These indexed processing outcomes describe this response only; they let
+    // clients account for each input even when several patches share the same
+    // collection and record ID.
     const refusedByIndex = new Map(rejected.map(item => [item.index, item.reason]));
     const results = patches.map((_, index) => refusedByIndex.has(index)
       ? {index, status:'rejected', reason:refusedByIndex.get(index)}
       : {index, status:'processed'});
-    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved });
+    /* Record the receipt in the SAME save as the write it acknowledges. If the
+       two were separate saves, a crash between them would leave the write
+       applied with no receipt - exactly the unknown outcome a receipt exists
+       to remove. */
+    if (writeId) {
+      const receipts = stateWriteReceipts(state.db);
+      receipts.push({
+        id: writeId, actor: scopeForReceipt.userId || scopeForReceipt.username,
+        digest: writeDigest, commitRev: state.rev, at: state.saved || nowISO(),
+        applied: results.filter((r) => r.status === 'processed').length,
+        rejected: rejected.length,
+      });
+      if (receipts.length > STATE_WRITE_RECEIPT_MAX) {
+        receipts.splice(0, receipts.length - STATE_WRITE_RECEIPT_MAX);
+      }
+    }
+    await saveCloudState(state);
+    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved,
+      ...(writeId ? { opId: writeId } : {}) });
   }
 
   /* 7. Chief System Administrator Audited Silent Override */

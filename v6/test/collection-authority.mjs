@@ -7,7 +7,10 @@
    unrelated field role is refused with a named reason. */
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { clinicalFixture } from './clinical-api-fixture.mjs';
+
+const serverSource = readFileSync(new URL('../../api/index.js', import.meta.url), 'utf8');
 
 const require = createRequire(import.meta.url);
 const fixture = await clinicalFixture();
@@ -235,5 +238,403 @@ const hrView = await readState('synthetic-director.localtest');
 assert.equal(hrView.includes('SYNTHETIC-HR-CONTRACT-1'), true, 'HR must still read the staff register');
 assert.equal(hrView.includes('SYNTHETIC-HR-CONTRACT-2'), true, 'HR must still read the whole register');
 
+
+/* A broader read sweep found the same asymmetry on the operational, financial
+   and governance collections: admin-operations ledgers, cost standards,
+   vehicles and trips, the policy knowledge base, targets, welfare and the
+   executive agenda were all being returned to every signed-in role. */
+const SWEEP = {
+  adminOpsTransport: 'SYNTHETIC-SWEEP-TRANSPORT',
+  adminOpsStatutory: 'SYNTHETIC-SWEEP-STATUTORY',
+  adminOpsUtilities: 'SYNTHETIC-SWEEP-UTILITIES',
+  adminOpsOpEx: 'SYNTHETIC-SWEEP-OPEX',
+  adminOpsMonthlyReports: 'SYNTHETIC-SWEEP-MONTHLY',
+  adminOpsAnnualBudgets: 'SYNTHETIC-SWEEP-ANNUAL',
+  costStandards: 'SYNTHETIC-SWEEP-COST',
+  vehicles: 'SYNTHETIC-SWEEP-VEHICLE',
+  trips: 'SYNTHETIC-SWEEP-TRIP',
+  kbDocs: 'SYNTHETIC-SWEEP-KB',
+  targets: 'SYNTHETIC-SWEEP-TARGET',
+  welfareActivities: 'SYNTHETIC-SWEEP-WELFARE',
+  execMeetings: 'SYNTHETIC-SWEEP-EXEC',
+};
+fixture.change((s) => {
+  for (const [coll, secret] of Object.entries(SWEEP)) s.db[coll] = [{ id: `row-${coll}`, note: secret }];
+});
+const sweepRead = async (user) => JSON.stringify((await fixture.call('state', { token: fixture.tokens[user] })).body);
+const fieldView = await sweepRead(caregiver);
+for (const [coll, secret] of Object.entries(SWEEP)) {
+  assert.equal(fieldView.includes(secret), false, `a field role must not receive ${coll}`);
+}
+/* The owning roles must keep working, and must not all receive the same set -
+   otherwise the boundary is not actually discriminating by capability. */
+const adminView = await sweepRead(countyAdmin);
+for (const coll of ['adminOpsTransport', 'costStandards', 'vehicles', 'targets', 'welfareActivities']) {
+  assert.equal(adminView.includes(SWEEP[coll]), true, `the county administrator governs ${coll}`);
+}
+/* execMeetings is governed by its own executive-membership check rather than
+   this map, so it is asserted against that rule: the field role must not see
+   it, and a member must. */
+assert.equal(fieldView.includes(SWEEP.execMeetings), false,
+  'a field role does not receive the executive agenda');
+const financeView = await sweepRead('synthetic-finance.localtest');
+assert.equal(financeView.includes(SWEEP.adminOpsTransport), true, 'finance reads the admin-operations ledger');
+assert.equal(financeView.includes(SWEEP.welfareActivities), false, 'finance does not read welfare records');
+/* Earlier blocks reassign the shared fixture accounts (the director row became
+   HR for the register test), so this block restores it to director first. The
+   session resolves the role from the credential record on every request, so the
+   existing token immediately reflects the restored role - and a fresh sign-in
+   is rate limited when the suite has just signed in repeatedly. */
+fixture.change((s) => {
+  s.db.users.find((u) => u.username === 'synthetic-director.localtest').roleId = 'director';
+  s.creds['synthetic-director.localtest'].roleId = 'director';
+});
+const directorView = await sweepRead('synthetic-director.localtest');
+assert.equal(directorView.includes(SWEEP.execMeetings), true, 'an active director reads the executive agenda');
+assert.equal(directorView.includes(SWEEP.adminOpsTransport), true, 'the director reads finance-scoped ledgers');
+/* Owner-kept collections: a person keeps their own schedule draft and approval
+   rows, and does not receive another person's. */
+fixture.change((s) => {
+  const me = s.db.users.find((u) => u.username === caregiver).id;
+  s.db.scheduleDrafts = [
+    { id: 'synthetic-own-draft', userId: me, note: 'SYNTHETIC-OWN-DRAFT' },
+    { id: 'synthetic-other-draft', userId: 'fx-someone-else', note: 'SYNTHETIC-OTHER-DRAFT' },
+  ];
+});
+const ownerView = await sweepRead(caregiver);
+assert.equal(ownerView.includes('SYNTHETIC-OWN-DRAFT'), true, 'a person keeps their own schedule draft');
+assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person's draft stays withheld");
+
+/* ---------- the delta path must agree with the full read ---------- *
+ * The state read withholds rows a role does not govern. The delta path is the
+ * other way a client learns a row exists, and it carried none of that
+ * containment: a caregiver asking for changes since a revision received the
+ * budget patch the full read had just withheld.
+ */
+{
+  const since = (await fixture.call('state', { token: fixture.tokens[caregiver] })).body.rev;
+  const write = (user, collection, set) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user],
+    body: { patches: [{ c: collection, id: set.id, set }] },
+  });
+  const delta = async (user) => (await fixture.call(`state?since=${since}`, {
+    token: fixture.tokens[user],
+  })).body;
+
+  await write(countyAdmin, 'budgets', { id: 'synthetic-delta-budget', amount: 4321, note: 'SYNTHETIC-DELTA-BUDGET' });
+  const own = await delta(countyAdmin);
+  assert.ok((own.patches || []).some((p) => p.c === 'budgets'),
+    'the role that governs budgets receives its own delta');
+  const field = await delta(caregiver);
+  assert.equal(JSON.stringify(field).includes('SYNTHETIC-DELTA-BUDGET'), false,
+    'a field role must not receive a governed collection in its delta');
+  assert.equal((field.patches || []).some((p) => p.c === 'budgets'), false,
+    'the budget patch is absent from the field role delta, not merely redacted');
+
+  /* A person still receives the delta for a row they own. */
+  const me = fixture.state().db.users.find((u) => u.username === caregiver).id;
+  const draftSince = (await fixture.call('state', { token: fixture.tokens[caregiver] })).body.rev;
+  await write(caregiver, 'scheduleDrafts', { id: 'synthetic-delta-draft', userId: me, note: 'SYNTHETIC-DELTA-DRAFT' });
+  const draftDelta = (await fixture.call(`state?since=${draftSince}`, { token: fixture.tokens[caregiver] })).body;
+  assert.ok((draftDelta.patches || []).some((p) => p.c === 'scheduleDrafts'),
+    'a person receives the delta for their own schedule draft');
+}
+
+/* ---------- dual control cannot be forged on the server ---------- *
+ * The client refuses a self-countersignature, a duplicate signer and an
+ * unauthorised approver. None of that was enforced server-side, so two array
+ * elements could be written straight into a request and read back as an
+ * approved dual-control decision.
+ */
+{
+  const me = fixture.state().db.users.find((u) => u.username === caregiver).id;
+  const adminId = fixture.state().db.users.find((u) => u.username === countyAdmin).id;
+  const approve = (user, set) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user],
+    body: { patches: [{ c: 'approvals', id: set.id, set }] },
+  });
+  const reasonOf = (res) => (res.body.rejected || []).map((r) => r.reason);
+
+  /* A requester opens their own request. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'pending', required: 2, approvals: [{ userId: me, role: 'initiator' }],
+  })), [], 'a person may open their own dual-control request');
+
+  /* The same person then tries to be both signatures. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: me, role: 'initiator' }, { userId: me, role: 'approver' }],
+  })), ['approval_duplicate_signer'], 'one person cannot supply both signatures');
+  const held = (fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1');
+  assert.equal(held.status, 'pending', 'the refused approval left the request pending');
+
+  /* An unauthorised role cannot forge somebody else's decision. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-2', requestedBy: adminId, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: adminId, role: 'initiator' }],
+  })), ['collection_authority_required'], 'a field role cannot write another person\'s approval');
+
+  /* Approved with too few distinct signatures is refused. */
+  assert.deepEqual(reasonOf(await approve(countyAdmin, {
+    id: 'synthetic-approval-3', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2, approvals: [{ userId: me, role: 'initiator' }],
+  })), ['approval_signatures_missing'], 'approval needs the countersignature, not just a status');
+
+  /* The legitimate path still works: an authorised approver countersigns. */
+  assert.deepEqual(reasonOf(await approve(countyAdmin, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: me, role: 'initiator' }, { userId: adminId, role: 'approver' }],
+  })), [], 'an authorised approver can countersign');
+  assert.equal((fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1').status,
+    'approved', 'the correctly signed request is approved');
+}
+
+/* ---------- the server's role sets must match the client catalogue ------ *
+ * Every earlier increment hand-copied role names. That is how `scheduleDrafts`
+ * ended up gated on a capability every role holds, and how three role sets
+ * drifted from the catalogue they were supposed to mirror. This derives the
+ * holders straight from the client source, so a future edit to either side
+ * fails here instead of silently widening or narrowing access.
+ */
+{
+  const read = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8');
+  const client = read('data.js') + read('data6.js');
+  const rules = read('access_rules.js');
+  const dept = {};
+  const perms = {};
+  for (const m of client.matchAll(/id:\s*'([a-z.]+)'[\s\S]{0,300}?dept:'([a-z]+)'/g)) {
+    if (!dept[m[1]]) dept[m[1]] = m[2];
+  }
+  for (const m of client.matchAll(/id:\s*'([a-z.]+)'[\s\S]{0,700}?perms:\[([^\]]*)\]/g)) {
+    const set = new Set(m[2].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean));
+    perms[m[1]] = perms[m[1]] ? new Set([...perms[m[1]], ...set]) : set;
+  }
+  for (const block of ['V6_ROLE_GRANTS', 'ROLE_ADDITIONS']) {
+    const found = client.match(new RegExp(`const ${block} = \\{([\\s\\S]*?)\\n\\};`));
+    if (!found) continue;
+    for (const m of found[1].matchAll(/([a-z.]+):\s*\[([^\]]*)\]/g)) {
+      const add = m[2].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean);
+      perms[m[1]] = perms[m[1]] || new Set();
+      for (const c of add) perms[m[1]].add(c);
+    }
+  }
+  /* Wildcard grants are real: the Finance Officer holds `finance.*`, which is
+     why omitting them made that role look unable to read its own ledger. */
+  for (const set of Object.values(perms)) {
+    if (set.has('finance.*')) {
+      for (const c of ['finance.view', 'finance.budget.manage', 'finance.commit', 'finance.pay', 'finance.reconcile', 'finance.report']) set.add(c);
+    }
+    if (set.has('system.*')) {
+      for (const c of ['system.config', 'system.backup', 'system.restore', 'system.export', 'system.audit']) set.add(c);
+    }
+  }
+  const capDept = {};
+  const block = rules.match(/const CAP_DEPT = \{([\s\S]*?)\n\};/);
+  if (block) {
+    for (const m of block[1].matchAll(/'([a-z.]+)':\s*\[([^\]]*)\]/g)) {
+      capDept[m[1]] = m[2].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean);
+    }
+  }
+  const holdersOf = (cap) => Object.keys(perms)
+    .filter((id) => perms[id].has(cap) && (!capDept[cap] || capDept[cap].includes(dept[id])))
+    .sort();
+  const serverTable = serverSource.slice(
+    serverSource.indexOf('const COLLECTION_CAPABILITY_ROLES'),
+    serverSource.indexOf('const COLLECTION_CAPABILITY_ROLES') + 3000);
+  assert.ok(serverTable.length > 100, 'the server role table was located');
+
+  /* Only capability-gated collections are checked; OWNER_ONLY has no role set
+     by design, and a capability with no catalogue entry cannot be derived. */
+  let checked = 0;
+  for (const [, cap] of serverTable.matchAll(/'([a-z][a-z.]*)':\s*\[/g)) {
+    const holders = holdersOf(cap);
+    if (holders.length === 0) continue; /* cost.ledger, report.targets.view: no literal catalogue entry */
+    const literal = serverTable.match(new RegExp(`'${cap.replace(/\./g, '\\.')}':\\s*\\[([^\\]]*)\\]`));
+    if (!literal) continue;
+    const declared = literal[1].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean).sort();
+    assert.deepEqual(declared, holders,
+      `${cap}: the server role set must equal the client catalogue's holders`);
+    checked += 1;
+  }
+  assert.ok(checked >= 8, `at least eight capabilities were cross-checked, got ${checked}`);
+}
+
+/* ---------- generic writes are idempotent when given an identifier ---- *
+ * The clinical command path had actor-bound receipts; the generic patch path
+ * had none, so a response lost after the commit left the client's held work
+ * "unknown" and a replay duplicated it. Same identifier and same content must
+ * return the recorded outcome; different content or a different account must
+ * be a conflict.
+ */
+{
+  const write = (user, opId, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user], body: { opId, patches },
+  });
+  const opId = 'synthetic-write-receipt-0001';
+  const batch = (id, plate) => [{ c: 'vehicles', id, set: { id, plate, note: `SYNTHETIC-${id}` } }];
+
+  const first = await write(countyAdmin, opId, batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(first.status, 200, 'the first write is accepted');
+  assert.equal(first.body.opId, opId, 'the identifier is echoed back');
+  const countAfterFirst = (fixture.state().db.vehicles || []).filter((v) => v.id === 'synthetic-receipt-vehicle').length;
+  assert.equal(countAfterFirst, 1, 'the row exists once after the first write');
+
+  /* The response was lost; the client replays the identical batch. */
+  const replay = await write(countyAdmin, opId, batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(replay.status, 200, 'a replay is acknowledged, not errored');
+  assert.equal(replay.body.duplicate, true, 'the replay is identified as a duplicate');
+  assert.deepEqual(replay.body.patches, [], 'a duplicate returns no patch contents');
+  const countAfterReplay = (fixture.state().db.vehicles || []).filter((v) => v.id === 'synthetic-receipt-vehicle').length;
+  assert.equal(countAfterReplay, 1, 'a replay must not apply the write twice');
+
+  /* Same identifier, different content: a conflict, not a silent replay. */
+  const changed = await write(countyAdmin, opId, batch('synthetic-receipt-other', 'SYNTH-RECEIPT-2'));
+  assert.equal(changed.status, 409, 'changed content under the same identifier is refused');
+  assert.equal(changed.body.code, 'request_id_conflict', 'the refusal names the conflict');
+  assert.equal((fixture.state().db.vehicles || []).some((v) => v.id === 'synthetic-receipt-other'), false,
+    'the conflicting write was not applied');
+
+  /* Another account must not be able to consume or replay the identifier. */
+  const stolen = await write('synthetic-finance.localtest', opId, batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(stolen.status, 409, 'another account cannot reuse the identifier');
+  assert.equal((stolen.body.patches || []).length, 0, 'the refusal leaks no patch contents');
+
+  /* A malformed identifier is refused rather than silently ignored. */
+  const malformed = await write(countyAdmin, 'short', batch('synthetic-receipt-bad', 'SYNTH-BAD'));
+  assert.equal(malformed.status, 400, 'a malformed identifier is refused');
+  assert.equal(malformed.body.code, 'request_id_invalid');
+
+  /* Older clients send no identifier and must keep working. */
+  const legacy = await write(countyAdmin, undefined, batch('synthetic-receipt-legacy', 'SYNTH-LEGACY'));
+  assert.equal(legacy.status, 200, 'a write without an identifier still succeeds');
+  assert.equal(legacy.body.opId, undefined, 'no identifier is invented for the client');
+
+  /* Read containment and delta containment must agree. A collection withheld
+     from a full snapshot must also be withheld from the delta that describes the
+     same commit; otherwise the same record arrives through the side door. */
+  {
+    const hiddenBase = (await fixture.call('state', { method: 'GET', token: fixture.tokens[caregiver] })).body.rev;
+    await fixture.call('state', {
+      method: 'PUT', token: fixture.tokens[countyAdmin], body: { patches: [
+        { c: 'visits', id: 'synthetic-delta-visible', set: { id: 'synthetic-delta-visible', patientId: 'long', countyId: 'kisumu', notes: 'SYNTH-DELTA-VISIBLE' } },
+        { c: 'budgets', id: 'synthetic-delta-hidden', set: { id: 'synthetic-delta-hidden', note: 'SYNTH-DELTA-HIDDEN', amount: 5 } },
+      ] },
+    });
+    const delta = await fixture.call(`state?since=${hiddenBase}`, { method: 'GET', token: fixture.tokens[caregiver] });
+    const deltaText = JSON.stringify(delta.body);
+    assert.ok(deltaText.includes('SYNTH-DELTA-VISIBLE'),
+      'the delta still carries a collection the role may read');
+    assert.ok(!deltaText.includes('SYNTH-DELTA-HIDDEN'),
+      'a collection withheld from a snapshot is withheld from the delta too');
+  }
+
+  /* The receipt table names the actor and commit revision of other accounts'
+     writes, and no screen reads it. It must be withheld on every state
+     transport, not merely protected against writes. */
+  const receiptView = await fixture.call('state', { method: 'GET', token: fixture.tokens[countyAdmin] });
+  assert.equal((receiptView.body.db.stateWriteReceipts || []).length, 0,
+    'write receipts are not published to clients');
+  assert.doesNotMatch(JSON.stringify(receiptView.body),
+    /synthetic-write-receipt-0001/, 'a receipt identifier is not disclosed in a snapshot');
+  /* The replay still works after the write, because the server answers from its
+     own copy rather than from anything the client can see. */
+  const replayAfterHide = await write(countyAdmin, opId,
+    batch('synthetic-receipt-vehicle', 'SYNTH-RECEIPT-1'));
+  assert.equal(replayAfterHide.body.duplicate, true,
+    'a receipt remains usable while being invisible to the client');
+
+  /* The receipt table is server-owned: a client cannot patch it, or it could
+     forge an acknowledgement for work that never happened. */
+  const forge = await write(countyAdmin, 'synthetic-write-receipt-0002', [
+    { c: 'stateWriteReceipts', id: 'forged', set: { id: 'forged', actor: 'x', digest: 'y' } },
+  ]);
+  assert.ok((forge.body.rejected || []).some((r) => r.reason === 'server_owned_security'),
+    'the receipt table cannot be written by a client');
+}
+
+/* ---------------------------------------------------------------------------
+   Paper-form authority. `form.create` (enter a paper form) and `form.verify`
+   (attest it against the original) are different capability sets, and the
+   server previously checked neither: only an explicit account-level deny was
+   honoured, so a role with no verification authority could write
+   `status:'verified'` and have a clinical store accept the attestation.
+   `submitted` means awaiting verification, not verified - conflating the two
+   is what let submitted -> verified skip every authority branch.
+   --------------------------------------------------------------------------- */
+{
+  const formPut = (user, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user], body: { patches },
+  });
+  const rows = () => Object.fromEntries((fixture.state().db.formRecords || []).map((r) => [r.id, r.status]));
+
+  fixture.change((state) => {
+    state.db.formRecords = [
+      { id: 'synthetic-form-submitted', patientId: 'long', countyId: 'kisumu', status: 'submitted' },
+      { id: 'synthetic-form-draft', patientId: 'long', countyId: 'kisumu', status: 'draft' },
+    ];
+  });
+
+  /* A caregiver enters paper forms but cannot attest them. */
+  const attest = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-submitted', set: { status: 'verified' } },
+  ]);
+  assert.ok(reasons(attest).includes('form_verify_required'),
+    'a role without form.verify cannot attest a paper form');
+  assert.equal(rows()['synthetic-form-submitted'], 'submitted', 'the refused attestation did not land');
+
+  /* Entering a draft is the capability the same role does hold. */
+  const draft = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-new', set: { patientId: 'long', countyId: 'kisumu', status: 'draft' } },
+  ]);
+  assert.deepEqual(reasons(draft), [], 'a role with form.create can still enter a draft');
+
+  /* Writing an attestation field is the attestation, whatever the status says
+     in the same patch; otherwise the field is a forgery hole around the check. */
+  const forgedField = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-draft', set: { verifiedBy: 'someone-else' } },
+  ]);
+  assert.ok(reasons(forgedField).includes('form_verify_required'),
+    'an attestation field cannot be written without verification authority');
+
+  /* Re-opening and deleting a verified record are verification decisions. */
+  fixture.change((state) => {
+    state.db.formRecords.find((r) => r.id === 'synthetic-form-submitted').status = 'verified';
+  });
+  const reopen = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-submitted', set: { status: 'draft' } },
+  ]);
+  assert.ok(reasons(reopen).includes('form_verify_required'),
+    're-opening a verified form needs verification authority');
+  const remove = await formPut(caregiver, [
+    { c: 'formRecords', id: 'synthetic-form-submitted', del: true },
+  ]);
+  assert.ok(reasons(remove).includes('form_verify_required'),
+    'deleting a verified form needs verification authority');
+
+  /* The capability is real, not just a refusal: an authorised role verifies. */
+  const authorised = await formPut(countyAdmin, [
+    { c: 'formRecords', id: 'synthetic-form-draft', set: { status: 'verified' } },
+  ]);
+  assert.deepEqual(reasons(authorised), [], 'a role with form.verify can attest');
+  assert.equal(rows()['synthetic-form-draft'], 'verified', 'the authorised attestation landed');
+
+  /* An explicit account denial still beats a role that would otherwise qualify. */
+  fixture.change((state) => {
+    const account = state.db.users.find((u) => String(u.username || '').toLowerCase().startsWith('synthetic-assistant'));
+    account.permOverrides = { deny: ['form.verify'] };
+    state.db.formRecords.push({ id: 'synthetic-form-denied', patientId: 'long', countyId: 'kisumu', status: 'submitted' });
+  });
+  const denied = await formPut('synthetic-assistant.localtest', [
+    { c: 'formRecords', id: 'synthetic-form-denied', set: { status: 'verified' } },
+  ]);
+  assert.ok(reasons(denied).includes('form_verify_required'),
+    'an account-level denial beats a role that holds the capability');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
-  + 'the owning roles still write, denials win, and forged request records are refused.');
+  + 'the owning roles still write, denials win, forged request records are refused, '
+  + 'and paper-form entry is separated from verification authority.');
