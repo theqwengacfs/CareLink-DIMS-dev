@@ -302,5 +302,93 @@ const ownerView = await sweepRead(caregiver);
 assert.equal(ownerView.includes('SYNTHETIC-OWN-DRAFT'), true, 'a person keeps their own schedule draft');
 assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person's draft stays withheld");
 
+/* ---------- the delta path must agree with the full read ---------- *
+ * The state read withholds rows a role does not govern. The delta path is the
+ * other way a client learns a row exists, and it carried none of that
+ * containment: a caregiver asking for changes since a revision received the
+ * budget patch the full read had just withheld.
+ */
+{
+  const since = (await fixture.call('state', { token: fixture.tokens[caregiver] })).body.rev;
+  const write = (user, collection, set) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user],
+    body: { patches: [{ c: collection, id: set.id, set }] },
+  });
+  const delta = async (user) => (await fixture.call(`state?since=${since}`, {
+    token: fixture.tokens[user],
+  })).body;
+
+  await write(countyAdmin, 'budgets', { id: 'synthetic-delta-budget', amount: 4321, note: 'SYNTHETIC-DELTA-BUDGET' });
+  const own = await delta(countyAdmin);
+  assert.ok((own.patches || []).some((p) => p.c === 'budgets'),
+    'the role that governs budgets receives its own delta');
+  const field = await delta(caregiver);
+  assert.equal(JSON.stringify(field).includes('SYNTHETIC-DELTA-BUDGET'), false,
+    'a field role must not receive a governed collection in its delta');
+  assert.equal((field.patches || []).some((p) => p.c === 'budgets'), false,
+    'the budget patch is absent from the field role delta, not merely redacted');
+
+  /* A person still receives the delta for a row they own. */
+  const me = fixture.state().db.users.find((u) => u.username === caregiver).id;
+  const draftSince = (await fixture.call('state', { token: fixture.tokens[caregiver] })).body.rev;
+  await write(caregiver, 'scheduleDrafts', { id: 'synthetic-delta-draft', userId: me, note: 'SYNTHETIC-DELTA-DRAFT' });
+  const draftDelta = (await fixture.call(`state?since=${draftSince}`, { token: fixture.tokens[caregiver] })).body;
+  assert.ok((draftDelta.patches || []).some((p) => p.c === 'scheduleDrafts'),
+    'a person receives the delta for their own schedule draft');
+}
+
+/* ---------- dual control cannot be forged on the server ---------- *
+ * The client refuses a self-countersignature, a duplicate signer and an
+ * unauthorised approver. None of that was enforced server-side, so two array
+ * elements could be written straight into a request and read back as an
+ * approved dual-control decision.
+ */
+{
+  const me = fixture.state().db.users.find((u) => u.username === caregiver).id;
+  const adminId = fixture.state().db.users.find((u) => u.username === countyAdmin).id;
+  const approve = (user, set) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user],
+    body: { patches: [{ c: 'approvals', id: set.id, set }] },
+  });
+  const reasonOf = (res) => (res.body.rejected || []).map((r) => r.reason);
+
+  /* A requester opens their own request. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'pending', required: 2, approvals: [{ userId: me, role: 'initiator' }],
+  })), [], 'a person may open their own dual-control request');
+
+  /* The same person then tries to be both signatures. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: me, role: 'initiator' }, { userId: me, role: 'approver' }],
+  })), ['approval_duplicate_signer'], 'one person cannot supply both signatures');
+  const held = (fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1');
+  assert.equal(held.status, 'pending', 'the refused approval left the request pending');
+
+  /* An unauthorised role cannot forge somebody else's decision. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-2', requestedBy: adminId, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: adminId, role: 'initiator' }],
+  })), ['collection_authority_required'], 'a field role cannot write another person\'s approval');
+
+  /* Approved with too few distinct signatures is refused. */
+  assert.deepEqual(reasonOf(await approve(countyAdmin, {
+    id: 'synthetic-approval-3', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2, approvals: [{ userId: me, role: 'initiator' }],
+  })), ['approval_signatures_missing'], 'approval needs the countersignature, not just a status');
+
+  /* The legitimate path still works: an authorised approver countersigns. */
+  assert.deepEqual(reasonOf(await approve(countyAdmin, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: me, role: 'initiator' }, { userId: adminId, role: 'approver' }],
+  })), [], 'an authorised approver can countersign');
+  assert.equal((fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1').status,
+    'approved', 'the correctly signed request is approved');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, and forged request records are refused.');

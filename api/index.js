@@ -2002,6 +2002,17 @@ function inventoryView(state, sess) {
    read from the client's own RBAC catalogue so the two cannot drift apart.
    Without this, any signed-in role could rewrite staff, budgets, leave
    decisions, publications and the public request queues. */
+/* A collection whose rows are private to the person who owns them. There is no
+   role that may read another person's rows, so this is deliberately NOT a
+   capability: `team.view` is granted to every role by org_teams.js, and listing
+   it here claimed a protection that did not exist. */
+const OWNER_ONLY = 'owner.only';
+/* Collections where any person may create and maintain their OWN row, while the
+   governing capability is what lets someone touch another person's. Dual
+   control is initiated by any person and countersigned by an authorised
+   approver, so requiring the approver capability to open a request would lock
+   out the very people the process is for. */
+const SELF_SERVICE_COLLECTIONS = new Set(['approvals']);
 const COLLECTION_CAPABILITY = new Map([
   ['libraryItems', 'library.manage'], ['libraryBorrows', 'library.manage'], ['borrowRequests', 'library.manage'],
   ['interns', 'intern.manage'],
@@ -2026,8 +2037,11 @@ const COLLECTION_CAPABILITY = new Map([
   ['targets', 'report.targets.view'],
   ['welfareActivities', 'welfare.view'],
   /* Owned per person: the owner-keeping rule leaves each person their own row. */
-  ['scheduleDrafts', 'team.view'],
-  ['approvals', 'team.view'],
+  ['scheduleDrafts', OWNER_ONLY],
+  /* Dual control is initiated by any person and countersigned by an authorised
+     approver, so the collection follows the approver capability rather than
+     every role. The owner rule keeps a requester's own request visible. */
+  ['approvals', 'finance.budget.manage'],
 ]);
 const COLLECTION_CAPABILITY_ROLES = (() => {
   const table = {
@@ -2052,6 +2066,15 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
     'exec.agenda': ['president', 'director', 'program.admin', 'program.assistant'],
     'report.targets.view': ['chief', 'president', 'director', 'countyadmin', 'coordinator', 'mcm', 'mediahead', 'finance', 'me', 'auditor', 'hr', 'pr', 'depthead', 'program.admin', 'program.assistant', 'it', 'homestay', 'intldata'],
     'welfare.view': ['countyadmin', 'hr', 'welfare'],
+    /* org_teams.js grants team.view to every role ("Everyone may see who
+       covers their ministry area and when"), so this is not a confidentiality
+       gate. It is listed because the table must never silently resolve a
+       capability to an empty role set, which is how schedule drafts and
+       approvals became unreadable and unwritable by the people who own them. */
+    'team.view': ['caregiver', 'coordinator', 'mcm', 'intl.medical', 'countyadmin',
+      'finance', 'assistant', 'director', 'chief', 'president', 'hr', 'depthead',
+      'mediahead', 'me', 'pr', 'it', 'auditor', 'procurement', 'program.admin',
+      'program.assistant', 'intldata', 'homestay', 'vehicle', 'welfare', 'nurse'],
   };
   const out = new Map();
   for (const [cap, roles] of Object.entries(table)) out.set(cap, new Set(roles));
@@ -2063,9 +2086,80 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
    administrator out of the installation they are responsible for. An explicit
    account denial still wins, because capabilityAccount returns null then. */
 const SYSTEM_ADMIN_ROLES = new Set(['chief']);
-function collectionWriteRefusal(state, sess, collection) {
+/* Who may countersign a dual-control operation, mirroring the client's
+   approverCaps in core.js. `system.restore`/`system.export` belong to the admin
+   and IT role groups, `policy.manage` to media/admin/exec/audit, and
+   `patient.export` to the clinical and audit roles. */
+const APPROVER_CAPS = {
+  'database restore': ['system.restore', 'policy.manage'],
+  'full database export': ['system.export', 'policy.manage'],
+  'patient data export': ['patient.export', 'policy.manage'],
+};
+const APPROVER_ROLES = {
+  'system.restore': ['chief', 'countyadmin', 'it'],
+  'system.export': ['chief', 'countyadmin', 'it'],
+  'policy.manage': ['mediahead', 'countyadmin', 'director', 'program.admin', 'auditor'],
+  'patient.export': ['mcm', 'nurse', 'intl.medical', 'countyadmin', 'director', 'auditor', 'finance'],
+};
+
+/* The client refuses a self-countersignature, a duplicate signer and an
+   unauthorised approver. None of that was enforced on the server, so a
+   two-element `approvals` array could be written straight into a request and
+   read back as an approved dual-control decision. These are the same three
+   rules, applied to the stored row rather than to a button. */
+function approvalRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'approvals' || !patch.set) return '';
+  const scope = principalScope(state, sess);
+  const next = patch.set;
+  const signatures = Array.isArray(next.approvals) ? next.approvals : [];
+  const signerIds = signatures.map((x) => x && String(x.userId || '')).filter(Boolean);
+  if (new Set(signerIds).size !== signerIds.length) return 'approval_duplicate_signer';
+  /* The requester may appear once, as the initiator. The forgery this guards
+     against is the requester also appearing as the countersigner - or the same
+     person counted twice towards `required` - not the ordinary case where the
+     initiator's own entry stays in the array while somebody else signs. */
+  const requester = String(next.requestedBy || '');
+  if (requester && signatures.filter((x) => String(x && x.userId) === requester).length > 1) {
+    return 'approval_self_countersign';
+  }
+  /* A status of approved needs the required signatures from distinct people,
+     none of them the requester, each holding an approver capability. */
+  if (String(next.status) === 'approved') {
+    const required = Number(next.required) || 2;
+    const distinct = [...new Set(signerIds)].filter(Boolean);
+    const requester = String(next.requestedBy || '');
+    if (distinct.length < required) return 'approval_signatures_missing';
+    /* The requester's initiator entry is expected to be present; what must not
+       be present is a second entry for the requester acting as the approver.
+       Counting the initiator as one of the required distinct people would also
+       let a lone requester "approve" on their own, so the countersigners are
+       counted separately from the initiator. */
+    const countersigners = [...new Set(signatures
+      .filter((x) => x && String(x.userId || '') !== requester)
+      .map((x) => String(x.userId || '')).filter(Boolean))];
+    if (countersigners.length < required - 1) return 'approval_signatures_missing';
+    /* A countersignature must come from somebody other than the requester. */
+    if (countersigners.length === 0) return 'approval_self_countersign';
+    const caps = APPROVER_CAPS[String(next.type)] || [];
+    const permitted = caps.some((cap) => (APPROVER_ROLES[cap] || []).includes(scope.roleId));
+    if (!permitted) return 'approval_authority_required';
+  }
+  return '';
+}
+
+function collectionWriteRefusal(state, sess, collection, patch = null) {
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
+  if (cap === OWNER_ONLY) {
+    /* Writable only by the person the row belongs to. There is no role that may
+       write another person's draft, so this cannot be expressed as a grant. */
+    const scope = principalScope(state, sess);
+    const row = (patch && (patch.set || patch.before)) || {};
+    const mine = [row.userId, row.employeeId, row.ownerId, row.requestedBy]
+      .some(v => v != null && String(v) === scope.userId)
+      || String(row.username || '').toLowerCase() === scope.username;
+    return mine ? '' : 'collection_authority_required';
+  }
   /* Recognise the system administrator from the resolved session role, so a
      legacy installation whose chief predates the users collection is still
      administered by its own chief. An explicit denial still wins below. */
@@ -2077,7 +2171,16 @@ function collectionWriteRefusal(state, sess, collection) {
   }
   const account = capabilityAccount(state, sess);
   const roles = COLLECTION_CAPABILITY_ROLES.get(cap) || new Set();
-  return capabilityAllowed(account, cap, roles) ? '' : 'collection_authority_required';
+  if (capabilityAllowed(account, cap, roles)) return '';
+  /* A person may always act on their own row in a self-service collection, but
+     never on somebody else's - so an initiator can open a request and an
+     approver still needs the capability to countersign it. */
+  if (SELF_SERVICE_COLLECTIONS.has(collection) && patch) {
+    const row = patch.set || patch.before || {};
+    if ([row.requestedBy, row.userId, row.ownerId]
+      .some(v => v != null && String(v) === scope.userId)) return '';
+  }
+  return 'collection_authority_required';
 }
 
 function clinicalPatchPolicy(patch, db, sess) {
@@ -2710,9 +2813,9 @@ function scopedDbForSession(db, state, sess) {
   }
   for (const [name, cap] of COLLECTION_CAPABILITY) {
     if (!Array.isArray(copy[name])) continue;
-    if (capabilityAllowed(capabilityAccount(state, sess), cap,
+    if (cap !== OWNER_ONLY && (capabilityAllowed(capabilityAccount(state, sess), cap,
       COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())
-      || SYSTEM_ADMIN_ROLES.has(scope.roleId)) continue;
+      || SYSTEM_ADMIN_ROLES.has(scope.roleId))) continue;
     copy[name] = copy[name].filter(row => row && (
       String(row.userId || '') === scope.userId ||
       String(row.employeeId || '') === scope.userId ||
@@ -2767,8 +2870,30 @@ function scopedPatchesForSession(patches, state, sess) {
     if(row?.id==null)continue;const id=String(row.id);draftRows.set(id,draftRows.has(id)?null:row);
   }
   const events = state.db && Array.isArray(state.db.calendarEvents) ? state.db.calendarEvents : [];
+  /* The delta path is the second way a client learns a row exists, and it did
+     not carry the collection containment the state read applies: a caregiver
+     asking for changes since a revision received the very budget, leave or
+     supplier patch that the full read now withholds. Same rule, same owner
+     exceptions, so the two paths cannot disagree again. */
+  const collectionCaps = (() => {
+    const allowed = new Set();
+    for (const cap of new Set(COLLECTION_CAPABILITY.values())) {
+      if (capabilityAllowed(capabilityAccount(state, sess), cap,
+        COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())) allowed.add(cap);
+    }
+    return { allowed, admin: SYSTEM_ADMIN_ROLES.has(scope.roleId) };
+  })();
+  const deltaRowOwned = (patch) => {
+    const row = patch.set || patch.before || {};
+    return [row.userId, row.employeeId, row.requestedBy, row.ownerId].some(v =>
+        v != null && String(v) === scope.userId)
+      || String(row.username || '').toLowerCase() === scope.username;
+  };
   return (patches || []).flatMap((patch) => {
     if (!patch) return [patch];
+    const deltaCap = COLLECTION_CAPABILITY.get(patch.c);
+    if (deltaCap === OWNER_ONLY) { if (!deltaRowOwned(patch)) return []; }
+    else if (deltaCap && !collectionCaps.allowed.has(deltaCap) && !deltaRowOwned(patch)) return [];
     if(['audit','mergeJournal','backups','cccReferrals','reports','welfareActs','contributions','credits','rewardEvents','stockLots','stockMoves','tbStockCounts','tbFindings'].includes(patch.c))return [];
     if(BOARD_ROLES.has(sess.roleId)&&!['personalPrefs'].includes(patch.c))return [];
     if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
@@ -5762,7 +5887,8 @@ async function handleRequest(req, res) {
       }
       // Staff, budget, leave, publication and public-request collections are
       // not patient data and were previously writable by any signed-in role.
-      const collectionRefusal=collectionWriteRefusal(state,sess,p.c);
+      const collectionRefusal=collectionWriteRefusal(state,sess,p.c,p)
+        || approvalRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
