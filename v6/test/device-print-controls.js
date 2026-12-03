@@ -70,6 +70,61 @@ const source=fs.readFileSync('v6/src/office_actions.js','utf8');
 assert.ok(source.includes("window.addEventListener('afterprint',clean,{once:true})"));
 assert.ok(!source.includes('setTimeout(done,800)'),'printing must not hide the document during a still-open print preview');
 assert.ok(source.includes("['A4','Letter'].includes(size)"));
+/* Long tables are the case item 9 names: a table that breaks across pages
+   without its header repeats nothing and reads as a different table on page 2,
+   and a sticky on-screen header would print once, over the page. Both are a
+   stylesheet property, so they are asserted against the shipped sheet rather
+   than against a browser we cannot run here. Physical printer output still
+   needs a person and a printer; this only pins the rule. */
+{
+  /* Every shipped sheet, in the order the bundle concatenates them, so a rule
+     cannot pass this check from a file the app does not load. */
+  const sheetOrder=['styles.css','console51.css','console6.css','portal6.css','audit6.css','carelink63.css',
+    'console_color_schemes.css','admin_ops6.css','care_review.css','entry_theme.css','console_head7.css','tab_ink.css'];
+  const sheet=sheetOrder.map(name=>fs.readFileSync('v6/src/'+name,'utf8')).join('\n');
+  /* Match braces rather than stopping at the first newline-brace: a one-line
+     print block followed by screen rules would otherwise swallow them and
+     report a screen-only declaration as though it printed. */
+  const printBodies=[];
+  for(let at=sheet.indexOf('@media print');at>=0;at=sheet.indexOf('@media print',at+1)){
+    let depth=0,started=false;
+    for(let i=at;i<sheet.length;i++){
+      if(sheet[i]==='{'){depth++;started=true;}
+      else if(sheet[i]==='}'){depth--;if(started&&depth===0){printBodies.push(sheet.slice(at,i+1));break;}}
+    }
+  }
+  const printBlocks=printBodies.join('\n');
+  assert.ok(printBlocks.length>0,'the app must ship print rules');
+  assert.match(printBlocks,/thead\s*\{[^}]*display:\s*table-header-group/,
+    'a table that spans pages must repeat its header on each page');
+  assert.match(printBlocks,/tfoot\s*\{[^}]*display:\s*table-footer-group/,
+    'a table that spans pages must repeat its footer on each page');
+  assert.match(printBlocks,/\btr\s*\{[^}]*break-inside:\s*avoid/,
+    'a single row must not be split across a page boundary');
+  /* Guard, not a defect fixed here: entry_theme.css already wraps print cells.
+     Asserted so that removing it is noticed. */
+  assert.match(printBlocks,/\btd\b[^{]*\{[^}]*overflow-wrap/,
+    'a long cell value must wrap in print instead of being clipped off the page');
+  assert.match(printBlocks,/\.table\b|table\s*\{[^}]*width:\s*100%/,
+    'printed tables must claim the page width');
+  /* `.tbl th` ships `white-space:nowrap` and `position:sticky` for the screen.
+     Only the nowrap is answered nowhere else - audit6.css already resets the
+     sticky position for `.tbl` tables - so the nowrap rule is the load-bearing
+     one and the sticky rule is a regression guard. Asserting that no print
+     block *sets* sticky would pass even if nothing ever reset it, which is why
+     the screen rule is located first and its own name is required. */
+  assert.match(printBlocks,/\.tbl th[^{}]*\{[^}]*white-space:\s*normal/,
+    'a nowrap table header must be allowed to wrap in print instead of being clipped');
+  const screenStickyTables=[...sheet.matchAll(/([^{}\n]+)\{[^}]*position:\s*sticky/g)]
+    .map(m=>m[1].trim()).filter(sel=>/\b(th|thead)\b/.test(sel));
+  assert.ok(screenStickyTables.length>0,'the app is expected to ship a sticky table header');
+  for(const selector of screenStickyTables){
+    /* The reset may be bundled into a selector list, so allow further selector
+       characters before the brace, and `!important` before the closing one. */
+    const named=new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[^{}]*\\{[^}]*position:\\s*static[^}]*\\}');
+    assert.match(printBlocks,named,'the sticky table header '+selector+' must be reset in print');
+  }
+}
 const header=JSON.parse(fs.readFileSync('vercel.json')).headers.flatMap(h=>h.headers).find(h=>h.key==='Permissions-Policy').value;
 assert.ok(header.includes('camera=(self)')&&header.includes('microphone=(self)'));
 assert.ok(fs.readFileSync('src/App.tsx','utf8').includes('allow="camera; microphone;'));

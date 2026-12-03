@@ -287,3 +287,27 @@ html[data-zoom="110"] .has-pane>.cbar .sync-detail,html[data-zoom="125"] .has-pa
   .npane,.np-scrim{display:none!important}
   .app.shell.has-pane{display:block!important}
 }
+
+/* ============================================================
+   Print: long tables page properly
+   A table longer than one page used to break silently: its header was
+   declared once, and declared sticky and nowrap for the screen, so page two
+   carried unlabelled columns and the sticky header printed as one misplaced
+   band. entry_theme.css already wraps print cells and audit6.css already
+   un-sticks `.tbl` headers; what was missing for every table is the repeated
+   header/footer, the row split guard and the nowrap answer. Physical printer
+   output still needs a person and a printer; these rules are what makes the
+   sheet paginate at all.
+   ============================================================ */
+@media print{
+  table{width:100%!important;border-collapse:collapse}
+  thead{display:table-header-group}
+  tfoot{display:table-footer-group}
+  tr{break-inside:avoid;page-break-inside:avoid}
+  /* Sticky is a screen device: in a paginated sheet it prints once, over the
+     first page, and then disappears. The header clears itself between pages
+     only if it is back in normal flow. nowrap then clips a long heading
+     instead of wrapping it, so the print header is allowed to wrap. */
+  .tbl th{position:static!important;white-space:normal!important}
+  thead td{position:static!important;white-space:normal!important}
+}
