@@ -249,4 +249,48 @@ run('DB.load();DB.seedDemo();');
     /\.shell-role-banner \.ws67-role-tabs > \.row\{flex:1 1 auto;min-width:0;flex-wrap:nowrap !important;overflow-x:auto/.test(schemes));
 }
 
+
+/* ---------------------------------------------------------------------
+   4. REFLOW AT 400% ZOOM (WCAG 1.4.10)
+
+   At 400% zoom a 1280px laptop reports a viewport about 320 CSS pixels
+   wide. Anything with a fixed minimum wider than that pushes the page into
+   two-dimensional scrolling, which is the failure this rule exists to
+   prevent. The public portal was the offender: its search input carried
+   `min-width:min(280px,52vw)`, and the <=640px rule then *set* the floor to
+   100% rather than lowering it. The input is a plain child of a plain div in
+   a flex row, so nothing else could absorb the difference and the header
+   overflowed.
+
+   These are read from the shipped sheets and computed, not described.
+   --------------------------------------------------------------------- */
+{
+  const portal = read('portal6.css');
+  const input = (portal.match(/\.portal \.portal-search input\{([\s\S]*?)\}/) || [])[1] || '';
+  ok('portal search sets a max-width so it cannot outgrow its box', /max-width:\s*100%/.test(input));
+  ok('portal search is border-box, so padding cannot widen it past the ceiling', /box-sizing:\s*border-box/.test(input));
+  /* The narrow rule must LOWER the floor. `min-width:100%` on the input raises
+     it to the container width, which is the defect that was fixed. */
+  const narrow = (portal.match(/@media \(max-width:640px\)\{([\s\S]*?)\n\}/) || [])[1] || '';
+  ok('the phone rule does not raise the search floor to a container width',
+    !/\.portal \.portal-search input\{[^}]*min-width:\s*100%/.test(narrow), narrow.slice(0, 160));
+  ok('the phone rule lets the search box shrink', /\.portal \.portal-search\{[^}]*min-width:\s*0/.test(narrow));
+  ok('the phone rule sets the input width explicitly, not a minimum', /\.portal \.portal-search input\{[^}]*width:\s*100%/.test(narrow));
+
+  /* The flex row must not impose its own content-derived floor. */
+  const actions = (portal.match(/\.portal \.portal-actions\{([^}]*)\}/) || [])[1] || '';
+  ok('the portal action row may shrink', /min-width:\s*0/.test(actions) && /max-width:\s*100%/.test(actions));
+  const search = (portal.match(/\.portal \.portal-search\{([^}]*)\}/) || [])[1] || '';
+  ok('the portal search wrapper may shrink', /min-width:\s*0/.test(search) && /max-width:\s*100%/.test(search));
+
+  /* Charts keep a 560px drawing width on purpose, but only inside a scroll
+     container with a visible hint - that is horizontal scrolling for one
+     graphic, not for the page. */
+  const charts = read('carelink63.css');
+  ok('the chart is allowed to scroll inside its own box',
+    /\.chart-plot\{[^}]*overflow-x:auto/.test(charts));
+  ok('the chart shows a hint when it is narrower than its drawing',
+    /@container \(max-width: 560px\)\{\.chart-scroll-hint\{display:block/.test(charts));
+}
+
 console.log(`mobile layout: ${passed} checks passed, 0 failed`);
