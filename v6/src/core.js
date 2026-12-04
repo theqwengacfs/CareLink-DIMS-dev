@@ -14,21 +14,40 @@ const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
 const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = p => p+Math.random().toString(36).slice(2,9);
 const DAY = 86400000;
-const fmtDate = (v, opt={}) => {
-  if(!v) return '-';
-  const d = new Date(v); if(isNaN(d)) return '-';
-  return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',...opt});
-};
 /* Displayed times are Kenyan civil time, the clock the officers who file these
    documents read. The stored value stays an absolute UTC instant; only the
    rendering is localised. Left to the device, a laptop still on UTC renders a
    document produced at 02:30 EAT as the previous day, which is the wrong date
    on a filed clinical sheet. */
 const CARE_TZ = 'Africa/Nairobi';
+/* A bare YYYY-MM-DD already is a civil date: it names a day, not an instant.
+   Parsing it would place it at UTC midnight, which a device west of UTC reads
+   back as the day before, so it is formatted without becoming a Date at all.
+   Only real instants are resolved into Nairobi time. */
+const _isDateOnly = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const _dateFmt = {day:'2-digit',month:'short',year:'numeric'};
+const fmtDate = (v, opt={}) => {
+  if(!v) return '-';
+  /* Noon UTC, so no offset anywhere on earth can roll it to another day. */
+  if(_isDateOnly(v)) return new Date(v+'T12:00:00Z').toLocaleDateString('en-GB',{..._dateFmt,...opt});
+  const d = new Date(v); if(isNaN(d)) return '-';
+  return d.toLocaleDateString('en-GB',{..._dateFmt,...opt,timeZone:CARE_TZ});
+};
 const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:CARE_TZ}); };
 const daysBetween = (a,b=new Date()) => Math.floor((new Date(b) - new Date(a))/DAY);
 const todayISO = () => new Date().toISOString();
-const dateOnly = v => v? new Date(v).toISOString().slice(0,10):'';
+/* The civil date in Nairobi, which is what a date field on a Kenyan form means.
+   This feeds values that are STORED (assessment date, review date, effective
+   from), so slicing a UTC instant stored yesterday's date for anything entered
+   between midnight and 03:00 EAT. */
+const dateOnly = v => {
+  if(!v) return '';
+  if(_isDateOnly(v)) return v;
+  const d = new Date(v); if(isNaN(d)) return '';
+  const p = {}; new Intl.DateTimeFormat('en-CA',{timeZone:CARE_TZ,year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(d).forEach(x=>{p[x.type]=x.value;});
+  return `${p.year}-${p.month}-${p.day}`;
+};
 const money = n => (n===null||n===undefined||isNaN(n))?'-':'KES '+(+n).toLocaleString('en-KE',{maximumFractionDigits:0});
 const num = n => (+n||0).toLocaleString('en-KE');
 const pct = (a,b) => b? Math.round((a/b)*100):0;

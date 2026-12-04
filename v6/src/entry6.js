@@ -115,7 +115,7 @@ function credMasterText(issued, host){
     (a.activation ? `    Activation ${a.activation}\n` : '')
   ).join('\n');
   return `${line}\n  LOMAMO FOUNDATION · CARELINK C-DIMS v${APP.version}\n  OFFICIAL ACCOUNT MASTER FILE  -  CONFIDENTIAL\n${line}\n
-Generated      ${new Date().toLocaleString('en-GB')}
+Generated      ${fmtDateTime(new Date().toISOString())}
 Organisation   ${orgName()}
 Host computer  ${host || 'the computer running server.py'}
 Accounts       ${issued.length}

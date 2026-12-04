@@ -14,6 +14,68 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.4c — the same wrong-day defect, in the formatter the whole app uses
+
+**The work.** The previous round fixed the *print stamp* in `reports.js` and
+stopped there. `fmtDate` — the app's universal date renderer, **184 call sites in
+26 modules** — had the same defect twice over, and `dateOnly()` had a worse one.
+
+### The defects
+
+- **A real instant was read on the device clock.** `fmtDate` had no `timeZone`,
+  so a laptop still on UTC showed *3 Dec* for a record written at 02:30 EAT on
+  4 Dec. Every date in the app came from this one function.
+- **A bare `YYYY-MM-DD` was parsed as an instant.** A civil date names a day, not
+  a moment; `new Date('2026-12-04')` puts it at UTC midnight, which a device west
+  of UTC reads back as **3 Dec**. Stored intake, review and assessment dates
+  therefore displayed a day early for anyone in the Americas. This one could not
+  be dismissed as a Kenyan-only concern.
+- **`dateOnly()` stored yesterday's date.** It sliced
+  `new Date(v).toISOString()`, so between 00:00 and 03:00 EAT it returned the
+  previous day — and it feeds **stored** fields: `assessmentDate`,
+  `effectiveFrom`, `reviewDate`, `homeCheckDate`, record references and the
+  care-flow audit dates. A form filled at 02:30 was persisted with the wrong day
+  on it. This was a data defect, not a display one.
+
+### The change
+
+`CARE_TZ` moved above `fmtDate` so one constant governs every renderer. A bare
+civil date is now formatted through **noon UTC**, which no offset on earth can
+roll to another day, and never becomes an instant. A real instant is resolved
+into `Africa/Nairobi`. `dateOnly()` returns the Nairobi civil date via
+`Intl.DateTimeFormat` and is idempotent for round-tripping. The account master
+file (`entry6.js`) switched from `toLocaleString('en-GB')` to `fmtDateTime`.
+
+### A defect in the fix, caught before shipping
+
+The first version spread the parsed `Date` into the options object, which yields
+no own enumerable properties — so an instant silently lost the app-wide
+`{day:'2-digit',month:'short',year:'numeric'}` default and printed `04/12/2026`
+where every other date reads `04 Dec 2026`. **The full suite passed it.** The
+assertion that caught it now pins the exact format for instants, because a
+default-format regression is invisible to a regex that only checks the day.
+
+### Verification
+
+`report-layout-provenance` gained 12 checks covering both halves, the
+idempotent round-trip, empty and unparseable inputs, and the format regression.
+The suite runs **twice** in `test:all`, once under `TZ=America/New_York`: three
+of the defects are only observable off Nairobi time, and a UTC container can
+pass every one of them. Negative controls: dropping `timeZone` fails *"an
+instant renders as Kenyan civil date"*; parsing the bare date fails *"a bare
+civil date is not shifted by the device timezone"* (only under an eastern
+offset); slicing the UTC instant fails *"a stored default is the Nairobi civil
+date"*. Full suite, build, repository-only privacy and `diff --check` green.
+
+### Build notes
+
+**Existing records are not rewritten.** Dates already stored with the wrong
+day stay as they are — this was not migrated, deliberately: the correct value
+cannot be recovered from the stored one, since both the true date and the
+device offset are lost. Any record entered between midnight and 03:00 EAT before
+this release may carry the previous day, and that needs the Foundation's
+authorised review process, not a guess.
+
 ## v6.11.4b — five defects found by probing, not by reading
 
 **The work.** A round of adversarial probing against the deployed build, in the

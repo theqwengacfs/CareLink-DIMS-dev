@@ -24,6 +24,34 @@ const stamp=run('reportProvenanceHTML()');assert(stamp.includes('Synthetic &lt;E
   const unsafe=run(`reportProvenanceHTML({name:'Synthetic <Exporter>',username:'x',department:'D',at:'${at}'})`);
   assert.ok(unsafe.includes('Synthetic &lt;Exporter&gt;')&&!unsafe.includes('<Exporter>'));
 }
+/* fmtDate is the app's universal renderer (184 call sites). Two separate ways
+   it could name the wrong day:
+   1. a real instant read on a device outside Nairobi - a laptop still on UTC
+      showed 3 Dec for a record written at 02:30 EAT on 4 Dec;
+   2. a bare YYYY-MM-DD, which is already a civil date and names a day rather
+      than an instant - parsing it puts it at UTC midnight, so a device west
+      of UTC read it back as the day before.
+   Both are asserted here, and the stored-default helper is checked too: it
+   feeds assessmentDate, reviewDate and effectiveFrom, so slicing a UTC
+   instant stored YESTERDAY for anything entered between 00:00 and 03:00 EAT. */
+{
+  const at='2026-12-03T23:30:00.000Z'; /* 02:30 EAT on 4 December */
+  assert.match(run(`fmtDate('${at}')`),/04 Dec 2026/,'an instant renders as Kenyan civil date');
+  assert.match(run(`fmtDate('2026-12-04')`),/04 Dec 2026/,'a bare civil date is not shifted by the device timezone');
+  assert.match(run(`fmtDate('2026-12-04',{month:'long'})`),/December/,'options still apply to a bare civil date');
+  /* An instant keeps the default short month. Spreading a Date into the
+     options object yields nothing, which silently dropped the default format
+     and printed 04/12/2026 where every other date in the app reads 04 Dec. */
+  assert.match(run(`fmtDate('${at}')`),/^04 Dec 2026$/,'an instant keeps the app-wide default format');
+  assert.match(run(`fmtDate('${at}',{month:'long'})`),/^04 December 2026$/,'an option still overrides one field for an instant');
+  assert.equal(run(`dateOnly('${at}')`),'2026-12-04','a stored default is the Nairobi civil date, not yesterday UTC');
+  assert.equal(run(`dateOnly('2026-12-04')`),'2026-12-04','a civil date passes through unchanged');
+  assert.equal(run(`dateOnly(dateOnly('${at}'))`),'2026-12-04','dateOnly is idempotent for round-tripping');
+  assert.equal(run(`dateOnly('')`),'','an empty value stays empty rather than becoming 1970');
+  assert.equal(run(`dateOnly('not-a-date')`),'','an unparseable value does not become 1970 either');
+  assert.equal(run(`fmtDate('not-a-date')`),'-','an unparseable date renders a dash, not Invalid Date');
+  assert.equal(run(`fmtDate(null)`),'-','a missing date renders a dash');
+}
 const shell=run(`reportShell({title:'Synthetic report',sub:'Synthetic',meta:[],body:'<p>Recorded result</p>'})`);
 assert(shell.includes('Department:'));assert(shell.includes('Medical &amp; Clinical Services'));assert(shell.includes('synthetic.exporter'));
 run(`globalThis.__layout={fields:Object.fromEntries(CARE_RULES.FIELDS.map(([k])=>[k,'Recorded '+k])),report:{id:'synthetic-report',version:1},patient_code:'SYN-1',report_title:'Synthetic PDCA',cycleId:'synthetic-cycle',status:'draft',mode:'120day'};`);
