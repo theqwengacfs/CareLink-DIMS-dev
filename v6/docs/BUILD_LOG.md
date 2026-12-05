@@ -14,6 +14,49 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5b — the offline shell, executed rather than grepped
+
+**The work.** `v6/test/pwa-offline.js` asserted that `sw.js` *contains* the
+string `caches.match(APP_URL)`. That establishes nothing about what a caregiver
+with no signal actually sees. The worker is the one file that has to work when
+the network is gone, and no test had ever run it.
+
+### `v6/test/service-worker-behaviour.js` (14 checks)
+
+Executes the real worker in a sandbox and drives its fetch handler:
+
+- **offline with a cached shell serves the app** — the caregiver opens CareLink;
+- **offline with nothing cached returns 503 and says why** — "not available
+  offline yet. Open the app once while online" — never a blank screen;
+- **a stalled navigation falls back** within the documented six-second budget
+  (measured: 6008 ms against a fetch that never settles);
+- **a shell URL requested with an authorisation or session header is never
+  cached**;
+- API payloads, non-GET and cross-origin requests are never intercepted;
+- the **retired GitHub Pages host redirects** to the canonical origin instead of
+  serving a stale commissioning shell.
+
+### Three of my own checks were wrong, and only the controls said so
+
+1. The stalled-link assertion allowed **50 ms** against a 6-second timer. It
+   failed against correct code. The worker was right; the test was measuring
+   nothing. Now bounded at 9 s, and it also asserts the fallback did *not*
+   happen early.
+2. Removing the API/auth guard left the suite **green**. The seemingly obvious
+   fix — test `/api/state` — still passed with the guard gone, because an `/api/`
+   path is *also* declined by the shell-URL check. **Defence in depth was hiding
+   a weak assertion.** The guard is only load-bearing where the URL would
+   otherwise be handled: a shell URL requested with credentials. That case now
+   fails by name when the guard is removed.
+3. The API assertion is therefore **not uniquely load-bearing today** — the file
+   says so rather than implying otherwise — but it guards a real future change:
+   the day an API path is added to `SHELL_URLS`, patient payloads would be cached
+   and this is the check that would say so.
+
+Negative controls: retired-host redirect removed, API/auth guard removed, the
+no-shell fallback removed, and the navigation timeout raised to ten minutes.
+Each fails its named assertion.
+
 ## v6.11.5a — prove the file people actually download boots
 
 **The work.** Every suite in this repository loads `v6/src/*`. The artefact a
