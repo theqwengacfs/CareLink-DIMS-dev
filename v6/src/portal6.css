@@ -47,7 +47,11 @@
 .portal .portal-search{min-width:0;max-width:100%}
 .portal .portal-search input{
   background:rgba(255,255,255,.07);border:1px solid var(--pt-line);border-radius:10px;
-  color:var(--pt-ink);padding:9px 12px;font-size:12.6px;min-width:min(280px,52vw);
+  color:var(--pt-ink);padding:9px 12px;font-size:12.6px;
+  /* A comfortable typing floor, measured against the viewport so it can
+     never exceed it: at 400% zoom 52vw is 13% of the layout width, and the
+     old 280px floor is what overflowed the header. */
+  min-width:min(280px,52vw);
   /* Never wider than the box that holds it: at 400% zoom one CSS pixel is a
      quarter of its former width, so a 280px floor overflows the screen. The
      floor stays for comfortable typing; the ceiling is what reflow needs. */
