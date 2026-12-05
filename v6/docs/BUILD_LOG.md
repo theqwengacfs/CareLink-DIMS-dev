@@ -14,6 +14,65 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5a — prove the file people actually download boots
+
+**The work.** Every suite in this repository loads `v6/src/*`. The artefact a
+user downloads is a 5.3 MB single-file bundle, and nothing verified that it
+runs. A builder can concatenate modules in an order that breaks a top-level
+reference, or emit a bundle whose `APP.version` disagrees with the source, and
+every one of the 116 suites still passes.
+
+### `v6/test/bundle-boot.js` (38 checks)
+
+Loads both shipped bundles into a sandbox, executes **every** inline script
+block in document order, and then asserts what actually ran:
+
+- the bundle carries its inline application script and boots without throwing;
+- `APP.version` equals `package.json` — the version the user sees is the version
+  that shipped;
+- the subsystems the console needs exist afterwards (`render`, `renderLogin6`,
+  `DB`, `AUTH`, `SYNC`, `CARE_RULES`, `REPORTS`, `PRINT_CONTROL`, `fmtDate`,
+  `dateOnly`);
+- the register seeds and the sign-in screen renders **from the bundle alone**;
+- the 6.11.4c Kenyan civil-date renderer is present in the artefact, not only in
+  the source.
+
+### A vacuous guard in the guard, found by running it
+
+The first version selected only the **largest** inline script, and its retry
+selected blocks with a regex that had an escaped slash (`<\\/script>`) inside a
+template that already produced the literal — so the block list was empty, the
+loop ran nothing, and *"every inline script runs without throwing"* passed while
+executing zero blocks.
+
+Both were caught the same way: by injecting a deliberate failure and finding
+the test still green. The lesson is recorded in the file itself — **"nothing
+threw" is not evidence that anything ran.** The check now asserts an identifiable
+effect per block (`window.LOGO` is a `data:` image, `APP.version` is a string,
+`navigator` exists), and an empty block list throws instead of passing.
+
+Negative controls, each failing by name:
+
+| Control | Result |
+|---|---|
+| asset block **emptied** (throws nothing) | fails *"the embedded-asset block executed"* |
+| asset block **throws** | fails the same assertion |
+| application block emptied | fails *"the application block executed"* |
+| bundle ships the wrong version | fails *"APP.version is 6.11.5"* |
+| bundle predates the date fix | fails *"carries the Kenyan civil-date renderer"* |
+
+The emptied-block control is the important one: it is silent, and a
+"did anything throw?" test cannot see it.
+
+### Not a browser
+
+This proves the artefact parses, executes and wires its subsystems. It does not
+prove layout, paint or CSS — `tools/audit-tab-ink.cjs` and
+`tools/audit-surface-ink.cjs` were run separately for the cascade (all pairs
+meet 4.5:1), and real-browser acceptance stays on the pending list. A real
+Chromium could not be downloaded here: browser binaries are outside the sandbox's
+network allowlist.
+
 ## v6.11.5 · 30 November 2026 · Dates that name the day they mean
 
 ### Release notes
