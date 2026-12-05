@@ -14,6 +14,45 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5c — pin the demo-entry lock
+
+**The work.** `demoEntryBlocked()` is what six separate call sites in the client
+ask before refusing shared-password demonstration entry. It returned `false` in
+earlier builds, which is exactly how "sign in with LOMAMO2026" worked on a
+hosted demo. It now returns `true` unconditionally — and **nothing pinned that.**
+Any one of those six call sites could have been re-opened and every suite would
+still have passed.
+
+### `v6/test/demo-entry-lock.js` (14 checks)
+
+- `demoEntryBlocked()` is permanently closed;
+- the sensitive action **refuses**, says *why*, and opens **no session**;
+- the three offline sign-in entry points are hard stubs, not back doors;
+- password derivation **refuses** rather than falling back when WebCrypto is
+  absent — and the test first proves the harness really has no WebCrypto, so
+  that assertion is not vacuous;
+- the credential store **fails closed**: corrupt JSON reads as empty, a record
+  with no digest is not a credential, and a well-formed record *is* readable —
+  which is checked so the two negative cases above cannot pass trivially.
+
+Negative controls: re-opening the predicate fails *"demoEntryBlocked() is
+permanently closed"*, and removing the guard **inside the action** while leaving
+the predicate closed fails *"the refusal names the lock rather than failing
+silently"*. The second is the one that matters — a closed predicate with an
+unguarded action would pass a predicate-only test.
+
+### Observed, not changed
+
+`OFFLINE_SIGNIN.derive()` and `newSalt()` — a complete PBKDF2-SHA256
+implementation at 210,000 iterations — are exported and reachable from any
+console in the shipped bundle, with **no caller anywhere in the client**. They
+are unrunnable as an authentication path because `remember`, `attempt` and
+`availability` are hard stubs, so this is not a defect. It is a latent hazard:
+a future change that wires `derive` back up would silently restore a 14-day
+offline credential shelf life that item 13 says is not designed yet. Recorded
+here rather than deleted, because removing code that a recovery procedure might
+depend on is a decision, not a cleanup.
+
 ## v6.11.5b — the offline shell, executed rather than grepped
 
 **The work.** `v6/test/pwa-offline.js` asserted that `sw.js` *contains* the
