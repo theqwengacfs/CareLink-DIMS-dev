@@ -14,6 +14,39 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5 · 30 November 2026 · Dates that name the day they mean
+
+### Release notes
+
+- **Six fixes shipped under one unchanged version number.** PRs #120–#126
+  deployed between 28 and 30 November while `package.json`, `APP.version`, the
+  health endpoint, the entry-page cache-busters and both bundles all still read
+  **6.11.4**. Two builds with different behaviour were indistinguishable from
+  the console footer, the version history and `/api/health` — the one question
+  an operator asks when something behaves differently is *which build am I on*,
+  and the honest answer was "6.11.4, but I cannot tell you which one".
+- **This release is that bump**, and nothing else: no behaviour changes.
+- **What 6.11.4 actually contained**, retrospectively: a stale delete could
+  destroy a row written after it (fixed); long tables printed without column
+  headings (fixed); documents were stamped with the raw UTC date (fixed); six
+  server-state tables answered `processed` to a patch that changed nothing
+  (refused by name); the public header could not reflow at 400% zoom (fixed,
+  then fixed again for the search input's own floor); and the app-wide date
+  formatter shifted days for devices outside Nairobi and stored *yesterday*
+  for anything entered between midnight and 03:00 EAT (fixed).
+
+### Build notes
+
+`tools/audit-version.cjs` is the gate: it reads `package.json` and refuses to
+pass unless every place that quotes the version to a user or busts a cache with
+it agrees — the package and lock, `APP.version`, both builders' descriptions,
+the health endpoint and its fallbacks, three entry pages, the dist iframe, both
+bundles and this log. Bumping without rebuilding the bundles fails four checks
+by name, which is exactly how this entry was produced.
+
+No migration. Stored values are untouched; only the rendering and the future
+default for date fields changed in 6.11.4.
+
 ## v6.11.4c — the same wrong-day defect, in the formatter the whole app uses
 
 **The work.** The previous round fixed the *print stamp* in `reports.js` and

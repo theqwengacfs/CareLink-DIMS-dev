@@ -1182,6 +1182,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.5', date:'2026-11-30', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Dates name the day they mean: a Kenyan civil date is no longer shifted by the device clock or by parsing a bare date as UTC, and a form filled after midnight no longer stores yesterday. A replayed delete says nothing was lost, long tables repeat their headings on every printed page, and the public header reflows at 400% zoom.'},
     { tag:'v6.11.4', date:'2026-11-28', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'The identity block is three bands, so a role name is never cut to "Ministry Area ..."; wide tables, registers and reports say when they slide and show how much is off-screen.'},
     { tag:'v6.11.3', date:'2026-11-27', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
