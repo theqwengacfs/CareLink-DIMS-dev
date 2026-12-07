@@ -29,14 +29,16 @@ previous browser, or close the remaining multi-device and real-device review.
   rewriting the full cloud snapshot for every heartbeat.
 
 The executable evidence is deliberately interaction-level, not source-text
-only: `v6/test/session-and-single-client.js` has **52 checks** for conflict,
+only: `v6/test/session-and-single-client.js` has **54 checks** for conflict,
 takeover, explanation, owner-safe release/retry and token renewal. Its
 real-handler revoked-token matrix now denies the retired browser at representative
 active reads, receipts, exports, administrative routes, heartbeat and mutations,
-and proves those denied commands leave the shared snapshot unchanged. Disabled
-workspace-flow routes deliberately hide before a state read and return 404; the
-matrix asserts they cannot become successful through a retired token, but does
-not present that deployment gate as authenticated-route proof. `v6/test/signed-session-boundary.mjs`
+and proves those denied commands leave the shared snapshot unchanged. It also
+proves that the explicitly idempotent stale-logout acknowledgement cannot release
+the newer browser's owner-bound lease. Disabled workspace-flow routes deliberately
+hide before a state read and return 404; the matrix asserts they cannot become
+successful through a retired token, but does not present that deployment gate as
+authenticated-route proof. `v6/test/signed-session-boundary.mjs`
 has **11 checks** for stateless signed-token HMAC, device binding, live role,
 account and device revocation. Both run in `npm run test:all` against the real
 API handler and its KV contract.
