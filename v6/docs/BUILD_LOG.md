@@ -14,6 +14,23 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5r — group A: a report is preserved with a content hash, and an empty report says it is blank
+
+### Release notes
+
+- **An issued report is kept as the document that was issued.** `REPORTS.generate()` now stores the printed document with its version and a SHA-256 content hash. Opening an archived report shows that preserved document with "Preserved report · generated … · v… · content hash … verified", instead of rebuilding it from whatever the register says today. Re-issuing the same report makes version 2 and leaves version 1 exactly as it was. A preserved copy that no longer matches its hash is refused and the page says **Live reconstruction**, names the reason, and never presents the altered content as the issued document. If no copy could be stored (no printable document, or above the 512 KB preserved-copy limit), the record says so.
+- **A report with nothing behind it says so.** Every printed report now carries `data-report-blank` and, when the register, visits, requests and expenditure for that period and scope hold nothing, a **Blank form — no records in this period** notice at the top of the page: "the figures below are the empty form, not a measured zero; they must not be read as results." The notice is injected once, in `buildReportDoc`, so no single report builder can omit it. The issued record also records `blank`.
+- **The archive page no longer describes every record as a reconstruction.** It states that reports issued from this build keep a preserved copy verified against a hash, and each row shows whether the copy is stored and hash-verified.
+- **A real content hash.** `sha256Hex()` (synchronous SHA-256, UTF-8) is now in `core.js`, checked against the standard vectors (`"abc"`, the empty string). `fnv1a` remains what the local audit chain uses and is not presented as a substitute.
+
+### Build notes
+
+- **Evidence.** New `v6/test/report-snapshot-and-blank-forms.js` (24 checks, in `test:all`): SHA-256 vectors; a preserved copy equal to the printed document; version and hash on the archived page; re-issue leaves the earlier copy untouched; a tampered copy fails its hash and the view refuses it as preserved while saying why; a report without a copy is labelled as such; the blank-form sweep builds **all eleven report types** on an empty register for an account that holds each report's capability and requires the blank notice, the words about an empty form, and no `NaN`/`undefined`/`[object Object]`/`>null<`; the control (same report, register holds records) has no blank notice; generating on an empty register marks the record blank and the preserved document carries the notice.
+- **Existing test updated to the stronger behaviour.** `v6/test/report-layout-provenance.js` asserted the old "metadata only, live reconstruction" wording; it now asserts the preserved document, the hash on the page, and that the archive names the preserved copy. The guarantees it was protecting (no generic preview or CSV for a missing/unauthorised id) are unchanged and still asserted.
+- **Negative controls, each run and reverted.** Removing the snapshot from `generate()` fails "issuing a report stores a preserved copy"; removing the digest comparison in `preserved()` fails "an altered preserved copy fails its own hash"; removing the blank notice from `buildReportDoc()` fails the blank sweep for all eleven types. All restored and re-run green.
+- **Also re-validated.** `report-layout-provenance.js`, `report-period-labels.js` (25), `v6102-weekly-indicators.js` (54), `referral-report-containment-ui.js`, `smoke.js` (25) and `v60.js` (175) pass.
+- **Not acceptance.** The preserved copy and its hash live in the same local document as the report index, so an operator able to rewrite both could rewrite the pair: this detects alteration of a document against the record, not a hostile custodian. Hosted installations still pause the report archive entirely (`archivePaused()`) pending the privacy review, so nothing here turns the archive on; the snapshot path is exercised on the device-only archive. The 512 KB limit means a very large register report is not preserved and says so.
+
 ## v6.11.5q — group A: the care-cycle file is sealed, citable and its access history is append-only
 
 ### Release notes

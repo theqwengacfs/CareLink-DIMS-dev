@@ -459,6 +459,19 @@ const REPORTS = {
   archivePaused(){
     return !!(DB.db?.meta?.reportArchiveUnavailable || (typeof SYNC!=='undefined' && (SYNC.sessionToken || SYNC.available())));
   },
+  /* True when the report's sources hold nothing at all for this scope. It is the
+     difference between "a measured zero" and "a form with nothing behind it",
+     and the printed document says which one it is. */
+  blankSource(user, countyId){
+    try{
+      const inScope = (row) => countyId==='all' || !countyId || !row.countyId || row.countyId===countyId;
+      const patients = repo.patientList(user).filter(inScope);
+      const visits = (DB.db.visits||[]).filter(inScope);
+      const transactions = (DB.db.transactions||[]).filter(inScope);
+      const requests = (DB.db.requests||[]).filter(inScope);
+      return patients.length===0 && visits.length===0 && transactions.length===0 && requests.length===0;
+    }catch(_e){ return false; }
+  },
   generate(type, params, user){
     if(this.archivePaused())return null;
     if(type==='weekly_indicators'){
@@ -474,11 +487,45 @@ const REPORTS = {
       version, scheduled: !!params.scheduled, classification:'Internal organisational', checksum:null
     };
     rec.checksum = fnv1a(rec.id+rec.type+rec.periodKey+rec.generatedAt+version);
+    /* The document itself is preserved at the moment it is issued, with a
+       content hash over exactly the printed HTML. Re-issuing makes a new version
+       and leaves this one untouched, so an archived report can be re-read as the
+       document that was signed off rather than reconstructed from whatever the
+       register says today. If the document is too large to keep, that is stated
+       on the record rather than discovered later. */
+    const blank = this.blankSource(user, rec.countyId);
+    rec.blank = blank;
+    try{
+      const html = typeof buildReportDoc === 'function'
+        ? buildReportDoc(type, {...params, countyId: rec.countyId}, user) : '';
+      if(html && /class="report-doc"/.test(html)){
+        if(html.length <= 512*1024){
+          rec.snapshot = { html, bytes: html.length, sha256: sha256Hex(html), at: rec.generatedAt,
+            version, generatedBy: rec.generatedBy, blank };
+        } else {
+          rec.snapshotUnavailable = 'The report document is larger than the 512 KB preserved-copy limit; no snapshot was stored.';
+        }
+      } else {
+        rec.snapshotUnavailable = 'No printable document could be built for this report, so no snapshot was stored.';
+      }
+    }catch(e){
+      rec.snapshotUnavailable = 'The report document could not be built at generation time, so no snapshot was stored.';
+    }
     DB.db.reports.unshift(rec);
     if(!params.scheduled) AUDIT.append({actor:user.id,action:'report.generated',entity:'report',entityId:rec.id,
       detail:`${rec.title} · ${rec.periodKey} · v${version}`});
     DB.save();
     return rec;
+  },
+  /* The preserved copy, only if it still matches the hash recorded with it. */
+  preserved(rec){
+    if(!rec || !rec.snapshot || typeof rec.snapshot.html!=='string' || typeof rec.snapshot.sha256!=='string')
+      return { ok:false, code:'report_snapshot_absent', reason: rec && rec.snapshotUnavailable ? rec.snapshotUnavailable : 'No preserved copy is stored for this report.' };
+    const digest = sha256Hex(rec.snapshot.html);
+    if(digest !== rec.snapshot.sha256)
+      return { ok:false, code:'report_snapshot_integrity_failed', reason:'The preserved copy no longer matches its recorded content hash.' };
+    return { ok:true, html: rec.snapshot.html, sha256: digest, bytes: rec.snapshot.bytes||rec.snapshot.html.length,
+      at: rec.snapshot.at, version: rec.snapshot.version, blank: !!rec.snapshot.blank };
   },
   archive(user, filter={}){
     if(this.archivePaused())return [];

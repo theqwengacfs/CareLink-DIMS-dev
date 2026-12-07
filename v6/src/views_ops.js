@@ -312,18 +312,22 @@ function renderReports(user){
       {label:'Generated',render:r=>fmtDateTime(r.generatedAt)},
       {label:'By',render:r=>`<span class="small">${esc(r.generatedByName)}</span>`},
       {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="view-report" data-id="${r.id}">Open</button>`}
-    ], REPORTS.archive(user,{}).slice(0,8), {empty:REPORTS.archivePaused()?emptyState('Archive unavailable','Existing server records are retained; access is paused pending privacy review.','lock'):emptyState('No reports yet','Generate a report to retain its generation record. Reports reopen using current data.','file')}),
+    ], REPORTS.archive(user,{}).slice(0,8), {empty:REPORTS.archivePaused()?emptyState('Archive unavailable','Existing server records are retained; access is paused pending privacy review.','lock'):emptyState('No reports yet','Generate a report to retain its generation record. Reports reopen as the preserved document when one was stored.','file')}),
     {actions:`<button class="btn btn-xs btn-ghost" data-act="go" data-v="archive">View archive ${ic('chevron',12)}</button>`});
 }
 
 function renderArchive(user){
   const rows = REPORTS.archive(user,{});
-  return pageHead('Report archive',REPORTS.archivePaused()?'Archive access and publication paused pending privacy review. Existing server records are retained.':'Generation records are retained; opening a record rebuilds its report from current data, not a preserved historical snapshot.')
+  return pageHead('Report archive',REPORTS.archivePaused()?'Archive access and publication paused pending privacy review. Existing server records are retained.':'Reports issued from this build keep a preserved copy of the printed document, verified against a content hash when opened. A record without one is rebuilt from current data and says so.')
   + card('', table([
       {label:'Report',render:r=>`<div class="cellname">${esc(r.title)}<span class="sm">${esc(r.periodKey)} ${r.scheduled?'· scheduled':''}</span></div>`},
       {label:'Scope',render:r=>esc(r.countyId==='all'?'Organisation':countyName(r.countyId))},
       {label:'Version',render:r=>badge('v'+r.version,'b-neutral','nodot')},
       {label:'Generated',render:r=>fmtDateTime(r.generatedAt)},
+      {label:'Preserved',render:r=>{
+        const p = REPORTS.preserved(r);
+        return p.ok ? badge('Hash verified','b-ok','nodot') : badge('Not stored','b-neutral','nodot');
+      }},
       {label:'Checksum',render:r=>`<span class="mono xs muted">${esc(r.checksum)}</span>`},
       {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="view-report" data-id="${r.id}">Open</button>`}
     ], rows, {emptyMsg:REPORTS.archivePaused()?'Archive unavailable pending privacy review.':'No archived reports yet.'}),
@@ -444,7 +448,7 @@ function reportPeriodLabel(type){
   return PERIOD.week().label;
 }
 
-function buildReportDoc(type, params, user){
+function buildReportDocInner(type, params, user){
   const countyId = reportCountyForUser(user,params.countyId);
   /* The department that owns the document, taken from the org chart rather than
      typed into each report, so a printed report always states who issued it. */
@@ -888,6 +892,24 @@ function buildReportDoc(type, params, user){
   return `<div class="card"><div class="card-b">${emptyState('Report not available','This report type is not configured for your role.','file')}</div></div>`;
 }
 
+/* Every printed report goes through here, so the blank-form notice cannot be
+   omitted by one builder: a document whose sources hold nothing says so in one
+   place, on the page, instead of leaving a reader to infer a measured zero from
+   a column of noughts. */
+function buildReportDoc(type, params, user){
+  const html = buildReportDocInner(type, params, user);
+  if(!/class="report-doc"/.test(html)) return html;
+  let countyId = 'all';
+  try{ countyId = reportCountyForUser(user, params && params.countyId); }catch(_e){}
+  const blank = (()=>{ try{ return REPORTS.blankSource(user, countyId); }catch(_e){ return false; } })();
+  const marked = html.replace('<div class="report-doc" id="reportDoc">',
+    `<div class="report-doc" id="reportDoc" data-report-blank="${blank?'true':'false'}">`);
+  if(!blank) return marked;
+  return marked.replace('<div class="rpt-body-flow">',
+    `<div class="alert warn" data-blank-form="true" style="margin:10px 0"><b>Blank form — no records in this period.</b>
+      <span class="small">Nothing in the register, visits, requests or expenditure matches this report's period and scope. The figures below are the empty form, not a measured zero; they must not be read as results.</span></div><div class="rpt-body-flow">`);
+}
+
 function renderReportView(user, params){
   const rec = params.id ? REPORTS.archive(user,{}).find(r=>r.id===params.id) : null;
   if(params.id&&!rec) return emptyState('Report unavailable','This report cannot be found in your authorised archive.','lock');
@@ -896,8 +918,28 @@ function renderReportView(user, params){
   if(!definition||!definition.caps.some(cap=>RBAC.has(user,cap))) return emptyState('Report unavailable','This report is not available to your account.','lock');
   const countyId = reportCountyForUser(user,rec?rec.countyId:params.countyId);
   const tblMode = (typeof isChartTableMode==='function' && isChartTableMode());
-  let html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
-  if(rec) html=html.replace('<div class="report-doc" id="reportDoc">','<div class="report-doc" id="reportDoc"><p><strong>Live reconstruction:</strong> current data, not a preserved historical report.</p>');
+  let html;
+  if(rec){
+    /* An archived report is shown as the document that was issued, provided its
+       content still matches the hash stored with it. A report whose preserved
+       copy is missing or altered is labelled a live reconstruction, with the
+       reason - it is never presented as the issued document. */
+    const preserved = REPORTS.preserved(rec);
+    if(preserved.ok){
+      html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
+      html = preserved.html.replace('<div class="report-doc" id="reportDoc"',
+        `<div class="report-doc" id="reportDoc" data-preserved="true" data-sha256="${preserved.sha256}"`);
+      html = html.replace('<div class="rpt-body-flow">',
+        `<div class="alert info" data-preserved-note="true" style="margin:10px 0"><b>Preserved report</b>
+          <span class="small">· generated ${fmtDateTime(rec.generatedAt)} · v${rec.version} · content hash ${esc(preserved.sha256.slice(0,16))}… verified. This is the document as issued, not a reconstruction.</span></div><div class="rpt-body-flow">`);
+    }else{
+      html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
+      html = html.replace('<div class="report-doc" id="reportDoc"',
+        `<div class="report-doc" id="reportDoc" data-preserved="false"><p data-reconstruction-reason="${esc(preserved.code||'report_snapshot_absent')}"><strong>Live reconstruction:</strong> ${esc(preserved.reason||'no preserved copy is stored')} This is current data, not a preserved historical report.</p>`);
+    }
+  }else{
+    html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
+  }
   const exportMenu = (typeof utilMenu==='function') ? utilMenu('Export & Print', [
     { label:'Print / Save PDF', icon:'download', act:'print' },
     { label:'Download Word (.docx)', icon:'file', act:'export-report-docx', attrs:`data-type="${esc(type||'')}" data-id="${esc(rec?.id||'')}" data-county-id="${esc(countyId||'')}" data-date="${esc(rec?.params?.date||params.date||'')}"` },
