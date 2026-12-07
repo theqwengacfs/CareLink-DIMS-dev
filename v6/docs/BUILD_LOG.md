@@ -14,7 +14,7 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
-## v6.11.5k — a refused takeover hands the account back, and writes are lease-fenced
+## v6.11.5m — a refused takeover hands the account back, and writes are lease-fenced
 
 ### Release notes
 
@@ -27,6 +27,7 @@
 - **Evidence.** `v6/test/session-and-single-client.js` (72 checks) drives both takeover commit orderings behind one-shot primary barriers, keeps the current/retired token matrix, adds valid-body write probes and the write fence (foreign lease refused with the root unchanged, reads still served, free lease re-taken). Both new behaviours were disabled in turn as negative controls and each failed the expected assertion before being restored.
 - **Reconciliation.** Production deploys `main`, which advanced separately on a partially different architecture. This change is a controlled port of the session-safety work and the Android policy onto current `main`; the rest of the older branch is preserved in Git at `29fb9b4` and still needs individual re-application. See `docs/audit/MAIN-137-INTEGRATION-REVIEW.md`.
 - **Not acceptance.** Synthetic handler/KV checks only: no real device, OEM transfer, multiple-instance/failover, in-flight replacement or authorized-workbook privacy check was performed.
+- **Recorded deployment.** Merged to `main` as pull request #140 (`a63f853`); Vercel production deployment `dpl_CTkm36dgY6ALFZrZV7YNSi4nyJTK` finished `READY` and `PROMOTED` for that commit on the development, testing and demonstration target described under *Deployment designation* below. The live host was not fetched from this environment (outbound access was limited to the repository hosts), so the served pages themselves were not re-verified after promotion.
 ## Deployment designation
 
 The hosting platform calls the Vercel `main` target **production**, and every
