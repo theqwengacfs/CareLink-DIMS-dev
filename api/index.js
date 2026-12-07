@@ -3325,10 +3325,14 @@ const LEASE_CHECK_EVERY_MS = 3000;
 /* Test seams: the bandwidth fixture resets its store between checks, so the cache
    must be clearable; nothing in production calls this. */
 function __resetLeaseCacheForTests() { _leaseCache.clear(); }
-async function sessionLeaseState(username, epoch) {
+async function sessionLeaseState(username, epoch, opts = {}) {
   const key = sessionLeaseKey(username, epoch);
   const hit = _leaseCache.get(key);
-  if (hit && Date.now() - hit.at < LEASE_CHECK_EVERY_MS) return { known: true, owner: hit.owner };
+  /* `fresh` is what a write asks for. The cache exists so that heartbeats and
+     other non-committing paths do not pay a KV read a turn; a write must not
+     commit on an answer that a takeover may already have invalidated, so it
+     reads the primary even when this instance answered a moment ago. */
+  if (!opts.fresh && hit && Date.now() - hit.at < LEASE_CHECK_EVERY_MS) return { known: true, owner: hit.owner };
   try {
     /* Read on the writable primary through the same path the rest of the API
        uses, so a lagging replica can never report the wrong lease owner. Outside
@@ -3370,16 +3374,19 @@ function rememberActingSession(sess) {
    releasing the lease, a provider that lost the write), a session that is no
    longer the account's owner could still commit. Checking the lease on the
    writable primary closes that gap for every write that goes through the state
-   save, at the cost of one cached lease read per writing request. Unknown
-   ownership fails closed: the alternative is committing a change on behalf of a
-   session whose ownership could not be established. */
+   save, at the cost of one primary lease read per writing request. That read is
+   deliberately not served from the lease cache: a cached positive can name an
+   owner a takeover has already replaced, and a fence that may be seconds stale
+   is not a fence. Reads, heartbeats and the lease writes themselves do not pay
+   this cost. Unknown ownership fails closed: the alternative is committing a
+   change on behalf of a session whose ownership could not be established. */
 async function assertActingSessionOwnsLease() {
   const ctx = requestSnapshot.getStore();
   const acting = ctx && ctx.acting;
   if (!acting) return;
   if (ctx.leaseOwnership === 'verified') return;
   let lease;
-  try { lease = await sessionLeaseState(acting.username, acting.epoch); }
+  try { lease = await sessionLeaseState(acting.username, acting.epoch, { fresh: true }); }
   catch (_e) { lease = { known: false, owner: null }; }
   if (!lease || !lease.known) {
     throw new CloudStorageError('session_store_unavailable', 'The session could not be verified before saving, so nothing was saved. Retry while connected.');
@@ -5538,6 +5545,10 @@ async function handleRequest(req, res) {
       if (job.received[index] !== chunkDigest) return sendJson(res, 409, { ok: false, code: 'master_chunk_conflict', error: 'A different chunk is already stored at this position. Restart the import.' });
       return sendJson(res, 200, { ok: true, uploadId: job.id, index, received: Object.keys(job.received).length, duplicate: true });
     }
+    /* The chunk itself is written to KV before the state save, so the fence has
+       to be checked here too: otherwise a superseded session could leave a
+       24-hour chunk behind on a request that is then refused at the save. */
+    await assertActingSessionOwnsLease();
     await writeKvString(masterChunkKey(job.id, index), data, { exSeconds: 86400 });
     job.received = job.received || {};
     job.received[index] = chunkDigest;

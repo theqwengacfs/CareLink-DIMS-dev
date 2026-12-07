@@ -148,4 +148,13 @@ async function loadHandler() {
   return mod.default;
 }
 
-module.exports = { makeKv, installKvFetch, makeBrowser, loadHandler, kvResponse };
+/* A second, independently evaluated copy of the handler. Two Vercel instances
+   share the KV store but not their module state - each has its own lease cache -
+   so a fence that only works inside one instance is not a fence. The query string
+   is what defeats the ESM module cache. */
+async function loadSecondHandler(tag = 'second') {
+  const mod = await import(path.resolve(__dirname, '..', '..', 'api', 'index.js') + '?instance=' + encodeURIComponent(tag));
+  return mod.default;
+}
+
+module.exports = { makeKv, installKvFetch, makeBrowser, loadHandler, loadSecondHandler, kvResponse };

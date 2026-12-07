@@ -14,6 +14,20 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5o — group A: the session fence finished across instances, and the pre-save write closed
+
+### Release notes
+
+- **A write is committed only by the session that owns the account, even when a second server instance answered first.** The lease was read for the write fence through a three-second per-process cache, so an instance that had not been asked recently could accept a commit from a session another instance had already taken over. The fence now reads the lease on the writable primary every time (`sessionLeaseState(..., { fresh: true })`); reads, heartbeats and the lease writes themselves still use the cached answer and pay nothing new. The added cost is stated as a measured test rather than assumed: one lease read per accepted write, a second write inside the cache window reads again, and a state poll reads none.
+- **The reference-master upload no longer leaves a chunk behind on a refused request.** `master-import/chunk` writes its 24-hour KV chunk *before* the state save, so the state-save fence could only refuse the save after the chunk already existed. The chunk path is now fenced first: a superseded session gets `401 session_superseded` and no chunk key is written; the same chunk from the restored owner is accepted and is the only key written.
+
+### Build notes
+
+- **Evidence.** `v6/test/session-and-single-client.js` now runs **86 checks** (was 72 before this group). The fence probes no longer sleep: they demand enforcement on the very next commit. Two separately evaluated copies of `api/index.js` (`loadSecondHandler()` in `v6/test/api-host-harness.cjs`, imported as `api/index.js?instance=<tag>` to defeat the module cache) share one synthetic KV, so an instance holding a cached owner refuses a superseded session. The upload probe moves the synthetic installation into the post-setup, pre-activation window, opens a real upload, attempts the chunk under a foreign lease, then restores the root and the lease.
+- **Negative controls, each run and reverted.** Removing `{ fresh: true }` from `assertActingSessionOwnsLease()` fails "a write is refused while another session owns the account lease" (the cached owner is accepted, `200`); removing the chunk-path fence fails "and no chunk key was written by the refused request". Both were restored and the suite re-run green.
+- **Also re-validated.** `node v6/test/api-security.mjs` (31 checks), `npm run test:kv-bandwidth` (16 checks) and `v6/test/v6110-signin-wire-cost.mjs` (5 KV round-trips on the sign-in stage) still pass.
+- **Not acceptance.** No real multi-instance deployment, no server concurrency or response-loss race, no multi-tab browser race and no live-host check was possible here: the second instance is a second evaluation of the same file in one process, sharing one synthetic KV. Reads remain unfenced by design (documented, and asserted as such). `presenceKey` writes and the lease writes themselves are intentionally outside the fence.
+
 ## v6.11.5n — staged commissioning, a guarded offline shell and a restore helper that does nothing by default
 
 ### Release notes

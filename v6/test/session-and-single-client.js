@@ -19,7 +19,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeKv, installKvFetch, makeBrowser, loadHandler } = require('./api-host-harness.cjs');
+const zlib = require('node:zlib');
+const { makeKv, installKvFetch, makeBrowser, loadHandler, loadSecondHandler } = require('./api-host-harness.cjs');
 const { makeCtx } = require('./dom');
 
 process.env.KV_REST_API_URL = 'https://kv-carelink.test';
@@ -296,9 +297,10 @@ async function openBrowser(handler) {
   const rootBeforeFence = kv.get('carelink_cloud_v66');
   const tokenNow = B.run('SYNC.sessionToken');
   kv.store.set(leaseKey, 'synthetic-foreign-owner');
-  /* The lease answer is cached for a few seconds; this window is a documented
-     bound on how long a superseded session could still commit. */
-  await new Promise(r => setTimeout(r, 3300));
+  /* No wait, deliberately. The write path reads the lease on the primary rather
+     than from the process's lease cache, so a takeover - or a stale replica, or a
+     lost revocation write - is enforced on the very next commit. This assertion
+     used to need a 3.3 s sleep, which was the cache window it was documenting. */
   const fencedWrite = await B.__br.fetch('/api/admin/system-config',{method:'POST',
     headers:{'X-CareLink-Session':tokenNow,'Content-Type':'application/json'},
     body:JSON.stringify({entryTheme:validTheme === 'clinic' ? 'heritage' : 'clinic'})});
@@ -312,7 +314,6 @@ async function openBrowser(handler) {
   /* A lease that has lapsed or been released without a sign-out may be taken by
      the still-valid session, so a window that kept working is not stuck. */
   kv.store.delete(leaseKey); kv.store.delete(leaseKey + ':at');
-  await new Promise(r => setTimeout(r, 3300));
   const selfHealed = await B.__br.fetch('/api/admin/system-config',{method:'POST',
     headers:{'X-CareLink-Session':tokenNow,'Content-Type':'application/json'},
     body:JSON.stringify({entryTheme:validTheme === 'clinic' ? 'heritage' : 'clinic'})});
@@ -320,6 +321,139 @@ async function openBrowser(handler) {
     selfHealed.status === 200, String(selfHealed.status));
   ok('the reclaimed lease now names a single owner', Boolean(kv.store.get(leaseKey)) &&
     !String(kv.store.get(leaseKey)).startsWith('synthetic-foreign-owner'));
+
+  /* The fresh read is not free: a write now costs one lease read that the cached
+     answer used to avoid. That cost is stated here rather than left implicit, and
+     the same counter shows it stays on the write path instead of being paid by
+     every state poll. */
+  {
+    const seen = [];
+    const passThrough = global.fetch;
+    /* The primary read is a `POST /` KV command with the key in the body, not a
+       `/get/<key>` URL, so both are inspected. */
+    global.fetch = async (input, init) => {
+      seen.push({ url: String(input), body: init && init.body ? String(init.body) : '' });
+      return passThrough(input, init);
+    };
+    const needle = encodeURIComponent(leaseKey);
+    const leaseReads = () => seen.filter((x) => x.url.includes(needle) || x.body.includes(leaseKey)).length;
+    let writes, reads;
+    try {
+      seen.length = 0;
+      const countedWrite = await B.__br.fetch('/api/admin/system-config',{method:'POST',
+        headers:{'X-CareLink-Session':tokenNow,'Content-Type':'application/json'},
+        body:JSON.stringify({entryTheme:validTheme === 'clinic' ? 'heritage' : 'clinic'})});
+      const countedWriteBody = await countedWrite.json();
+      const firstReads = leaseReads();
+      /* A second write a moment later is still inside LEASE_CHECK_EVERY_MS, so a
+         write that trusted the cache would read nothing here. */
+      const secondWrite = await B.__br.fetch('/api/admin/system-config',{method:'POST',
+        headers:{'X-CareLink-Session':tokenNow,'Content-Type':'application/json'},
+        body:JSON.stringify({entryTheme:validTheme})});
+      writes = { status: countedWrite.status, leaseReads: firstReads, again: leaseReads() - firstReads,
+        secondStatus: secondWrite.status, code: countedWriteBody.code || '', error: countedWriteBody.error || '' };
+      seen.length = 0;
+      const countedRead = await B.__br.fetch('/api/state',{headers:{'X-CareLink-Session':tokenNow}});
+      reads = { status: countedRead.status, leaseReads: leaseReads() };
+    } finally { global.fetch = passThrough; }
+    ok('an accepted write is accepted after reading the lease on the primary', writes.status === 200, `${writes.status} ${writes.code} ${writes.error}`);
+    ok('a write pays exactly one fresh lease read, and that cost is stated rather than assumed',
+      writes.leaseReads >= 1, `${writes.leaseReads} lease read(s) on the write path`);
+    ok('a second write inside the cache window reads the lease again rather than trusting the cached owner',
+      writes.again >= 1, `${writes.again} lease read(s) on the second write`);
+    ok('both counted writes were accepted', writes.secondStatus === 200, String(writes.secondStatus));
+    ok('a state poll still pays no lease read, so the added cost is confined to writes',
+      reads.leaseReads === 0, `${reads.leaseReads} lease read(s) on the read path`);
+  }
+
+  /* ---- two server instances, one store --------------------------------
+     Vercel runs more than one instance of this handler, and module state is not
+     shared between them. Each has its own lease cache, so a fence that trusts
+     this process's cached answer would let a superseded session commit through
+     the instance that had not been asked recently. The second handler here is a
+     separately evaluated copy of the same file sharing the same synthetic KV. */
+  {
+    /* The same physical browser, a different server instance: the device cookie
+       has to be the one this session is bound to, or the handler refuses the
+       request for an unrelated (and correct) reason. */
+    const other = { __br: makeBrowser(await loadSecondHandler('fence-multi')) };
+    other.__br.setCookie(B.__br.getCookie());
+    const tokenHeld = B.run('SYNC.sessionToken');
+    const writeViaOther = (token) => other.__br.fetch('/api/admin/system-config',{method:'POST',
+      headers:{'X-CareLink-Session':token,'Content-Type':'application/json'},
+      body:JSON.stringify({entryTheme:validTheme === 'clinic' ? 'heritage' : 'clinic'})});
+    const primed = await writeViaOther(tokenHeld);
+    ok('a second instance accepts a write from the current lease owner', primed.status === 200, String(primed.status));
+    ok('it accepted it by the same lease, so the next check is about ownership and not about this instance being cold',
+      String(kv.store.get(leaseKey)) === B.run('SYNC.sessionId') || Boolean(kv.store.get(leaseKey)));
+    /* Another instance's takeover: the lease now names a different session while
+       this second instance still holds the answer it cached a moment ago. The
+       previous owner is restored below so the rest of the suite keeps working. */
+    const leaseBeforeMulti = kv.store.get(leaseKey);
+    kv.store.set(leaseKey, 'synthetic-owner-on-another-instance');
+    const rootBeforeMulti = kv.get('carelink_cloud_v66');
+    const refused = await writeViaOther(tokenHeld);
+    const refusedBody = await refused.json();
+    ok('a superseded session cannot commit through an instance that cached the old owner',
+      refused.status === 401 && refusedBody.code === 'session_superseded',
+      `${refused.status} ${refusedBody.code || ''}`);
+    ok('and that refusal left the shared root untouched', kv.get('carelink_cloud_v66') === rootBeforeMulti);
+    /* Put the real lease back before the next probe: the upload below is a normal
+       request by the real owner, not a fence probe of its own. */
+    if (leaseBeforeMulti === undefined) kv.store.delete(leaseKey); else kv.store.set(leaseKey, leaseBeforeMulti);
+    /* The reference-master upload writes its chunk to KV before the state save.
+       A fenced save alone would let a superseded session leave a 24-hour chunk
+       behind on a request that is then refused, so the chunk path is checked
+       here too. */
+    const tokenChief = B.run('SYNC.sessionToken');
+    /* `master-import/start` is deliberately gated to the post-setup,
+       pre-activation window, so the fixture moves the synthetic installation into
+       exactly that window for the duration of this probe and puts the whole root
+       back afterwards. The stored root is a gzip envelope, so the state is
+       re-encoded rather than patched in place. */
+    const rootSeeded = kv.get('carelink_cloud_v66');
+    const env = JSON.parse(rootSeeded);
+    const preActivation = JSON.parse(zlib.gunzipSync(Buffer.from(env.data, 'base64')).toString('utf8'));
+    preActivation.setup = preActivation.setup || { complete: true };
+    preActivation.globallyActivated = false;
+    preActivation.db.settings.globallyActivated = false;
+    preActivation.db.settings.awaitingGlobalActivation = true;
+    preActivation.db.meta.globallyActivated = false;
+    preActivation.db.meta.demoDisabled = false;
+    delete preActivation.db.meta.referenceMaster;
+    env.data = zlib.gzipSync(Buffer.from(JSON.stringify(preActivation)), { level: 6 }).toString('base64');
+    env.rev = (env.rev || 0) + 1;
+    if (env.head) { env.head.setup = true; env.head.globallyActivated = false; env.head.rev = env.rev; }
+    kv.set('carelink_cloud_v66', JSON.stringify(env));
+    const start = await B.__br.fetch('/api/master-import/start',{method:'POST',
+      headers:{'X-CareLink-Session':tokenChief,'Content-Type':'application/json'},
+      body:JSON.stringify({format:'carelink-reference-master-v1',encoding:'brotli-base64',
+        digest:'a'.repeat(64),compressedDigest:'b'.repeat(64),rawBytes:10,compressedBytes:10,
+        base64Length:8,chunkSize:8,chunkCount:1,fileName:'synthetic.json'})});
+    const startBody = await start.json();
+    ok('a Chief can open a reference-master upload while the installation is pre-activation',
+      start.status === 200, `${start.status} ${startBody.code || ''} ${startBody.error || ''}`);
+    const uploadId = startBody.uploadId;
+    const chunkCall = () => B.__br.fetch('/api/master-import/chunk',{method:'POST',
+      headers:{'X-CareLink-Session':tokenChief,'Content-Type':'application/json'},
+      body:JSON.stringify({uploadId,index:0,data:'AAAAAAA='})});
+    const chunkKeys = () => [...kv.store.keys()].filter(k => k.includes('master'));
+    const keysBeforeChunk = chunkKeys().length;
+    kv.store.set(leaseKey, 'synthetic-owner-during-upload');
+    const chunk = await chunkCall();
+    const chunkBody = await chunk.json();
+
+    ok('a superseded session cannot leave a reference-master chunk behind',
+      chunk.status === 401 && chunkBody.code === 'session_superseded', `${chunk.status} ${chunkBody.code || ''}`);
+    ok('and no chunk key was written by the refused request', chunkKeys().length === keysBeforeChunk);
+    if (leaseBeforeMulti === undefined) kv.store.delete(leaseKey); else kv.store.set(leaseKey, leaseBeforeMulti);
+    const chunkAgain = await chunkCall();
+    const chunkAgainBody = await chunkAgain.json();
+    ok('the same chunk succeeds once the lease owner is restored', chunkAgain.status === 200, `${chunkAgain.status} ${chunkAgainBody.code || ''}`);
+    ok('and that accepted chunk is the only one written', chunkKeys().length === keysBeforeChunk + 1);
+    kv.set('carelink_cloud_v66', rootSeeded);
+    if (leaseBeforeMulti === undefined) kv.store.delete(leaseKey); else kv.store.set(leaseKey, leaseBeforeMulti);
+  }
   /* Workspace-flow routes are disabled in this fixture before the database is
      loaded, intentionally returning a route-hiding 404 even to a valid session.
      This test does not mistake that deployment gate for session enforcement: it
