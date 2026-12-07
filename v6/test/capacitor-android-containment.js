@@ -29,11 +29,17 @@ const capacitorPath = path.join(ROOT, 'capacitor.config.ts');
 const gradlePath = path.join(androidRoot, 'app', 'build.gradle');
 const activityPath = path.join(androidRoot, 'app', 'src', 'main', 'java', 'com', 'lomamofoundation', 'org', 'MainActivity.java');
 const instrumentationPath = path.join(androidRoot, 'app', 'src', 'androidTest', 'java', 'com', 'getcapacitor', 'myapp', 'ExampleInstrumentedTest.java');
+const variablesPath = path.join(androidRoot, 'variables.gradle');
+const backupRulesPath = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml', 'backup_rules.xml');
+const dataExtractionRulesPath = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml', 'data_extraction_rules.xml');
 const manifest = fs.readFileSync(manifestPath, 'utf8');
 const capacitor = fs.readFileSync(capacitorPath, 'utf8');
 const gradle = fs.readFileSync(gradlePath, 'utf8');
 const activity = fs.readFileSync(activityPath, 'utf8');
 const instrumentation = fs.readFileSync(instrumentationPath, 'utf8');
+const variables = fs.readFileSync(variablesPath, 'utf8');
+const backupRules = fs.readFileSync(backupRulesPath, 'utf8');
+const dataExtractionRules = fs.readFileSync(dataExtractionRulesPath, 'utf8');
 const APP_ID = 'com.lomamofoundation.org';
 const APP_ID_RE = APP_ID.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 let passed = 0;
@@ -48,6 +54,14 @@ function appAttribute(name) {
   const value = app[0].match(new RegExp(`android:${name}="([^"]+)"`));
   return value ? value[1] : null;
 }
+function excludesRoot(xml, section = xml) {
+  return ['root', 'device_root', 'external'].every((domain) =>
+    new RegExp(`<exclude\\s+domain="${domain}"\\s+path="\\."\\s*/>`).test(section));
+}
+function extractionSection(name) {
+  const section = dataExtractionRules.match(new RegExp(`<${name}\\b[\\s\\S]*?</${name}>`));
+  return section ? section[0] : '';
+}
 
 ok('the checked project is the Capacitor wrapper with bundled public assets',
   new RegExp(`appId:\\s*'${APP_ID_RE}'`).test(capacitor) && /webDir:\s*'public'/.test(capacitor));
@@ -58,6 +72,16 @@ ok('the Capacitor config, Android application ID, activity and instrumentation t
   instrumentation.includes(`assertEquals("${APP_ID}", appContext.getPackageName());`));
 ok('Android backup is explicitly disabled rather than left to a platform default',
   appAttribute('allowBackup') === 'false', `got ${appAttribute('allowBackup')}`);
+const targetSdk = Number((variables.match(/targetSdkVersion\s*=\s*(\d+)/) || [])[1]);
+ok('the selected wrapper targets Android 12+ and declares both backup policy resources',
+  targetSdk >= 31 && appAttribute('fullBackupContent') === '@xml/backup_rules' &&
+  appAttribute('dataExtractionRules') === '@xml/data_extraction_rules', `target SDK ${targetSdk || 'missing'}`);
+ok('legacy full-backup rules exclude every application storage root',
+  /<full-backup-content>/.test(backupRules) && excludesRoot(backupRules));
+ok('Android 12+ cloud backup excludes every application storage root',
+  excludesRoot(dataExtractionRules, extractionSection('cloud-backup')));
+ok('Android 12+ device transfer excludes every application storage root',
+  excludesRoot(dataExtractionRules, extractionSection('device-transfer')));
 ok('the wrapper explicitly refuses cleartext HTTP transport',
   appAttribute('usesCleartextTraffic') === 'false', `got ${appAttribute('usesCleartextTraffic')}`);
 
