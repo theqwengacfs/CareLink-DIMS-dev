@@ -259,8 +259,38 @@ function renderBudget(user){
       {label:'Effective from',render:b=>fmtDate(b.effectiveFrom)},
       {label:'Set by',render:b=>`<span class="small">${esc(userName(b.setBy).replace(/^Demo - /,''))}</span>`}
     ], rows),
-    {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'});
+    {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'})
+  + (typeof SPECIAL_BUDGETS!=='undefined' ? SPECIAL_BUDGETS_UI.section(user) : '');
 }
+
+const SPECIAL_BUDGETS_UI = {
+  section(user){
+    const countyId = user.countyId || 'kisumu';
+    const period = todayISO().slice(0,7);
+    const led = SPECIAL_BUDGETS.ledger(DB.db, user, {countyId, period});
+    const ev = SPECIAL_BUDGETS.evidenceAudit(DB.db, user, {countyId, period});
+    const end = SPECIAL_BUDGETS.monthEnd(DB.db, user, {countyId});
+    const body = !led.ok ? `<div class="alert warn" role="alert"><div><b>Special budget ledger not available to you</b><span class="small">${esc(led.msg)}</span></div></div>`
+      : `<div class="grid g3" style="margin-bottom:12px">
+          ${kpi('Registered lines', num(led.rows.length), `KES ${num(led.totals.budget)} for ${period}`, '', 'chart')}
+          ${kpi('Paid from the register', money(led.totals.paid), `${led.overBudget.length} line(s) over budget`, led.overBudget.length?'warn':'ok','receipt')}
+          ${kpi('Days to month end', num(end.ok?end.daysRemaining:0), end.ok?`KES ${num(end.committed)} committed and unpaid`:'', (end.ok&&end.daysRemaining<=5)?'warn':'info','calendar')}
+        </div>
+        ${table([
+          {label:'Line',render:r=>`<b>${esc((BUDGET_CATEGORIES.find(c=>c.id===r.line)||{}).name||r.line)}</b>`},
+          {label:'Budget',cls:'num',render:r=>money(r.budget)},
+          {label:'Version',cls:'num',render:r=>`v${r.version}`},
+          {label:'Paid',cls:'num',render:r=>r.spendReadable?money(r.paid):'<span class="muted xs">not readable</span>'},
+          {label:'Remaining',cls:'num',render:r=>r.spendReadable?money(r.remaining):'-'},
+          {label:'Missing receipts',cls:'num',render:r=>r.spendReadable?num(r.missingReceipt):'-'},
+        ], led.rows, {emptyMsg:'No special budget line is registered for this month.'})}
+        ${ev.ok ? `<div class="alert ${ev.totals.missingReceipt||ev.totals.missingProof?'warn':'info'}" role="status" style="margin-top:12px"><div><b>Evidence in the record for ${period}</b>
+          <span class="small">${num(ev.totals.count)} recorded entries · ${num(ev.totals.missingReceipt)} without a receipt (${money(ev.totals.missingReceiptAmount)}) · ${num(ev.totals.missingProof)} without a payment reference. ${esc(ev.note)}</span></div></div>`
+          : `<div class="xs muted" style="margin-top:12px">${esc(ev.msg)}</div>`}
+        <div class="xs muted" style="margin-top:8px">${esc(led.note)}</div>`;
+    return `<div style="margin-top:16px">${card(`Special budget ledger · ${period}`, body)}</div>`;
+  }
+};
 function renderProcurement(user){
   const suppliers = (typeof ADMIN_OPS!=='undefined') ? ADMIN_OPS.scopedList(user, 'adminOpsSuppliers') : [];
   const totalScheduled = suppliers.reduce((n,s)=>n+(Number(s.amount)||0),0);

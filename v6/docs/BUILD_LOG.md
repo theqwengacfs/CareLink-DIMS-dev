@@ -14,6 +14,23 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5x — group A: a special budget line is versioned, and the spend behind it is summed
+
+### Release notes
+
+- **A figure in force is not edited, it is superseded.** `specialBudgetLines` records every version of a special budget line: a change appends a new row that names the version it replaced (id, version, amount), who set it, when, and why. Setting the same figure twice writes nothing; changing a figure that is in force without a reason is refused; the older rows stay readable. Amounts are whole shillings, in KES, inside a stated ceiling.
+- **Spend is summed from the register, never typed.** For a county and month, spend is the total of the transactions already recorded, split into paid and open, with the amount that carries no receipt. The ledger compares the line in force against that spend, names the lines whose payments exceed the figure, and says plainly that neither side proves a payment.
+- **The evidence report lists what is missing, by department.** For each recorded entry in the month: whether there is a receipt, whether there is a payment reference, and which department it belongs to — with the totals for both kinds of gap. It carries no patient identifier, name or clinical detail, and states that it is not an audit opinion, an approval or evidence that money moved.
+- **The month boundary is stated, not forecast.** The page shows the days left in the month and the amount committed but unpaid. No figure is estimated; the only comparison is against the registered lines.
+- **Authority and scope are explicit.** Setting a line needs `finance.budget.manage`; reading spend needs `cost.view` or `finance.view`; the evidence report needs `finance.report` or `cost.ledger`; every call is confined to the caller's county, and a line owned by a department is visible to that department, to finance and to cost-ledger holders only.
+
+### Build notes
+
+- **Evidence.** New `v6/src/special_budgets.js`, a budget-page section, and `v6/test/special-budgets.js` (41 checks, in `test:all`): caregiver refused authority, first version naming its setter, identical figure not re-written, change-without-reason refused, version 2 naming version 1, the earlier row retained, the highest version in force, unreadable month / negative / fractional / over-ceiling amounts refused, out-of-county refused, spend summing the fixture's transactions with paid+open reconciling, the no-receipt amount, line-narrowed spend, a caregiver reading their own county but not another, the ledger row and totals, over-budget naming, the month boundary's day count and committed figure, the evidence audit's capability requirement, its counts and department grouping, no patient identifier in the payload, its limit statement, department-line visibility, and the page carrying the ledger, the boundary and the evidence line above the unchanged unverified warning.
+- **Negative controls, each run and reverted.** Removing the "changing a figure in force needs a reason" branch fails its assertion; removing the evidence capability check fails "a caregiver cannot read the evidence audit". Both restored, suite re-run green.
+- **Also re-validated.** `views.js` (all renders), `v6110-monday-procurement-protocol` (the food policy groups), `v64.js` (79/79), `dev-restore-safety.cjs` with `specialBudgetLines` added to the record restore set.
+- **Not acceptance.** This is a client-side ledger over the workspace document, not a server-owned double-entry system: it cannot stop an older client writing `budgets` directly, does not generate journals or postings, does not approve spending, and its reconciliation describes evidence rather than certifying it. The legacy `budgets` rows are untouched and remain labelled unverified. No real finance data was used.
+
 ## v6.11.5w — group A: admission status is a dated episode, not a form type
 
 ### Release notes
