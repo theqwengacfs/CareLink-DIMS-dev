@@ -39,6 +39,21 @@ safe sync/recovery, signed release and real-device accessibility/hardware tests.
 No Android SDK is available in this editing environment, so Gradle compilation
 and installation remain user-side acceptance work.
 
+## v6.11.5h — make the real Android smoke test assert the real app
+
+Review of the selected Capacitor wrapper found that the template instrumentation
+test was still asserting `com.getcapacitor.app`, while Capacitor configuration,
+Gradle, namespace and `MainActivity` all identify the actual application as
+`com.lomamofoundation.org`. This would turn a routine Android instrumentation
+run into a false failure before it tested any app behavior.
+
+The smoke assertion now expects `com.lomamofoundation.org`. The Android
+containment gate now has **eight** checks and makes the Capacitor config, Gradle
+application ID/namespace, activity package and instrumentation assertion agree.
+A control that restores the template assertion fails the named package-agreement
+check. The test is source-level evidence only: Android SDK/Gradle execution,
+installation and device behavior remain unrun and required before release.
+
 ## v6.11.5f — resolve the dependency advisory; make the open gates truthful
 
 **Dependency evidence.** Both `npm audit --omit=dev` and the full audit found
