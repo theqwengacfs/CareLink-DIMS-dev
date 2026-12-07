@@ -14,6 +14,21 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5ae — items 2/18: an encounter is history, and a form belongs to the patient who signed it
+
+### Release notes
+
+- **Deleting a visit was allowed; deleting a verified form was not.** `clinicalPatchPolicy` refused a delete of a patient record once support had started (`clinical_history_retained`), and the form lifecycle refused the delete of a verified sheet, but nothing applied to `visits` or `encounters`: any clinical writer could delete a home visit and its summary with one patch, and the row left no history. Both are now refused with `clinical_history_retained`, and the row is returned unchanged in the state a client reads.
+- **The half of the hazard that was still open.** The same writer who was refused the *delete* of a verified form could still **re-bind** it: `{patientId: other}` on an existing `formRecords` row moved a signed LMMK 001 sheet onto a different patient while leaving the row, its status and its verifier intact. That is worse than a delete, because nothing looks wrong afterwards. An encounter, a form record and a document upload now refuse a patient re-bind (`clinical_record_rebind_denied` / `form_patient_rebind_denied`) and an identifier rewrite (`…_identity_rewrite_denied`), for every status including `verified`. A sheet entered against the wrong person is **discarded and re-entered** — the existing lifecycle rule still allows discarding an unverified form — which leaves a gap in numbering but no evidence attached to the wrong household.
+- **The rule is precise.** Re-stating the same patient on an update is not a re-bind (the client's re-intake loop rewrites a row's `cycleId` and re-sends `patientId`), an ordinary field correction is still accepted and stored, a new encounter can still be recorded, and collections outside the rule keep their existing behaviour. History is not a privilege: an MCM and a county administrator are refused the same delete. A refusal names the reason and does not echo the attempted values.
+
+### Build notes
+
+- **Evidence.** `v6/test/clinical-record-identity.mjs` (**36 checks**, hosted API): visit and encounter delete refused with the row byte-identical afterwards; re-bind and identifier rewrite refused for both; a form at draft/returned/submitted/verified cannot be re-bound or renamed, while the verified one's delete still fails by the lifecycle rule and an unverified one may still be discarded; a document cannot be moved; same-patient updates, field corrections and new records still work; `requests` deletion unchanged; MCM and county administrator refused alike; no echo, and the refused row still present in client reads. In `test:all`.
+- **Negative controls, each run and reverted.** Not applying the rule fails *"visits: a recorded encounter cannot be deleted"* with an empty rejection list. Keeping the delete rule but removing the re-bind rule fails *"visits: an encounter cannot be moved to another patient"*. Giving the form its generic reason fails *"a draft form cannot be re-bound to another patient"* with `clinical_record_rebind_denied`. All three exit 1.
+- **Also re-validated.** `api-security.mjs` (31), `clinical-api.mjs` (32 policy groups), `collection-authority.mjs` (21 governed collections), `cycle-file-api.mjs`, `volunteer-form-authority.mjs` (21 groups).
+- **Still open.** Field edits to an existing encounter are still accepted and no correction trail exists for them — the audit records *that* a patch was applied, not what the earlier values were, so a silently rewritten summary remains possible. `formRecords` evidence is still a row in the shared state rather than server-owned storage, documents have no malware scanning or per-document audience, and nothing here is a clinical review of whether a recorded visit is accurate. Synthetic evidence only; no real visit, form, patient, account or device was used.
+
 ## v6.11.5ad — item 8: an admission ledger, so a closed episode is still answerable
 
 ### Release notes
