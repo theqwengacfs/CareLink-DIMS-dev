@@ -5,8 +5,9 @@ run(`DB.load(); DB.seedDemo(); AUTH.logout(); AUTH.login('coord.nyalenda','LOMAM
   DB.db.handoverPackets=[{id:'h-test',countyId:AUTH.user.countyId,staffName:'<script>bad</script>',relieverName:'Test',status:'accepted',signatures:{supervisor:true},scopedConsoleGranted:true}];`);
 const before=run(`JSON.stringify(DB.db.handoverPackets)`);
 const html=run(`contentFor('handover',{},AUTH.user)`);
-assert.match(html,/Handover creation and acceptance paused/);
-assert.match(html,/unverified/i);
+assert.match(html,/Delegation &amp; role handover/);
+assert.match(html,/not authority/i);
+assert.match(html,/No delegations recorded for you/);
 assert.doesNotMatch(html,/<script>bad<\/script>/);
 assert.match(html,/&lt;script&gt;bad/);
 for(const action of ['handover-new-modal','handover-new-save','handover-accept']) run(`ACTIONS[${JSON.stringify(action)}]({id:'h-test'})`);
@@ -19,5 +20,5 @@ assert.equal(run(`DELEGATION.issue(AUTH.user,{delegateId:'other',caps:['system.r
 assert.equal(run(`DELEGATION.revoke(AUTH.user,'d-test').ok`),false);
 for(const action of ['delegation-issue','delegation-revoke']) run(`ACTIONS[${JSON.stringify(action)}]({id:'d-test'})`);
 assert.equal(run('JSON.stringify(DB.db.delegations)'),delegations);
-assert.match(run('renderDelegation(AUTH.user)'),/Delegation paused/);
-console.log('handover-containment: stale actions and client grants paused; legacy entries retained');
+assert.match(run('renderDelegation(AUTH.user)'),/Delegation review/);
+console.log('handover-containment: stale actions and client grants grant nothing; legacy entries retained as history');

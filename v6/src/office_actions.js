@@ -19,6 +19,13 @@ function patientOptions(user){
   return repo.patientList(user).slice(0,200).map(p=>({v:p.id,l:`${p.code} · ${p.name.slice(0,28)}`}));
 }
 function openPatientPicker(kind, patientId){
+  /* The picker is opened from a card or a patient row; a volunteer may only
+     ever reach a home visit, and an unregistered one reaches nothing. */
+  const reg=FORMSX.volunteerRegistration(AUTH.user);
+  if(reg.restricted && !reg.kinds.includes(kind))
+    return toast('Not available to this account', reg.registered
+      ? 'A registered CHW enters home-visit forms only.'
+      : reg.msg, 'err');
   const opts=patientOptions(AUTH.user);
   if(!opts.length) return toast('No patients in scope','Your role has no patient in its scope.','err');
   openModal({title:'Choose the patient', sub:FORM_KINDS[kind]?.title||'', narrow:true,
@@ -34,7 +41,9 @@ const FORMS_ACTIONS = {
   /* ---------------- paper forms ---------------- */
   'new-form':(d)=>openPatientPicker(d.kind, d.patient),
   'new-form-for':(d)=>{
-    const kinds=Object.values(FORM_KINDS);
+    const reg=FORMSX.volunteerRegistration(AUTH.user);
+    const kinds=Object.values(FORM_KINDS).filter(k=>!reg.restricted||reg.kinds.includes(k.id));
+    if(!kinds.length) return toast('No form can be entered', reg.msg, 'err');
     openModal({title:'Choose the form', sub:'The patient is already chosen.', narrow:true,
       body:`<div class="col" style="gap:8px">${kinds.map(k=>`<button class="btn btn-ghost btn-block" style="justify-content:flex-start" data-act="choose-form-type" data-kind="${k.id}" data-patient="${esc(d.patient)}">
         ${ic('clipboard',15)}<span style="text-align:left"><b>${esc(k.short)}</b><br><span class="xs muted">${esc(k.code)}</span></span></button>`).join('')}</div>`,

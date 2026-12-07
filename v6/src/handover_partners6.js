@@ -167,11 +167,36 @@ const HANDOVER_PARTNERS = {
     this.ensureStore();
     const packets=(Array.isArray(DB.db.handoverPackets)?DB.db.handoverPackets:[])
       .filter(h=>h && (isGlobal(user) || (user.countyId && h.countyId===user.countyId)));
-    return pageHead('Leave & role handover review',
-      'Retained legacy entries need authorized provenance review; this is not an approved delegation workflow.',
-      `<button class="btn btn-sm btn-ghost" data-act="go" data-v="leave">${ic('calendar',15)} Leave & Field Roster</button>`)
-      + `<div class="alert warn" role="alert"><div><b>Handover creation and acceptance paused</b><span class="small">A legacy acceptance could mark supervisor approval, signature and access without verifying them. Stored flags do not prove approval, identity, custody or access. Use the authorized manual process; prior entries are preserved. Secure signed-document upload is not configured.</span></div></div>`
-      + card('Retained handover entries · unverified', table([
+    const now = new Date().toISOString();
+    const mine = (()=>{ try{ return DELEGATION.list(DB.db, user, now); }catch(_e){ return []; } })();
+    const statusBadge = (st) => badge(
+      st==='active'?'Active':st==='approved'?'Approved · awaiting reliever':st==='awaiting_reliever'?'Awaiting reliever':st==='draft'?'Awaiting approval':st==='expired'?'Expired':st==='revoked'?'Revoked':'Recorded',
+      st==='active'?'b-ok':st==='draft'||st==='awaiting_reliever'||st==='approved'?'b-warn':st==='expired'?'b-neutral':'b-crit');
+    return pageHead('Delegation & role handover',
+      'A handover is a dated, bounded grant: named duties, named areas, a named supervisor, an approval date, the reliever\'s acceptance, and a revocation that takes effect at once.',
+      `<button class="btn btn-sm btn-ghost" data-act="go" data-v="leave">${ic('calendar',15)} Leave & Field Roster</button>
+       ${RBAC.can(user,'handover.use').ok?`<button class="btn btn-sm btn-primary" data-act="delegation-new">${ic('key',15)} New delegation</button>`:''}`)
+      + card('Current and past delegations', table([
+        {label:'Covering for',render:d=>`<div class="cellname">${esc(d.absentName||d.absentUsername)}<span class="sm">${esc(d.relieverName||d.relieverUsername)} relieving</span></div>`},
+        {label:'Period',render:d=>`${esc(d.from)} – ${esc(d.to)}`},
+        {label:'Duties',render:d=>`<span class="small">${(d.duties||[]).map(x=>esc((DELEGATION.DUTIES[x]||x))).join('; ')}</span>`},
+        {label:'Areas',render:d=>`<span class="small">${(d.areas||[]).map(a=>esc(areaName(a))).join(', ')}</span>`},
+        {label:'Status',render:d=>statusBadge(d.computedStatus||DELEGATION.status(d, now))},
+        {label:'Approved',render:d=>d.approval?`${esc(fmtDate(d.approval.at))}<span class="xs muted"> ${esc(d.approval.byName||d.approval.by)}</span>`:'<span class="muted">Not approved</span>'},
+        {label:'Accepted',render:d=>d.acceptance?`${esc(fmtDate(d.acceptance.at))}<span class="xs muted"> ${esc(d.acceptance.byName||d.acceptance.by)}</span>`:'<span class="muted">Not accepted</span>'},
+        {label:'',cls:'act',render:d=>{
+          const st = d.computedStatus||DELEGATION.status(d, now);
+          const acts = [];
+          if(st==='draft') acts.push(`<button class="btn btn-xs btn-primary" data-act="delegation-approve" data-id="${esc(d.id)}">Approve</button>`);
+          if((st==='approved'||st==='awaiting_reliever') && d.acceptance===null && String(d.relieverUsername).toLowerCase()===String(user.username).toLowerCase())
+            acts.push(`<button class="btn btn-xs btn-primary" data-act="delegation-accept" data-id="${esc(d.id)}">Accept duties</button>`);
+          if(st!=='revoked' && st!=='expired' && (RBAC.has(user,'hr.leave.approve')||String(d.supervisorUsername).toLowerCase()===String(user.username).toLowerCase()||RBAC.has(user,'org.manage')))
+            acts.push(`<button class="btn btn-xs btn-ghost" data-act="delegation-revoke" data-id="${esc(d.id)}">Revoke</button>`);
+          return acts.join(' ')||'—';
+        }}
+      ], mine, {emptyMsg:'No delegations recorded for you, your reliever or your supervision.'}),
+      {foot:'<span>Only an approved, accepted delegation inside its dates grants anything. Expiry is computed from today, not from a stored flag, and a revocation is immediate.</span>'})
+      + card('Retained legacy handover entries · not authority', table([
         {label:'Reference',render:h=>esc(h.id||'Not recorded')},
         {label:'Category',render:h=>esc(h.kind||'Not recorded')},
         {label:'Outgoing / reliever',render:h=>`${esc(h.staffName||'Not recorded')} → ${esc(h.relieverName||'Not recorded')}`},
@@ -179,7 +204,7 @@ const HANDOVER_PARTNERS = {
         {label:'Recorded details',render:h=>`<span class="small">${esc(h.deliverables||h.ppeCustody||'Not recorded')}</span>`},
         {label:'Stored status',render:h=>esc(h.status||'Not recorded')}
       ],packets,{emptyMsg:'No retained handover entries in this view.'}),
-      {sub:'These entries are not evidence of a signed form, an approved absence or a server-enforced grant.'});
+      {sub:'These entries are text somebody typed. They carry no dated approval and grant no access; they are kept as history.'});
   },
 
   /* =====================================================================

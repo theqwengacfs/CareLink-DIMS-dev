@@ -23,6 +23,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
 import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,cancelWorkspaceFlow} from './workspace-flows.mjs';
+import {computePublicStatistics} from './public-statistics.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -2135,6 +2136,78 @@ const FORM_VERIFY_ROLES = new Set(['assistant', 'chief', 'coordinator', 'countya
 const FORM_VERIFIED_STATUSES = new Set(['verified']);
 const FORM_ATTEST_FIELDS = ['verifiedBy', 'verifiedAt', 'verification'];
 
+/* Volunteer authority is a registration record, not a role label. `chw` sits
+   in FORM_CREATE_ROLES, so before this gate anyone could hand a `chw` seat to a
+   stranger, or keep a departed volunteer's login alive, and the server would
+   still let it enter paper forms across the whole county. A volunteer now
+   needs a dated registration naming who registered them and which areas they
+   cover, and may enter only the tasks that registration covers. CareLink
+   models one volunteer role today (`chw`); `chv` and `chp` are accepted spellings
+   of the same kind so a county that labels its cadre differently still has to
+   produce a record rather than inheriting rights from the label. */
+const VOLUNTEER_ROLES = new Set(['chw']);
+const VOLUNTEER_KINDS = new Set(['chv', 'chw', 'chp']);
+/* A home visit is the community task. Every other paper form in the catalogue
+   (patient/minor assessment, hospital outpatient, hospital inpatient,
+   discharge) is a facility or intake record and stays a staff task. */
+const VOLUNTEER_FORM_KINDS = new Set(['home_visit']);
+
+/* Who may record a volunteer registration. The community supervisor and the
+   county's clinical lead may register a CHW inside their own county; account
+   administrators already hold the users collection. The registrar is taken
+   from the session, never from the patch, and the date is the server's. */
+const VOLUNTEER_REGISTRAR_ROLES = new Set(['coordinator', 'mcm', 'countyadmin', 'chief']);
+const VOLUNTEER_REGISTRATION_STATUSES = new Set(['active', 'suspended', 'ended']);
+
+/* Returns '' when `patch` is a volunteer registration this session may write,
+   otherwise the refusal reason. Only registrars reach this; everyone else is
+   refused by the ordinary user-record rule. */
+function volunteerRegistrationRefusal(state, sess, patch, scope) {
+  if (!patch || patch.c !== 'users') return 'not_volunteer_registration';
+  if (!VOLUNTEER_REGISTRAR_ROLES.has(scope.roleId)) return 'volunteer_registrar_required';
+  const target = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find((u) => u && String(u.id) === String(patch.id));
+  if (!target) return 'volunteer_target_unknown';
+  if (String(target.roleId || '') !== 'chw') return 'volunteer_target_not_chw';
+  if (String(target.countyId || '') !== String(scope.countyId || '') && !SYSTEM_ADMIN_ROLES.has(scope.roleId)) {
+    return 'volunteer_registrar_out_of_county';
+  }
+  const reg = patch.set?.volunteer;
+  if (!reg || typeof reg !== 'object' || Array.isArray(reg)) return 'volunteer_registration_invalid';
+  const kind = String(reg.kind || '').toLowerCase();
+  const areas = Array.isArray(reg.areas) ? reg.areas.filter((a) => a != null).map((a) => clipString(a, 80)) : [];
+  const status = String(reg.status || 'active');
+  if (!VOLUNTEER_KINDS.has(kind) || kind !== String(target.roleId) || !areas.length
+    || !VOLUNTEER_REGISTRATION_STATUSES.has(status)) return 'volunteer_registration_invalid';
+  return '';
+}
+
+function volunteerFormRefusal(state, account, scope, next) {
+  if (!VOLUNTEER_ROLES.has(scope.roleId)) return '';
+  const reg = account && account.volunteer;
+  if (!reg || typeof reg !== 'object' || Array.isArray(reg)) return 'volunteer_not_registered';
+  const kind = String(reg.kind || '').toLowerCase();
+  const areas = Array.isArray(reg.areas) ? reg.areas.filter((a) => a != null).map((a) => String(a)) : [];
+  const registeredBy = String(reg.registeredBy || '').trim();
+  const registeredAt = String(reg.registeredAt || '').trim();
+  if (!VOLUNTEER_KINDS.has(kind) || kind !== String(scope.roleId)
+    || !registeredBy || !/^\d{4}-\d{2}-\d{2}/.test(registeredAt) || !areas.length) {
+    return 'volunteer_registration_invalid';
+  }
+  if (reg.status != null && String(reg.status) !== 'active') return 'volunteer_registration_inactive';
+  /* Only the registration covers a task; an unlabelled record is not a
+     community task by default. */
+  if (!VOLUNTEER_FORM_KINDS.has(String(next.kind || ''))) return 'volunteer_task_denied';
+  const patient = (Array.isArray(state.db?.patients) ? state.db.patients : [])
+    .find((p) => p && String(p.id) === String(next.patientId));
+  if (!patient) return 'volunteer_patient_unknown';
+  if (String(patient.countyId || '') !== String(scope.countyId || '')
+    || !areas.includes(String(patient.areaId || ''))) {
+    return 'volunteer_area_denied';
+  }
+  return '';
+}
+
 /* The narrow denial check this replaces only caught an explicit account-level
    `form.create` deny. A role without `form.verify` could still write
    `status:'verified'` and have the store accept an attestation the person had
@@ -2155,6 +2228,12 @@ function formAuthorityRefusal(state, sess, patch) {
   const malformedDeny = denied != null && !Array.isArray(denied);
   const denies = (cap) => malformed || malformedDeny
     || deniedList.some((d) => d === cap || d === 'form.*' || d === '*');
+
+  /* A volunteer gate runs before the role-based branches: an unregistered or
+     out-of-area volunteer needs no capability to be refused, and a registered
+     one still cannot verify, reopen or delete outside the tasks it covers. */
+  const volunteerRefusal = volunteerFormRefusal(state, account, scope, next);
+  if (volunteerRefusal) return volunteerRefusal;
 
   const wasVerified = Boolean(current && FORM_VERIFIED_STATUSES.has(String(current.status)));
   const becomesVerified = FORM_VERIFIED_STATUSES.has(String(next.status));
@@ -3388,10 +3467,14 @@ const LEASE_CHECK_EVERY_MS = 3000;
 /* Test seams: the bandwidth fixture resets its store between checks, so the cache
    must be clearable; nothing in production calls this. */
 function __resetLeaseCacheForTests() { _leaseCache.clear(); }
-async function sessionLeaseState(username, epoch) {
+async function sessionLeaseState(username, epoch, opts = {}) {
   const key = sessionLeaseKey(username, epoch);
   const hit = _leaseCache.get(key);
-  if (hit && Date.now() - hit.at < LEASE_CHECK_EVERY_MS) return { known: true, owner: hit.owner };
+  /* `fresh` is what a write asks for. The cache exists so that heartbeats and
+     other non-committing paths do not pay a KV read a turn; a write must not
+     commit on an answer that a takeover may already have invalidated, so it
+     reads the primary even when this instance answered a moment ago. */
+  if (!opts.fresh && hit && Date.now() - hit.at < LEASE_CHECK_EVERY_MS) return { known: true, owner: hit.owner };
   try {
     /* Read on the writable primary through the same path the rest of the API
        uses, so a lagging replica can never report the wrong lease owner. Outside
@@ -3433,16 +3516,19 @@ function rememberActingSession(sess) {
    releasing the lease, a provider that lost the write), a session that is no
    longer the account's owner could still commit. Checking the lease on the
    writable primary closes that gap for every write that goes through the state
-   save, at the cost of one cached lease read per writing request. Unknown
-   ownership fails closed: the alternative is committing a change on behalf of a
-   session whose ownership could not be established. */
+   save, at the cost of one primary lease read per writing request. That read is
+   deliberately not served from the lease cache: a cached positive can name an
+   owner a takeover has already replaced, and a fence that may be seconds stale
+   is not a fence. Reads, heartbeats and the lease writes themselves do not pay
+   this cost. Unknown ownership fails closed: the alternative is committing a
+   change on behalf of a session whose ownership could not be established. */
 async function assertActingSessionOwnsLease() {
   const ctx = requestSnapshot.getStore();
   const acting = ctx && ctx.acting;
   if (!acting) return;
   if (ctx.leaseOwnership === 'verified') return;
   let lease;
-  try { lease = await sessionLeaseState(acting.username, acting.epoch); }
+  try { lease = await sessionLeaseState(acting.username, acting.epoch, { fresh: true }); }
   catch (_e) { lease = { known: false, owner: null }; }
   if (!lease || !lease.known) {
     throw new CloudStorageError('session_store_unavailable', 'The session could not be verified before saving, so nothing was saved. Retry while connected.');
@@ -3558,6 +3644,67 @@ const MASTER_PROTECTED_KEYS = new Set([
   ...careWorkflow.OWNED, ...devotionRules.OWNED,
 ]);
 
+
+/* ---- care-cycle file: sealed manifests and an append-only access chain ----
+   A care-cycle file is evidence. Once issued it must be citable (an id and a
+   version), must not change under the same id (a content digest), and every
+   person who opened or tried to open it must be recorded in a way that removing
+   or reordering an entry is detectable rather than silent. The chain covers
+   entries written from this build onwards; a pre-existing, unchained prefix is
+   sealed into the first chained entry so it cannot be edited afterwards either. */
+function cycleFileCanonical(value) {
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = walk(v[k]);
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(walk(value));
+}
+function cycleFileDigest(payload) {
+  return crypto.createHash('sha256').update(cycleFileCanonical(payload)).digest('hex');
+}
+function cycleAccessHash(prevHash, entry) {
+  const { hash: _ignored, ...body } = entry;
+  return crypto.createHash('sha256').update(String(prevHash || '') + cycleFileCanonical(body)).digest('hex');
+}
+function cycleAccessLegacySeal(list) {
+  return 'legacy:' + crypto.createHash('sha256').update(cycleFileCanonical(list)).digest('hex');
+}
+/* Verifies the chain. Returns { ok, legacy, chained, reason } and never throws. */
+function verifyCycleAccessChain(list) {
+  if (!Array.isArray(list)) return { ok: false, reason: 'not_a_list', legacy: 0, chained: 0 };
+  const first = list.findIndex((e) => e && typeof e.hash === 'string' && e.hash);
+  const legacy = first < 0 ? list.length : first;
+  const expectedFirst = legacy ? cycleAccessLegacySeal(list.slice(0, legacy)) : 'genesis';
+  if (first < 0) return { ok: true, legacy, chained: 0 };
+  let prev = expectedFirst;
+  for (let i = first; i < list.length; i++) {
+    const entry = list[i];
+    if (!entry || typeof entry !== 'object') return { ok: false, reason: 'entry_missing', legacy, chained: i - first };
+    if (entry.prevHash !== prev) return { ok: false, reason: 'link_broken', legacy, chained: i - first };
+    if (cycleAccessHash(entry.prevHash, entry) !== entry.hash) return { ok: false, reason: 'entry_altered', legacy, chained: i - first };
+    prev = entry.hash;
+  }
+  return { ok: true, legacy, chained: list.length - first };
+}
+function appendCycleAccess(state, record) {
+  const list = state.cycleFileAccess;
+  const chained = list.filter((e) => e && typeof e.hash === 'string' && e.hash);
+  const legacyCount = list.length - chained.length;
+  const prevHash = chained.length
+    ? chained[chained.length - 1].hash
+    : (legacyCount ? cycleAccessLegacySeal(list.slice(0, legacyCount)) : 'genesis');
+  const entry = { ...record, seq: list.length + 1, prevHash };
+  entry.hash = cycleAccessHash(prevHash, entry);
+  list.push(entry);
+  return entry;
+}
+const CYCLE_FILE_LIMIT = 200;
+
 function retainsClinicalHistory(db={}) {
   return (db.patients||[]).some(p=>p?.demo!==true&&p?.synthetic!==true)||
     careWorkflow.OWNED.some(key=>Array.isArray(db[key])&&db[key].length>0);
@@ -3570,6 +3717,10 @@ const PRIVILEGED_USER_FIELDS = new Set([
   'roleId', 'countyId', 'areaIds', 'departmentId', 'jobTitle', 'seatTier', 'unconfirmed',
   'permissions', 'permOverrides', 'scopes', 'status', 'active', 'username', 'mustChange', 'demo',
   'consoles', 'extraRoles', 'deptId', 'hash', 'salt',
+  /* A volunteer registration confers form-entry authority, so it is
+     access-granting: a volunteer must never be able to register itself, and a
+     mixed profile edit that tries is refused rather than partly applied. */
+  'volunteer',
 ]);
 
 function safeObject(obj) {
@@ -4427,14 +4578,13 @@ async function handleRequest(req, res) {
      Do not return hidden counts, suppression reasons, register size or stale
      labels to an anonymous caller while governance is being designed. */
   if (route === 'public/statistics' && method === 'GET') {
-    const figures = {};
-    for (const key of ['patientsDischargedHealthy','activeCaseload','homeVisitsThisYear',
-      'countiesServed','ministryAreasServed','departmentsOperating']) {
-      figures[key] = {value:null, suppressed:false, publishable:false,
-        reason:'Public statistics are unavailable pending provenance and publication review.'};
-    }
-    return sendJson(res, 200, {ok:true, source:'withheld', registerSize:null, figures,
-      note:'Public statistics are unavailable pending provenance, privacy and publication review.'});
+    /* The figures are computed from the register, then put through primary
+       suppression, complementary suppression and named review. Nothing here is
+       published unless a named reviewer released that exact figure, and a
+       release cannot make a small cell publishable. Whether anything is
+       released at all remains the Foundation's decision. */
+    const stats = computePublicStatistics({ db: state.db || {} }, { now: nowISO() });
+    return sendJson(res, 200, stats);
   }
 
   if (route === 'public/status' && method === 'GET') {
@@ -5601,6 +5751,10 @@ async function handleRequest(req, res) {
       if (job.received[index] !== chunkDigest) return sendJson(res, 409, { ok: false, code: 'master_chunk_conflict', error: 'A different chunk is already stored at this position. Restart the import.' });
       return sendJson(res, 200, { ok: true, uploadId: job.id, index, received: Object.keys(job.received).length, duplicate: true });
     }
+    /* The chunk itself is written to KV before the state save, so the fence has
+       to be checked here too: otherwise a superseded session could leave a
+       24-hour chunk behind on a request that is then refused at the save. */
+    await assertActingSessionOwnsLease();
     await writeKvString(masterChunkKey(job.id, index), data, { exSeconds: 86400 });
     job.received = job.received || {};
     job.received[index] = chunkDigest;
@@ -5801,11 +5955,84 @@ async function handleRequest(req, res) {
     // Never truncate access history to make room; require retention review.
     if(state.cycleFileAccess.length>=5000)
       return sendJson(res,503,{ok:false,error:'Access history is full; the manifest was not opened.'});
-    state.cycleFileAccess.push({id:crypto.randomUUID(),patientId,actorId:sess.userId,roleId:sess.roleId,at:nowISO()});
+    /* A record whose chain does not verify is not appended to: appending would
+       launder an altered history into a fresh-looking one. */
+    const chain=verifyCycleAccessChain(state.cycleFileAccess);
+    if(!chain.ok)
+      return sendJson(res,503,{ok:false,code:'cycle_file_audit_integrity_failed',error:'The access history did not verify, so nothing was opened or recorded.'});
+    /* The manifest is sealed: a version per patient, a digest over its content,
+       and a named issuer. Issuing the same patient again makes a new version
+       rather than changing the old one, because the old one is evidence. */
+    state.cycleFiles=Array.isArray(state.cycleFiles)?state.cycleFiles:[];
+    const previous=state.cycleFiles.filter(f=>f && f.patientId===patientId);
+    const version=(previous.reduce((max,f)=>Math.max(max,Number(f.version)||0),0) || 0)+1;
+    const payload={cycles:groups,unassigned,sources:names};
+    const file={
+      id:crypto.randomUUID(), patientId, version,
+      digest:cycleFileDigest(payload),
+      issuedAt:nowISO(),
+      issuedBy:{userId:sess.userId||'',username:sess.username||'',roleId:sess.roleId||'',deviceId:sess.deviceId||''},
+      payload,
+    };
+    state.cycleFiles.push(file);
+    if(state.cycleFiles.length>CYCLE_FILE_LIMIT) state.cycleFiles=state.cycleFiles.slice(-CYCLE_FILE_LIMIT);
+    const access=appendCycleAccess(state,{patientId,manifestId:file.id,outcome:'opened',
+      actorId:sess.userId,username:sess.username||'',roleId:sess.roleId,deviceId:sess.deviceId||'',at:nowISO()});
     appendServerAudit(state,sess.userId,'care.cycle_file_opened','care-cycle-file','scoped',
-      'Scoped care-cycle source manifest opened; identifiers and clinical text are omitted.');
-    await saveCloudState(state);
-    return sendJson(res,200,{ok:true,rev:state.rev||0,cycles:groups,unassigned,sources:names,auditRetentionLimit:5000});
+      `Scoped care-cycle source manifest v${version} sealed (${file.id.slice(0,8)}); identifiers and clinical text are omitted.`);
+    try { await saveCloudState(state); }
+    catch(e){
+      /* The manifest and its access entry are in memory only if the save failed;
+         do not report a sealed file that the shared source does not hold. */
+      return sendJson(res,503,{ok:false,code:'cycle_file_not_saved',error:'The sealed care-cycle file could not be saved, so it was not issued. Retry while connected.'});
+    }
+    return sendJson(res,200,{ok:true,rev:state.rev||0,
+      manifest:{id:file.id,version,digest:file.digest,issuedAt:file.issuedAt,issuedBy:file.issuedBy},
+      access:{seq:access.seq,hash:access.hash},
+      cycles:groups,unassigned,sources:names,auditRetentionLimit:5000});
+  }
+
+  /* Re-opening a sealed file by id. What is returned is the stored payload, and
+     only after its digest and the access chain verify; a mismatch is refused and
+     recorded rather than served. */
+  if (route === 'care/cycle-file' && method === 'GET') {
+    const sess=await getSession(state,req);
+    if(!sess) return sendJson(res,401,{ok:false,error:'Sign in required.'});
+    const id=String(urlObj.searchParams.get('id')||'');
+    if(!/^[a-f0-9-]{8,64}$/i.test(id)) return sendJson(res,400,{ok:false,error:'A care-cycle file id is required.'});
+    const files=Array.isArray(state.cycleFiles)?state.cycleFiles:[];
+    const file=files.find(f=>f && f.id===id);
+    if(!CLINICAL_READ_ROLES.has(sess.roleId) || !file) return sendJson(res,404,{ok:false,error:'Care-cycle file unavailable.'});
+    const visible=scopedDbForSession(state.db||{},state,sess);
+    const patient=(visible.patients||[]).find(p=>p && String(p.id)===file.patientId);
+    if(!patient) return sendJson(res,404,{ok:false,error:'Care-cycle file unavailable.'});
+    if(state.cycleFileAccess!==undefined && !Array.isArray(state.cycleFileAccess))
+      return sendJson(res,503,{ok:false,code:'cycle_file_audit_unavailable',error:'Access history is unavailable; the file was not opened.'});
+    state.cycleFileAccess=state.cycleFileAccess||[];
+    if(state.cycleFileAccess.length>=5000)
+      return sendJson(res,503,{ok:false,code:'cycle_file_audit_full',error:'Access history is full; the file was not opened.'});
+    const chain=verifyCycleAccessChain(state.cycleFileAccess);
+    if(!chain.ok)
+      return sendJson(res,503,{ok:false,code:'cycle_file_audit_integrity_failed',error:'The access history did not verify, so nothing was opened or recorded.'});
+    const recomputed=cycleFileDigest(file.payload);
+    if(recomputed!==file.digest){
+      appendCycleAccess(state,{patientId:file.patientId,manifestId:file.id,outcome:'refused_integrity',
+        actorId:sess.userId,username:sess.username||'',roleId:sess.roleId,deviceId:sess.deviceId||'',at:nowISO()});
+      appendServerAudit(state,sess.userId,'care.cycle_file_refused','care-cycle-file','scoped',
+        'A sealed care-cycle file failed its content digest and was not served.');
+      try { await saveCloudState(state); } catch(_e) {}
+      return sendJson(res,409,{ok:false,code:'cycle_file_integrity_failed',error:'This sealed file does not match its recorded digest. It was not served and the attempt was recorded.'});
+    }
+    const access=appendCycleAccess(state,{patientId:file.patientId,manifestId:file.id,outcome:'opened',
+      actorId:sess.userId,username:sess.username||'',roleId:sess.roleId,deviceId:sess.deviceId||'',at:nowISO()});
+    appendServerAudit(state,sess.userId,'care.cycle_file_opened','care-cycle-file','scoped',
+      `Sealed care-cycle manifest v${file.version} re-opened (${file.id.slice(0,8)}); identifiers and clinical text are omitted.`);
+    try { await saveCloudState(state); }
+    catch(_e){ return sendJson(res,503,{ok:false,code:'cycle_file_not_saved',error:'The access could not be recorded, so the file was not served.'}); }
+    return sendJson(res,200,{ok:true,rev:state.rev||0,verified:true,
+      manifest:{id:file.id,version:file.version,digest:file.digest,issuedAt:file.issuedAt,issuedBy:file.issuedBy},
+      cycles:file.payload.cycles,unassigned:file.payload.unassigned,sources:file.payload.sources,
+      access:{seq:access.seq,hash:access.hash},auditRetentionLimit:5000});
   }
 
   /* 6. Shared Online Database State & Field-Level Patch Merge */
@@ -6577,9 +6804,44 @@ async function handleRequest(req, res) {
         }
       }
 
+      let volunteerRegistrationOnly = false;
+      /* A volunteer registration is written by a named officer, not by the
+         volunteer. The registrar and the date come from the server so the
+         record cannot be back-dated into an earlier supervisor's tenure, and
+         only the `volunteer` field may ride along with it. */
+      if (p.c === 'users' && !canAdminAccounts && Object.hasOwn(safeObject(p.set), 'volunteer')) {
+        const ownScope = principalScope(state, sess);
+        const refusal = volunteerRegistrationRefusal(state, sess, p, ownScope);
+        const extra = Object.keys(safeObject(p.set)).filter((k) => k !== 'volunteer' && k !== 'id');
+        if (refusal || extra.length || p.del) {
+          rejected.push({ index, c: p.c, id: p.id, reason: refusal || 'volunteer_registration_denied' });
+          continue;
+        }
+        const reg = safeObject(p.set.volunteer);
+        const target = (Array.isArray(state.db.users) ? state.db.users : [])
+          .find((u) => u && String(u.id) === String(p.id));
+        p.set = { volunteer: {
+          kind: String(reg.kind || '').toLowerCase(),
+          areas: (Array.isArray(reg.areas) ? reg.areas : []).slice(0, 20).map((a) => clipString(a, 80)),
+          status: String(reg.status || 'active'),
+          /* Both the registrar and both dates are the server's. A browser-
+             supplied date would let a coordinator back-date a registration
+             into a period they did not supervise, and a browser-supplied
+             registrar would let them sign as somebody else. */
+          registeredBy: sess.username,
+          registeredByName: clipString(sess.name || sess.username, 120),
+          registeredAt: nowISO().slice(0, 10),
+          recordedAt: nowISO(),
+        }, id: p.id };
+        set = p.set;
+        volunteerRegistrationOnly = true;
+        appendServerAudit(state, sess.userId || sess.username, 'volunteer.registration_recorded', 'user', p.id,
+          `Volunteer ${p.set.volunteer.kind} registration recorded for ${String(target?.username || p.id).slice(0, 80)} covering ${p.set.volunteer.areas.length} area(s), status ${p.set.volunteer.status}.`);
+      }
+
       /* Access-granting changes to user records are reserved for account administrators;
          everyone else may only edit non-privileged fields on their own record. */
-      if (p.c === 'users' && !canAdminAccounts) {
+      if (p.c === 'users' && !canAdminAccounts && !volunteerRegistrationOnly) {
         const target = idx >= 0 ? col[idx] : null;
         const isSelf = target && (target.id === sess.userId || String(target.username || '').toLowerCase() === sess.username);
         if (p.del || !isSelf) { rejected.push({index,  c: p.c, id: p.id, reason: 'not_permitted' }); continue; }

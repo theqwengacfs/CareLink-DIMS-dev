@@ -439,6 +439,10 @@ const MONDAY_PROC = {
           : card('No retained processed plan','<p>No legacy output is recorded for this county. This does not establish that all departments submitted updates or that no decisions were made.</p>'));
     }
 
+    if(tab==='departments'){
+      body = MONDAY_UPDATES_UI.section(user,{countyId:selectedCounty,week:review.week});
+    }
+
     if(tab==='devotions'){
       const years=[...new Set([review.week.slice(0,4),CARE_RULES.addDays(review.week,4).slice(0,4)])];
       body=DEVOTION_RULES.inCounty(user,selectedCounty)?years.map(y=>this.devotionPanel(user,selectedCounty,review,Number(y))).join(''):deniedPanel('monday.meeting');
@@ -549,6 +553,7 @@ const MONDAY_PROC = {
     + `<div class="tabs">
         <button class="tab ${tab==='agenda'?'active':''}" data-act="go" data-v="monday" data-tab="agenda" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('clipboard',14)} Agenda, Proposals &amp; Notes</button>
         ${(canManageAgenda || isSecretaryRole || user.roleId==='mcm'&&user.countyId===selectedCounty) ? `<button class="tab ${tab==='secretary'?'active':''}" data-act="go" data-v="monday" data-tab="secretary" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('file',14)} Secretary &amp; Minutes Desk (${secPack.masterItems.length})</button>` : ''}
+        <button class="tab ${tab==='departments'?'active':''}" data-act="go" data-v="monday" data-tab="departments" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('users',14)} Departmental Updates</button>
         <button class="tab ${tab==='engine'?'active':''}" data-act="go" data-v="monday" data-tab="engine" data-county="${esc(selectedCounty)}" data-week="${review.week}">${ic('sparkles',14)} Legacy processing review</button>
         ${DEVOTION_RULES.inCounty(user,selectedCounty)?`<button class="tab ${tab==='devotions'?'active':''}" data-act="go" data-v="monday" data-tab="devotions" data-county="${esc(selectedCounty)}" data-week="${review.week}">Devotions &amp; roster</button>`:''}
         ${hasPatientScope?`<button class="tab ${tab==='concerns'?'active':''}" data-act="go" data-v="monday" data-tab="concerns" data-county="${esc(selectedCounty)}" data-week="${review.week}">Patient Concerns (${openConcerns.length})</button>
@@ -947,7 +952,74 @@ Object.assign(ACTIONS, {
   // Stale links must not manufacture approved requisitions with default
   // amounts, prechecked declarations or unverified policy tiers.
   'proc-req-modal': () => toast('Legacy requisition paused','Use the authorized manual process. Existing requisitions are preserved for review.','warn'),
-  'proc-req-save': () => toast('Legacy requisition paused','No requisition or approval was created.','warn')
+  'proc-req-save': () => toast('Legacy requisition paused','No requisition or approval was created.','warn'),
+
+  /* ---- departmental updates: one register, one chair decision, dated ---- */
+  'monday-dept-open': d => {
+    const county = String(d.county||AUTH.user.countyId||'kisumu');
+    const week = MONDAY_UPDATES.weekOf(d.week);
+    const dept = String(d.dept||'');
+    const rec = MONDAY_UPDATES.find(DB.db,{countyId:county,week,departmentId:dept});
+    const name = (DEPARTMENTS.find(x=>x.id===dept)||{}).name||dept;
+    openModal({title:`${rec?'Correct':'Record'} departmental update · ${name}`,sub:'An update is a department’s report for this sitting. It is not an approval, and nothing here records attendance or figures.',
+      body:`<div id="deptUpdateBox">
+        <input type="hidden" id="deptUpdateCounty" value="${esc(county)}">
+        <input type="hidden" id="deptUpdateWeek" value="${esc(week)}">
+        <input type="hidden" id="deptUpdateDept" value="${esc(dept)}">
+        <div class="field"><label>Departmental update *</label>
+          <textarea class="input" id="deptUpdateText" rows="6" required placeholder="What this department reports to the sitting: work done, what is blocked, what it asks the meeting for.">${esc(rec?rec.summary:'')}</textarea></div>
+        <div class="field"><label>${rec?'What changed, and why *':'Note for the register (optional)'}</label>
+          <input class="input" id="deptUpdateNote" value="" placeholder="${rec?'A correction keeps the wording it replaced.':'Recorded with your name and the date.'}"></div>
+        <div class="xs muted">Recorded against your account and today’s date. A correction never deletes the earlier text.</div>
+      </div>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="monday-dept-submit">${rec?'Save correction':'Record update'}</button>`});
+  },
+  'monday-dept-submit': () => {
+    const county=String((document.querySelector('#deptUpdateCounty')||{}).value||'').trim();
+    const week=String((document.querySelector('#deptUpdateWeek')||{}).value||'').trim();
+    const dept=String((document.querySelector('#deptUpdateDept')||{}).value||'').trim();
+    const summary=String((document.querySelector('#deptUpdateText')||{}).value||'').trim();
+    const note=String((document.querySelector('#deptUpdateNote')||{}).value||'').trim();
+    const existing=MONDAY_UPDATES.find(DB.db,{countyId:county,week,departmentId:dept});
+    const result=existing
+      ? MONDAY_UPDATES.command(DB.db,AUTH.user,'correct',{countyId:county,week,departmentId:dept,summary,note:note||'Correction recorded'})
+      : MONDAY_UPDATES.command(DB.db,AUTH.user,'submit',{countyId:county,week,departmentId:dept,summary});
+    if(!result.ok)return toast('Update not recorded',result.msg,'err');
+    AUDIT.append({actor:AUTH.user.id,action:existing?'monday.update.corrected':'monday.update.submitted',entity:'mondayDepartmentUpdates',entityId:result.rec.id,detail:`${dept} · ${week}`});
+    DB.save();closeModal(true);toast(result.duplicate?'Earlier action recognized':'Update recorded',result.msg,result.duplicate?'warn':'ok');render();
+  },
+  'monday-dept-decide-open': d => {
+    const county=String(d.county||AUTH.user.countyId||'kisumu');
+    const week=MONDAY_UPDATES.weekOf(d.week);
+    const dept=String(d.dept||'');
+    const name=(DEPARTMENTS.find(x=>x.id===dept)||{}).name||dept;
+    openModal({title:`Decide · ${name}`,sub:'Your name, role and today’s date are recorded with the decision. Holding is the only outcome a later decision can revisit.',
+      body:`<div id="deptDecideBox">
+        <input type="hidden" id="deptDecideCounty" value="${esc(county)}">
+        <input type="hidden" id="deptDecideWeek" value="${esc(week)}">
+        <input type="hidden" id="deptDecideDept" value="${esc(dept)}">
+        <div class="field"><label>Decision *</label>
+          <select class="input" id="deptDecideOutcome">
+            <option value="accepted">Accepted</option>
+            <option value="held">Held for change</option>
+            <option value="not_accepted">Not accepted</option>
+          </select></div>
+        <div class="field"><label>Reason (required unless accepted) *</label>
+          <textarea class="input" id="deptDecideReason" rows="3" placeholder="What the department has to answer or change."></textarea></div>
+      </div>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="monday-dept-decide">Record decision</button>`});
+  },
+  'monday-dept-decide': () => {
+    const county=String((document.querySelector('#deptDecideCounty')||{}).value||'').trim();
+    const week=String((document.querySelector('#deptDecideWeek')||{}).value||'').trim();
+    const dept=String((document.querySelector('#deptDecideDept')||{}).value||'').trim();
+    const outcome=String((document.querySelector('#deptDecideOutcome')||{}).value||'').trim();
+    const reason=String((document.querySelector('#deptDecideReason')||{}).value||'').trim();
+    const result=MONDAY_UPDATES.command(DB.db,AUTH.user,'decide',{countyId:county,week,departmentId:dept,outcome,reason});
+    if(!result.ok)return toast('Decision not recorded',result.msg,'err');
+    AUDIT.append({actor:AUTH.user.id,action:'monday.update.decided',entity:'mondayDepartmentUpdates',entityId:result.rec.id,detail:`${dept} · ${outcome}`});
+    DB.save();closeModal(true);toast(result.duplicate?'Earlier action recognized':'Decision recorded',result.msg,result.duplicate?'warn':'ok');render();
+  }
 
 });
 

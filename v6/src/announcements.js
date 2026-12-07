@@ -3,6 +3,18 @@
    server workflow and durable receipts are still required. */
 const ANNOUNCEMENTS = (() => {
   const NEEDS_ACK = ['critical', 'policy', 'safeguarding'];
+  /* Where a receipt that the host has not yet confirmed waits. A per-person
+     receipt is written into the notice so a host copy that contains it is proof
+     of acceptance; this queue keeps the ones that were made while offline from
+     being lost if the browser copy is replaced before the host has them. */
+  const PENDING_KEY = 'carelink.notice.pending.v1';
+  function pendingQueue(){
+    try { const q = JSON.parse(Store.get(PENDING_KEY) || '[]'); return Array.isArray(q) ? q : []; }
+    catch (_e) { return []; }
+  }
+  function writePending(q){
+    try { Store.set(PENDING_KEY, JSON.stringify(q.slice(-200))); return true; } catch (_e) { return false; }
+  }
   const SEVERITY = {
     info: { label: 'Information', tone: 'info' },
     policy: { label: 'Policy', tone: 'warn' },
@@ -141,24 +153,104 @@ const ANNOUNCEMENTS = (() => {
     });
   }
 
-  function markSeen(db, user, id, now = new Date().toISOString()) {
+  function markSeen(db, user, id, now = new Date().toISOString(), opts = {}) {
     const rec = blank(db).find(a => a && a.id === id);
     if (!rec || !user || rec.withdrawn || (rec.expiresAt && String(rec.expiresAt) < now)) return false;
     if (!resolve(db, rec.audience).some(u => u.id === user.id)) return false;
     rec.seen = rec.seen || {};
     if (!rec.seen[user.id]) rec.seen[user.id] = now;
+    stampPending(rec, user, 'seen', rec.seen[user.id], opts.pending);
     return true;
   }
 
-  function acknowledge(db, user, id, now = new Date().toISOString()) {
+  function acknowledge(db, user, id, now = new Date().toISOString(), opts = {}) {
     const rec = blank(db).find(a => a && a.id === id);
     if (!rec || !user || rec.withdrawn || (rec.expiresAt && String(rec.expiresAt) < now)) return { ok: false, msg: 'That notice is no longer available.' };
     if (!resolve(db, rec.audience).some(u => u.id === user.id)) return { ok: false, msg: 'That notice was not addressed to you.' };
     rec.seen = rec.seen || {};
     rec.acknowledged = rec.acknowledged || {};
     rec.seen[user.id] = rec.seen[user.id] || now;
-    rec.acknowledged[user.id] = now;
-    return { ok: true, rec };
+    /* An acknowledgement is recorded once. A second tap cannot move the date,
+       because the date is evidence of when the person first read it. */
+    if (!rec.acknowledged[user.id]) rec.acknowledged[user.id] = now;
+    stampPending(rec, user, 'acknowledged', rec.acknowledged[user.id], opts.pending);
+    return { ok: true, rec, pending: !!(rec.pending && rec.pending[user.id] && rec.pending[user.id].acknowledged) };
+  }
+
+  /* A receipt is only "confirmed" once a host copy contains it. Until then the
+     person's own record says the receipt is still held here, which is the truth
+     the author needs ("31 people read it" must not include a receipt the server
+     never received). */
+  function stampPending(rec, user, kind, at, pending) {
+    rec.pending = rec.pending || {};
+    const mine = rec.pending[user.id] = rec.pending[user.id] || {};
+    if (pending) {
+      if (!mine[kind]) mine[kind] = at;
+      const q = pendingQueue().filter(x => !(x.userId === user.id && x.noticeId === rec.id && x.kind === kind));
+      q.push({ userId: user.id, noticeId: rec.id, kind, at: mine[kind] });
+      writePending(q);
+    } else {
+      delete mine[kind];
+      if (!Object.keys(mine).length) delete rec.pending[user.id];
+    }
+  }
+
+  /* Runs when a host copy replaces the browser's document. Receipts are
+     add-only in both directions: what the host already holds wins, what it does
+     not hold is carried forward and stays marked pending. */
+  function carryReceipts(from, into) {
+    if (!from || !into) return { carried: 0, confirmed: 0 };
+    const host = Array.isArray(into.announcements) ? into.announcements : (into.announcements = []);
+    let carried = 0, confirmed = 0;
+    for (const local of (Array.isArray(from.announcements) ? from.announcements : [])) {
+      if (!local || !local.id) continue;
+      const rec = host.find(a => a && a.id === local.id);
+      if (!rec) continue;
+      const localPending = local.pending || {};
+      for (const kind of ['seen', 'acknowledged']) {
+        const localMap = local[kind] || {};
+        const hostMap = rec[kind] = rec[kind] || {};
+        for (const [uid, at] of Object.entries(localMap)) {
+          const wasPending = Boolean(localPending[uid] && localPending[uid][kind]);
+          if (hostMap[uid]) {
+            /* The host has it: the receipt is confirmed, and any pending marker
+               for it - including one carried over from the local copy - is no
+               longer true. */
+            if (rec.pending && rec.pending[uid]) {
+              delete rec.pending[uid][kind];
+              if (!Object.keys(rec.pending[uid]).length) delete rec.pending[uid];
+            }
+            if (wasPending) confirmed++;
+            continue;
+          }
+          hostMap[uid] = at;
+          carried++;
+          if (wasPending) {
+            rec.pending = rec.pending || {};
+            rec.pending[uid] = rec.pending[uid] || {};
+            rec.pending[uid][kind] = localPending[uid][kind];
+          }
+        }
+      }
+    }
+    if (typeof Store !== 'undefined') {
+      const remaining = pendingQueue().filter(p => {
+        const rec = host.find(a => a && a.id === p.noticeId);
+        return !(rec && rec[p.kind] && rec[p.kind][p.userId]);
+      });
+      writePending(remaining);
+    }
+    return { carried, confirmed };
+  }
+
+  /* The receipts this person is still waiting to have confirmed. */
+  function pendingFor(db, user) {
+    if (!db || !user) return [];
+    return blank(db).filter(a => a && a.pending && a.pending[user.id]).map(a => ({
+      id: a.id, title: a.title,
+      seen: Boolean(a.pending[user.id].seen),
+      acknowledged: Boolean(a.pending[user.id].acknowledged),
+    }));
   }
 
   function withdraw(db, user, id, reason = '') {
@@ -181,10 +273,16 @@ const ANNOUNCEMENTS = (() => {
     const audience = resolve(db, rec.audience);
     const seen = audience.filter(u => rec.seen && rec.seen[u.id]).length;
     const acknowledged = audience.filter(u => rec.acknowledged && rec.acknowledged[u.id]).length;
+    const pendingSeen = audience.filter(u => rec.pending && rec.pending[u.id] && rec.pending[u.id].seen).length;
+    const pendingAck = audience.filter(u => rec.pending && rec.pending[u.id] && rec.pending[u.id].acknowledged).length;
     return {
       audience: audience.length,
       seen,
       acknowledged,
+      /* Receipts the browser holds but the host copy did not contain on the last
+         refresh. They are receipts, not deliveries: counted separately. */
+      pendingSeen,
+      pendingAcknowledged: pendingAck,
       outstanding: rec.needsAcknowledgement ? audience.length - acknowledged : audience.length - seen,
       needsAcknowledgement: rec.needsAcknowledgement,
     };
@@ -197,6 +295,7 @@ const ANNOUNCEMENTS = (() => {
   }
 
   return { AUDIENCES, SEVERITY, NEEDS_ACK, resolve, canAddress, publish, label, visibleTo,
-    markSeen, acknowledge, withdraw, receipt, unread, normalise, blank };
+    markSeen, acknowledge, withdraw, receipt, unread, normalise, blank,
+    carryReceipts, pendingFor, pendingQueue };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ANNOUNCEMENTS;

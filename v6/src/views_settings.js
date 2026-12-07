@@ -121,8 +121,10 @@ function segPref(key, options, current){
     `<button data-act="set-pref" data-key="${key}" data-value="${o.v}" class="${String(current)===String(o.v)?'on':''}">${esc(o.l)}</button>`).join('')}</div>`;
 }
 
-function personalToggle(key, checked){
-  return `<label class="switch"><input type="checkbox" data-pref="${key}" ${checked?'checked':''}><span class="track"></span></label>`;
+function personalToggle(key, checked, label){
+  /* An unlabelled switch is a mystery to a screen reader; the caller knows the
+     setting's name, so it is passed through as the control's label. */
+  return `<label class="switch"><input type="checkbox" data-pref="${key}" ${checked?'checked':''} aria-label="${esc(label||key).replace(/"/g,'&quot;')}"><span class="track"></span></label>`;
 }
 
 function renderSettings(user){
@@ -194,13 +196,13 @@ function settingsPreferences(user){
     ${settingRow('Landing page on sign-out','Where you are returned when you sign out or your session expires.',
       segControl('pref:landing', [{v:'on',l:'Front page'},{v:'off',l:'Sign-in page'}], p.landing===false?'off':'on'))}
     ${settingRow('Default console','The screen this account opens on after sign-in.',
-      `<select class="input" data-pref="home">${['home','attention','patients','reports','care','finance','media'].map(v=>
+      `<select class="input" data-pref="home" aria-label="Default console">${['home','attention','patients','reports','care','finance','media'].map(v=>
         `<option value="${v}" ${(p.home||'home')===v?'selected':''}>${esc(titleCase(v))}</option>`).join('')}</select>`)}
     ${settingRow('Rows per page','How many records to show in long registers.',
-      `<select class="input" data-pref="rows">${[25,50,100,200].map(v=>
+      `<select class="input" data-pref="rows" aria-label="Rows per page">${[25,50,100,200].map(v=>
         `<option value="${v}" ${(p.rows||50)==v?'selected':''}>${v}</option>`).join('')}</select>`)}
     ${settingRow('Show demonstration badges','Keeps synthetic records visibly labelled. Recommended.',
-      personalToggle('demoBadges', p.demoBadges!==false))}`)}
+      personalToggle('demoBadges', p.demoBadges!==false, 'Show demonstration badges'))}`)}
     ${card('Account', `
       <div class="sync-row"><span>Signed in as</span><b>${esc(user.username)}</b></div>
       <div class="sync-row"><span>Role</span><b>${esc((roleObj(user.roleId)||{}).name||'')}</b></div>

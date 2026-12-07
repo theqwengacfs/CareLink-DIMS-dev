@@ -74,6 +74,34 @@ const PROD_SETUP = {
      shared source is the only authority - so there is nothing here to roll back.
      A device-only installation still commissions itself, but writes once, at the
      end, and only if the workspace is unchanged from when it started. */
+  /* The unconfirmed outcome is a property of this device, not of the page. It is
+     written to durable storage the moment an attempt cannot be verified, so a
+     reload, a second tab or a reopened browser cannot offer first-run setup
+     again over an installation that may already exist. It is cleared only by a
+     confirmed commissioning (or an explicit operator action that is deliberately
+     not exposed here). No password, name or patient data is stored in it. */
+  setupUnconfirmedKey: 'carelink.setup.unconfirmed.v1',
+  setupUnconfirmedRecord() {
+    try {
+      const raw = (typeof Store !== 'undefined' && Store.get) ? Store.get(this.setupUnconfirmedKey) : null;
+      if (!raw) return null;
+      const rec = JSON.parse(raw);
+      return rec && typeof rec === 'object' && rec.at ? rec : { at: String(raw).slice(0, 40), reason: 'Recorded by an earlier build' };
+    } catch (_e) { return { at: '', reason: 'The stored record could not be read; setup stays blocked.' }; }
+  },
+  markSetupUnconfirmed(reason) {
+    this._setupUnconfirmed = true;
+    try {
+      const rec = { at: new Date().toISOString(), reason: String(reason || '').slice(0, 200) };
+      if (typeof Store !== 'undefined' && Store.set) Store.set(this.setupUnconfirmedKey, JSON.stringify(rec));
+    } catch (_e) {}
+    return this._setupUnconfirmed;
+  },
+  clearSetupUnconfirmed() {
+    this._setupUnconfirmed = false;
+    try { if (typeof Store !== 'undefined' && Store.del) Store.del(this.setupUnconfirmedKey); } catch (_e) {}
+  },
+
   async completeFourStepHostSetup({ orgNameVal, orgName, shortNameVal, shortName, emailDomain, loginUrl, portalUrl, primaryCounty, chiefName, chiefUsername, chiefPassword, chiefTempPassword, seedMode }) {
     if(this.isGloballyActivated()) throw new Error('First-run setup is locked after global activation.');
     const hosted = Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available());
@@ -81,7 +109,8 @@ const PROD_SETUP = {
       throw new Error('Live Vercel setup must start with an empty patient register. After setup, use Master data import before global activation to upload the complete reference master in verified chunks; the full package exceeds Vercel\'s 4.5 MB Function request limit.');
     }
     if(this._setupBusy) throw new Error('Setup is already pending. Wait for the current attempt to finish; nothing has been sent twice.');
-    if(this._setupUnconfirmed) throw new Error('An earlier setup outcome is unconfirmed. Check the shared installation before retrying; no new request was sent.');
+    const persisted = this.setupUnconfirmedRecord();
+    if(this._setupUnconfirmed || persisted) throw new Error('An earlier setup outcome is unconfirmed. Check the shared installation before retrying; no new request was sent.');
     const pendingWork = Boolean(
       (typeof AUTH !== 'undefined' && (AUTH.user || AUTH.session || AUTH.online)) || SYNC.sessionToken ||
       (typeof APPX !== 'undefined' && APPX.dirty) || SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy ||
@@ -228,15 +257,15 @@ const PROD_SETUP = {
           timeoutMs: 25000
         });
       } catch (_e) {
-        this._setupUnconfirmed = true;
+        this.markSetupUnconfirmed('The setup request could not be completed.');
         throw new Error('The setup outcome is unconfirmed. Keep device data intact and check the shared installation before retrying; no completion is being claimed.');
       }
       if (!response || !response.ok || !response.body || response.body.ok !== true) {
-        this._setupUnconfirmed = true;
+        this.markSetupUnconfirmed((response && response.body && response.body.error) || 'The setup request was refused or answered without a completion.');
         throw new Error((response && response.body && response.body.error) || 'The setup outcome is unconfirmed. Check the shared installation before retrying.');
       }
       if (!unchanged()) {
-        this._setupUnconfirmed = true;
+        this.markSetupUnconfirmed('The API accepted setup but the workspace changed.');
         throw new Error('The API accepted setup, but the workspace changed. Keep local work intact and verify the shared installation before continuing.');
       }
       let health = null;
@@ -248,7 +277,7 @@ const PROD_SETUP = {
         }
       }
       if (!health || health.setup !== true || health.globallyActivated === true || !unchanged()) {
-        this._setupUnconfirmed = true;
+        this.markSetupUnconfirmed('The API accepted setup but a fresh health read could not verify it.');
         /* The API already acknowledged a KV write, so the installation may well
            be commissioned. Claiming success is wrong; quietly reverting to a
            fresh-looking page that offers setup or demo again is worse. */
@@ -261,6 +290,8 @@ const PROD_SETUP = {
       APPX.host = health;
       SYNC.server = health;
       SYNC.rev = health.rev || response.body.rev || 0;
+      /* Confirmed commissioning is the only thing that clears the fence. */
+      this.clearSetupUnconfirmed();
       finish();
       return { ok: true, chiefUsername: chiefUser, chiefEmail: '', loginUrl: portal, cloudVerified: true, rev: SYNC.rev };
     } finally {

@@ -287,12 +287,20 @@ check('home visit forms use the existing clinical scope for field staff and the 
    {id:'synthetic-homabay',name:'Synthetic patient two',countyId:'homabay',areaId:'makongeni',status:'active',intake:'2028-01-01'},
    {id:'synthetic-other',name:'Synthetic patient three',countyId:'other',areaId:'other-area',status:'active',intake:'2028-01-01'}];
   globalThis.__visit={visitDate:'2028-02-01',caregiverName:'Synthetic author',foodBagLeft:'No food bag left',atHome:'Yes',conditionToday:'Synthetic condition',caregiverRecommendation:'Synthetic follow-up'};`);
+ /* A `chw` seat carries a volunteer registration now (item 10): the role label
+    alone no longer authorises a form. The other two roles are staff seats and
+    are unaffected by that gate. */
  for(const role of ['caregiver','chw','mcm']){
-  r(`AUTH.user={id:'synthetic-${role}',username:'synthetic.${role}',roleId:'${role}',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
+  r(`AUTH.user={id:'synthetic-${role}',username:'synthetic.${role}',roleId:'${role}',countyId:'kisumu',areaIds:['ombeyi'],status:'active',
+    ${role==='chw'?"volunteer:{kind:'chw',areas:['ombeyi'],status:'active',registeredBy:'synthetic-coordinator',registeredAt:'2027-12-01'},":''}};`);
   assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:__visit}).ok`),true,role+' draft');
   assert.equal(r(`FORMSX.submit(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:{...__visit,visitDate:'2028-02-0${role==='caregiver'?2:role==='chw'?3:4}'}}).ok`),true,role+' submission');
   assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit}).ok`),false,role+' outside county');
  }
+ /* The label alone is not authority: the same seat without a registration
+    cannot enter the visit at all. */
+ r(`AUTH.user={id:'synthetic-chw-unregistered',username:'synthetic.chw.unregistered',roleId:'chw',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
+ assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:__visit}).ok`),false,'unregistered volunteer');
  r(`AUTH.user={id:'synthetic-lead',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',status:'active'};`);
  r(`globalThis.__leadDraft=FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit});`);
  assert.equal(r('__leadDraft.ok'),true,'lead MCM existing clinical reach includes Homa Bay');
@@ -449,10 +457,15 @@ check('focal desk separates accessible inpatient and outpatient forms without in
     {id:'synthetic-draft-in',kind:'hospital_inpatient',patientId:'synthetic-assigned',status:'draft',visitDate:'2028-03-01'},
     {id:'synthetic-hidden-form',kind:'hospital_inpatient',patientId:'synthetic-other',status:'verified',visitDate:'2028-01-01'}];`);
  const html=r('renderLiaison(AUTH.user)');
- assert.match(html,/Current admission status unavailable/);
+ /* The desk no longer says "unavailable": it names the episodes recorded in
+    CareLink, counts the patients whose status is unknown, and still refuses to
+    treat a form type as admission status. */
+ assert.match(html,/Admission episodes recorded in CareLink/);
+ assert.match(html,/Admission status is <b>unknown<\/b>|admission status is <b>unknown<\/b>/);
+ assert.match(html,/not admission status/);
  assert.match(html,/Recorded inpatient forms/);assert.match(html,/Recorded outpatient forms/);
  assert.match(html,/synthetic-in/);assert.match(html,/synthetic-out/);assert.doesNotMatch(html,/synthetic-draft-in|synthetic-hidden-form|Synthetic unassigned patient/);
- assert.match(html,/not confirmation of current admission or discharge/);
+ assert.match(html,/historical form types/);
 });
 
 check('legacy finance and budget views warn before unverified amounts are relied on',()=>{

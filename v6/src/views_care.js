@@ -190,7 +190,7 @@ function renderConditions(user){
   ],profileRows,{emptyMsg:'No condition records are visible in your current scope and clearance.'});
 
   return `${pageHead('Condition register','Recorded condition review. Hosted sensitive-field authorization and historical data need further review.',
-      `<select class="input input-sm" data-filter="countyId" data-view="conditions" style="width:auto">
+      `<select class="input input-sm" aria-label="County" data-filter="countyId" data-view="conditions" style="width:auto">
         ${isGlobal(user)?`<option value="all" ${countyId==='all'?'selected':''}>Both counties</option>`:''}
         ${counties.map(c=>`<option value="${c.id}" ${countyId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}
       </select>`)}
@@ -213,28 +213,23 @@ function renderConditions(user){
 
 /* ------------------------------------------------------------------ */
 function renderDelegation(user){
-  if(!RBAC.has(user,'delegation.manage') && !(DELEGATION.forUser(user).length)) return deniedPanel('delegation.manage');
-  const issued = DELEGATION.issuedBy(user);
-  const received = DELEGATION.forUser(user);
-  return `${pageHead('Delegation review','Retained client entries are not verified server grants.')}
-    <div class="alert warn" role="alert"><div><b>Delegation paused</b><span class="small">Legacy records cannot establish approval, authority or server-side revocation. Use the authorized manual process and contact an administrator about access. Entries are preserved for review.</span></div></div>
-    <div class="grid g2">
-      ${card('Authority you have issued', issued.length? table([
-        {label:'Delegate', render:d=>`<b>${esc(userName(d.delegateId))}</b>`},
-        {label:'Responsibilities', render:d=>`<span class="small">${esc(d.caps.map(c=>capLabel(c)).join(', '))}</span>`},
-        {label:'Window', render:d=>`<span class="small">${esc(d.from.slice(0,10))} to ${esc(d.to.slice(0,10))}</span>`},
-        {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':d.status==='expired'?'b-neutral':'b-warn')},
-        {label:'Review', render:d=>'Unverified legacy entry'}
-      ], issued) : emptyState('Nothing issued','Use a delegation to cover planned absence without sharing credentials.','key'))}
-      ${card('Authority delegated to you', received.length? table([
-        {label:'From', render:d=>esc(d.fromName)},
-        {label:'Responsibilities', render:d=>`<span class="small">${esc(d.caps.map(c=>capLabel(c)).join(', '))}</span>`},
-        {label:'Until', render:d=>esc(d.to.slice(0,10))},
-        {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':'b-neutral')}
-      ], received) : emptyState('Nothing delegated to you','Your permissions are your own role permissions.','key'))}
-    </div>
-    <div class="note" style="margin-top:14px">${ic('shield',14)}<span>Stored dates and status are not proof of an approved absence or server-enforced access.</span></div>
-  `;
+  const rows = (()=>{ try{ return DELEGATION.list(DB.db, user, new Date().toISOString()); }catch(_e){ return []; } })();
+  const badgeFor = (st) => badge(
+    st==='active'?'Active':st==='draft'?'Awaiting approval':st==='awaiting_reliever'?'Awaiting reliever':st==='approved'?'Approved · not yet in its dates':st==='expired'?'Expired':'Revoked',
+    st==='active'?'b-ok':st==='expired'?'b-neutral':st==='revoked'?'b-crit':'b-warn');
+  return pageHead('Delegation review',
+    'A handover is a dated grant of named duties in named areas: a supervisor approves it, the reliever accepts it, and it ends on its last day or the moment it is revoked.',
+    `<button class="btn btn-sm btn-ghost" data-act="go" data-v="handover">${ic('key',15)} Delegation &amp; role handover</button>`)
+    + card('Delegations you are part of', table([
+      {label:'Covering for',render:d=>`<div class="cellname">${esc(d.absentName||d.absentUsername)}<span class="sm">${esc(d.relieverName||d.relieverUsername)} relieving</span></div>`},
+      {label:'Period',render:d=>`${esc(d.from)} – ${esc(d.to)}`},
+      {label:'Duties',render:d=>`<span class="small">${(d.duties||[]).map(x=>esc(DELEGATION.DUTIES[x]||x)).join('; ')}</span>`},
+      {label:'Areas',render:d=>`<span class="small">${(d.areas||[]).map(a=>esc(areaName(a))).join(', ')}</span>`},
+      {label:'Status',render:d=>badgeFor(d.computedStatus)},
+      {label:'Approved',render:d=>d.approval?`${esc(fmtDate(d.approval.at))}<span class="xs muted"> ${esc(d.approval.byName||d.approval.by)}</span>`:'<span class="muted">Not approved</span>'},
+      {label:'Accepted',render:d=>d.acceptance?`${esc(fmtDate(d.acceptance.at))}<span class="xs muted"> ${esc(d.acceptance.byName||d.acceptance.by)}</span>`:'<span class="muted">Not accepted</span>'},
+    ], rows, {emptyMsg:'No delegations recorded where you are the person on leave, the reliever or the supervisor.'}),
+    {foot:'<span>Capabilities are never delegated. Only the named duties, in the named areas, for the published dates.</span>'});
 }
 
 /* ------------------------------------------------------------------
@@ -547,7 +542,7 @@ function renderMessages(user, params={}){
           </div>
           <form class="msg-compose" data-form="message" id="msgForm">
             <input type="hidden" name="thread" value="${esc(active.thread)}">
-            <textarea class="input" name="text" id="msgComposeInput" rows="2" ${params.focusChat?'autofocus':''} placeholder="Write a professional coordination message to ${esc(threadLabel(active).title)} (no patient names, codes or phone numbers)..." required>${esc(prefillText)}</textarea>
+            <textarea class="input" name="text" id="msgComposeInput" aria-label="Message to the selected colleague or team" rows="2" ${params.focusChat?'autofocus':''} placeholder="Write a professional coordination message to ${esc(threadLabel(active).title)} (no patient names, codes or phone numbers)..." required>${esc(prefillText)}</textarea>
             <div class="col" style="gap:6px;justify-content:flex-end">
               <button class="btn btn-primary btn-sm" type="submit">${ic('send',13)} Send</button>
               <button class="btn btn-ghost btn-xs" type="button" data-act="msg-save-draft" data-thread="${esc(active.thread)}" data-title="${esc(threadLabel(active).title)}">Save Draft</button>
@@ -558,7 +553,7 @@ function renderMessages(user, params={}){
       <aside class="msg-side">
         ${card(`Direct Colleagues (${colleagues.length})`, `
           <div class="msg-filter-wrap" style="margin-bottom:8px">
-            <input class="input" type="search" placeholder="Search ${colleagues.length} staff to chat..." oninput="const q=this.value.toLowerCase();this.closest('.card-b').querySelectorAll('.msg-person-row').forEach(el=>{el.style.display=el.dataset.search.includes(q)?'flex':'none';});">
+            <input class="input" type="search" aria-label="Search colleagues to message" placeholder="Search ${colleagues.length} staff to chat..." oninput="const q=this.value.toLowerCase();this.closest('.card-b').querySelectorAll('.msg-person-row').forEach(el=>{el.style.display=el.dataset.search.includes(q)?'flex':'none';});">
           </div>
           <div class="col msg-people-scroll" style="gap:6px">${colleagues.map(u=>`
           <div class="row msg-person-row" data-search="${esc((u.name+' '+(roleObj(u.roleId)?.name||'')+' '+u.username).toLowerCase())}">

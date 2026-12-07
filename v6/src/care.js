@@ -424,28 +424,3 @@ const CARE = {
     return { ok:true, inc };
   }
 };
-
-/* ------------------------------------------------------------------
-   Delegation
-   ------------------------------------------------------------------ */
-const DELEGATION = {
-  // Legacy client records cannot establish approved server-side delegation.
-  issue(user, details){
-    return { ok:false, msg:'Delegation is paused pending an approved server-controlled workflow.' };
-  },
-  revoke(user, id, note=''){
-    return { ok:false, msg:'Revocation is unavailable here. Contact the authorized administrator; this does not change server access.' };
-  },
-
-  forUser(user){ return (DB.db.delegations||[]).filter(d=>d.delegateId===user.id); },
-  issuedBy(user){ return (DB.db.delegations||[]).filter(d=>d.issuedBy===user.id); },
-
-  /* Expired delegations are closed lazily, so a stale grant can never act. */
-  sweep(){
-    let n=0;
-    (DB.db.delegations||[]).forEach(d=>{
-      if(d.status==='active' && new Date(d.to).getTime() < Date.now()){ d.status='expired'; n++; }
-    });
-    return n;
-  }
-};
