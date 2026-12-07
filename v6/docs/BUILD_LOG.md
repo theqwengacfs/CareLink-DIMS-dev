@@ -28,9 +28,14 @@ delta reads, scoped collection and receipt lookup, equipment boundary,
 credential export, device/audit administration, heartbeat, generic state write,
 care command and administrative mutation. The test records the serialized cloud
 snapshot before the probes and proves it is byte-for-byte unchanged afterward.
-The session suite is now **52 checks**. Removing the revocation enforcement from
-a route makes that route return a successful response or changes the snapshot,
-causing its named check to fail.
+The session suite is now **54 checks**. It also drives a stale `auth/logout`
+retry after takeover: the endpoint may acknowledge that idempotent cleanup, but
+its compare-and-release cannot free the newer owner's lease or alter shared
+state. A negative control replacing that compare-and-delete with unconditional
+lease deletion makes the newer browser's next activity beat fail the named
+owner-lease assertion. Removing revocation enforcement from a route likewise
+makes that route return a successful response or changes the snapshot, causing
+its named check to fail.
 
 Disabled workspace-flow routes return route-hiding 404 before any database read;
 the test proves a retired token cannot turn those into success but does not claim
@@ -125,9 +130,10 @@ The session handoff gate and historical audit were also brought forward to the
 current production boundary: explicit password-authenticated takeover exists,
 revokes the losing signed session and reports `session_superseded`; `pagehide`
 remains a best-effort request, **not** evidence that a closed tab logged out.
-The pending list now cites 52 interaction-level session checks (including the
-representative retired-token route matrix) and 11 stateless signed-session
-checks, while preserving the required real-screen acceptance.
+The pending list now cites 54 interaction-level session checks (including the
+representative retired-token route matrix and owner-safe stale-logout retry) and
+11 stateless signed-session checks, while preserving the required real-screen
+acceptance.
 
 ## v6.11.5e — the activity beat really renews the browser token
 

@@ -26,7 +26,7 @@
 | # | What to do | Why a test cannot cover it |
 |---|---|---|
 | 4 | Sign in on the **Samsung Tab A11+** and one desktop; tap through every workspace tab | Tab reveal is measured in a simulated scrollport; a real screen is the only real proof (B4/C5) |
-| 5 | **Two browsers, one account** — confirm the second is refused, press takeover, confirm the first says *why* it was signed out | 52 client-session checks (including retired-token route denials and unchanged shared state) plus 11 stateless signed-session boundary checks prove the protocol; the wording on a real screen is your acceptance (D4/C4) |
+| 5 | **Two browsers, one account** — confirm the second is refused, press takeover, confirm the first says *why* it was signed out | 54 client-session checks (including retired-token route denials, unchanged shared state, and a stale logout that cannot release the new owner lease) plus 11 stateless signed-session boundary checks prove the protocol; the wording on a real screen is your acceptance (D4/C4) |
 | 6 | **Print** a report and a discharge summary, wired and wireless | Output on physical paper is unverified (D2) |
 | 7 | **Stylus**: sign a SOAP encounter on the tablet, then print it | Capture works with pointer events; the pen feel and printed ink need your eye (D19) |
 | 8 | **Offline access design** — do **not** try the retired *Remember this device* flow: hosted offline sign-in is deliberately unavailable. Choose the managed-device proof and trusted-time approach required for a 24-hour grant, then approve a real-device acceptance plan | The old browser verifier and local queue are not an encrypted scoped vault or safe clinical sync path. A radio-off test today can only prove refusal; it cannot validate the unimplemented secure design (C1) |

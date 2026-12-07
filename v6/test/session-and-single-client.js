@@ -144,6 +144,22 @@ async function openBrowser(handler) {
     headers: { 'X-CareLink-Session': staleToken, ...(options.headers || {}) },
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   });
+  /* A lost acknowledgement may cause the retired browser to retry logout. That
+     is intentionally idempotent, but its former session ID must not release the
+     lease which now belongs to B. This is a different safety property from
+     merely rejecting a stale state read: the old client is allowed an `ok` reply
+     only because the compare-and-release is owner-bound on the server. */
+  const cloudBeforeRetiredLogout = kv.get('carelink_cloud_v66');
+  const retiredLogout = await staleRequest('auth/logout', { method:'POST', body:{} });
+  const retiredLogoutBody = await retiredLogout.json();
+  ok('a retired browser may only acknowledge its own idempotent logout',
+    retiredLogout.status === 200 && retiredLogoutBody.ok === true, JSON.stringify(retiredLogoutBody));
+  ok('a retired logout cannot release the newer browser lease or change state',
+    kv.get('carelink_cloud_v66') === cloudBeforeRetiredLogout &&
+    /* A state read alone does not renew the owner lease. A successful beat does,
+       so it proves the stale compare-and-release did not delete B's lease. */
+    (await B.run('SYNC.beat()')) === 900);
+
   const staleProbe = [
     ['state snapshot', 'state'],
     ['state delta', 'state?since=1'],
