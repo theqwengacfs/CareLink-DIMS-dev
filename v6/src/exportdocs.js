@@ -337,13 +337,35 @@ const DOCEXPORT = {
     if(!definition||!definition.caps.some(cap=>RBAC.has(user,cap))) return {ok:false,msg:'This report is not available to your account.'};
     const title=(typeof REPORT_TITLES!=='undefined'&&REPORT_TITLES[type])||'Report';
     const cid=reportCountyForUser(user,countyId);
-    const html=(rec?'<p><strong>Live reconstruction:</strong> current data, not a preserved historical report.</p>':'')+buildReportDoc(type,{...(rec?.params||{}),countyId:cid,date:rec?.params?.date||date},user);
+    /* Two different documents wear this one action's name, and they must not be
+       confused. An archived report is exported as the document that was issued:
+       the preserved copy, only if it still matches the hash stored with it, and
+       refused if it does not - re-rendering current data under an issued
+       report's name is how an export became evidence of nothing. An ad-hoc
+       preview (no record id) is exported as current data and says so in the
+       document itself and in the file name. */
+    let html, name, basis, snapshotSha256='';
+    if(rec){
+      const preserved=REPORTS.preserved(rec);
+      if(!preserved.ok) return {ok:false, code:preserved.code||'report_snapshot_absent',
+        msg:`${preserved.reason||'No preserved copy is stored for this report.'} This report is not exported: a Word file reconstructed from current data would not be the document that was issued.`};
+      html=preserved.html;
+      snapshotSha256=preserved.sha256;
+      basis=`preserved v${rec.version} · ${preserved.sha256.slice(0,16)}…`;
+      name=`${type}-${cid}-v${rec.version}-${String(rec.generatedAt||'').slice(0,10)}-preserved.docx`;
+    }else{
+      html='<p><strong>Live reconstruction:</strong> current data, not a preserved historical report.</p>'
+        + buildReportDoc(type,{...(rec?.params||{}),countyId:cid,date:rec?.params?.date||date},user);
+      basis='current data';
+      name=`${type}-${cid}-${new Date().toISOString().slice(0,10)}-current.docx`;
+    }
     const bytes=DOCX.fromHtml(title, html);
-    const name=`${type}-${cid}-${new Date().toISOString().slice(0,10)}.docx`;
     const r=downloadBytes(name, bytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    if(r.ok) AUDIT.append({actor:user.id,action:'export.docx',entity:'report',entityId:type,detail:name});
+    if(r.ok) AUDIT.append({actor:user.id,action:'export.docx',entity:'report',entityId:rec?rec.id:type,
+      detail:`${name} · ${basis}`});
     DB.save();
-    return {...r, msg:r.ok?`Word document saved as ${name}.`:r.msg};
+    return {...r, preserved:!!rec, sha256:snapshotSha256, version:rec?rec.version:null,
+      msg:r.ok?`Word document saved as ${name}${rec?` (${basis})`:''}.`:r.msg};
   },
 
   patients(user){
