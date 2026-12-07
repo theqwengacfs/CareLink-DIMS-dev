@@ -287,12 +287,20 @@ check('home visit forms use the existing clinical scope for field staff and the 
    {id:'synthetic-homabay',name:'Synthetic patient two',countyId:'homabay',areaId:'makongeni',status:'active',intake:'2028-01-01'},
    {id:'synthetic-other',name:'Synthetic patient three',countyId:'other',areaId:'other-area',status:'active',intake:'2028-01-01'}];
   globalThis.__visit={visitDate:'2028-02-01',caregiverName:'Synthetic author',foodBagLeft:'No food bag left',atHome:'Yes',conditionToday:'Synthetic condition',caregiverRecommendation:'Synthetic follow-up'};`);
+ /* A `chw` seat carries a volunteer registration now (item 10): the role label
+    alone no longer authorises a form. The other two roles are staff seats and
+    are unaffected by that gate. */
  for(const role of ['caregiver','chw','mcm']){
-  r(`AUTH.user={id:'synthetic-${role}',username:'synthetic.${role}',roleId:'${role}',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
+  r(`AUTH.user={id:'synthetic-${role}',username:'synthetic.${role}',roleId:'${role}',countyId:'kisumu',areaIds:['ombeyi'],status:'active',
+    ${role==='chw'?"volunteer:{kind:'chw',areas:['ombeyi'],status:'active',registeredBy:'synthetic-coordinator',registeredAt:'2027-12-01'},":''}};`);
   assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:__visit}).ok`),true,role+' draft');
   assert.equal(r(`FORMSX.submit(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:{...__visit,visitDate:'2028-02-0${role==='caregiver'?2:role==='chw'?3:4}'}}).ok`),true,role+' submission');
   assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit}).ok`),false,role+' outside county');
  }
+ /* The label alone is not authority: the same seat without a registration
+    cannot enter the visit at all. */
+ r(`AUTH.user={id:'synthetic-chw-unregistered',username:'synthetic.chw.unregistered',roleId:'chw',countyId:'kisumu',areaIds:['ombeyi'],status:'active'};`);
+ assert.equal(r(`FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-kisumu',data:__visit}).ok`),false,'unregistered volunteer');
  r(`AUTH.user={id:'synthetic-lead',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',status:'active'};`);
  r(`globalThis.__leadDraft=FORMSX.saveDraft(AUTH.user,{kind:'home_visit',patientId:'synthetic-homabay',data:__visit});`);
  assert.equal(r('__leadDraft.ok'),true,'lead MCM existing clinical reach includes Homa Bay');

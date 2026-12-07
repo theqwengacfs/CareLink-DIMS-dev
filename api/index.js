@@ -2136,6 +2136,78 @@ const FORM_VERIFY_ROLES = new Set(['assistant', 'chief', 'coordinator', 'countya
 const FORM_VERIFIED_STATUSES = new Set(['verified']);
 const FORM_ATTEST_FIELDS = ['verifiedBy', 'verifiedAt', 'verification'];
 
+/* Volunteer authority is a registration record, not a role label. `chw` sits
+   in FORM_CREATE_ROLES, so before this gate anyone could hand a `chw` seat to a
+   stranger, or keep a departed volunteer's login alive, and the server would
+   still let it enter paper forms across the whole county. A volunteer now
+   needs a dated registration naming who registered them and which areas they
+   cover, and may enter only the tasks that registration covers. CareLink
+   models one volunteer role today (`chw`); `chv` and `chp` are accepted spellings
+   of the same kind so a county that labels its cadre differently still has to
+   produce a record rather than inheriting rights from the label. */
+const VOLUNTEER_ROLES = new Set(['chw']);
+const VOLUNTEER_KINDS = new Set(['chv', 'chw', 'chp']);
+/* A home visit is the community task. Every other paper form in the catalogue
+   (patient/minor assessment, hospital outpatient, hospital inpatient,
+   discharge) is a facility or intake record and stays a staff task. */
+const VOLUNTEER_FORM_KINDS = new Set(['home_visit']);
+
+/* Who may record a volunteer registration. The community supervisor and the
+   county's clinical lead may register a CHW inside their own county; account
+   administrators already hold the users collection. The registrar is taken
+   from the session, never from the patch, and the date is the server's. */
+const VOLUNTEER_REGISTRAR_ROLES = new Set(['coordinator', 'mcm', 'countyadmin', 'chief']);
+const VOLUNTEER_REGISTRATION_STATUSES = new Set(['active', 'suspended', 'ended']);
+
+/* Returns '' when `patch` is a volunteer registration this session may write,
+   otherwise the refusal reason. Only registrars reach this; everyone else is
+   refused by the ordinary user-record rule. */
+function volunteerRegistrationRefusal(state, sess, patch, scope) {
+  if (!patch || patch.c !== 'users') return 'not_volunteer_registration';
+  if (!VOLUNTEER_REGISTRAR_ROLES.has(scope.roleId)) return 'volunteer_registrar_required';
+  const target = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find((u) => u && String(u.id) === String(patch.id));
+  if (!target) return 'volunteer_target_unknown';
+  if (String(target.roleId || '') !== 'chw') return 'volunteer_target_not_chw';
+  if (String(target.countyId || '') !== String(scope.countyId || '') && !SYSTEM_ADMIN_ROLES.has(scope.roleId)) {
+    return 'volunteer_registrar_out_of_county';
+  }
+  const reg = patch.set?.volunteer;
+  if (!reg || typeof reg !== 'object' || Array.isArray(reg)) return 'volunteer_registration_invalid';
+  const kind = String(reg.kind || '').toLowerCase();
+  const areas = Array.isArray(reg.areas) ? reg.areas.filter((a) => a != null).map((a) => clipString(a, 80)) : [];
+  const status = String(reg.status || 'active');
+  if (!VOLUNTEER_KINDS.has(kind) || kind !== String(target.roleId) || !areas.length
+    || !VOLUNTEER_REGISTRATION_STATUSES.has(status)) return 'volunteer_registration_invalid';
+  return '';
+}
+
+function volunteerFormRefusal(state, account, scope, next) {
+  if (!VOLUNTEER_ROLES.has(scope.roleId)) return '';
+  const reg = account && account.volunteer;
+  if (!reg || typeof reg !== 'object' || Array.isArray(reg)) return 'volunteer_not_registered';
+  const kind = String(reg.kind || '').toLowerCase();
+  const areas = Array.isArray(reg.areas) ? reg.areas.filter((a) => a != null).map((a) => String(a)) : [];
+  const registeredBy = String(reg.registeredBy || '').trim();
+  const registeredAt = String(reg.registeredAt || '').trim();
+  if (!VOLUNTEER_KINDS.has(kind) || kind !== String(scope.roleId)
+    || !registeredBy || !/^\d{4}-\d{2}-\d{2}/.test(registeredAt) || !areas.length) {
+    return 'volunteer_registration_invalid';
+  }
+  if (reg.status != null && String(reg.status) !== 'active') return 'volunteer_registration_inactive';
+  /* Only the registration covers a task; an unlabelled record is not a
+     community task by default. */
+  if (!VOLUNTEER_FORM_KINDS.has(String(next.kind || ''))) return 'volunteer_task_denied';
+  const patient = (Array.isArray(state.db?.patients) ? state.db.patients : [])
+    .find((p) => p && String(p.id) === String(next.patientId));
+  if (!patient) return 'volunteer_patient_unknown';
+  if (String(patient.countyId || '') !== String(scope.countyId || '')
+    || !areas.includes(String(patient.areaId || ''))) {
+    return 'volunteer_area_denied';
+  }
+  return '';
+}
+
 /* The narrow denial check this replaces only caught an explicit account-level
    `form.create` deny. A role without `form.verify` could still write
    `status:'verified'` and have the store accept an attestation the person had
@@ -2156,6 +2228,12 @@ function formAuthorityRefusal(state, sess, patch) {
   const malformedDeny = denied != null && !Array.isArray(denied);
   const denies = (cap) => malformed || malformedDeny
     || deniedList.some((d) => d === cap || d === 'form.*' || d === '*');
+
+  /* A volunteer gate runs before the role-based branches: an unregistered or
+     out-of-area volunteer needs no capability to be refused, and a registered
+     one still cannot verify, reopen or delete outside the tasks it covers. */
+  const volunteerRefusal = volunteerFormRefusal(state, account, scope, next);
+  if (volunteerRefusal) return volunteerRefusal;
 
   const wasVerified = Boolean(current && FORM_VERIFIED_STATUSES.has(String(current.status)));
   const becomesVerified = FORM_VERIFIED_STATUSES.has(String(next.status));
@@ -3576,6 +3654,10 @@ const PRIVILEGED_USER_FIELDS = new Set([
   'roleId', 'countyId', 'areaIds', 'departmentId', 'jobTitle', 'seatTier', 'unconfirmed',
   'permissions', 'permOverrides', 'scopes', 'status', 'active', 'username', 'mustChange', 'demo',
   'consoles', 'extraRoles', 'deptId', 'hash', 'salt',
+  /* A volunteer registration confers form-entry authority, so it is
+     access-granting: a volunteer must never be able to register itself, and a
+     mixed profile edit that tries is refused rather than partly applied. */
+  'volunteer',
 ]);
 
 function safeObject(obj) {
@@ -6625,9 +6707,44 @@ async function handleRequest(req, res) {
         }
       }
 
+      let volunteerRegistrationOnly = false;
+      /* A volunteer registration is written by a named officer, not by the
+         volunteer. The registrar and the date come from the server so the
+         record cannot be back-dated into an earlier supervisor's tenure, and
+         only the `volunteer` field may ride along with it. */
+      if (p.c === 'users' && !canAdminAccounts && Object.hasOwn(safeObject(p.set), 'volunteer')) {
+        const ownScope = principalScope(state, sess);
+        const refusal = volunteerRegistrationRefusal(state, sess, p, ownScope);
+        const extra = Object.keys(safeObject(p.set)).filter((k) => k !== 'volunteer' && k !== 'id');
+        if (refusal || extra.length || p.del) {
+          rejected.push({ index, c: p.c, id: p.id, reason: refusal || 'volunteer_registration_denied' });
+          continue;
+        }
+        const reg = safeObject(p.set.volunteer);
+        const target = (Array.isArray(state.db.users) ? state.db.users : [])
+          .find((u) => u && String(u.id) === String(p.id));
+        p.set = { volunteer: {
+          kind: String(reg.kind || '').toLowerCase(),
+          areas: (Array.isArray(reg.areas) ? reg.areas : []).slice(0, 20).map((a) => clipString(a, 80)),
+          status: String(reg.status || 'active'),
+          /* Both the registrar and both dates are the server's. A browser-
+             supplied date would let a coordinator back-date a registration
+             into a period they did not supervise, and a browser-supplied
+             registrar would let them sign as somebody else. */
+          registeredBy: sess.username,
+          registeredByName: clipString(sess.name || sess.username, 120),
+          registeredAt: nowISO().slice(0, 10),
+          recordedAt: nowISO(),
+        }, id: p.id };
+        set = p.set;
+        volunteerRegistrationOnly = true;
+        appendServerAudit(state, sess.userId || sess.username, 'volunteer.registration_recorded', 'user', p.id,
+          `Volunteer ${p.set.volunteer.kind} registration recorded for ${String(target?.username || p.id).slice(0, 80)} covering ${p.set.volunteer.areas.length} area(s), status ${p.set.volunteer.status}.`);
+      }
+
       /* Access-granting changes to user records are reserved for account administrators;
          everyone else may only edit non-privileged fields on their own record. */
-      if (p.c === 'users' && !canAdminAccounts) {
+      if (p.c === 'users' && !canAdminAccounts && !volunteerRegistrationOnly) {
         const target = idx >= 0 ? col[idx] : null;
         const isSelf = target && (target.id === sess.userId || String(target.username || '').toLowerCase() === sess.username);
         if (p.del || !isSelf) { rejected.push({index,  c: p.c, id: p.id, reason: 'not_permitted' }); continue; }

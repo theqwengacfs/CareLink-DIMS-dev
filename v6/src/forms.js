@@ -545,6 +545,33 @@ function formFieldVisible(expression,data){
 
 /* ---------------- helpers ---------------- */
 function formSpec(kind){ return FORM_SPECS[kind]||null; }
+/* Volunteer authority is a registration record, not a role label. The server
+   enforces the same rule (api/index.js volunteerFormRefusal); this side only
+   stops the console from offering a task the server would refuse. A CHW
+   account without a dated registration naming the registrar and the covered
+   areas may enter nothing, and even a registered one may enter home visits
+   only - every other paper form is a facility or intake record. */
+const VOLUNTEER_ROLE = 'chw';
+const VOLUNTEER_KINDS = ['chv', 'chw', 'chp'];
+const VOLUNTEER_FORM_KINDS = ['home_visit'];
+
+function volunteerRegistration(user){
+  if(!user || user.roleId!==VOLUNTEER_ROLE) return {restricted:false};
+  const reg = user.volunteer;
+  const invalid = msg => ({restricted:true, registered:false, msg, kinds:[], areas:[]});
+  if(!reg || typeof reg!=='object' || Array.isArray(reg))
+    return invalid('This CHW account has no volunteer registration. A coordinator must record who registered this volunteer, when, and which areas they cover before any form can be entered.');
+  const kind = String(reg.kind||'').toLowerCase();
+  const areas = Array.isArray(reg.areas)? reg.areas.map(String):[];
+  const registeredBy = String(reg.registeredBy||'').trim();
+  const registeredAt = String(reg.registeredAt||'').trim();
+  if(!VOLUNTEER_KINDS.includes(kind) || kind!==VOLUNTEER_ROLE || !registeredBy || !/^\d{4}-\d{2}-\d{2}/.test(registeredAt) || !areas.length)
+    return invalid('This volunteer registration is incomplete (cadre, registrar, registration date and at least one area are required). A coordinator must complete it.');
+  if(reg.status!=null && String(reg.status)!=='active')
+    return invalid('This volunteer registration is not active. A coordinator must reactivate it.');
+  return {restricted:true, registered:true, msg:'', kinds:VOLUNTEER_FORM_KINDS.slice(), areas};
+}
+
 function formFields(kind){
   return (FORM_SPECS[kind]||[]).flatMap(s=>s.fields);
 }
@@ -554,6 +581,18 @@ function formFieldMap(kind){
 
 const FORMSX = {
   kinds(){ return Object.values(FORM_KINDS); },
+  /* '' when this user may enter this form, otherwise the reason. Mirrors the
+     server gate so the console never promises a write the server refuses. */
+  volunteerBlocker(user, kind, patient){
+    const reg = volunteerRegistration(user);
+    if(!reg.restricted) return '';
+    if(!reg.registered) return reg.msg;
+    if(!reg.kinds.includes(kind)) return 'A registered CHW enters home-visit forms only. Hospital, assessment and discharge forms are entered by facility staff.';
+    if(!patient || !reg.areas.includes(String(patient.areaId||''))) return 'This patient is outside the areas this volunteer registration covers.';
+    if(patient.countyId && user.countyId && patient.countyId!==user.countyId) return 'This patient is outside the county this volunteer registration covers.';
+    return '';
+  },
+  volunteerRegistration,
   meta(kind){ return FORM_KINDS[kind]||null; },
   fields:formFields,
 
@@ -624,6 +663,8 @@ const FORMSX = {
     if(patientId && !p) return {ok:false,msg:'Patient outside your scope.'};
     if(!RBAC.assert(user,'form.create', p?{countyId:p.countyId,areaId:p.areaId}:{},false))
       return {ok:false,msg:'Your role may not enter this form.'};
+    const vblock = this.volunteerBlocker(user, kind, p);
+    if(vblock) return {ok:false,msg:vblock};
     let rec = id? (DB.db.formRecords||[]).find(r=>r.id===id) : null;
     if(id && (!rec || rec.patientId!==(patientId||null) || rec.kind!==kind))
       return {ok:false,msg:'Open the original form for the same patient and form type. A draft cannot relink an existing source record.'};
@@ -651,6 +692,8 @@ const FORMSX = {
     if(!meta) return {ok:false,msg:'Unknown form.'};
     if(!RBAC.assert(user,'form.create', pctx(patientId), false))
       return {ok:false,msg:'Your role may not submit this form.'};
+    const vblock = this.volunteerBlocker(user, kind, patientId? repo.patient(user, patientId):null);
+    if(vblock) return {ok:false,msg:vblock};
     const v = this.validate(kind, data);
     if(!v.ok) return {ok:false,msg:v.errors[0], errors:v.errors};
     const p = patientId? repo.patient(user, patientId):null;
@@ -923,10 +966,21 @@ function renderForms(user, params={}){
   });
   const activeKind = params.kind && FORM_KINDS[params.kind] ? params.kind : '';
   const activeMeta = activeKind ? FORM_KINDS[activeKind] : null;
-  const kinds = Object.values(FORM_KINDS);
+  const volunteer = FORMSX.volunteerRegistration(user);
+  const kinds = Object.values(FORM_KINDS).filter(k=>!volunteer.restricted || volunteer.kinds.includes(k.id));
+  const volunteerNotice = volunteer.restricted
+    ? `<div class="card" style="margin-bottom:16px"><div class="card-b spread" style="gap:12px;flex-wrap:wrap">
+        <div><b>${volunteer.registered?'Volunteer registration on file':'No volunteer registration on file'}</b>
+        <div class="xs muted" style="margin-top:2px">${esc(volunteer.registered
+          ? `Home visits only, in ${volunteer.areas.join(', ')}. Hospital, assessment and discharge forms remain staff tasks.`
+          : volunteer.msg)}</div></div>
+        <span class="badge ${volunteer.registered?'b-ok':'b-warn'}">${volunteer.registered?'Home visits only':'Entering forms blocked'}</span>
+      </div></div>`
+    : '';
   return pageHead('Paper forms','The six LOMAMO physical forms, digitised field for field with Trial Report skip logic, dual caregiver signatures, 3-visit weight/BMI tracking, offline proofreading, and County Admin verification -> publish workflow.',
     `${RBAC.has(user,'hardcopy.intake')?`<button class="btn btn-sm btn-ghost" data-act="go" data-v="hardcopy">${ic('upload',15)} Hard-Copy Intake & Scans</button>`:''}
      <button class="btn btn-sm btn-ghost" data-act="download-forms-csv">${ic('download',15)} Export list</button>`)
+  + volunteerNotice
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Records in scope', num(rows.length), activeMeta ? `Filtered: ${activeMeta.short}` : 'All 6 LOMAMO forms','','clipboard')}
       ${kpi('Awaiting verification', num(byStatus.submitted||0),'Submitted, awaiting Admin check','warn','check')}

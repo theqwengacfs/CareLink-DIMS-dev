@@ -8,7 +8,7 @@ import zlib from 'node:zlib';
 import {dispatchWithDeviceCookie} from './device-cookies.cjs';
 import {isSnapshotRead,conditionalPrimaryRead} from './kv-primary-read.cjs';
 import R from '../src/care_rules.js';
-export async function clinicalFixture({referralDesk=false}={}){
+export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
  const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null,loseCommitResponse=false,maxPrimaryBytes=Infinity;
  const reply=(result,status=200)=>({ok:status>=200&&status<300,status,json:async()=>({result})});
  globalThis.fetch=async(input,init={})=>{
@@ -65,6 +65,9 @@ export async function clinicalFixture({referralDesk=false}={}){
   ['synthetic-assistant.localtest','assistant','kisumu',[],'fx-assistant'],['synthetic-homa-assistant.localtest','assistant','homabay',[],'fx-homa-assistant'],
   ['synthetic-director.localtest','director','kisumu',[],'fx-director']].map(([username,roleId,countyId,areaIds,id])=>({id,username,roleId,countyId,areaIds,name:'Synthetic fixture '+roleId,status:'active',active:true,unconfirmed:false}));
  if(referralDesk)accounts.push({id:'fx-referral-clinician',username:'synthetic-ccc.localtest',roleId:'ccc.clinician',countyId:'kisumu',areaIds:[],name:'Synthetic referral clinician',status:'active',active:true,unconfirmed:false});
+ /* Callers may add their own synthetic seats (for example an unregistered
+    volunteer) without editing the shared roster every other suite depends on. */
+ for(const extra of extraAccounts)accounts.push({status:'active',active:true,unconfirmed:false,name:'Synthetic fixture '+(extra&&extra.roleId||'account'),...extra});
  r=await call('setup/activate-global',{method:'POST',token:chief,body:{users:accounts,accounts:accounts.map(a=>({...a,password:'Synthetic#Temporary2029!'}))}});assert.equal(r.status,200,JSON.stringify(r.body));
  const issued=new Map(r.body.issued.map(a=>[a.username,a.password])),tokens={chief},passwords={chief:'Synthetic#ChiefPrivate2030!'};
  for(const a of accounts){
