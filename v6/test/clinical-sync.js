@@ -3,6 +3,10 @@ const assert=require('node:assert/strict');
 const {makeCtx}=require('./dom');
 let checks=0;
 const reply=(body,status=200)=>({ok:status>=200&&status<300,status,body});
+/* Receipt responses must echo the exact queried operation ID. The production
+   handler does so; fixtures model that contract explicitly so an unrelated
+   complete receipt cannot accidentally bless a held chunk. */
+const receiptReply=(url,body={},status=200)=>reply({ok:true,opId:new URL(String(url),'https://clinical.test').searchParams.get('opId'),...body},status);
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const microtasks=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 function hosted(){
@@ -319,7 +323,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
      applied. It can be cleared on that evidence alone - and clearing it matters,
      because leaving it blocks later edits from being retained. */
   const c=hosted(),seen=[];
-  c.ctx.__transport=async(url,opts)=>{seen.push({url,method:opts&&opts.method});return reply({ok:true,known:true,applied:1,rejected:0});};
+  c.ctx.__transport=async(url,opts)=>{seen.push({url,method:opts&&opts.method});return receiptReply(url,{known:true,applied:1,rejected:0});};
   c.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
   c.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-one',set:{id:'synthetic-held-one'}}],username:'mcm.kisumu',opIds:['op-12-0-aabbccddeeff0011'],unknownOutcome:true}));`);
   assert.equal(await c.run('SYNC.attemptOutbox()'),true,"a confirmed box is cleared");
@@ -327,13 +331,24 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.ok(seen.length>0 && seen.every(r=>r.method!=='PUT'||r.method===undefined),'confirmation never writes');
   assert.equal(seen.some(r=>r.method==='PUT'),false,'a confirmed box is not resent');
 
+  /* The receipt endpoint must echo the requested identifier. A complete receipt
+     for a different operation cannot establish this legacy box as a duplicate. */
+  const mismatched=hosted();let mismatchedCalls=0;
+  mismatched.ctx.__transport=async(url)=>{mismatchedCalls++;return receiptReply(url,{opId:'op-12-0-differentreceipt',known:true,applied:1,rejected:0});};
+  mismatched.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  mismatched.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-mismatched-receipt',set:{id:'synthetic-held-mismatched-receipt'}}],username:'mcm.kisumu',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));`);
+  assert.equal(await mismatched.run('SYNC.attemptOutbox()'),false,'a mismatched receipt ID cannot clear held work');
+  assert.equal(mismatchedCalls,1,'the mismatched receipt is observed but not trusted');
+  assert.equal(mismatched.run(`Store.get('carelink.sync.outbox')!==null`),true,'a mismatched receipt leaves the exact held box in place');
+  assert.match(mismatched.run('SYNC.message'),/could not be checked/);
+
   /* One unconfirmed chunk is enough to keep the whole box: a partial clear would
      drop work that may never have landed. The two IDs must describe the natural
      1,200-row chunk split; a malformed ID list is not evidence for a clear. */
   const c2=hosted();
-  c2.ctx.__transport=async(url)=>reply(url.includes('aaaa')
-    ? {ok:true,known:true,applied:1200,rejected:0}
-    : {ok:true,known:false});
+  c2.ctx.__transport=async(url)=>receiptReply(url,url.includes('aaaa')
+    ? {known:true,applied:1200,rejected:0}
+    : {known:false});
   c2.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
   c2.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:Array.from({length:1201},(_,i)=>({c:'visits',id:'synthetic-held-two-'+i,set:{id:'synthetic-held-two-'+i}})),username:'mcm.kisumu',opIds:['op-12-0-aaaaaaaaaaaa','op-12-0-bbbbbbbbbbbb'],unknownOutcome:true}));`);
   assert.equal(await c2.run('SYNC.attemptOutbox()'),false,'a partly confirmed box is kept');
@@ -352,7 +367,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
      must be kept because this compact ledger intentionally stores no per-row
      receipt data with which the client could safely remove just one patch. */
   const partial=hosted();let partialCalls=0;
-  partial.ctx.__transport=async()=>{partialCalls++;return reply({ok:true,known:true,applied:0,rejected:1});};
+  partial.ctx.__transport=async(url)=>{partialCalls++;return receiptReply(url,{known:true,applied:0,rejected:1});};
   partial.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
   partial.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-partial',set:{id:'synthetic-held-partial'}}],username:'mcm.kisumu',opIds:['op-12-0-445566778899aabb'],unknownOutcome:true}));`);
   assert.equal(await partial.run('SYNC.attemptOutbox()'),false,'a receipt with rejected work is retained for review');
@@ -365,7 +380,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
      blessing a malformed/tampered ledger row that claims a full apply as well
      as a rejection. */
   const rejectedComplete=hosted();
-  rejectedComplete.ctx.__transport=async()=>reply({ok:true,known:true,applied:1,rejected:1});
+  rejectedComplete.ctx.__transport=async(url)=>receiptReply(url,{known:true,applied:1,rejected:1});
   rejectedComplete.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
   rejectedComplete.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-rejected-complete',set:{id:'synthetic-held-rejected-complete'}}],username:'mcm.kisumu',opIds:['op-12-0-112233445566aabb'],unknownOutcome:true}));`);
   assert.equal(await rejectedComplete.run('SYNC.attemptOutbox()'),false,'a receipt with any rejection cannot clear a complete-looking chunk');
@@ -376,7 +391,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
      because the earlier bytes had a complete receipt. */
   const changed=hosted();
   const replacement=JSON.stringify({patches:[{c:'visits',id:'synthetic-newer-held',set:{id:'synthetic-newer-held'}}],username:'mcm.kisumu',opIds:['op-12-0-778899aabbccddee'],unknownOutcome:true});
-  changed.ctx.__transport=async()=>{changed.ctx.localStorage.setItem('carelink.sync.outbox',replacement);return reply({ok:true,known:true,applied:1,rejected:0});};
+  changed.ctx.__transport=async(url)=>{changed.ctx.localStorage.setItem('carelink.sync.outbox',replacement);return receiptReply(url,{known:true,applied:1,rejected:0});};
   changed.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
   changed.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-before-race',set:{id:'synthetic-held-before-race'}}],username:'mcm.kisumu',opIds:['op-12-0-66778899aabbccdd'],unknownOutcome:true}));`);
   assert.equal(await changed.run('SYNC.attemptOutbox()'),false,'a replacement during receipt checks is retained');
@@ -386,7 +401,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   /* Store.del is legacy best-effort code that returns no result. A swallowed
      removal failure must not be reported as a cleared duplicate. */
   const removal=hosted();
-  removal.ctx.__transport=async()=>reply({ok:true,known:true,applied:1,rejected:0});
+  removal.ctx.__transport=async(url)=>receiptReply(url,{known:true,applied:1,rejected:0});
   removal.run(`SYNC._json=(url,opts)=>__transport(url,opts); Store.del=()=>{};`);
   removal.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-removal',set:{id:'synthetic-held-removal'}}],username:'mcm.kisumu',opIds:['op-12-0-8899aabbccddeeff'],unknownOutcome:true}));`);
   assert.equal(await removal.run('SYNC.attemptOutbox()'),false,'an unverifiable browser deletion is not called confirmed');

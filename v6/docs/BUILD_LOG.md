@@ -57,6 +57,32 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5n — bind a receipt response to the held chunk that requested it
+
+Receipt-only confirmation now requires the hosted response to echo the exact
+operation ID queried by the browser. A `known:true` response with full
+zero-refusal accounting but an absent or different ID cannot establish that this
+held chunk was applied, so it is treated as unconfirmed and the entire legacy
+box remains intact. This is an additional fail-closed guard around the existing
+receipt-only deletion path; it does not transmit the box, reveal its patches, or
+make browser storage durable.
+
+`v6/test/clinical-sync.js` now models the endpoint's operation-ID echo and has a
+negative case for a complete-looking receipt for a different operation. It
+proves the client retains that box and reports it as uncheckable. The hosted API
+already echoes the queried ID and its generic receipt contract remains
+actor-bound. This does not solve receipt expiry, encrypted per-account storage,
+atomic multi-tab ownership, migration, explicit recovery, device management or
+clinical acceptance.
+
+Verification for this increment: `node v6/test/clinical-sync.js` passed all 33
+policy groups; focused outbox (108 checks), receipt-authority and session (57
+checks) suites passed; `npm run build`, the complete `npm run test:all`,
+`npm run privacy:repository` and `git diff --check` passed. Removing the echoed-
+ID equality guard made the mismatched-receipt regression fail as expected, then
+the source was restored. Repository-only privacy scanned 512 text files; it did
+not read or compare the authorised workbook and is not full privacy clearance.
+
 ## v6.11.5m — do not clear partially acknowledged legacy held work
 
 A generic receipt's `known:true` means that its request reached the server; it

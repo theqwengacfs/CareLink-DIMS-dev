@@ -1065,7 +1065,11 @@ const SYNC = {
       let answer = null;
       try{
         const r = await this._json(`api/state/receipt?opId=${encodeURIComponent(opId)}`, { method:'GET' });
-        if(r && r.ok && r.body && typeof r.body.known === 'boolean') answer = r.body;
+        /* A receipt response has to name the exact identifier we asked about.
+           `known:true` plus a plausible count for another chunk is not evidence
+           about this one; accepting it could delete legacy work that this
+           lookup never established as a duplicate. */
+        if(r && r.ok && r.body && r.body.opId === opId && typeof r.body.known === 'boolean') answer = r.body;
       }catch(e){ answer = null; }
       if(!answer){ unknown += 1; continue; }
       if(!answer.known){ unconfirmed += 1; continue; }
