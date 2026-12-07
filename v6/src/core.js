@@ -81,6 +81,59 @@ function isGlobal(user){
 }
 
 function fnv1a(str){ let h=0x811c9dc5; for(let i=0;i<str.length;i++){ h^=str.charCodeAt(i); h=Math.imul(h,16777619);} return (h>>>0).toString(16).padStart(8,'0'); }
+/* A real content hash, used where the digest is meant to detect an altered
+   document rather than just an accidental edit. Synchronous because the report
+   is rendered into a printable document in one pass; FNV-1a (fnv1a above) stays
+   what the local audit chain uses and is not a substitute for this. */
+function sha256Hex(input){
+  const bytes = (() => {
+    const str = String(input);
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    const out = [];
+    for (const ch of unescape(encodeURIComponent(str))) out.push(ch.charCodeAt(0));
+    return Uint8Array.from(out);
+  })();
+  const K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+  ];
+  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+  const rotr=(x,n)=>((x>>>n)|(x<<(32-n)))>>>0;
+  const len=bytes.length, bitLen=len*8;
+  const padded=new Uint8Array((((len+9)+63)>>6)<<6);
+  padded.set(bytes); padded[len]=0x80;
+  const dv=new DataView(padded.buffer);
+  dv.setUint32(padded.length-8, Math.floor(bitLen/0x100000000));
+  dv.setUint32(padded.length-4, bitLen>>>0);
+  const w=new Uint32Array(64);
+  for(let off=0; off<padded.length; off+=64){
+    for(let i=0;i<16;i++) w[i]=dv.getUint32(off+i*4);
+    for(let i=16;i<64;i++){
+      const s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>>3);
+      const s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>>10);
+      w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;
+    }
+    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+    for(let i=0;i<64;i++){
+      const S1=rotr(e,6)^rotr(e,11)^rotr(e,25);
+      const ch=(e&f)^((~e)&g);
+      const t1=(h+S1+ch+K[i]+w[i])>>>0;
+      const S0=rotr(a,2)^rotr(a,13)^rotr(a,22);
+      const maj=(a&b)^(a&c)^(b&c);
+      const t2=(S0+maj)>>>0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
+    h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
+  }
+  return [h0,h1,h2,h3,h4,h5,h6,h7].map(x=>x.toString(16).padStart(8,'0')).join('');
+}
 function strongHash(pw,salt){ let x=fnv1a(salt+':'+pw); for(let i=0;i<900;i++) x=fnv1a(x+':'+salt); return x; }
 function newSalt(){ return Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4); }
 function uidNum(){ return Math.random().toString(36).slice(2,7).toUpperCase(); }
@@ -310,6 +363,16 @@ const DB = {
   adopt(remote){
     if(!remote || !remote.meta) return false;
     const prevPrefs = (this.db && this.db.personalPrefs) || {};
+    /* Notice receipts are per person and add-only. A refresh replaces the whole
+       document, so an acknowledgement made a moment before it - or while the host
+       could not be reached - would silently disappear. Carry them across, and
+       let an announcement record that the host has since accepted lose its
+       "pending" marker. */
+    try {
+      if(typeof ANNOUNCEMENTS !== 'undefined' && typeof ANNOUNCEMENTS.carryReceipts === 'function') {
+        ANNOUNCEMENTS.carryReceipts(this.db, remote);
+      }
+    } catch(_e) {}
     this.db = remote;
     this.migrate();
     this.db.personalPrefs = Object.assign({}, prevPrefs, this.db.personalPrefs || {});
@@ -724,15 +787,23 @@ const RBAC = {
   patientVisible(user, patient){
     if(!user) return false;
     if(!this.has(user,'patient.list')) return false;
+    /* A dated, approved, accepted delegation is the only thing besides the
+       person's own role that can widen this, and only inside its window and its
+       named areas. An expired or revoked delegation grants nothing, because
+       DELEGATION recomputes the status from the record and the clock. */
+    const delegated = () => {
+      try{ return typeof DELEGATION!=='undefined' && DELEGATION.patientInScope(DB.db, user, patient); }
+      catch(_e){ return false; }
+    };
     const role = roleObj(user.roleId)||{scope:{}};
     const scope = role.scope||{};
     if(scope.records==='assigned'){
-      return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id);
+      return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id) || delegated();
     }
     if(scope.geo==='global'||scope.crossCounty) return true;
-    if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId);
-    if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId);
-    return false;
+    if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId) || delegated();
+    if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId) || delegated();
+    return delegated();
   },
   patientIds(user){ return new Set((DB.db.patients||[]).filter(p=>this.patientVisible(user,p)).map(p=>p.id)); }
 };
@@ -780,7 +851,33 @@ const repo = {
     if(s.records==='assigned') rows = rows.filter(r=>r.assignedTo===user.id);
     else if(s.records==='areas') rows = rows.filter(r=>(user.areaIds||[]).includes(r.areaId));
     else if(s.records==='county'||s.geo==='county') rows = rows.filter(r=>r.countyId===user.countyId || leadMcmClinicalCounty(user,r.countyId));
+    /* A request that names a patient is only visible to somebody who may see that
+       patient. The county and area tests above read the request's own fields, and
+       a request can disagree with the register it points at (a transfer, a
+       re-assignment, a stale row). The patient record decides, per row, so a
+       scoped officer cannot read a request about a household outside their scope
+       even when the row's county says otherwise. */
+    if(RBAC.has(user,'patient.list')){
+      rows = rows.filter(r=>!r.patientId || RBAC.patientVisible(user, DB.db.patients.find(p=>p.id===r.patientId)||{id:r.patientId}));
+    }
     return rows.sort((a,b)=>new Date(b.submittedAt)-new Date(a.submittedAt));
+  },
+  /* One search over the records a person may see, with the permission checked
+     per row as well as per collection. The handlers below (patient list, request
+     list) already filter, and this repeats the check on each result so that a
+     single widening change elsewhere cannot turn the search box into a way to
+     read a record the person is not entitled to. Nothing here reads a record the
+     person could not open by id. */
+  search(user, q){
+    const term = String(q||'').trim().toLowerCase();
+    if(!user || term.length < 2) return { patients:[], requests:[], term };
+    const patients = this.patientList(user,{q:term}).filter(p=>RBAC.patientVisible(user,p)).slice(0,5);
+    const ids = new Set(patients.map(p=>p.id));
+    const requests = this.requests(user)
+      .filter(r=>String(r.no||'').toLowerCase().includes(term)||String(r.reason||'').toLowerCase().includes(term))
+      .filter(r=>!r.patientId || RBAC.patientVisible(user, DB.db.patients.find(p=>p.id===r.patientId)||{id:r.patientId}))
+      .slice(0,3);
+    return { patients, requests, term };
   },
   transactions(user){
     if(!RBAC.has(user,'finance.view')&&!RBAC.has(user,'finance.reconcile')&&!RBAC.has(user,'audit.view')) { AUDIT.deny(user,'finance.view',{},'no finance capability'); return []; }

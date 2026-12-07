@@ -729,6 +729,45 @@ function renderOnboardingLegacy(){
 }
 
 /* ---------------- Shell ---------------- */
+/* Tab semantics, applied once to whatever a template drew.
+   Several views build their own rows of controls with `class="tab"`. To a
+   screen reader those were unlabelled buttons with no relationship to the panel
+   they switch, and no statement of which one is selected. Rather than ask every
+   template to remember, the shell marks them: role=tab and aria-selected from
+   the class it already carries. `aria-controls` is still absent where a view
+   does not publish a panel id, and no roving tabindex is applied, so this is
+   real improvement rather than complete ARIA tabs. */
+/* A label beside a field is not a label for a field. The dominant pattern in
+   this codebase is `<div class="field"><label>From</label><input ...>`, which
+   looks right and reads wrong: a screen reader announces an unnamed control,
+   and clicking the text does not focus it. This pass gives each such control an
+   id (when it has none) and points its label at it, once, for the whole page.
+   Controls that already carry aria-label/aria-labelledby, or whose label
+   already has `for`, are left untouched. Modals are rendered separately and are
+   not covered by this pass. */
+function labelFieldsIn(html){
+  let n = 0;
+  return String(html||'').replace(
+    /<div class="field"[^>]*>\s*<label(\s[^>]*)?>([\s\S]*?)<\/label>\s*<(input|select|textarea)([^>]*)>/g,
+    (whole, labelAttrs, labelText, tag, attrs) => {
+      if (/\bfor=/.test(labelAttrs || '')) return whole;
+      if (/aria-label=|aria-labelledby=/.test(attrs)) return whole;
+      if (/type="hidden"/.test(attrs)) return whole;
+      const id = (attrs.match(/\bid="([^"]+)"/) || [])[1] || `cl-field-${++n}`;
+      const withId = /\bid="/.test(attrs) ? attrs : `${attrs} id="${id}"`;
+      const cleanLabel = String(labelText || '').replace(/<[^>]+>/g, '').trim().slice(0, 80);
+      const labelled = cleanLabel ? ` for="${id}"` : ` for="${id}"`;
+      return `<div class="field"><label${labelAttrs || ''}${labelled}>${labelText}</label><${tag}${withId}>`;
+    });
+}
+function ariaTabsIn(html){
+  return String(html||'').replace(/<button([^>]*\bclass="[^"]*\btab\b[^"]*"[^>]*)>/g,(whole,attrs)=>{
+    if(/aria-selected=/.test(attrs))return whole;
+    const active=/(^|[\s"])active([\s"])/.test(attrs);
+    const role=/\brole="/.test(attrs)?'':` role="tab"`;
+    return `<button${attrs}${role} aria-selected="${active?'true':'false'}">`;
+  });
+}
 function renderShell(){
   const user = AUTH.user;
   const groups = navModel(user);
@@ -761,7 +800,7 @@ function renderShell(){
     qtabs:(typeof ROLE_CTX!=='undefined' && ROLE_CTX.heroQuickTabs) ? ROLE_CTX.heroQuickTabs(user) : [] };
   const roleHero = (typeof WORKSPACE_LAYOUTS!=='undefined' && WORKSPACE_LAYOUTS.renderHomeHero)
     ? WORKSPACE_LAYOUTS.renderHomeHero(user, heroCtx) : '';
-  return `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
+  const shell = `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
     ${paneOn? NAVP.html(user, here) : ''}${paneOn? `<button type="button" class="np-scrim" data-act="nav-close" aria-label="Close navigation" tabindex="${APPX.navOpen?'0':'-1'}" ${APPX.navOpen?'':'aria-hidden="true"'}></button>` : ''}
     <header class="topbar cbar ${railOn?'cbar-rail':'cbar-open'}" data-role="${esc(user.roleId)}" data-dept="${esc(role.dept||'exec')}">
       <img class="cb-logo" src="${window.LOGO||''}" alt="CareLink · LOMAMO Foundation">
@@ -804,6 +843,7 @@ function renderShell(){
     </nav>
 
     <main class="content" id="content" tabindex="-1">
+    ${delegationBannerHTML(user)}
     ${roleHero ? `<div class="shell-role-banner no-print" role="region" aria-label="Role console banner" tabindex="0">${roleHero}</div>` : ''}
       <nav class="cb-quick console-shortcuts no-print" role="navigation" aria-label="Quick console shortcuts">
         ${quickBarItems.map(qi=>`<button class="cb-qbtn ${here(qi.id)?'on':''}" data-act="go" data-v="${esc(qi.id)}" title="${esc(qi.label)}">${ic(qi.icon,14)}<span>${esc(qi.id==='home'?'Home':qi.id==='smartflow'?'Smart QA':qi.id==='monday'?'Monday':qi.id==='messages'?'Messages':qi.label)}</span></button>`).join('')}
@@ -814,6 +854,7 @@ function renderShell(){
       ${PAGER.bar(user, here)}</main>
     ${(typeof CALLING!=='undefined' && CALLING.incomingBanner) ? CALLING.incomingBanner() : ''}
   </div>`;
+  return labelFieldsIn(ariaTabsIn(shell));
 }
 var view='home';
 function viewCrumb(){
@@ -1216,6 +1257,13 @@ function workspaceGuide(user, view){
   </ol><p class="small muted">This guide does not grant access or replace training. Secure offline clinical storage and recovery are not established.</p>`;
 }
 
+/* A notice receipt is confirmed only by the host copy. When this build is online
+   the receipt is marked pending until a refresh brings it back from the server, so
+   the author's count never includes a receipt the server has not accepted. */
+function hostedAnnouncements(){
+  try { return Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()); } catch(_e) { return false; }
+}
+
 const ACTIONS = {
   'workspace-tips':()=>{
     if(!AUTH.user)return;
@@ -1541,7 +1589,77 @@ const ACTIONS = {
   'care-incident-close':(d)=>openCareIncidentClose(d.id),
   'condition-record':(d)=>openConditionRecord(d.id),
   'condition-confirm':(d)=>{ const r=COND.confirm(AUTH.user,d.id); toast(r.ok?'Diagnosis confirmed':'Cannot confirm', r.ok?'The confirmation is recorded against your name.':r.msg, r.ok?'ok':'err'); render(); },
-  'delegation-issue':()=>toast('Delegation paused','Use the authorized manual process; no grant was issued.','warn'),
+  'delegation-issue':()=>{ try{ closeAllModals(true); }catch(_e){} go('handover'); },
+  'delegation-new':()=>{
+    if(!RBAC.can(AUTH.user,'handover.use').ok) return toast('Not permitted','Your role may not arrange a handover.','err');
+    const people=(DB.db.users||[]).filter(u=>u && u.status==='active');
+    const areas=[...new Set((DB.db.patients||[]).map(p=>p.areaId).filter(Boolean))].sort();
+    openModal({title:'New delegation',wide:true,
+      sub:'A dated, bounded handover: named duties, named areas, a named supervisor, then the reliever accepts.',
+      body:`<form id="delegationForm">
+        ${field('Person going on leave','absentUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        ${field('Reliever','relieverUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        ${field('Supervisor who must approve','supervisorUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        <div class="grid g2">${field('First day','from','date',{required:true})}${field('Last day','to','date',{required:true})}</div>
+        <div class="field"><label>Duties handed over</label>
+          <div style="max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+            ${Object.entries(DELEGATION.DUTIES).map(([k,l])=>`<label class="row" style="gap:9px;padding:5px 4px"><input type="checkbox" name="duties" value="${esc(k)}"><span class="small"><b>${esc(l)}</b><div class="xs muted">${esc(k)}</div></span></label>`).join('')}
+          </div></div>
+        <div class="field"><label>Ministry areas handed over</label>
+          <div style="max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+            ${areas.map(a=>`<label class="row" style="gap:9px;padding:5px 4px"><input type="checkbox" name="areas" value="${esc(a)}"><span class="small">${esc(areaName(a))}</span></label>`).join('')}
+          </div></div>
+        ${field('Note','note','text',{placeholder:'For example: annual leave, 12 to 22 December'})}
+      </form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="delegation-create">Record delegation for approval</button>`});
+  },
+  'delegation-create':()=>{
+    const f=document.querySelector('#delegationForm'); if(!f) return;
+    const d=new FormData(f);
+    const res=DELEGATION.create(DB.db, AUTH.user, {
+      absentUsername:d.get('absentUsername'), relieverUsername:d.get('relieverUsername'),
+      supervisorUsername:d.get('supervisorUsername'), from:d.get('from'), to:d.get('to'),
+      duties:d.getAll('duties'), areas:d.getAll('areas'), note:d.get('note'),
+    });
+    if(!res.ok) return toast('Delegation not recorded', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.created', entity:'delegation', entityId:res.rec.id,
+      detail:`${res.rec.absentUsername} → ${res.rec.relieverUsername}, ${res.rec.from} to ${res.rec.to}`});
+    DB.save(); closeModal(true); render();
+    toast('Delegation recorded','It grants nothing until the supervisor approves it and the reliever accepts it.','warn');
+  },
+  'delegation-approve':(d)=>{
+    const res=DELEGATION.approve(DB.db, AUTH.user, d && d.id);
+    if(!res.ok) return toast('Not approved', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.approved', entity:'delegation', entityId:res.rec.id,
+      detail:`${res.rec.absentUsername} → ${res.rec.relieverUsername}, approved ${res.rec.approval.at.slice(0,10)}`});
+    DB.save(); render(); toast('Handover approved',`Dated approval recorded. The reliever must accept the duties before any access begins.`,'ok');
+  },
+  'delegation-accept':(d)=>{
+    const res=DELEGATION.accept(DB.db, AUTH.user, d && d.id);
+    if(!res.ok) return toast('Not accepted', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.accepted', entity:'delegation', entityId:res.rec.id,
+      detail:`Reliever accepted duties until ${res.rec.to}`});
+    DB.save(); render(); toast('Duties accepted',`The handover is active for its dates only, and can be revoked at any time.`,'ok');
+  },
+  'delegation-revoke':(d)=>{
+    const rec=(DB.db.delegations||[]).find(x=>x && x.id===(d&&d.id));
+    if(!rec) return toast('Delegation unavailable','That record was not found.','err');
+    if(!rec.createdAt || !Array.isArray(rec.history)) return toast('Not revoked','This retained entry is not a dated delegation and grants nothing.','warn');
+    openModal({title:'Revoke this handover',sub:`${rec.absentUsername} → ${rec.relieverUsername}`,
+      body:`<form id="delegationRevokeForm">${field('Reason','reason','textarea',{required:true,placeholder:'Why the handover is ending early'})}</form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="delegation-revoke-confirm" data-id="${esc(rec.id)}">Revoke now</button>`});
+  },
+  'delegation-revoke-confirm':(d)=>{
+    const f=document.querySelector('#delegationRevokeForm');
+    const reason=f?String(new FormData(f).get('reason')||''):'';
+    const res=DELEGATION.revoke(DB.db, AUTH.user, d && d.id, {reason});
+    if(!res.ok) return toast('Not revoked', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.revoked', entity:'delegation', entityId:res.rec.id,
+      detail:`Revoked ${res.rec.revokedAt.slice(0,10)}: ${res.rec.revocation.reason.slice(0,120)}`});
+    DB.save(); closeModal(true); render(); toast('Handover revoked','It takes effect immediately; nothing waits for the end date.','warn');
+  },
   'delegation-revoke':()=>toast('Revocation unavailable','Contact the authorized administrator; this does not change server access.','warn'),
   'pdca-complete':(d)=>openPdcaComplete(d.id, d.day),
   'pdca-extension':(d)=>openPdcaExtension(d.id),
@@ -3123,24 +3241,26 @@ function systemActions(){ return {
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
     if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
-    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id);
+    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
     const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
     const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
     openModal({ title: rec.title, wide:true,
       body:`<div class="alert ${severity.tone}"><b>${esc(severity.label)}</b>
           <span class="small"> · ${esc(rec.audienceLabel)} · published ${fmtDateTime(rec.publishedAt)} by ${esc(rec.authorName)}</span></div>
         <p class="small" style="white-space:pre-wrap">${esc(rec.body)}</p>
-        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Current audience ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}`:''}. Local audience and open/acknowledgement fields are not verified delivery receipts; the audience is re-evaluated on read.</div>` : ''}`,
+        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Current audience ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${r.pendingSeen?` (${r.pendingSeen} awaiting the server)`:''}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}${r.pendingAcknowledged?` (${r.pendingAcknowledged} awaiting the server)`:''}`:''}. Local audience and open/acknowledgement fields are not verified delivery receipts; the audience is re-evaluated on read.</div>` : ''}`,
       footer:`${rec.authorId===AUTH.user.id?`<button class="btn btn-ghost" data-act="notice-withdraw" data-id="${esc(rec.id)}">Withdraw</button>`:''}
         ${rec.needsAcknowledgement && rec.authorId!==AUTH.user.id ? `<button class="btn btn-primary" data-act="notice-ack" data-id="${esc(rec.id)}">${ic('check',14)} I have read this</button>` : ''}
         <button class="btn btn-ghost" data-act="close-modal">Close</button>` });
   },
   'notice-ack':(d)=>{
-    const res=ANNOUNCEMENTS.acknowledge(DB.db, AUTH.user, d.id);
+    const res=ANNOUNCEMENTS.acknowledge(DB.db, AUTH.user, d.id, new Date().toISOString(), { pending: hostedAnnouncements() });
     if(!res.ok) return toast('Not recorded', res.msg, 'err');
     AUDIT.append({ actor:AUTH.user.id, action:'notice.acknowledged', entity:'announcement', entityId:d.id, detail:res.rec.title });
     DB.save(); closeModal(true); render();
-    toast('Acknowledgement entered','A shared save or delivery receipt is not confirmed; this entry may not be retained.','warn');
+    toast('Acknowledgement entered', res.pending
+      ? 'It is held on this device and marked as not yet confirmed by the host. It will be sent when the connection returns; it will not be counted as read by others until then.'
+      : 'Recorded on this installation. Delivery to people is not confirmed by this entry.','warn');
   },
   'notice-withdraw':(d)=>{
     const res=ANNOUNCEMENTS.withdraw(DB.db, AUTH.user, d.id, 'Withdrawn by the author');
@@ -3173,6 +3293,19 @@ function systemActions(){ return {
     setTimeout(()=>render(),200);
   }
 };}
+
+/* The reliever's screen says, on every page, whose work this is and when the
+   authority ends. A handover that is invisible is one a person forgets they are
+   acting under. */
+function delegationBannerHTML(user){
+  try{
+    const b = (typeof DELEGATION!=='undefined' && DELEGATION.banner) ? DELEGATION.banner(DB.db, user) : null;
+    if(!b) return '';
+    return `<div class="alert info no-print" role="status" data-delegation-banner="true" style="margin-bottom:12px">${ic('key',18)}
+      <div><b>Covering for ${esc(b.coveringFor)} · until ${esc(b.to)}</b>
+      <span class="small">${esc(b.text)} Supervisor: ${esc(b.supervisor)}. Areas: ${b.areas.map(a=>esc(areaName(a))).join(', ')}.</span></div></div>`;
+  }catch(_e){ return ''; }
+}
 
 function reportActions(){ return {
   generate:(d)=>{
@@ -3593,8 +3726,8 @@ document.addEventListener('input',(e)=>{
   if(!e.target.matches('[data-search]')) return;
   const q=e.target.value.trim().toLowerCase();
   if(!AUTH.user || q.length<2){ const old=$('#searchPanel'); if(old) old.remove(); return; }
-  const ps=repo.patientList(AUTH.user,{q}).slice(0,5);
-  const rs=repo.requests(AUTH.user).filter(r=>String(r.no||'').toLowerCase().includes(q)||String(r.reason||'').toLowerCase().includes(q)).slice(0,3);
+  const hits=repo.search(AUTH.user,q);
+  const ps=hits.patients, rs=hits.requests;
   let panel=$('#searchPanel');
   if(!panel){ panel=document.createElement('div'); panel.id='searchPanel';
     panel.style.cssText='position:fixed;top:70px;left:50%;transform:translateX(-50%);width:min(520px,92vw);z-index:80;background:var(--surface);color:var(--ink);border-radius:14px;box-shadow:var(--shadow-lg);border:1px solid var(--line);overflow:hidden';

@@ -736,7 +736,11 @@ function renderOnboarding6(){
      they will actually see, not only in a thrown message - and say it before the
      "checking the shared source" placeholder, which is where a hosted browser
      lands after a failed attempt. */
-  const setupUnconfirmed = typeof PROD_SETUP !== 'undefined' && PROD_SETUP._setupUnconfirmed === true;
+  /* The fence must survive a reload: the record is durable, not a flag on this
+     page. A browser that comes back to the setup screen after an unverified
+     attempt shows the outcome, and the setup function refuses to send again. */
+  const setupUnconfirmed = typeof PROD_SETUP !== 'undefined' && (PROD_SETUP._setupUnconfirmed === true ||
+    Boolean(typeof PROD_SETUP.setupUnconfirmedRecord === 'function' && PROD_SETUP.setupUnconfirmedRecord()));
   const setupBanner = setupUnconfirmed
     ? `<div class="alert warn lg6-alert" role="status">${ic('alert',15)}<span><b>Setup outcome unconfirmed.</b> The shared source may already hold this installation. Keep this page and browser data; sign in as Chief System Administrator, or arrange authorized review. Retrying setup from here is blocked until the shared installation is checked.</span></div>`
     : '';

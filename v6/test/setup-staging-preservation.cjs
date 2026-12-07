@@ -151,6 +151,44 @@ function fixture({hosted=true}={}){
   assert.equal(c.run(`DB.db.users.some(u=>u.roleId==='chief')`),false,'a Chief account was created by a refused attempt');
  }
 
+ /* 8. The unconfirmed fence is durable: a fresh page in the same browser is
+       refused and shows the outcome, so a reload cannot re-offer first run. */
+ {
+  const store=new Map();
+  const shim={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
+  const boot=`DB.db=DB.blank();DB.db.patients=[{id:'synthetic-before'}];
+    AUTH.user=null;AUTH.session=null;AUTH.online=false;AUTH.mustChange=false;APPX.dirty=false;
+    SYNC.sessionToken=null;SYNC.available=()=>true;SYNC.queue=()=>{};`;
+  const make=()=>makeCtx({localStorage:shim,location:{protocol:'https:',origin:'https://synthetic.test',host:'synthetic.test',hash:''},
+    setTimeout:fn=>{if(fn)fn();return 1;},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}}});
+  const first=make();
+  first.run(boot+`globalThis.__sent=0;SYNC._json=(u,o)=>{__sent++;return new Promise((res,rej)=>{globalThis.__reject=rej;});};`);
+  const lost=first.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`);
+  first.run(`__reject(new Error('synthetic lost response'));`);
+  await rejects(lost,/outcome is unconfirmed/i,'the lost-response attempt');
+  assert.equal(store.has('carelink.setup.unconfirmed.v1'),true,'the unconfirmed outcome was not written to durable storage');
+  assert.doesNotMatch(store.get('carelink.setup.unconfirmed.v1'),/Synthetic#Setup2027|chief\.admin/,'the stored record carries a credential or a username');
+
+  const reloaded=make();
+  reloaded.run(boot+`globalThis.__sent2=0;SYNC._json=()=>{__sent2++;return Promise.resolve({ok:true,body:{ok:true,rev:9}});};`);
+  assert.equal(reloaded.run('Boolean(PROD_SETUP._setupUnconfirmed)'),false,'the reloaded page started with an in-page flag');
+  assert.equal(reloaded.run('Boolean(PROD_SETUP.setupUnconfirmedRecord())'),true,'the reloaded page did not read the stored record');
+  await rejects(reloaded.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`),/unconfirmed/i,'the reload refusal');
+  assert.equal(reloaded.run('__sent2'),0,'a reloaded page sent a second setup request');
+  assert.match(reloaded.run('renderOnboarding6()'),/Setup outcome unconfirmed/,'the reloaded setup screen did not disclose the unconfirmed outcome');
+  assert.equal(reloaded.run('JSON.stringify(DB.db.patients.map(p=>p.id))'),'["synthetic-before"]','the reloaded page rewrote retained data');
+ }
+ /* 9. Only a confirmed commissioning clears the fence. */
+ {
+  const c=fixture(); const store=[];
+  c.run(`hostProbe=async()=>({setup:true,globallyActivated:false,rev:9});`);
+  const pending=c.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`);
+  c.run(`__resolve({ok:true,body:{ok:true,rev:7}})`);
+  await pending;
+  assert.equal(c.run('PROD_SETUP.setupUnconfirmedRecord()'),null,'a confirmed commissioning left the fence in place');
+  assert.equal(c.run('localStorage.getItem(PROD_SETUP.setupUnconfirmedKey)'),null);
+ }
+
  clearTimeout(watchdog);
- console.log('setup staging: candidates are staged, retained data survives, unconfirmed outcomes are fenced');
+ console.log('setup staging: candidates are staged, retained data survives, unconfirmed outcomes survive a reload');
 })().catch(e=>{clearTimeout(watchdog);console.error(e);process.exit(1)});

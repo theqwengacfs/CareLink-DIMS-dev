@@ -362,7 +362,7 @@ function renderImport(user){
       ${ic('upload',30)}
       <div class="bold" style="margin:6px 0 4px">Choose a file to import</div>
       <div class="small muted">CSV from the master workbook, or <span class="mono">lomamo_master.json</span> produced by the offline engine.</div>
-      <input type="file" id="importFile" accept=".csv,.json,.xlsx" style="display:none">
+      <input type="file" id="importFile" accept=".csv,.json,.xlsx" aria-label="Choose a master data file to import" style="display:none">
       <div class="row" style="justify-content:center;margin-top:14px">
         <span class="btn btn-sm btn-primary" data-act="trigger-file">${ic('file',14)} Select file</span>
         <span class="btn btn-sm btn-ghost" data-act="download-template">${ic('download',14)} CSV template</span>

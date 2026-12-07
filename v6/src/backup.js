@@ -20,10 +20,11 @@ const BACKUP = {
   RECORD_KEYS: ['patients','visits','requests','encounters','transactions','budgets','documents',
     'support','supportIssues','clinicalRx','omahaPlans','formRecords','hardcopyBatches','homestays',
     'careCycles','careReferrals','careEvidence','programAdmissions','careReviews','careReviewRevisions','intlPdcaDossiers','mondayAssessmentReceipts',
-    'devotionRosters','devotionMeetings','mondaySittingMinutes',
+    'devotionRosters','devotionMeetings',
     'concerns','pdcas','pdcaDiscussions','referralEntities','employees','leaveRequests','welfareContributions',
     'welfareActivities','vehicles','trips','targets','accountRequests','patientConditions',
-    'careBeds','careResidents','careLogs','careIncidents','delegations','reports','notifications'],
+    'careBeds','careResidents','careLogs','careIncidents','delegations','reports','notifications',
+    'mondayDepartmentUpdates','mondaySittingMinutes','hospitalEpisodes','specialBudgetLines'],
   REQUIRED: ['patients','visits','requests','transactions','settings','users','audit'],
 
   counts(db){
