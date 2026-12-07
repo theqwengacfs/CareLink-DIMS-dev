@@ -29,7 +29,7 @@ This tracker records known outstanding work; it is **not** proof of completion, 
 | # | Needs | Why a test cannot cover it |
 |---|---|---|
 | 4 | Sign in on the **Samsung Tab A11+ and one desktop**, tap through every workspace tab | `B4`/`C5` reveal behaviour is measured in the test DOM; a real device is the only real proof. |
-| 5 | **Two browsers, one account** — confirm the second is refused, accept the takeover, confirm the first is told *why* it was signed out | Behaviour is proven by `session-and-single-client` (37 checks) and the stateless signed-session boundary (11 checks), but the message on a real screen is your acceptance. |
+| 5 | **Two browsers, one account** — confirm the second is refused, accept the takeover, confirm the first is told *why* it was signed out | Behaviour is proven by `session-and-single-client` (52 checks, including a real-handler revoked-token route matrix and unchanged-snapshot assertion) and the stateless signed-session boundary (11 checks), but the message on a real screen is your acceptance. |
 | 6 | **Print** a report and a discharge summary to a real printer (wired and wireless) | `D2` — output on paper is unverified. |
 | 7 | **Stylus** on the tablet and printed ink, after a reviewed workflow is available | `D19` has synthetic pointer-event tests, but SOAP entry is paused; do not use it to sign or print a real encounter. |
 | 8 | **Offline sign-in** only after a secure design is approved and implemented | `C1` legacy offline verifier creation and use are paused; the old remember-device procedure is not an acceptance test for the current client. |
