@@ -23,7 +23,7 @@
    ============================================================================ */
 const SPECIAL_BUDGETS = (() => {
   const COLLECTION = 'specialBudgetLines';
-  const MAX_AMOUNT = 100000000;            /* KES 100M, a sanity ceiling, not a policy */
+  const MAX_AMOUNT = 100000000;            /* one hundred million shillings: a sanity ceiling, not a policy */
   const OPEN_STATUSES = ['submitted', 'approved', 'committed', 'pending'];
   const EVIDENCE_CAPS = ['finance.report', 'cost.ledger'];
 
