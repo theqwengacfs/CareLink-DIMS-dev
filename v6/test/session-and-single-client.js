@@ -133,6 +133,56 @@ async function openBrowser(handler) {
   ok('the older window is told plainly that the account signed in elsewhere',
     staleWhoBody.code === 'session_superseded', JSON.stringify(staleWhoBody));
 
+  /* A takeover must retire the old signed token at each representative active
+     authenticated boundary, not only the main state read above. Use the actual handler and the
+     retired browser's device proof so a route cannot accidentally pass merely
+     because it sees an unfamiliar device. These requests intentionally use
+     valid-enough payloads: a denial proves revocation happened before a command,
+     export or mutation could examine or change anything. */
+  const staleRequest = (route, options = {}) => A.__br.fetch(`/api/${route}`, {
+    method: options.method || 'GET',
+    headers: { 'X-CareLink-Session': staleToken, ...(options.headers || {}) },
+    ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+  });
+  const staleProbe = [
+    ['state snapshot', 'state'],
+    ['state delta', 'state?since=1'],
+    ['scoped collection', 'state/collection?name=patients'],
+    ['write receipt', 'state/receipt?opId=retired-session-request-001'],
+    ['equipment-ledger lookup', 'equipment-loans'],
+    ['credential export', 'credentials'],
+    ['chief device review', 'admin/devices'],
+    ['audit/merge diagnostic', 'audit'],
+    ['session renewal', 'session/beat', { method:'POST', body:{} }],
+    ['generic state mutation', 'state', { method:'PUT', body:{ baseRev:0, patches:[] } }],
+    ['care command', 'care/command', { method:'POST', body:{ command:'case.open', payload:{}, requestId:'retired-session-request-003' } }],
+    ['administrative mutation', 'admin/system-config', { method:'POST', body:{ entryTheme:'default' } }],
+  ];
+  const cloudBeforeStaleProbes = kv.get('carelink_cloud_v66');
+  for (const [name, route, options] of staleProbe) {
+    const response = await staleRequest(route, options);
+    /* Some role-gated administrative handlers deliberately use 403 for both a
+       missing session and an insufficient role. The security invariant is that
+       a revoked token never receives a 2xx result, regardless of that wording. */
+    ok(`the retired token is denied before ${name}`,
+      response.status >= 400 && response.status < 500, `${route} returned ${response.status}`);
+  }
+  ok('retired-token commands leave the shared snapshot unchanged',
+    kv.get('carelink_cloud_v66') === cloudBeforeStaleProbes);
+  /* Workspace-flow routes are disabled in this fixture before the database is
+     loaded, intentionally returning a route-hiding 404 even to a valid session.
+     This test does not mistake that deployment gate for session enforcement: it
+     separately proves the retired token cannot turn a hidden endpoint into a
+     successful lookup or command. The enabled referral workflow needs its own
+     approved deployment/device acceptance path. */
+  for (const [name, route, options] of [
+    ['hidden workspace-flow lookup', 'workspace-flows'],
+    ['hidden workspace-flow command', 'workspace-flows', { method:'POST', body:{ command:'referral.submit', payload:{}, requestId:'retired-session-request-002' } }],
+  ]) {
+    const response = await staleRequest(route, options);
+    ok(`the retired token receives no successful ${name}`, response.status === 404, `${route} returned ${response.status}`);
+  }
+
   /* ---- the arriving window works -------------------------------------- */
   const live = await B.run('SYNC._json("api/state",{timeoutMs:8000})');
   ok('the newest window keeps working', live.status === 200, String(live.status));

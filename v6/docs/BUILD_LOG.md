@@ -14,6 +14,31 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5j — exercise retired tokens beyond the main state read
+
+A takeover already recorded the losing signed session ID in the same cloud-state
+write and the session test already proved the older browser could not read
+`/api/state`. That was not enough evidence that a route added later would not
+accidentally treat a superseded browser as current authority.
+
+`v6/test/session-and-single-client.js` now uses the real API handler, its real
+KV contract and the retired browser's same device proof to make a representative
+route matrix after takeover. It denies the old token before active snapshot and
+delta reads, scoped collection and receipt lookup, equipment boundary,
+credential export, device/audit administration, heartbeat, generic state write,
+care command and administrative mutation. The test records the serialized cloud
+snapshot before the probes and proves it is byte-for-byte unchanged afterward.
+The session suite is now **52 checks**. Removing the revocation enforcement from
+a route makes that route return a successful response or changes the snapshot,
+causing its named check to fail.
+
+Disabled workspace-flow routes return route-hiding 404 before any database read;
+the test proves a retired token cannot turn those into success but does not claim
+that as an enabled-route revocation test. This remains a representative
+source/handler test, not a complete future-route inventory, enabled-production
+referral-flow proof, in-flight-request analysis, device acceptance or
+privacy/security approval. Browser closure also remains best effort only.
+
 ## v6.11.5g — contain the Capacitor wrapper before it contains data
 
 The Foundation-selected Android project is `android/`, the Capacitor wrapper —
@@ -100,8 +125,9 @@ The session handoff gate and historical audit were also brought forward to the
 current production boundary: explicit password-authenticated takeover exists,
 revokes the losing signed session and reports `session_superseded`; `pagehide`
 remains a best-effort request, **not** evidence that a closed tab logged out.
-The pending list now cites 37 interaction-level session checks and 11 stateless
-signed-session checks, while preserving the required real-screen acceptance.
+The pending list now cites 52 interaction-level session checks (including the
+representative retired-token route matrix) and 11 stateless signed-session
+checks, while preserving the required real-screen acceptance.
 
 ## v6.11.5e — the activity beat really renews the browser token
 
