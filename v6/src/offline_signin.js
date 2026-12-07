@@ -8,15 +8,23 @@ const OFFLINE_SIGNIN = (() => {
 
   /* localStorage is used rather than the database because the point of the record
      is to exist when the shared database cannot be reached. Anything unreadable is
-     treated as "no record" - failing closed is the only safe reading here. */
-  function readAll() {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (_e) { return {}; }
+     treated as "no record" - failing closed is the only safe reading here.
+
+     Read and write are kept apart on purpose: a caller that may rewrite the store
+     has to know whether the current document was actually understood, because
+     replacing an unreadable document with {} would erase credentials this client
+     does not understand (a newer schema, a duplicate-key document, a half-written
+     value from an older tab). */
+  function readStore() {
+    let raw = null;
+    try { raw = localStorage.getItem(STORE_KEY); } catch (_e) { return { ok:false, all:{} }; }
+    if (raw === null || raw === '') return { ok:true, all:{} };
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch (_e) { return { ok:false, all:{} }; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok:false, all:{} };
+    return { ok:true, all:parsed };
   }
+  function readAll() { return readStore().all; }
   function writeAll(all) {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(all)); return true; }
     catch (_e) { return false; }
@@ -71,28 +79,39 @@ const OFFLINE_SIGNIN = (() => {
     return { ok:false, msg:'Secure offline sign-in is unavailable; connect to the shared service.' };
   }
 
-  /* Extend the shelf life after a successful online sign-in. */
-  function touch(username) {
-    const all = readAll();
-    const key = String(username || '').toLowerCase();
-    const rec = all[key];
-    if (!rec) return false;
-    rec.lastOnlineAt = new Date().toISOString();
-    return writeAll(all);
-  }
+  /* Credential creation and use are paused, so nothing may extend the lifetime
+     of a legacy record: a credential that quietly keeps renewing itself while the
+     feature is paused is a standing offline password on a shared device. This is
+     deliberately a no-op that reports it did nothing. */
+  function touch(_username) { return false; }
 
+  /* Erasure is a real user request ("forget this device"), so it still removes
+     exactly one account and never rewrites a store this client could not read. */
   function forget(username) {
-    const all = readAll();
+    const store = readStore();
+    if (!store.ok) return false;
     const key = String(username || '').toLowerCase();
-    if (!all[key]) return false;
-    delete all[key];
-    return writeAll(all);
+    if (!Object.prototype.hasOwnProperty.call(store.all, key)) return false;
+    delete store.all[key];
+    return writeAll(store.all);
   }
-  function forgetAll() { return writeAll({}); }
+  function forgetAll() {
+    const store = readStore();
+    if (!store.ok) return false;
+    return writeAll({});
+  }
 
+  /* A credential is a record carrying a non-empty string digest and salt. A
+     truthy number or object in those fields is not a credential and must not be
+     offered to the sign-in path as one. */
   function recordFor(username) {
-    const rec = readAll()[String(username || '').toLowerCase()];
-    return rec && rec.digest && rec.salt ? rec : null;
+    const store = readStore();
+    const key = String(username || '').toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(store.all, key)) return null;
+    const rec = store.all[key];
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
+    const valid = typeof rec.digest === 'string' && rec.digest && typeof rec.salt === 'string' && rec.salt;
+    return valid ? rec : null;
   }
 
   function availability(username, db, now = Date.now()) {

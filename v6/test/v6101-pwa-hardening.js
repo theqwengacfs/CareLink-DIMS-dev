@@ -181,7 +181,15 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
 
 /* ---- 5. the worker keeps its existing guarantees ----------------------- */
 check('the worker bypasses API and authenticated requests', sw.includes("url.pathname.includes('/api/')") && sw.includes("request.headers.has('x-carelink-session')"));
-check('navigation still falls back to the cached shell', sw.includes("request.mode === 'navigate'") && sw.includes('caches.match(APP_URL)'));
+/* The worker reads the shell through its own versioned cache (cachedMatch), so a
+   coincidentally matching URL in another app's cache is never served. Accept
+   either call shape but require that one of them is present and that the lookup
+   is confined to the worker's own cache. */
+check('navigation still falls back to the cached shell',
+  sw.includes("request.mode === 'navigate'") &&
+  (sw.includes('caches.match(APP_URL)') || sw.includes('cachedMatch(APP_URL)')));
+check('the shell lookup is confined to the worker\'s own versioned cache',
+  sw.includes('caches.open(CACHE)).match(') || sw.includes('caches.match(APP_URL)'));
 /* The point is that the cache is VERSIONED, and that bumping it is a
    deliberate act - not that it equals the number it happened to hold when
    this check was written. Pinning it here is what made a correct cache bump

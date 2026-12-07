@@ -731,6 +731,15 @@ function renderOnboarding6(){
   const isActivated = typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
   const demoBlocked = demoEntryBlocked();
   const hostedSetup = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
+  /* An unconfirmed setup is not an error the caregiver can clear by retyping a
+     field: the installation may already be commissioned. Say so on the screen
+     they will actually see, not only in a thrown message - and say it before the
+     "checking the shared source" placeholder, which is where a hosted browser
+     lands after a failed attempt. */
+  const setupUnconfirmed = typeof PROD_SETUP !== 'undefined' && PROD_SETUP._setupUnconfirmed === true;
+  const setupBanner = setupUnconfirmed
+    ? `<div class="alert warn lg6-alert" role="status">${ic('alert',15)}<span><b>Setup outcome unconfirmed.</b> The shared source may already hold this installation. Keep this page and browser data; sign in as Chief System Administrator, or arrange authorized review. Retrying setup from here is blocked until the shared installation is checked.</span></div>`
+    : '';
   /* Deep links and stale rendered actions must not bypass the same lock used by
      the Sign-In screen.  After activation there is no host-setup/demo screen. */
   if(isActivated){
@@ -739,7 +748,7 @@ function renderOnboarding6(){
     return renderLogin6();
   }
   if(hostedEntryPending()){
-    return `<div class="lg6 one"><main class="lg6-panel"><div class="lg6-card"><div class="lg6-head"><div><div class="lg6-kicker">CareLink Online Setup</div><h2>Checking the shared online source</h2></div></div><p class="lg-note">This browser is checking the existing Vercel/KV installation before offering any setup or demonstration action. No device-local installation will be created.</p><button class="btn btn-primary" data-act="ob-retry-host" type="button" ${ONB.busy?'disabled':''}>${ONB.busy?'Checking…':'Check again'}</button></div></main></div>`;
+    return `<div class="lg6 one"><main class="lg6-panel"><div class="lg6-card">${setupBanner}<div class="lg6-head"><div><div class="lg6-kicker">CareLink Online Setup</div><h2>Checking the shared online source</h2></div></div><p class="lg-note">This browser is checking the existing Vercel/KV installation before offering any setup or demonstration action. No device-local installation will be created.</p><button class="btn btn-primary" data-act="ob-retry-host" type="button" ${ONB.busy?'disabled':''}>${ONB.busy?'Checking…':'Check again'}</button></div></main></div>`;
   }
   /* The full synthetic register is roughly 70 MB as JSON and cannot fit in a
      Vercel Function request/response. Live commissioning is therefore always
@@ -849,6 +858,7 @@ function renderOnboarding6(){
 
   return `<div class="lg6 one ob-scroll"><main class="lg6-panel wide"><div class="lg6-card ob-card">
       ${head}
+      ${setupBanner}
       ${ONB.error?`<div class="alert crit lg6-alert">${ic('alert',15)}<span>${esc(ONB.error)}</span></div>`:''}
       <div class="ob-body">${body}</div>
       ${footer}
