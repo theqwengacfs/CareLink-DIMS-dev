@@ -198,8 +198,11 @@ test('9. Paper Forms Open filter, Blank Sheet preview, Trial Report skip-logic &
 test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column leave ledger', ()=>{
   as('coord.nyalenda');
   const hoHtml = String(run(`contentFor('handover',{},AUTH.user)`));
-  ok('Coordinator opens Delegation & Role Handover console with Scoped Reliever plans',
-    /Handover creation and acceptance paused/i.test(hoHtml) && !hoHtml.includes('data-act="handover-new-modal"'));
+  /* The old page said handover was paused; handover is now a dated, approved,
+     accepted and revocable grant, so the page must show the workflow instead. */
+  ok('Coordinator opens Delegation & Role Handover console with the real handover workflow',
+    /Delegation &amp; role handover/i.test(hoHtml) && !/Handover creation and acceptance paused/i.test(hoHtml) &&
+    !/data-act="handover-new-modal"/.test(hoHtml));
   as('hr.officer');
   const lvHtml = String(run(`contentFor('leave',{},AUTH.user)`));
   ok('HR Leave console renders EPPH v2.2 6-Column Leave Balance Ledger & >=14d annual notice rule',
