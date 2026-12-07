@@ -56,7 +56,53 @@ const ICONS = {
   sun:'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0-15v2m0 18v-2M4.2 4.2l1.4 1.4m12.8 12.8 1.4 1.4M2 12h2m18 0h-2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
   phone:'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.2a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2Z',
   video:'M23 7l-7 5 7 5V7ZM14 5H3a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Z',
-  mic:'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3ZM19 11v1a7 7 0 0 1-14 0v-1M12 19v3'
+  mic:'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3ZM19 11v1a7 7 0 0 1-14 0v-1M12 19v3',
+
+  /* --- The console head, the theme shelf and the workspace cards ---------
+     Drawn on the same 24x24 grid, 1.9 stroke, currentColor, so they take the
+     ink of whatever they sit in and stay legible in every theme. */
+  compass:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM15.5 8.5l-2 5-5 2 2-5 5-2Z',
+  sunrise:'M12 3v3m0 12v3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1M3 12h3m12 0h3M5.6 18.4l2.1-2.1m8.6-8.6 2.1-2.1M7 17a5 5 0 0 1 10 0M4 21h16',
+  moonstar:'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5ZM17 4l.7 1.8 1.8.7-1.8.7L17 9l-.7-1.8-1.8-.7 1.8-.7L17 4Z',
+  leaf:'M4 20c0-8 6-14 16-15 0 10-6 15-13 15H4Zm3-3c2-4 5-6 8-7',
+  waves:'M2 8c2.5 0 2.5 2 5 2s2.5-2 5-2 2.5 2 5 2 2.5-2 5-2M2 14c2.5 0 2.5 2 5 2s2.5-2 5-2 2.5 2 5 2 2.5-2 5-2',
+  mountain:'M2 20h20M4 20l6-11 4 7 2.5-4L20 20',
+  droplet:'M12 3s6 6.5 6 10.5a6 6 0 0 1-12 0C6 9.5 12 3 12 3Z',
+  flame:'M12 22a6 6 0 0 0 6-6c0-4-3-6-3-9-3 1.5-4 4-4 6-1-.5-1.5-1.5-2-3-1.5 2-3 4-3 6a6 6 0 0 0 6 6Z',
+  seed:'M12 21V11m0 0c0-4 3-7 8-7 0 5-3 8-8 8Zm0 0c0-3-2.5-5-6-5 0 4 2.5 6 6 6',
+  anchor:'M12 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm0 0v13m-8-6a8 8 0 0 0 16 0M2 15h4m12 0h4',
+  scale:'M12 4v16M6 20h12M4 8h16M7 8l-3 6h6L7 8Zm10 0-3 6h6l-3-6Z',
+  handshake:'M4 12l3-3 5 5-2 2-2-2m12-4-3-3-4 4m-2 6 3 3 6-6M2 10l4-4 6 6',
+  badge:'M12 3l2.4 1.6 2.8-.3 1 2.6 2.4 1.5-.8 2.7.8 2.7-2.4 1.5-1 2.6-2.8-.3L12 21l-2.4-1.6-2.8.3-1-2.6L3.4 15l.8-2.7-.8-2.7 2.4-1.5 1-2.6 2.8.3L12 3Zm-2.5 9 2 2 4-4',
+  stethoscope:'M6 3v6a4 4 0 0 0 8 0V3M4 3h4M12 3h4M10 17v1a4 4 0 0 0 8 0v-2M18 12a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z',
+  pill:'M10.5 3.5a5 5 0 0 1 7 7l-7 7a5 5 0 0 1-7-7l7-7ZM7 7l7 7',
+  syringe:'M14 4l6 6M17 7l-9 9-4 1 1-4 9-9M11 13l3 3M4 21l3-3',
+  dumbbell:'M3 9v6M6 7v10M18 7v10M21 9v6M6 12h12',
+  apple:'M12 8c2-3 6-3 7 1 1 4-2 11-7 11S5 13 6 9c1-4 4-4 6-1Zm0 0V6c0-1.5 1-2.5 2.5-2.5',
+  bedpan:'M4 12h16v3a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-3Zm3 0V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v5',
+  ambulance:'M3 17V8a1 1 0 0 1 1-1h9v10M13 10h4l4 4v3h-2M3 17h2m4 0h4m0 0h4m-1 0h1M7 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0Zm9 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM7 11h4m-2-2v4',
+  siren:'M6 18v-5a6 6 0 0 1 12 0v5M4 18h16M4 21h16M12 4V2M5 6 3.5 4.5M19 6l1.5-1.5',
+  chartBar:'M4 20V10m5 10V4m5 16v-7m5 7V7',
+  chartPie:'M12 12V3a9 9 0 1 0 9 9h-9Z',
+  trend:'M3 17l6-6 4 4 8-8M15 7h6v6',
+  calendar:'M7 3v4m10-4v4M3 9h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 8h2m4 0h2m-8 4h2m4 0h2',
+  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v5l3 2',
+  pin:'M12 21s7-6.5 7-11a7 7 0 1 0-14 0c0 4.5 7 11 7 11Zm0-8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
+  grid:'M4 4h6v6H4V4Zm10 0h6v6h-6V4ZM4 14h6v6H4v-6Zm10 0h6v6h-6v-6Z',
+  list:'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+  filter2:'M3 5h18l-7 8v6l-4 2v-8L3 5Z',
+  bell2:'M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6M10.5 20a2 2 0 0 0 3 0',
+  quote:'M9 7H5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3v1a3 3 0 0 1-3 3M20 7h-4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3v1a3 3 0 0 1-3 3',
+  star:'M12 3.5l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.2 5.9-.8L12 3.5Z',
+  spark2:'M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M18 6l-2.5 2.5m-7 7L6 18',
+  tree:'M12 3l5 7h-3l4 6H6l4-6H7l5-7Zm0 16v3',
+  shield2:'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3Zm-3 9 2.2 2.2L15.5 10',
+  book2:'M4 4h6a3 3 0 0 1 3 3v13a3 3 0 0 0-3-3H4V4Zm16 0h-6a3 3 0 0 0-3 3v13a3 3 0 0 1 3-3h6V4Z',
+  link2:'M9 15l6-6M8 12l-2 2a3.5 3.5 0 0 0 5 5l2-2M16 12l2-2a3.5 3.5 0 0 0-5-5l-2 2',
+  msg2:'M4 5h16v11H9l-5 4V5Z',
+  wifi2:'M4 9a12 12 0 0 1 16 0M7 12.5a8 8 0 0 1 10 0M10 16a4 4 0 0 1 4 0M12 20h.01',
+  sync2:'M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5M6 3v3h3M18 21v-3h-3',
+  target2:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM12 12h.01'
 };
 function ic(name, size=18, cls=''){
   const p = ICONS[name]||ICONS.info;
@@ -110,6 +156,7 @@ function navModel(user){
       { id:'programdays', label:'Programme days', icon:'clock', show:isFieldOrClinical }
     ]},
     { label:'Partner & referral', show:has('ccc.desk')||has('gov.oversight')||(isExternal&&has('pmi.check')), items:[
+      { id:'masterreferrals', label:'Master Referral reports', icon:'file', show:has('ccc.desk')&&['mcm','assistant','countyadmin','liaison','nurse','ccc.clinician'].includes(user.roleId) },
       { id:'cccdesk', label:'CCC / PSC referral desk', icon:'hospital', show:has('ccc.desk') },
       { id:'repeat', label:'Returning patient check', icon:'search', show:user.roleId==='ccc.clinician' && has('pmi.check') },
       { id:'govdashboard', label:'Government partnership', icon:'building2', show:has('gov.oversight') }
@@ -150,7 +197,8 @@ function navModel(user){
       { id:'costing', label:'Cost per patient', icon:'receipt', show:has('cost.view') },
       { id:'budget', label:'Budget lines', icon:'layers', show:has('finance.budget.manage') },
       { id:'procurement', label:'Procurement', icon:'package', show:has('procurement.view') },
-      { id:'foodbudget', label:'Projected food & hygiene budget', icon:'clipboard', show:has('procurement.view')||has('finance.view') }
+      { id:'foodbudget', label:'Projected food & hygiene budget', icon:'clipboard', show:has('procurement.view')||has('finance.view') },
+      { id:'foodprotocol', label:'Monday Procurement Protocol', icon:'package', show:has('procurement.view')||has('finance.view') }
     ]},
     { label:'Media & governance', show:has('media.view')||has('pr.view'), items:[
       { id:'media', label:'Media library', icon:'image', show:has('media.view') },
@@ -205,9 +253,11 @@ function navModel(user){
     { label:'Leadership', show:has('report.executive')||has('exec.agenda'), items:[
       { id:'executive', label:'Executive summary', icon:'chart', show:has('report.executive') },
       { id:'compare', label:'County comparison', icon:'columns', show:has('report.executive') },
+      { id:'boardworkspace', label:'Board & International Oversight', icon:'users', show:typeof BOARD_ROLE_IDS!=='undefined'&&BOARD_ROLE_IDS.includes(user.roleId) },
       { id:'execconsole', label:'Executive console', icon:'archive', show:has('exec.agenda') }
     ]},
-    { label:'Department life', show:has('library.read')||has('credit.view')||has('inventory.view')||has('intern.view')||has('ohs.view')||has('presence.view')||has('weather.view'), items:[
+    { label:'Department life', show:has('library.read')||has('credit.view')||has('inventory.view')||has('intern.view')||has('ohs.view')||has('presence.view')||has('weather.view')||(typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(user)), items:[
+      { id:'equipmentloans', label:'Office equipment loans', icon:'package', show:typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(user) },
       { id:'library', label:'Department library', icon:'book', show:has('library.read') },
       { id:'recognition', label:'C-DIMS coins', icon:'sparkles', show:has('credit.view') },
       { id:'evaluation', label:'Staff evaluation', icon:'target', show:has('credit.manage')||has('hr.view')||has('report.executive') },
@@ -242,7 +292,7 @@ function navModel(user){
     referral:['report.referral'], archive:['report.executive','report.patient_figures'], targets:['report.targets.view','report.targets.manage'],
     conditions:['condition.aggregate','condition.sensitive'], donor:['report.executive','media.publish'], analytics:['report.patient_figures','report.executive'],
     adminops:['admin.ops','finance.view'], finance:['finance.view'], costing:['cost.view'], budget:['finance.budget.manage'],
-    procurement:['procurement.view'], foodbudget:['procurement.view','finance.view'], media:['media.view'], studio:['media.view'],
+    procurement:['procurement.view'], foodbudget:['procurement.view','finance.view'], foodprotocol:['procurement.view','finance.view'], media:['media.view'], studio:['media.view'],
     consent:['media.consent.manage'], publish:['media.publish'], policy:['media.view'], pr:['pr.view'],
     staff:['hr.view'], welfare:['welfare.view'], delegation:['delegation.manage'], vehicles:['vehicle.view'], trips:['vehicle.view'],
     audit:['audit.view'], history:['system.audit'], security:['audit.view','system.audit'], accessaudit:['audit.view','role.manage'],
@@ -257,16 +307,19 @@ function navModel(user){
     president:  new Set(['attention','hardcopy','waiting','visits','schedule','visitplan','forms','households','repeat','cccdesk','teams','clinicalmcm','pharmacy','tbcare','careplans','care','security','mergejournal','masteranalysis']),
     'program.admin': new Set(['hardcopy','waiting','schedule','visitplan','forms','households','repeat','cccdesk','pharmacy','tbcare','careplans','security','mergejournal']),
     'program.assistant': new Set(['pharmacy','tbcare','clinicalmcm','cccdesk','security','mergejournal']),
-    chief:      new Set(['hardcopy','waiting','forms','households','repeat','programdays','cccdesk','govdashboard','teams','intlmedical','pharmacy','tbcare','careplans','costing','donor','targets','executive','compare','evaluation']),
-    caregiver:  new Set(['cccdesk','tbcare','urgent','costing','analytics','waiting']),
-    chw:        new Set(['cccdesk','tbcare','urgent','costing','analytics','waiting','pharmacy']),
-    coordinator:new Set(['cccdesk','tbcare','costing','pharmacy']),
+    /* The Chief administers the platform, not the clinical, programme,
+       finance or HR desks. Keep system configuration, import, assurance and
+       personal collaboration visible; exceptional explicit grants still work. */
+    chief:      new Set(['patients','pipeline','attention','hardcopy','waiting','visits','bmiboard','schedule','visitplan','forms','pdca','households','repeat','programdays','cccdesk','govdashboard','teams','clinicalmcm','intlmedical','pharmacy','tbcare','careplans','requests','liaison','recon','urgent','care','care-incidents','reports','referral','archive','targets','conditions','donor','analytics','adminops','finance','costing','budget','procurement','foodbudget','foodprotocol','staff','welfare','delegation','vehicles','trips','executive','compare','execconsole','evaluation','inventory','interns','ohs']),
+    caregiver:  new Set(['tbcare','urgent','costing','analytics','waiting']),
+    chw:        new Set(['tbcare','urgent','costing','analytics','waiting','pharmacy']),
+    coordinator:new Set(['tbcare','costing','pharmacy']),
     mcm:        new Set(['hardcopy','users','registry','costing']),
     depthead:   new Set(['hardcopy','users','registry','costing','cccdesk']),
     nurse:      new Set(['hardcopy','cccdesk','costing','analytics']),
     liaison:    new Set(['tbcare','costing','analytics','cccdesk','hardcopy','forms']),
     assistant:  new Set(['tbcare','pharmacy','clinicalmcm','teams','costing','cccdesk']),
-    countyadmin:new Set(['pharmacy','tbcare','careplans','cccdesk','mergejournal','security']),
+    countyadmin:new Set(['pharmacy','tbcare','careplans','mergejournal','security']),
     finance:    new Set(['tbcare','teams']),
     procurement:new Set(['tbcare','teams','costing']),
     hr:         new Set(['teams','care']),
@@ -283,9 +336,10 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
+    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];
-    return unlockCaps.some(c => explicitCaps.has(c));
+    return unlockCaps.some(c => explicitCaps.has(c) && has(c));
   };
   return groups
     .map(g=>({
@@ -401,25 +455,31 @@ function alertBox(kind, title, body){
 
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
-function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount}){
+function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false}){
+  /* A dismissed sheet plays a closing frame before it leaves the DOM, so a
+     caller that closes one sheet and immediately opens another can briefly have
+     two dialogs on screen. Remove any closing frame first: only one sheet may
+     ever be open, and no stale one may intercept a click or be read as current. */
+  if(!stack || !modalStack.length) $$('.modal-back').forEach(el=>{ try{ el.remove(); }catch(e){} });
   if(!stack && modalStack.length) closeAllModals();
   const back = document.createElement('div');
   back.className='modal-back';
   back.__initial = '';
+  back.__allowDraft = allowDraft;
   const formMatch = String(body||'').match(/data-form="([^"]+)"/);
   const autoFormId = formMatch ? formMatch[1] : '';
   let resolvedFooter = footer || '';
-  if(autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
+  if(allowDraft && autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
     resolvedFooter = resolvedFooter.replace(
       /(<button[^>]*data-act="(?:close-modal|modal-close)"[^>]*>[\s\S]*?<\/button>)/,
       `$1<button type="button" class="btn btn-ghost" data-act="draft-save-close" data-draftid="${esc(autoFormId)}">Save draft</button>`
     );
   }
-  const hasSavedDraft = autoFormId && typeof loadDraft === 'function' && loadDraft(autoFormId);
+  const hasSavedDraft = allowDraft && autoFormId && typeof loadDraft === 'function' && loadDraft(autoFormId);
   const restoredNote = hasSavedDraft
     ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b>Saved draft restored</b><span class="small"> Automatically restored from this device. Review fields before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
     : '';
-  back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+  back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''} ${documentPreview?'document-preview':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="modal-h"><div><h3>${esc(title)}</h3>${sub?`<div class="sub">${sub}</div>`:''}</div>
     <button type="button" class="x" data-act="close-modal" aria-label="Close">${ic('x',18)}</button></div>
     <div class="modal-b">${restoredNote}${body}</div>
@@ -450,6 +510,11 @@ function modalDirty(){
 }
 function closeModal(force){
   const back = modalStack[modalStack.length-1];
+  if(back && !force && back.__allowDraft===false && modalDirty()){
+    if(typeof window.confirm!=='function' || !window.confirm('Close this form without submitting? Your unsent entries will be lost.')) return;
+    closeAllModals();
+    return;
+  }
   try{
     if(back && !force && modalDirty()){
       const uidPref = (DB.db && DB.db.personalPrefs && AUTH.user && DB.db.personalPrefs[AUTH.user.id]) || {};
@@ -471,9 +536,29 @@ function closeModal(force){
     closeAllModals();
   }
 }
+/* A dismissed sheet plays its closing frame before it is removed. The class is
+   the stylesheet's, the timing is this function's, and removal still happens
+   even if the browser never fires a transition (a hidden tab, or a reader who
+   asked for reduced motion): nothing may keep a dialog on screen, and nothing
+   waits on an animation to finish before the workspace is usable again. */
+const SHEET_CLOSE_MS = 120;
+function dismissSheet(back){
+  if(!back) return;
+  const finish = ()=>{ try{ back.remove(); }catch(e){} };
+  let done = false;
+  const once = ()=>{ if(done) return; done = true; finish(); };
+  try{
+    const calm = typeof document!=='undefined' && document.documentElement &&
+      document.documentElement.getAttribute && document.documentElement.getAttribute('data-calm')==='on';
+    if(calm || !back.classList || typeof back.classList.add!=='function'){ once(); return; }
+    back.classList.add('is-closing');
+    back.addEventListener('animationend', once, { once:true });
+    setTimeout(once, SHEET_CLOSE_MS + 60);
+  }catch(e){ once(); }
+}
 function closeAllModals(){
-  while(modalStack.length){ const b=modalStack.pop(); if(b) try{ b.remove(); }catch(e){} }
-  $$('.modal-back').forEach(b=>{ try{ b.remove(); }catch(e){} });
+  while(modalStack.length){ dismissSheet(modalStack.pop()); }
+  $$('.modal-back').forEach(dismissSheet);
 }
 function toast(title, msg='', kind='ok'){
   const normKind = (kind==='err' || kind==='crit' || kind==='error' || kind==='danger') ? 'err' : (kind==='warn' || kind==='warning') ? 'warn' : 'ok';
