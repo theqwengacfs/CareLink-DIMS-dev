@@ -27,6 +27,16 @@
 - **Evidence.** `v6/test/session-and-single-client.js` (72 checks) drives both takeover commit orderings behind one-shot primary barriers, keeps the current/retired token matrix, adds valid-body write probes and the write fence (foreign lease refused with the root unchanged, reads still served, free lease re-taken). Both new behaviours were disabled in turn as negative controls and each failed the expected assertion before being restored.
 - **Reconciliation.** Production deploys `main`, which advanced separately on a partially different architecture. This change is a controlled port of the session-safety work and the Android policy onto current `main`; the rest of the older branch is preserved in Git at `29fb9b4` and still needs individual re-application. See `docs/audit/MAIN-137-INTEGRATION-REVIEW.md`.
 - **Not acceptance.** Synthetic handler/KV checks only: no real device, OEM transfer, multiple-instance/failover, in-flight replacement or authorized-workbook privacy check was performed.
+## Deployment designation
+
+The hosting platform calls the Vercel `main` target **production**, and every
+verified merge is intentionally captured there as the shared CareLink system.
+For this project that target is presently the **development, testing and
+demonstration system**. Its label and a successful deployment do not mean
+clinical, operational or public-production acceptance. The system becomes fully
+production only after the remaining development features and their applicable
+privacy, security, clinical, backup/recovery and real-device acceptance gates
+are completed and recorded.
 
 ## v6.11.5j — exercise retired tokens beyond the main state read
 
@@ -57,6 +67,25 @@ that as an enabled-route revocation test. This remains a representative
 source/handler test, not a complete future-route inventory, enabled-production
 referral-flow proof, in-flight-request analysis, device acceptance or
 privacy/security approval. Browser closure also remains best effort only.
+
+## v6.11.5k — keep the legacy sync client out of generated artefacts
+
+`v6/src/sync.js` remains in the repository for the older standalone-server
+lineage, but the selected hosted and Capacitor bundles use `sync6.js`. Replacing
+the modern client accidentally would undo the current signed-session and paused
+legacy-outbox behavior without necessarily breaking ordinary source unit tests.
+
+`v6/test/bundle-boot.js` now checks the test module fixture plus both production
+assemblers (`tools/sync-lovable.mjs` and `v6/build.py`) for exactly one
+`sync6.js` and no legacy `sync.js`. It boots each generated HTML artefact and
+requires the modern client marker, receipt-only `attemptOutbox()` path, explicit
+session-release methods and the absence of legacy open/end-session methods. The
+bundle boot gate is now **45 checks**. Adding legacy `sync.js` to one builder or
+removing the public artefact's `sync6` marker fails its named assertion.
+
+This is an assembly regression guard, not offline security or migration. It
+cannot encrypt existing browser work, recover an ambiguous operation, revoke an
+older downloaded artefact or make the legacy local outbox clinically safe.
 
 ## v6.11.5g — contain the Capacitor wrapper before it contains data
 

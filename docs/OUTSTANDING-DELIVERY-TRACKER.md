@@ -12,6 +12,20 @@
 
 This tracker records known outstanding work; it is **not** proof of completion, clinical approval or production readiness. It is based on repository documentation and the partial 18-part cross-system audit in [draft PR #75](https://github.com/theqwengacfs/CareLink-DIMS-dev/pull/75), [audit at reviewed revision `231adc77`](https://github.com/theqwengacfs/CareLink-DIMS-dev/blob/231adc77f6265fc3a4815a262bfeefe4d4995646/docs/CROSS_SYSTEM_IMPROVEMENTS_WORK_IN_PROGRESS.md). Earlier A–D prompt messages are not preserved verbatim here; the later 19-point extension is. Re-check the original instructions when available before closing any item; another branch or a preview deployment is not evidence that a feature is on production.
 
+## Deployment terminology — current shared system is development/test/demo
+
+The Vercel target is technically named **production** by the hosting platform, and
+merged `main` changes are deliberately captured there so the team has one shared
+integration system. For this project it is a **development, testing and
+demonstration deployment**, not an assertion that the system is ready for
+clinical, operational or public production use. Each verified increment should
+be merged and deployed to that shared target, then recorded with its remaining
+limitations. The system can be described as fully production only after the
+outstanding development work is complete and the applicable authorized privacy,
+security, clinical, operational, backup/recovery and real-device acceptance
+conditions have been met. A green deployment, test suite, or platform label does
+not substitute for those conditions.
+
 ## Pending on the Foundation's side — needs a person, not code
 
 > Kept here so it is not lost as development continues. Each line says what is
