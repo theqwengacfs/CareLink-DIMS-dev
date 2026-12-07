@@ -1036,8 +1036,9 @@ function replayHeadDeltasOnDb(db, deltas) {
       }
       if (p.c === 'audit' && p.set && typeof p.set === 'object') {
         db.audit = Array.isArray(db.audit) ? db.audit : [];
-        if (!db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
-          db.audit.push({ ...p.set });
+        const row = attributedAuditRow(p.set, d.actor || d.username || 'unknown', d.at);
+        if (!db.audit.some((a) => JSON.stringify(a) === JSON.stringify(row))) {
+          db.audit.push(row);
         }
         continue;
       }
@@ -1910,6 +1911,29 @@ async function saveCloudAuthMetadata(state) {
   await saveCloudState(state);
 }
 
+/* A browser may report what happened; it may not decide how the report is
+   attributed. These four fields are stripped from whatever the client sent and
+   written here, so a stored row's provenance is the server's statement and not
+   the reporter's. Everything else in the row - the actor it names, the action,
+   the detail, its own hash - is kept verbatim, because hiding a claim would be
+   worse than labelling it: a forged row is then visible as a client claim by a
+   named session rather than passing as an attested event. */
+function attributedAuditRow(incoming, submittedBy, submittedAt, submittedRole = '') {
+  const source = safeObject(incoming);
+  delete source.source;
+  delete source.attestedAt;
+  delete source.submittedBy;
+  delete source.submittedRole;
+  delete source.submittedAt;
+  return {
+    ...source,
+    source: 'client',
+    submittedBy: String(submittedBy || 'unknown'),
+    submittedRole: String(submittedRole || ''),
+    submittedAt: String(submittedAt || nowISO()),
+  };
+}
+
 function appendServerAudit(state, actor, action, entity, entityId, detail, meta = {}) {
   state.audit = state.audit || [];
   const prevHash = state.audit.length ? state.audit[state.audit.length - 1].hash : 'GENESIS';
@@ -1923,6 +1947,10 @@ function appendServerAudit(state, actor, action, entity, entityId, detail, meta 
     detail: detail || '',
     meta,
     prevHash,
+    /* Written by this process, not reported by a browser: the field is set here
+       and never accepted from a client patch, so it cannot be minted. */
+    source: 'server',
+    attestedAt: nowISO(),
   };
   entry.hash = sha256Hex(`${entry.seq}|${entry.ts}|${entry.actor}|${entry.action}|${entry.entity}|${entry.entityId}|${entry.detail}|${entry.prevHash}`).slice(0, 16);
   state.audit.push(entry);
@@ -6722,11 +6750,21 @@ async function handleRequest(req, res) {
         continue;
       }
       if (p.c === 'audit') {
+        /* The trail is not a place a browser mints evidence. A client row is
+           still kept - a person may honestly report what they did - but it
+           carries who submitted it, taken from the session and not from the
+           patch, and it is marked as self-reported. `source:'server'` is only
+           ever written by this process, so a browser cannot launder its own
+           claim into an attested entry. Deleting an entry is refused outright:
+           the trail is append-only, and a silent no-op would leave the caller
+           believing the entry was gone. */
+        if (p.del) { rejected.push({index, c:p.c, id:p.id, reason:'audit_append_only'}); continue; }
         state.db.audit = state.db.audit || [];
-        if (p.set && !state.db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
-          state.db.audit.push(safeObject(p.set));
+        const stamped = attributedAuditRow(p.set, sess.userId || sess.username, nowISO(), sess.roleId);
+        if (!state.db.audit.some((a) => JSON.stringify(a) === JSON.stringify(stamped))) {
+          state.db.audit.push(stamped);
         }
-        applied.push(p);
+        applied.push({ ...p, set: stamped });
         continue;
       }
       /* The provision/recovery queues are written by the server's own public

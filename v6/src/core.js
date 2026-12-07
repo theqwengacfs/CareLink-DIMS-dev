@@ -472,7 +472,14 @@ const AUDIT = {
       seq: log.length+1, ts: todayISO(), actor: actor||'system', action, entity: entity||'-',
       entityId: entityId||'-', detail: detail||'',
       before: before===undefined?null:before, after: after===undefined?null:after,
-      reason: reason||'', meta: meta||{}, prevHash: prev
+      reason: reason||'', meta: meta||{}, prevHash: prev,
+      /* Written here, by this browser, on behalf of whoever is signed in. The
+         hosted server re-stamps both fields from the session it authenticated,
+         so a row that arrived from the network cannot claim this one's
+         provenance. Recorded so a reader can tell a report from a record. */
+      source: 'client',
+      submittedBy: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.id) || actor || 'system',
+      submittedRole: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.roleId) || ''
     };
     e.hash = fnv1a([e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash].join('|'));
     log.push(e);
