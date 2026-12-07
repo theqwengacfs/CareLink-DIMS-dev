@@ -593,6 +593,17 @@ const FORMSX = {
     return '';
   },
   volunteerRegistration,
+  /* The inpatient sheet is an inpatient-only record. The server refuses to
+     attest one without an admission episode (api/index.js
+     inpatientEpisodeRefusal); this answers the same question locally so the
+     console refuses before writing. Entry as a draft stays possible. */
+  inpatientEpisodeBlocker(kind, patientId){
+    if(kind!=='hospital_inpatient') return '';
+    if(typeof EPISODES==='undefined') return '';
+    const g = EPISODES.inpatientOnly(DB.db, patientId);
+    if(g.allowed) return '';
+    return `${g.reason} Record the hospital admission episode for this patient first — facility, ward, admission date and the officer who saw the patient — then submit the inpatient sheet.`;
+  },
   meta(kind){ return FORM_KINDS[kind]||null; },
   fields:formFields,
 
@@ -694,6 +705,8 @@ const FORMSX = {
       return {ok:false,msg:'Your role may not submit this form.'};
     const vblock = this.volunteerBlocker(user, kind, patientId? repo.patient(user, patientId):null);
     if(vblock) return {ok:false,msg:vblock};
+    const iblock = this.inpatientEpisodeBlocker(kind, patientId);
+    if(iblock) return {ok:false,code:'inpatient_episode_required',msg:iblock};
     const v = this.validate(kind, data);
     if(!v.ok) return {ok:false,msg:v.errors[0], errors:v.errors};
     const p = patientId? repo.patient(user, patientId):null;
@@ -731,6 +744,11 @@ const FORMSX = {
     if(!RBAC.assert(user,'form.verify', pctx(rec.patientId), false))
       return {ok:false,msg:'Your role may not verify this form.'};
     if(rec.status!=='submitted') return {ok:false,msg:'Only a submitted form can be verified.'};
+    /* Verifying an inpatient sheet is the second attestation of an inpatient
+       record, so it needs the same episode the submission needed - including
+       for a submitted sheet entered before this gate existed. */
+    const iblock=this.inpatientEpisodeBlocker(rec.kind, rec.patientId);
+    if(iblock) return {ok:false,code:'inpatient_episode_required',msg:iblock};
     if(rec.enteredBy===user.id && !RBAC.has(user,'system.config'))
       return {ok:false,msg:'The person who entered a form cannot also verify it. A second officer must check it against the paper copy.'};
     rec.status='verified'; rec.verifiedBy=user.id; rec.verifiedAt=new Date().toISOString(); rec.verifyNote=(note||'').slice(0,500);
@@ -996,6 +1014,7 @@ function renderForms(user, params={}){
           </div>
           <div class="card-b">
             <div class="xs muted">${esc(k.formNo||'Official physical form')} · ${k.partial? 'page 1 of '+k.pages+' supplied' : k.pages+' printed page'+(k.pages===1?'':'s')}</div>
+            ${k.id==='hospital_inpatient'?'<div class="xs" style="margin-top:8px;color:var(--warn,#B45309)">An inpatient sheet can be drafted, but it cannot be submitted or verified until this patient has an open hospital admission episode recorded.</div>':''}
             <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
               <button class="btn btn-xs btn-primary" data-act="new-form" data-kind="${k.id}">${ic('plus',13)} New</button>
               <button class="btn btn-xs ${isSel?'btn-primary':'btn-ghost'}" data-act="open-forms" data-kind="${k.id}">${ic('book',13)} Open (${num(byKind[k.id]||0)})</button>

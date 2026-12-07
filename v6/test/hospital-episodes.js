@@ -171,4 +171,44 @@ ok('the action closes the episode with its outcome',
   run(`EPISODES.latest(DB.db,${JSON.stringify(unknownPatient)}).dischargeOutcome`) === 'referred');
 ok('and the discharge is audited', /episode\.discharged/.test(run('JSON.stringify(DB.db.audit.slice(-1))')));
 
+/* ---- the sheet gate ---------------------------------------------------- */
+/* The LMMK 020 inpatient sheet is an inpatient-only record: it can be
+   recorded as a draft, but it cannot be submitted or verified without an open
+   episode. The server enforces the same rule (api/index.js
+   inpatientEpisodeRefusal; v6/test/inpatient-issuance.mjs). */
+run(`DB.load();DB.seedDemo();DB.db.hospitalEpisodes=[];`);
+const sheetPatient = run(`repo.patientList(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))[0].id`);
+as('caregiver.nyalenda');
+const sheetVisit = { visitDate: '2026-11-22', hospital: 'JOOTRH', reason: 'Synthetic admission reason', conditionToday: 'Synthetic hospital visit', atHome: 'No' };
+let sheetRes = run(`FORMSX.saveDraft(AUTH.user,{kind:'hospital_inpatient',patientId:${JSON.stringify(sheetPatient)},data:${JSON.stringify(sheetVisit)}})`);
+ok('an inpatient sheet can be recorded as a draft without an episode', sheetRes.ok === true, sheetRes.msg);
+sheetRes = run(`FORMSX.submit(AUTH.user,{kind:'hospital_inpatient',id:${JSON.stringify(sheetRes.rec.id)},patientId:${JSON.stringify(sheetPatient)},data:${JSON.stringify(sheetVisit)}})`);
+ok('but it cannot be submitted while admission status is unknown',
+  sheetRes.ok === false && sheetRes.code === 'inpatient_episode_required', sheetRes.msg);
+ok('and the refusal says to record the episode first',
+  /Record the hospital admission episode/i.test(sheetRes.msg));
+ok('the sheet is still only a draft', run(`DB.db.formRecords.filter(r=>r.kind==='hospital_inpatient'&&r.status!=='draft').length`) === 0);
+
+as('mcm.kisumu');
+run(`EPISODES.admit(DB.db,AUTH.user,{patientId:${JSON.stringify(sheetPatient)},facility:'JOOTRH',admittedAt:'2026-11-20'},{now:${JSON.stringify(NOW)}})`);
+as('caregiver.nyalenda');
+const draftId = run(`DB.db.formRecords.find(r=>r.kind==='hospital_inpatient'&&r.status==='draft').id`);
+sheetRes = run(`FORMSX.submit(AUTH.user,{kind:'hospital_inpatient',id:${JSON.stringify(draftId)},patientId:${JSON.stringify(sheetPatient)},data:${JSON.stringify(sheetVisit)}})`);
+ok('with an open episode the sheet submits', sheetRes.ok === true, sheetRes.msg);
+ok('and the form is submitted while the episode, not the form, is the status',
+  run(`DB.db.formRecords.find(r=>r.id===${JSON.stringify(draftId)}).status`) === 'submitted' &&
+  run(`EPISODES.categorize(DB.db,${JSON.stringify(sheetPatient)}).status`) === 'inpatient' &&
+  /^epi-/.test(run(`EPISODES.categorize(DB.db,${JSON.stringify(sheetPatient)}).episode.id`)));
+
+run(`DB.db.hospitalEpisodes=[];`);
+const verifyRes = run(`FORMSX.verify(AUTH.user,'${'synthetic-never'}')`);
+ok('verifying an unknown form is still refused for another reason', verifyRes.ok === false);
+run(`AUTH.user=DB.db.users.find(u=>u.username==='mcm.kisumu');DB.db.hospitalEpisodes=[];`);
+const blockedVerify = run(`FORMSX.verify(AUTH.user,${JSON.stringify(draftId)})`);
+ok('a submitted inpatient sheet cannot be verified without an episode',
+  blockedVerify.ok === false && blockedVerify.code === 'inpatient_episode_required');
+ok('the form workspace warns before the sheet is entered',
+  /cannot be submitted or verified until this patient has an open hospital admission episode/i.test(
+    run(`contentFor('forms',{},DB.db.users.find(u=>u.username==='caregiver.nyalenda'))`)));
+
 console.log(`hospital-episodes: ${passed} checks passed`);

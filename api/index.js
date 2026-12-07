@@ -2182,6 +2182,81 @@ function volunteerRegistrationRefusal(state, sess, patch, scope) {
   return '';
 }
 
+/* An inpatient-only sheet is a statement about a hospital stay, and CareLink
+   will not attest one it has no admission episode for. Before this gate the
+   episode model existed with no callers: `inpatientOnly()` was a rule nothing
+   asked, so the inpatient sheet could be submitted and verified while the
+   patient's admission status was unknown, and the hospital desk printed it as
+   hospital activity.
+
+   The gate is on attestation, not on entry. Recording a paper sheet is data
+   entry and stays possible as a draft; submitting or verifying it as an
+   inpatient record requires an open episode for that patient. That is
+   deliberately narrower than "the patient is an inpatient": an episode that
+   was discharged, cancelled or never recorded means the status is unknown, and
+   unknown does not authorise an inpatient-only record. The officer records the
+   admission episode (facility, ward, date, named officer) and then attests the
+   sheet. */
+/* The episode ledger is the record the inpatient-form gate trusts, so it must
+   not be writable by whoever the gate is meant to bind. The client derives
+   admission authority from `care.manage` and discharge authority from
+   `patient.discharge.approve`; in this catalogue both are held by `mcm` and
+   `countyadmin`, and the server now mirrors exactly that. Identity and timing
+   are the server's, a patient may not be re-bound under an existing episode,
+   and an episode is closed by its status rather than deleted. */
+const EPISODE_WRITE_ROLES = new Set(['mcm', 'countyadmin']);
+const EPISODE_STATUSES = new Set(['inpatient', 'discharged', 'cancelled']);
+const EPISODE_OUTCOMES = new Set(['recovered', 'referred', 'absconded', 'died', 'other']);
+const EPISODE_SERVER_FIELDS = ['admittedBy', 'admittedByName', 'dischargedBy', 'dischargedByName',
+  'cancelledBy', 'cancelledByName', 'recordedAt', 'updatedAt'];
+
+function episodeWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'hospitalEpisodes') return '';
+  const scope = principalScope(state, sess);
+  if (patch.del) return 'episode_ledger_server_owned';
+  if (!EPISODE_WRITE_ROLES.has(scope.roleId)) return 'episode_authority_required';
+  const rows = Array.isArray(state.db?.hospitalEpisodes) ? state.db.hospitalEpisodes : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id));
+  const next = { ...(current || {}), ...safeObject(patch.set) };
+  const patient = (Array.isArray(state.db?.patients) ? state.db.patients : [])
+    .find((p) => p && String(p.id) === String(next.patientId));
+  if (!patient) return 'episode_patient_missing';
+  if (!patientInPrincipalScope(patient, scope)) return 'episode_scope_denied';
+  if (current && String(current.patientId) !== String(next.patientId)) return 'episode_patient_rebind_denied';
+  if (patch.set && Object.hasOwn(patch.set, 'id') && String(patch.set.id) !== String(patch.id)) return 'episode_identity_rewrite_denied';
+  const status = String(next.status || '');
+  if (!EPISODE_STATUSES.has(status)) return 'episode_status_invalid';
+  if (status === 'inpatient' && !current) {
+    const open = rows.find((r) => r && r.id !== patch.id && String(r.patientId) === String(next.patientId)
+      && String(r.status) === 'inpatient');
+    if (open) return 'episode_already_inpatient';
+    if (String(next.facility || '').trim().length < 3) return 'episode_facility_required';
+    if (!/^\d{4}-\d{2}-\d{2}/.test(String(next.admittedAt || ''))) return 'episode_admission_date_required';
+  }
+  if (status === 'discharged' && !EPISODE_OUTCOMES.has(String(next.dischargeOutcome || ''))) return 'episode_outcome_required';
+  if (status === 'cancelled' && String(next.cancelReason || '').trim().length < 3) return 'episode_cancel_reason_required';
+  return '';
+}
+
+const INPATIENT_FORM_KIND = 'hospital_inpatient';
+
+function inpatientEpisodeRefusal(state, current, next) {
+  if (String(next.kind || '') !== INPATIENT_FORM_KIND) return '';
+  const nextStatus = String(next.status || '');
+  const currentStatus = String(current && current.status || '');
+  /* Entry into the attested region, and a later verification, both attest. */
+  const attesting = nextStatus === 'verified'
+    ? currentStatus !== 'verified'
+    : nextStatus === 'submitted'
+      ? !['submitted', 'verified'].includes(currentStatus)
+      : false;
+  if (!attesting) return '';
+  const episodes = Array.isArray(state.db?.hospitalEpisodes) ? state.db.hospitalEpisodes : [];
+  const open = episodes.find((e) => e && String(e.status) === 'inpatient'
+    && String(e.patientId) === String(next.patientId));
+  return open ? '' : 'inpatient_episode_required';
+}
+
 function volunteerFormRefusal(state, account, scope, next) {
   if (!VOLUNTEER_ROLES.has(scope.roleId)) return '';
   const reg = account && account.volunteer;
@@ -2234,6 +2309,11 @@ function formAuthorityRefusal(state, sess, patch) {
      one still cannot verify, reopen or delete outside the tasks it covers. */
   const volunteerRefusal = volunteerFormRefusal(state, account, scope, next);
   if (volunteerRefusal) return volunteerRefusal;
+
+  /* The episode gate answers before the role branches: an officer who may
+     enter forms still may not attest an inpatient-only record without one. */
+  const episodeRefusal = inpatientEpisodeRefusal(state, current, next);
+  if (episodeRefusal) return episodeRefusal;
 
   const wasVerified = Boolean(current && FORM_VERIFIED_STATUSES.has(String(current.status)));
   const becomesVerified = FORM_VERIFIED_STATUSES.has(String(next.status));
@@ -6777,6 +6857,36 @@ async function handleRequest(req, res) {
           }
         }
       }
+      /* An episode authorises an inpatient-only record, so the ledger has its
+         own authority rather than riding on the generic clinical write path. */
+      if (p.c === 'hospitalEpisodes') {
+        const episodeRefusal = episodeWriteRefusal(state, sess, p);
+        if (episodeRefusal) {
+          rejected.push({ index, c: p.c, id: p.id, reason: episodeRefusal });
+          continue;
+        }
+        const ownScope = principalScope(state, sess);
+        const incoming = safeObject(p.set);
+        const stamp = nowISO();
+        /* The officer and the recording time are the server's; a client may
+           not name somebody else as the admitting officer or back-date the
+           record entry. */
+        for (const key of EPISODE_SERVER_FIELDS) delete incoming[key];
+        const status = String({ ...(col.find((r) => r && String(r.id) === String(p.id)) || {}), ...incoming }.status || '');
+        if (status === 'inpatient') {
+          incoming.admittedBy = ownScope.userId;
+          incoming.admittedByName = clipString(sess.name || sess.username, 120);
+        }
+        if (status === 'discharged') { incoming.dischargedBy = ownScope.userId; incoming.dischargedByName = clipString(sess.name || sess.username, 120); }
+        if (status === 'cancelled') { incoming.cancelledBy = ownScope.userId; incoming.cancelledByName = clipString(sess.name || sess.username, 120); }
+        incoming.updatedAt = stamp;
+        if (!col.some((r) => r && String(r.id) === String(p.id))) incoming.recordedAt = stamp;
+        p.set = { ...incoming, id: p.id };
+        set = p.set;
+        appendServerAudit(state, sess.userId || sess.username, 'hospital_episode.recorded', 'hospitalEpisodes', p.id,
+          `Episode ${status || 'updated'} recorded by ${clipString(sess.username, 80)}; facility and clinical detail omitted from audit.`);
+      }
+
       if (COUNTY_AREA_SCOPED_COLLECTIONS.has(p.c) && !patchInPrincipalScope(p, state, sess)) {
         rejected.push({index,  c: p.c, id: p.id, reason: 'clinical_scope_denied' });
         continue;
