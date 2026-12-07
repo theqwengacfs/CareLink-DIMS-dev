@@ -137,6 +137,19 @@ async function openBrowser(handler) {
   const live = await B.run('SYNC._json("api/state",{timeoutMs:8000})');
   ok('the newest window keeps working', live.status === 200, String(live.status));
 
+  /* A signed token has a 15-minute issued-at window. The server returns a fresh
+     signed token on a successful beat instead of rewriting the full cloud state;
+     the browser must actually install it or an active person will be signed out
+     exactly one idle window later despite the visible activity beat. */
+  const preBeatToken = B.run('SYNC.sessionToken');
+  const beatSeconds = await B.run('SYNC.beat()');
+  const postBeatToken = B.run('SYNC.sessionToken');
+  ok('an activity beat refreshes the fifteen-minute server window', beatSeconds === 900, String(beatSeconds));
+  ok('the client installs the server-issued replacement token',
+    /^s1\.[^.]+\.[^.]+$/.test(postBeatToken || '') && postBeatToken !== preBeatToken);
+  const renewed = await B.run('SYNC._json("api/state",{timeoutMs:8000})');
+  ok('the browser keeps working with the token it installed from the beat', renewed.status === 200, String(renewed.status));
+
   /* ---- signing out frees the account immediately ----------------------- */
   await B.run('SYNC.logout()');
   const leaseKeys = () => [...kv.store.keys()].filter((k) => /account_session_v3|<no-r>/i.test(String(k)) && /session/.test(String(k)));
