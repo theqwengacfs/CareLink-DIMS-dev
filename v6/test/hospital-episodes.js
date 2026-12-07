@@ -171,6 +171,82 @@ ok('the action closes the episode with its outcome',
   run(`EPISODES.latest(DB.db,${JSON.stringify(unknownPatient)}).dischargeOutcome`) === 'referred');
 ok('and the discharge is audited', /episode\.discharged/.test(run('JSON.stringify(DB.db.audit.slice(-1))')));
 
+/* ---- the admission ledger --------------------------------------------- */
+/* The desk says who is recorded as admitted now. The ledger is the record of
+   what happened to each admission, who ended it and how - including the
+   admissions that were cancelled because they were made in error, which must
+   never read as discharges. */
+run(`DB.load();DB.seedDemo();DB.db.hospitalEpisodes=[];`);
+as('mcm.kisumu');
+const ledgerUser = 'DB.db.users.find(u=>u.username===\'mcm.kisumu\')';
+const inScope = run(`repo.patientList(${ledgerUser}).map(p=>p.id)`);
+/* The demo register may hold no third-county patient, so one is added: an
+   episode for a patient this officer cannot see is the case that proves the
+   ledger filters by patient visibility rather than by the episode's own fields. */
+run(`DB.db.patients.push({id:'syn-outside-patient',name:'Synthetic Outside Patient',code:'SYN-OUT',
+  countyId:'other',areaId:'elsewhere',status:'active',demo:true});`);
+const outsideId = 'syn-outside-patient';
+ok('the synthetic outside patient is not in this officer\u2019s scope',
+  run(`RBAC.patientVisible(${ledgerUser.replace('\'mcm.kisumu\'','\'mcm.kisumu\'')},DB.db.patients.find(p=>p.id==='syn-outside-patient'))`) === false);
+const ledgerA = inScope[0], ledgerB = inScope[1];
+const nowCmd = (name, payload) => run(`EPISODES.command(DB.db,AUTH.user,${JSON.stringify(name)},${JSON.stringify(payload)},{now:${JSON.stringify(NOW)}})`);
+nowCmd('admit', { patientId: ledgerA, facility: 'JOOTRH', admittedAt: '2026-11-10' });
+let closedId = run(`EPISODES.open(DB.db,${JSON.stringify(ledgerA)}).id`);
+nowCmd('discharge', { id: closedId, outcome: 'recovered', dischargedAt: '2026-11-14' });
+nowCmd('admit', { patientId: ledgerA, facility: 'JOOTRH', admittedAt: '2026-11-20' });
+nowCmd('admit', { patientId: ledgerB, facility: 'Homa Bay County Referral', admittedAt: '2026-11-18' });
+const cancelledId = run(`EPISODES.open(DB.db,${JSON.stringify(ledgerB)}).id`);
+nowCmd('cancel', { id: cancelledId, reason: 'Duplicate record for the same admission.' });
+run(`DB.db.hospitalEpisodes.push({id:'epi-synthetic-outside',patientId:${JSON.stringify(outsideId)},countyId:'other',areaId:'elsewhere',
+  facility:'Elsewhere Hospital',admittedAt:'2026-11-19',status:'inpatient',admittedBy:'u-outside',admittedByName:'Synthetic outsider',
+  recordedAt:${JSON.stringify(NOW)},history:[],version:1});`);
+const ledger = run(`EPISODES.ledger(DB.db,${ledgerUser},{now:${JSON.stringify(NOW)}})`);
+ok('the ledger lists every episode in the reader\u2019s scope', ledger.total === 3, String(ledger.total));
+ok('it counts what is open, discharged and cancelled',
+  ledger.counts.open === 1 && ledger.counts.discharged === 1 && ledger.counts.cancelled === 1,
+  JSON.stringify(ledger.counts));
+ok('newest admission first', ledger.rows[0].admittedAt === '2026-11-20', ledger.rows.map((r) => r.admittedAt).join(','));
+ok('an episode recorded for a patient outside the officer\u2019s scope is not listed',
+  !ledger.rows.some((r) => r.id === 'epi-synthetic-outside'));
+const closedRow = ledger.rows.find((r) => r.status === 'discharged');
+ok('a closed episode carries its outcome, its date and the officer who recorded it',
+  closedRow.outcomeLabel === 'Recovered' && closedRow.dischargedAt === '2026-11-14' && Boolean(closedRow.dischargedByName));
+ok('and the days it lasted are counted from the two dates', closedRow.days === 4, String(closedRow.days));
+ok('an open episode is counted by its days so far, using the stated date',
+  ledger.rows.find((r) => r.status === 'inpatient').days === 3);
+const cancelledRow = ledger.rows.find((r) => r.status === 'cancelled');
+ok('a cancelled admission keeps its reason and is not given an outcome',
+  cancelledRow.status === 'cancelled' && /Duplicate record/.test(cancelledRow.cancelReason) &&
+  cancelledRow.outcome === null && cancelledRow.outcomeLabel === null);
+ok('the cancelled episode does not count as an inpatient', ledger.counts.open === 1);
+ok('the ledger says what it is not', /not the facility/i.test(ledger.note) && /cancelled.*not.*discharge/i.test(ledger.note));
+ok('it names the patients with no episode rather than calling them outpatients',
+  ledger.counts.patientsWithoutEpisode === run(`repo.patientList(${ledgerUser}).length`) - 2,
+  String(ledger.counts.patientsWithoutEpisode));
+
+const limited = run(`EPISODES.ledger(DB.db,${ledgerUser},{now:${JSON.stringify(NOW)},limit:2})`);
+ok('a limit shows the most recent and states the full total',
+  limited.shown === 2 && limited.total === 3 && limited.rows.length === 2);
+
+const ledgerCard = run(`EPISODES_UI.ledger(${ledgerUser})`);
+ok('the ledger card is rendered from the same reader',
+  /Admission ledger/.test(ledgerCard) && ledgerCard.includes(closedRow.admittedByName) &&
+  /JOOTRH/.test(ledgerCard));
+ok('a cancelled admission is labelled cancelled on the page, never discharged',
+  /Cancelled, not discharged/.test(ledgerCard) && /Duplicate record for the same admission\./.test(ledgerCard));
+ok('the card foots the counts and repeats that an absent patient may still be in a bed',
+  /1 open/.test(ledgerCard) && /1 discharged/.test(ledgerCard) && /1 cancelled/.test(ledgerCard) &&
+  /may still be in a bed/i.test(ledgerCard));
+ok('the hospital desk page carries the ledger beside the open-episode summary',
+  /Admission episodes recorded in CareLink/.test(run(`contentFor('liaison',{},DB.db.users.find(u=>u.username==='liaison.kisumu'))`)) &&
+  /Admission ledger/.test(run(`contentFor('liaison',{},DB.db.users.find(u=>u.username==='liaison.kisumu'))`)));
+
+/* A reader who cannot see the patient sees nothing about the episode. */
+as('caregiver.nyalenda');
+const caregiverLedger = run(`EPISODES.ledger(DB.db,AUTH.user,{now:${JSON.stringify(NOW)}})`);
+ok('another role\u2019s ledger shows only the patients it may see',
+  !caregiverLedger.rows.some((r) => r.id === 'epi-synthetic-outside'));
+
 /* ---- the sheet gate ---------------------------------------------------- */
 /* The LMMK 020 inpatient sheet is an inpatient-only record: it can be
    recorded as a draft, but it cannot be submitted or verified without an open

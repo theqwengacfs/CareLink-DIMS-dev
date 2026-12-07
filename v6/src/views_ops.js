@@ -98,6 +98,7 @@ function renderLiaison(user){
       ${kpi('Completed', num(mine.filter(r=>['reconciled','closed'].includes(r.status)).length),'Reconciled or closed','ok','check')}
     </div>
     ${typeof EPISODES_UI!=='undefined' ? EPISODES_UI.desk(user) : ''}
+    ${typeof EPISODES_UI!=='undefined' ? EPISODES_UI.ledger(user) : ''}
     <div class="alert warn" role="alert" style="margin-bottom:14px">${ic('info',15)}<div><b>Form types are not admission status</b><span class="small">Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types: the same patient may appear in both. Inpatient-only support is issued only while an admission episode is open above; otherwise check the current facility record.</span></div></div>
     <div class="grid g2" style="margin-bottom:16px">
       ${formSection('hospital_inpatient','Recorded inpatient forms')}
