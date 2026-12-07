@@ -255,27 +255,10 @@ function renderWorkPlans(user){
 }
 
 function renderWelfare(user){
-  const acts = DB.db.welfareActs; const contribs = DB.db.contributions;
-  return pageHead('Staff welfare','Contributions, disbursements and outstanding balances - restricted to the Welfare Officer.')
-  + `<div class="grid g3" style="margin-bottom:16px">
-      ${kpi('Open activities', num(acts.filter(a=>a.status==='open').length),'Collecting contributions','info','heart')}
-      ${kpi('Received', money(contribs.filter(c=>c.status==='received').reduce((n,c)=>n+c.amount,0)),'Across all activities','ok','wallet')}
-      ${kpi('Outstanding', num(contribs.filter(c=>c.status==='outstanding').length),'Contributions pending','warn','clock')}
-    </div>`
-  + `<div class="grid g2">
-    ${card('Activities', table([
-      {label:'Activity',render:a=>`<div class="cellname">${esc(a.title)}<span class="sm">${esc(a.type)} · deadline ${fmtDate(a.deadline)}</span></div>`},
-      {label:'Target',cls:'num',render:a=>money(a.targetAmount)},
-      {label:'Received',cls:'num',render:a=>money(contribs.filter(c=>c.activityId===a.id&&c.status==='received').reduce((n,c)=>n+c.amount,0))},
-      {label:'Status',render:a=>badge(titleCase(a.status),a.status==='open'?'b-info':'b-neutral')}
-    ], acts))}
-    ${card('Contribution register', table([
-      {label:'Employee',render:c=>esc(DB.db.employees.find(e=>e.id===c.employeeId)?.name||'-')},
-      {label:'Activity',render:c=>esc(DB.db.welfareActs.find(a=>a.id===c.activityId)?.title||'-')},
-      {label:'Amount',cls:'num',render:c=>money(c.amount)},
-      {label:'Status',render:c=>badge(titleCase(c.status),c.status==='received'?'b-ok':'b-warn')}
-    ], contribs))}
-  </div>`;
+  if(!RBAC.has(user,'welfare.view')) return deniedPanel('welfare.view');
+  // Do not show locally cached rows or imply that withheld data is zero.
+  return pageHead('Staff welfare','The legacy welfare register is unavailable pending privacy and policy review.')
+    + `<div class="card"><div class="card-b"><div class="alert warn">${ic('lock',16)}<div><b>Welfare records unavailable</b><span class="small">Existing records are retained; this screen cannot establish contributions, balances or disbursements. Use the authorised welfare process. This pause does not remove earlier copies or provide contributor self-access.</span></div></div></div></div>`;
 }
 
 /* ---------------- Fleet ---------------- */
@@ -324,8 +307,8 @@ function renderAudit(user){
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Findings', num(q.length),'Scoped to your authority','warn','shieldcheck')}
       ${kpi('Critical', num(q.filter(i=>i.level==='crit').length),'Require correction','crit','alert')}
-      ${kpi('Denied access events', num(denials.length),'Authorisation enforcement','info','lock')}
-      ${kpi('Chain integrity', integrity.ok?'Intact':'Broken', integrity.entries+' entries',integrity.ok?'ok':'crit','history')}
+      ${kpi('Denied access events', integrity.unavailable?'Unavailable':num(denials.length),integrity.unavailable?'Shared history withheld':'Authorisation enforcement','info','lock')}
+      ${kpi('Chain integrity', integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', integrity.unavailable?'Shared history withheld':integrity.entries+' entries',integrity.unavailable?'warn':integrity.ok?'ok':'crit','history')}
     </div>`
   + `<div class="grid g2">
       ${card('Findings register', table([
@@ -334,7 +317,9 @@ function renderAudit(user){
         {label:'Route',render:i=>badge('Responsible department','b-neutral','nodot')}
       ], q.slice(0,20), {empty:emptyState('No findings','No discrepancies detected.','check')}),
         {foot:'<span>Auditors cannot alter the records they audit. Corrections follow the departmental correction workflow.</span>'})}
-      ${card('Access denials (most recent)', table([
+      ${card('Access denials (most recent)', integrity.unavailable
+        ? note('Shared audit history is withheld pending privacy review. This does not mean there were no denials.')
+        : table([
         {label:'Time',render:a=>fmtDateTime(a.ts)},
         {label:'Actor',render:a=>`<span class="small">${esc(userName(a.actor).replace(/^Demo - /,''))}</span>`},
         {label:'Attempted',render:a=>badge(a.entityId,'b-neutral','nodot')},
@@ -344,6 +329,8 @@ function renderAudit(user){
 }
 
 function renderHistory(user){
+  if(AUDIT.verify().unavailable) return pageHead('Audit trail','Shared audit history is withheld pending privacy review.')+
+    note('The shared history and its integrity cannot be inspected here. Withheld does not mean that there are no entries.');
   const rows = repo.auditLog(user);
   return pageHead('Audit trail','Append-only and hash-chained. No role may edit or delete an entry.',
     `<button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('lock',14)} Verify chain</button>`)
@@ -460,14 +447,15 @@ function renderUsers(user){
       {label:'Role / Designation',render:u=>`${badge(roleObj(u.roleId)?.name||u.roleId,'b-neutral','nodot')}<div class="xs muted">${esc(u.jobTitle||'')}</div>`},
       {label:'Department',render:u=>`<span class="small">${esc(deptName(u.departmentId))}</span>`},
       {label:'County',render:u=>`<span class="small">${esc(u.countyId?countyName(u.countyId):'Head Office')}</span>`},
-      {label:'Activation',render:u=>u.status==='locked'?badge('Locked','b-crit'):(u.mustChange||u.status==='pending_activation'?badge('Pending 1st Login','b-warn'):badge('Activated','b-ok'))},
+      {label:'Activation',render:u=>u.unconfirmed||u.status==='unconfirmed'?badge('Unconfirmed seat','b-warn'):u.status==='locked'?badge('Locked','b-crit'):(u.active===false||['inactive','revoked'].includes(u.status))?badge('Inactive','b-crit'):(u.mustChange||u.status==='pending_activation'?badge('Pending 1st Login','b-warn'):badge('Activated','b-ok'))},
       {label:'Last login',render:u=>u.lastLogin?`<span class="xs">${fmtDateTime(u.lastLogin)}</span>`:'<span class="xs muted">Awaiting sign-in</span>'},
       {label:'',cls:'act',render:u=>`<div class="row" style="gap:5px;justify-content:flex-end">
         ${canSilentOverride&&u.id!==realActor.id?`<button class="btn btn-xs btn-ghost" data-act="silent-override-start" data-id="${esc(u.id)}" title="Inspect workspace & left-panel navigation silently (logged to System Audit)">${ic('eye',12)} Silent Override</button>`:''}
+        ${user.roleId==='chief'&&user.id===realActor?.id&&u.roleId==='ccc.clinician'&&(OFFICIAL_ROSTER||[]).some(r=>r.username===u.username&&r.roleId==='ccc.clinician'&&r.unconfirmed)?`${u.unconfirmed&&u.status==='unconfirmed'?`<button class="btn btn-xs btn-ghost" data-act="referral-seat-confirm" data-id="${esc(u.id)}">Confirm clinician</button>`:''}<button class="btn btn-xs btn-ghost" data-act="referral-seat-recover" data-id="${esc(u.id)}">Recover initial credential</button>`:''}
         ${RBAC.has(user,'user.manage')&&u.id!==user.id?`<button class="btn btn-xs btn-ghost" data-act="manage-user" data-id="${u.id}">Manage</button>`:''}
       </div>`}
     ], us),
-    {foot:`<span>${ic('lock',13)} Passwords are stored only as salted one-way hashes so not even the Chief System Administrator knows any user's personal password. Silent overrides are permanently audited.</span>`});
+    {foot:`<span>${ic('lock',13)} Personal passwords are stored as salted one-way hashes and are not disclosed to the Chief System Administrator. An unused initial clinician credential has an encrypted, time-limited recovery copy. Silent overrides are permanently audited.</span>`});
 }
 
 function renderRoles(user){
@@ -542,12 +530,12 @@ function renderHealth(user){
   const health = [
     { l:'Database', v:DB.db.meta.label||'Operational', tone:'ok', d:`${num(DB.stats().records)} records · schema v${DB.db.meta.schema}` },
     { l:'Storage', v: (DB.stats().bytes/1024/1024).toFixed(2)+' MB', tone:'ok', d: Store.durable? 'Persistent local storage':'Session memory (preview sandbox)' },
-    { l:'Audit chain', v: integrity.ok?'Intact':'Broken', tone: integrity.ok?'ok':'crit', d:`${integrity.entries} entries verified` },
+    { l:'Audit chain', v: integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', tone: integrity.unavailable?'warn':integrity.ok?'ok':'crit', d:integrity.unavailable?'Shared history withheld':`${integrity.entries} entries verified` },
     { l:'Last backup', v: DB.db.settings.backup.lastBackup? fmtDate(DB.db.settings.backup.lastBackup):'Never', tone: DB.db.settings.backup.lastBackup?'ok':'warn', d: DB.db.settings.backup.schedule+' schedule' },
     { l:'Monday automation', v: DB.db.settings.mondayReport.enabled?'Armed':'Paused', tone: DB.db.settings.mondayReport.enabled?'ok':'warn', d: 'Next '+fmtDateTime(REPORTS.mondayStatus().nextRun) },
     { l:'Local AI model', v: DB.db.settings.ai.provider==='local'?'Ollama configured':'External (blocked)','tone':'info', d: DB.db.settings.ai.ollama },
-    { l:'Authentication failures', v: String(failLogins), tone: failLogins>5?'warn':'ok', d:'Recorded in the audit trail' },
-    { l:'Access denials', v: String(denials), tone:'info', d:'Authorisation enforcement events' }
+    { l:'Authentication failures', v: integrity.unavailable?'Unavailable':String(failLogins), tone: integrity.unavailable?'warn':failLogins>5?'warn':'ok', d:integrity.unavailable?'Shared history withheld':'Recorded in the audit trail' },
+    { l:'Access denials', v: integrity.unavailable?'Unavailable':String(denials), tone:'info', d:integrity.unavailable?'Shared history withheld':'Authorisation enforcement events' }
   ];
   return pageHead('System health','Diagnostics are restricted to system administration and audit.')
   + `<div class="grid g4" style="margin-bottom:18px">${health.map(h=>kpi(h.l,h.v,h.d,h.tone)).join('')}</div>`
@@ -555,20 +543,23 @@ function renderHealth(user){
       ${card('Data profile', table([
         {label:'Entity',render:r=>esc(r[0])},
         {label:'Records',cls:'num',render:r=>num(r[1])}
-      ], [['Patients',DB.db.patients.length],['Visits',DB.db.visits.length],['PDCA cycles',DB.db.pdcas.length],['Hospital requests',DB.db.requests.length],['Transactions',DB.db.transactions.length],['Documents',DB.db.documents.length],['Users',DB.db.users.length],['Audit entries',DB.db.audit.length],['Archived reports',DB.db.reports.length]]))}
+      ], [['Patients',DB.db.patients.length],['Visits',DB.db.visits.length],['PDCA cycles',DB.db.pdcas.length],['Hospital requests',DB.db.requests.length],['Transactions',DB.db.transactions.length],['Documents',DB.db.documents.length],['Users',DB.db.users.length],['Audit entries',integrity.unavailable?'Unavailable':DB.db.audit.length],['Archived reports',DB.db.reports.length]]))}
       ${card('Integrity checks', `<div class="col" style="gap:11px">
-        ${[['Audit hash chain',integrity.ok],['No orphan patient references',DB.db.visits.every(v=>DB.db.patients.some(p=>p.id===v.patientId))],
+        ${[['Audit hash chain',integrity.unavailable?null:integrity.ok],['No orphan patient references',DB.db.visits.every(v=>DB.db.patients.some(p=>p.id===v.patientId))],
            ['No duplicate patient codes',new Set(DB.db.patients.map(p=>p.code)).size===DB.db.patients.length],
            ['All users have a valid role',DB.db.users.every(u=>!!roleObj(u.roleId))],
            ['Transactions linked to requests',DB.db.transactions.filter(t=>t.requestId).length+'/'+DB.db.transactions.length]]
           .map(([l,ok])=>`<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line-2)">
-            <span class="small">${esc(l)}</span>${ok?badge('Pass','b-ok'):badge('Review','b-warn')}</div>`).join('')}
+            <span class="small">${esc(l)}</span>${ok===null?badge('Unavailable','b-warn'):ok?badge('Pass','b-ok'):badge('Review','b-warn')}</div>`).join('')}
       </div>`, {foot:`<span>${ic('info',13)} Run the security self-test for authorisation controls.</span>`,
         actions:`<button class="btn btn-xs btn-ghost" data-act="run-security-test">Run test</button>`})}
     </div>`;
 }
 
 function renderBackup(user){
+  if(DB.db.meta?.backupHistoryUnavailable) return pageHead('Backup, validation and restore',
+    'Shared browser backup copies are withheld because they may contain unscoped historical data. Stored copies have not been deleted. Creating, downloading, validating and restoring hosted copies is paused pending a server-controlled backup service.', '')
+    + card('Shared backup history unavailable', '<p class="small">No conclusion can be drawn here about whether recoverable backups exist. Previously downloaded copies and cached data are not revoked.</p>');
   const b = DB.db.settings.backup;
   const backups = DB.db.backups||[];
   const pending = DB.db.approvals.filter(a=>a.status==='pending' && a.type==='database restore');
@@ -699,10 +690,10 @@ function renderExecutive(user){
     </div>`
   + (typeof STRATEGIC_PLAN !== 'undefined' ? `<div style="margin-bottom:16px">${STRATEGIC_PLAN.renderScorecard(user)}</div>` : '')
   + card('Organisational Governance & Assurance Register', `<div class="col" style="gap:11px">
-      ${alertBox('ok','Strategic Plan (2027–2031) & 8 Governance Policies Active','<span class="small">9-Part Patient Information Confidentiality, Data Protection &amp; Ethical Storytelling Policy (v3.2, 22-Point Checklist &amp; 5-Layer Consent), Safeguarding, Child Protection, Anti-Fraud and 4-Tier Procurement policies are enforced across all consoles; confidential source files are strictly blocked from external publication.</span>')}
-      ${alertBox('info','Kenya Data Protection Act (2019) — HIV & Sensitive Health Safeguards','<span class="small">Section 44–46 special-category safeguards isolate HIV/CCC/clinical fields to clinical RBAC, enforce k &ge; 5 partner suppression, and log every clinical access to the SHA-256 audit chain.</span>')}
+      ${alertBox('warn','Governance policies require verification','<span class="small">Policy references and client checks do not prove adoption or enforcement across every console, document route or publication channel. Confirm current policies and access controls before relying on them.</span>')}
+      ${alertBox('warn','Sensitive health-data safeguards require review','<span class="small">Hosted sensitive-field isolation, historical snapshots and complete access auditing are not established. Small-cell suppression alone does not prevent inference or prove legal compliance.</span>')}
       ${alertBox('warn','Homa Bay expansion & hospital receipt reconciliation','<span class="small">Continue verifying Homa Bay rural outreach service-area mapping and hospital focal-person structured eTIMS/receipt closures each week.</span>')}
-      ${alertBox('ok','Zero cross-county or cross-department leakage','<span class="small">Repository-level scoping and authorisation self-tests verify strict isolation across Kisumu HQ and Homa Bay County Office.</span>')}
+      ${alertBox('warn','Scope assurance remains incomplete','<span class="small">Synthetic tests cover selected routes only; they do not establish complete cross-county or cross-department isolation.</span>')}
     </div>`);
 }
 function renderCompare(user){

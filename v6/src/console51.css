@@ -170,7 +170,7 @@ html[data-cards=framed] .card,html[data-cards=framed] .action-card,html[data-car
   .has-pane>.npane{position:fixed;left:0;top:0;bottom:0;width:min(86vw,320px);height:calc(100dvh / var(--zoom,1));
     transform:translateX(-103%);visibility:hidden;box-shadow:var(--shadow-lg);transition:transform .22s cubic-bezier(.2,.8,.2,1),visibility 0s .22s;z-index:60}
   .np-open>.npane{transform:none;visibility:visible;transition-delay:0s}
-  .np-scrim{display:block;position:fixed;inset:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .2s;z-index:55}
+  .np-scrim{display:block;position:fixed;inset:0;width:100%;height:100%;border:0;padding:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .2s;z-index:55}
   .np-open>.np-scrim{opacity:1;pointer-events:auto}
   .np-x{display:grid}
   .np-collapse{display:none}
@@ -286,4 +286,28 @@ html[data-zoom="110"] .has-pane>.cbar .sync-detail,html[data-zoom="125"] .has-pa
   body{zoom:1!important}
   .npane,.np-scrim{display:none!important}
   .app.shell.has-pane{display:block!important}
+}
+
+/* ============================================================
+   Print: long tables page properly
+   A table longer than one page used to break silently: its header was
+   declared once, and declared sticky and nowrap for the screen, so page two
+   carried unlabelled columns and the sticky header printed as one misplaced
+   band. entry_theme.css already wraps print cells and audit6.css already
+   un-sticks `.tbl` headers; what was missing for every table is the repeated
+   header/footer, the row split guard and the nowrap answer. Physical printer
+   output still needs a person and a printer; these rules are what makes the
+   sheet paginate at all.
+   ============================================================ */
+@media print{
+  table{width:100%!important;border-collapse:collapse}
+  thead{display:table-header-group}
+  tfoot{display:table-footer-group}
+  tr{break-inside:avoid;page-break-inside:avoid}
+  /* Sticky is a screen device: in a paginated sheet it prints once, over the
+     first page, and then disappears. The header clears itself between pages
+     only if it is back in normal flow. nowrap then clips a long heading
+     instead of wrapping it, so the print header is allowed to wrap. */
+  .tbl th{position:static!important;white-space:normal!important}
+  thead td{position:static!important;white-space:normal!important}
 }

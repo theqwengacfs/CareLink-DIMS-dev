@@ -2,17 +2,1161 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.9.6 |
+| Application | CareLink DIMS v6.11.4 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-10-18 |
+| Build date | 2026-11-27 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 11 suites · 191 assertions · 1,285 renders |
+| Test suites | 116 test files in `v6/test/`; `npm run test:all` → EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## Deployment designation
+
+The hosting platform calls the Vercel `main` target **production**, and every
+verified merge is intentionally captured there as the shared CareLink system.
+For this project that target is presently the **development, testing and
+demonstration system**. Its label and a successful deployment do not mean
+clinical, operational or public-production acceptance. The system becomes fully
+production only after the remaining development features and their applicable
+privacy, security, clinical, backup/recovery and real-device acceptance gates
+are completed and recorded.
+
+## Current safety corrections to historical release notes below
+
+This file retains historical build notes, some of which describe experiments or
+behaviour that later safety work deliberately paused. The current controls and
+limitations take precedence over older release language:
+
+- **Browser close is not definitive logout.** `pagehide`/`visibilitychange` may
+  attempt a keepalive release, but a browser may suppress the event or abandon
+  the request. Only explicit **Sign out** or the disclosed current-password
+  takeover has the verified owner-bound release/revocation path. See
+  `docs/SESSION-HANDOFF-DESIGN-GATE.md`; do not rely on closure to free an
+  account immediately.
+- **Legacy held work is not a durable or encrypted outbox.** Automatic replay
+  remains paused. The current client may only ask for actor-bound receipts for a
+  genuinely unknown outcome. It considers removing a held duplicate only when
+  every original chunk has complete, zero-refusal accounting, the same stored
+  bytes still re-read after the checks, and the delete re-reads absent; every
+  other result is retained for authorized review. This is not a cross-tab lock.
+  It does not migrate, decrypt, resend or erase unconfirmed legacy browser
+  storage automatically; see `docs/audit/SYNC-OUTBOX-INVESTIGATION.md` and
+  `docs/OFFLINE_SECURITY_REQUIREMENTS.md`.
+- **Browser-local offline sign-in is paused.** The older local verifier is a
+  hard refusal in the updated client; stored legacy material is retained for
+  authorized review, not accepted as an offline authorization. Managed-device
+  proof, trusted time, an encrypted scoped vault, safe commands/reconnect and
+  real-device/security/clinical review remain required before any future
+  offline access can be enabled.
+
+These corrections are containment evidence for the shared development/testing/
+demonstration system, not a claim of operational or clinical production
+readiness.
+
+## v6.11.5r — preserve delete replay tombstones at retention capacity
+
+The server-owned per-record delete-tombstone ledger no longer drops its oldest
+record when it reaches 5,000 retained record keys. In the narrow older/recovery
+case where the ordinary write receipt is already absent, a new identifier-bearing
+delete needing another record's tombstone now receives
+`503 state_delete_tombstone_retention_capacity` before any patch, revision,
+audit entry, receipt or existing tombstone changes. A new delete for a record
+that already has a retained tombstone can still replace that record's destructive
+operation identity without consuming another slot.
+
+Synthetic handler coverage fills a valid tombstone journal to the boundary,
+proves a capacity-blocked mixed batch is byte-for-byte unchanged, and proves an
+existing record's tombstone can still be updated without evicting another
+record. A reversible negative control makes the focused suite fail with HTTP
+200 instead of the expected 503 when the capacity guard is disabled, then
+restores the source. `npm run test:all`, `npm run build`, the post-build bundle
+boot check, `npm audit --audit-level=low` (zero advisories) and staged
+`git diff --check` passed. Repository-only privacy scanning found no completed
+finding, but full privacy clearance remains blocked: this checkout has shallow
+history and no authorized workbook was read. This is fail-closed replay-
+protection containment for the shared development/testing/demonstration system
+only—not an authorized retention or archive service, backup/recovery workflow,
+encrypted browser queue or clinical/operational release approval.
+
+## v6.11.5q — preserve generic write receipts at retention capacity
+
+The generic authenticated `PUT /api/state` receipt ledger no longer evicts its
+oldest entry when it reaches 5,000 retained receipts. The handler validates and
+acknowledges an exact existing actor/digest-bound retry before it evaluates
+capacity. A genuinely new receipt-bearing write at that boundary now receives
+`503 state_receipt_retention_capacity`; no patches, revision, audit entries or
+receipts are saved or removed. Identifier-less legacy writes retain their
+existing weaker compatibility behavior because they do not claim a receipt.
+
+Synthetic handler coverage fills a valid receipt journal to the boundary, proves
+an exact retry remains an acknowledgement, proves a new write is refused without
+mutation, and preserves the older/rollback missing-receipt delete-tombstone
+scenario separately. This is a fail-closed capacity guard, not a retention or
+archive service, backup/restore, encrypted browser persistence, durable replay,
+conflict policy or clinical authorization. The browser outbox remains paused for
+unknown legacy work.
+
+Focused generic-write, patch-accounting, receipt acknowledgement and clinical
+sync suites passed. `npm run build`, complete `npm run test:all`, `npm run
+privacy:repository`, `npm audit --audit-level=low` (zero vulnerabilities) and
+`git diff --check` also passed. The repository-only privacy scan covered 512
+text files but did not read or compare the authorized workbook, so it is not
+full privacy clearance. Disabling the capacity check made the new-write
+assertion receive HTTP 200 instead of 503 and fail as expected; the source was
+restored. No real accounts, browser storage or clinical data are used in this
+work.
+
+## v6.11.5p — preserve default-off SOAP idempotency at retention capacity
+
+The isolated, disabled-by-default SOAP create and append-only correction
+commands now share a 5,000-receipt boundary. The server checks an existing
+actor- and payload-bound receipt first, so an exact authorized retry remains a
+safe duplicate acknowledgement. It refuses a genuinely new create or
+correction at the boundary with `soap_receipt_retention_capacity` and never
+trims a receipt to manufacture room.
+
+Synthetic authenticated handler coverage constructs complete synthetic
+note/receipt pairs at the boundary for each command path. It proves both an
+existing create and an existing correction retry are acknowledged, and a new
+create/correction is refused without changing notes, receipts, audit history or
+revision. This is a fail-closed capacity guard only—not a clinical retention or
+archive policy, independent backup/restore, durable client retry, correction
+review workflow, real-account validation or clinical release. The endpoints and
+legacy SOAP editor remain off by default.
+
+Focused create, correction and pure correction-history suites passed. `npm run
+build`, complete `npm run test:all`, `npm run privacy:repository`, `npm audit
+--audit-level=low` (zero vulnerabilities) and `git diff --check` also passed.
+The repository-only privacy scan covered 512 text files but neither read nor
+compared the authorized workbook, so it is not full privacy clearance. Disabling
+each boundary check made its new-command assertion return HTTP 200 instead of
+503 and fail as expected; both source checks were restored. No authorized
+workbook or real clinical record is read by these tests.
+
+## v6.11.5o — preserve equipment-loan idempotency at retention capacity
+
+The disabled-by-default, server-owned office-equipment pilot now refuses a new
+command once it contains 5,000 request receipts. It does **not** trim receipts
+to create space: losing one could turn a response-loss retry into a duplicate
+loan action. The exact existing request ID remains available at capacity after
+actor, command and payload-digest verification; only a genuinely new command is
+paused with `receipt_retention_capacity`.
+
+Synthetic authenticated API coverage fills a structurally valid ledger to the
+boundary, proves the exact retry returns the duplicate acknowledgement, proves a
+new action makes no ledger change, and restores the synthetic state. This is a
+capacity guard, not a receipt archive, backup/restore design, inventory
+reconciliation, durable browser retry, operational appointment or production
+release. The existing client feature remains disabled by default.
+
+Verification for this increment: the focused API and UI pilot suites passed,
+as did `npm run build`, the complete `npm run test:all`,
+`npm run privacy:repository`, `npm audit --audit-level=low` (zero
+vulnerabilities) and `git diff --check`. Removing the receipt-capacity guard
+made the new-action assertion return HTTP 200 instead of 503, causing the
+negative control to fail as expected; the source was restored. The repository
+privacy scan covered 512 text files but did not read or compare the authorized
+workbook, so it is not full privacy clearance.
+
+## v6.11.5n — bind a receipt response to the held chunk that requested it
+
+Receipt-only confirmation now requires the hosted response to echo the exact
+operation ID queried by the browser. A `known:true` response with full
+zero-refusal accounting but an absent or different ID cannot establish that this
+held chunk was applied, so it is treated as unconfirmed and the entire legacy
+box remains intact. This is an additional fail-closed guard around the existing
+receipt-only deletion path; it does not transmit the box, reveal its patches, or
+make browser storage durable.
+
+`v6/test/clinical-sync.js` now models the endpoint's operation-ID echo and has a
+negative case for a complete-looking receipt for a different operation. It
+proves the client retains that box and reports it as uncheckable. The hosted API
+already echoes the queried ID and its generic receipt contract remains
+actor-bound. This does not solve receipt expiry, encrypted per-account storage,
+atomic multi-tab ownership, migration, explicit recovery, device management or
+clinical acceptance.
+
+Verification for this increment: `node v6/test/clinical-sync.js` passed all 33
+policy groups; focused outbox (108 checks), receipt-authority and session (57
+checks) suites passed; `npm run build`, the complete `npm run test:all`,
+`npm run privacy:repository` and `git diff --check` passed. Removing the echoed-
+ID equality guard made the mismatched-receipt regression fail as expected, then
+the source was restored. Repository-only privacy scanned 512 text files; it did
+not read or compare the authorised workbook and is not full privacy clearance.
+
+## v6.11.5m — do not clear partially acknowledged legacy held work
+
+A generic receipt's `known:true` means that its request reached the server; it
+does **not** mean every patch was accepted. The former receipt-only cleanup path
+could clear a held box after checking only `known`, so a response-lost batch with
+one or more refusals could lose the browser copy that the operator still needed
+to review. It also did not detect a same-key replacement while its asynchronous
+receipt GETs were pending, and trusted legacy `Store.del()` despite its
+best-effort, no-result API.
+
+The selected `sync6.js` client now requires a valid unique operation ID for each
+original 1,200-patch chunk and exact `applied` accounting with `rejected:0` from
+every receipt before considering the held data a duplicate. It re-reads the exact
+stored bytes before removal, then verifies that the key reads absent afterward.
+Known partial/refused, malformed, changed, unreadable or undeleted cases keep
+work and remain paused; nothing is resent. `clinical-sync` now tests partial and
+contradictory receipt outcomes, malformed ID lists, concurrent key replacement
+and swallowed deletion failure. The named negative control removes the
+zero-refusal check; the test then fails because a complete-looking receipt with a
+rejection is incorrectly cleared. The deliberate mutation was restored.
+
+This detects a replacement during the receipt check, but does **not** provide an
+atomic cross-tab compare-and-delete, encrypted persistence, a durable queue,
+conflict resolution, automatic legacy recovery or clinical/offline acceptance.
+
+## v6.11.5j — exercise retired tokens beyond the main state read
+
+A takeover already recorded the losing signed session ID in the same cloud-state
+write and the session test already proved the older browser could not read
+`/api/state`. That was not enough evidence that a route added later would not
+accidentally treat a superseded browser as current authority.
+
+`v6/test/session-and-single-client.js` now uses the real API handler, its real
+KV contract and the retired browser's same device proof to make a representative
+route matrix after takeover. It denies the old token before active snapshot and
+delta reads, scoped collection and receipt lookup, equipment boundary,
+credential export, device/audit administration, heartbeat, generic state write,
+care command and administrative mutation. The test records the serialized cloud
+snapshot before the probes and proves it is byte-for-byte unchanged afterward.
+The session suite is now **54 checks**. It also drives a stale `auth/logout`
+retry after takeover: the endpoint may acknowledge that idempotent cleanup, but
+its compare-and-release cannot free the newer owner's lease or alter shared
+state. A negative control replacing that compare-and-delete with unconditional
+lease deletion makes the newer browser's next activity beat fail the named
+owner-lease assertion. Removing revocation enforcement from a route likewise
+makes that route return a successful response or changes the snapshot, causing
+its named check to fail.
+
+Disabled workspace-flow routes return route-hiding 404 before any database read;
+the test proves a retired token cannot turn those into success but does not claim
+that as an enabled-route revocation test. This remains a representative
+source/handler test, not a complete future-route inventory, enabled-production
+referral-flow proof, in-flight-request analysis, device acceptance or
+privacy/security approval. Browser closure also remains best effort only.
+
+## v6.11.5k — keep the legacy sync client out of generated artefacts
+
+`v6/src/sync.js` remains in the repository for the older standalone-server
+lineage, but the selected hosted and Capacitor bundles use `sync6.js`. Replacing
+the modern client accidentally would undo the current signed-session and paused
+legacy-outbox behavior without necessarily breaking ordinary source unit tests.
+
+`v6/test/bundle-boot.js` now checks the test module fixture plus both production
+assemblers (`tools/sync-lovable.mjs` and `v6/build.py`) for exactly one
+`sync6.js` and no legacy `sync.js`. It boots each generated HTML artefact and
+requires the modern client marker, receipt-only `attemptOutbox()` path, explicit
+session-release methods and the absence of legacy open/end-session methods. The
+bundle boot gate is now **45 checks**. Adding legacy `sync.js` to one builder or
+removing the public artefact's `sync6` marker fails its named assertion.
+
+This is an assembly regression guard, not offline security or migration. It
+cannot encrypt existing browser work, recover an ambiguous operation, revoke an
+older downloaded artefact or make the legacy local outbox clinically safe.
+
+## v6.11.5l — fail closed when generic write-receipt bookkeeping is malformed
+
+Generic hosted writes that carry an operation ID have actor-bound, digest-bound
+outcome receipts, plus a per-record tombstone guard for destructive retries.
+Those structures are safety state: treating a malformed present ledger as an
+empty list could turn a duplicate into a fresh command or allow an aged-out
+stale delete to remove a newer row.
+
+`api/index.js` now validates both ledgers before using them. A malformed receipt
+ledger makes `GET /api/state/receipt` and ID-bearing writes return
+`state_receipts_invalid` without changing state. A malformed delete-tombstone
+ledger returns `state_delete_tombstones_invalid` before an ID-bearing delete or
+mixed batch runs. A missing pre-feature ledger may begin empty; a present
+invalid one is retained for authorized review rather than reset. The expanded
+`v6/test/collection-authority.mjs` injects malformed ledger rows and proves both
+503 refusals leave the database snapshot and revision unchanged. As a named
+negative control, restoring the old accept-any-array receipt accessor makes the
+receipt test fail at its expected 503 (it instead receives 200); the deliberate
+mutation was restored.
+
+This is narrow state-corruption containment, not durable offline recovery:
+receipt/tombstone tables are bounded, older identifier-less clients have weaker
+behavior, and nothing here encrypts browser storage, guarantees a client can
+retain an operation ID, resolves conflicts, makes a clinical semantic
+acknowledgement, or authorizes replay of legacy held work.
+
+## v6.11.5g — contain the Capacitor wrapper before it contains data
+
+The Foundation-selected Android project is `android/`, the Capacitor wrapper —
+not the separate Kotlin preview. Its manifest left `android:allowBackup` at the
+Android template default of `true`. That can copy WebView/browser cache or held
+work into a device/cloud transfer precisely while native identity, encrypted
+offline storage and safe sync are still unbuilt.
+
+The application now explicitly sets **`android:allowBackup="false"`** and
+**`android:usesCleartextTraffic="false"`**. The new
+`v6/test/capacitor-android-containment.js` (7 checks, in `test:all`) also pins
+the minimal current Android surface: bundled public assets, Internet-only
+permission, non-exported app-ID-scoped FileProvider, and no Capacitor debug
+server/cleartext-navigation escape hatch. Re-enabling backup fails *"Android
+backup is explicitly disabled rather than left to a platform default"*; removing
+the cleartext restriction fails *"the wrapper explicitly refuses cleartext HTTP
+transport"*.
+
+This is deliberate containment, **not** a claim of Android readiness. The
+wrapper still needs native authentication, reviewed cross-origin transport,
+managed-device/trusted-time offline authorization, encrypted scoped storage,
+safe sync/recovery, signed release and real-device accessibility/hardware tests.
+No Android SDK is available in this editing environment, so Gradle compilation
+and installation remain user-side acceptance work.
+
+## v6.11.5i — make Android backup exclusion explicit on every supported policy path
+
+The selected Capacitor wrapper targets SDK 36, but had only the broad
+`android:allowBackup="false"` switch. That is the primary control, yet it left
+no explicit full-backup or Android 12+ cloud/device-transfer exclusion policy
+in the source. The wrapper has no approved encrypted per-account vault,
+offline authorization or recovery path, so WebView/browser state, held work and
+future files must not enter data extraction through a platform-default path.
+
+The manifest now references `@xml/backup_rules` and
+`@xml/data_extraction_rules`. Both rule sets exclude the app, device-encrypted
+and external roots; the latter applies the same exclusions independently to
+`cloud-backup` and `device-transfer`. The containment test now has **12**
+checks: target SDK 36, both manifest resources, the legacy policy, cloud
+backup and device transfer are all pinned alongside the existing backup,
+transport, permission, provider and app-ID checks. Removing the Android 12+
+manifest reference or one device-transfer exclusion fails the named test.
+
+This is source-level defense in depth, not proof of the APK's merged manifest
+or OEM-specific extraction behavior. No Android SDK/Gradle wrapper/device is
+available here. It also does not create encrypted storage, native login, safe
+sync or release approval.
+
+## v6.11.5h — make the real Android smoke test assert the real app
+
+Review of the selected Capacitor wrapper found that the template instrumentation
+test was still asserting `com.getcapacitor.app`, while Capacitor configuration,
+Gradle, namespace and `MainActivity` all identify the actual application as
+`com.lomamofoundation.org`. This would turn a routine Android instrumentation
+run into a false failure before it tested any app behavior.
+
+The smoke assertion now expects `com.lomamofoundation.org`. The Android
+containment gate now has **eight** checks and makes the Capacitor config, Gradle
+application ID/namespace, activity package and instrumentation assertion agree.
+A control that restores the template assertion fails the named package-agreement
+check. The test is source-level evidence only: Android SDK/Gradle execution,
+installation and device behavior remain unrun and required before release.
+
+## v6.11.5f — resolve the dependency advisory; make the open gates truthful
+
+**Dependency evidence.** Both `npm audit --omit=dev` and the full audit found
+one low-severity transitive advisory: `minimatch@11.0.9`, reached through the
+production dependency chain `@capacitor/cli → rimraf → glob`. The lockfile now
+resolves **`minimatch@11.0.10`**, the non-breaking fix. Fresh production-only
+and full audits both report **0 vulnerabilities**; `npm ci` reproduces the lock.
+This is dependency hygiene, not a clinical, privacy, legal or device-security
+approval, and it must be repeated when dependencies change.
+
+**Open-item correction.** The user-facing pending list still told an operator to
+sign in online, tick *Remember this device*, turn the radio off and sign in
+offline. That is no longer a valid acceptance step: hosted offline sign-in is
+deliberately unavailable because it lacks managed-device proof, trustworthy
+24-hour expiry, an encrypted scoped vault and safe reconnect. The list now asks
+for the actual external decision — the managed-device/trusted-time approach and
+a later real-device acceptance plan — rather than asking somebody to exercise a
+retired path.
+
+The session handoff gate and historical audit were also brought forward to the
+current production boundary: explicit password-authenticated takeover exists,
+revokes the losing signed session and reports `session_superseded`; `pagehide`
+remains a best-effort request, **not** evidence that a closed tab logged out.
+The pending list now cites 54 interaction-level session checks (including the
+representative retired-token route matrix and owner-safe stale-logout retry) and
+11 stateless signed-session checks, while preserving the required real-screen
+acceptance.
+
+## v6.11.5e — the activity beat really renews the browser token
+
+**The boundary.** A stateless signed session expires fifteen minutes after its
+issued-at time. `POST /api/session/beat` deliberately returns a replacement
+HMAC token rather than writing the multi-megabyte cloud snapshot just to extend
+an active person's timer. That works only when the browser installs the returned
+token. If it silently discards it, a person actively working can be signed out
+at the old token's boundary despite a visible successful heartbeat.
+
+`v6/test/session-and-single-client.js` now drives two real browser contexts
+through the real handler and asserts that the arriving window's beat returns
+**900 seconds**, replaces its stored `s1.*` token with a distinct one, and can
+make the next authenticated state request using that installed token. The suite
+is now **37 checks**. A control that discards only `r.body.token` inside
+`SYNC.beat()` fails *"the client installs the server-issued replacement token"*.
+
+## v6.11.5d — a signed token is not authority
+
+**The work.** A normal CareLink session is intentionally a small HMAC-signed
+token. It avoids rewriting the shared cloud snapshot on every poll and lets an
+immediate request survive the short interval before an Upstash replica has its
+new session row. The token necessarily contains the role, county and device ID
+that were true *at login*. That makes it a potential stale-authority trap.
+
+### `v6/test/signed-session-boundary.mjs` (11 checks)
+
+This is a real `api/index.js` handler behind the normal KV contract, not a
+regex test. It commissions one Chief, logs it in, then deliberately works with
+the issued signed token **without a stored `state.sessions[token]` row** — the
+stateless/replica-lag branch itself. It proves:
+
+- changing one token character invalidates the HMAC;
+- copying the token to another browser without its HttpOnly same-origin device
+  cookie is refused;
+- a token minted as **Chief** reports the **current** `finance` role after the
+  server demotes that account, and cannot read the Chief device console;
+- revoking its browser ends it immediately; and
+- revoking its account ends it immediately.
+
+Three controls make this more than a happy-path exercise: removing the
+fallback device-proof check fails *"a copied token without its HttpOnly device
+proof is refused"*; using the role embedded in the token fails *"a stateless
+signed token takes its role from current server credentials"*; and ignoring
+current credential revocation fails *"account revocation stops the stateless
+signed token immediately"*.
+
+The important distinction: a signature proves that **the server minted the
+token**. It does *not* prove the old role, device approval or account status is
+still authorised. Those are looked up afresh on every request.
+
+## v6.11.5c — pin the demo-entry lock
+
+**The work.** `demoEntryBlocked()` is what six separate call sites in the client
+ask before refusing shared-password demonstration entry. It returned `false` in
+earlier builds, which is exactly how "sign in with LOMAMO2026" worked on a
+hosted demo. It now returns `true` unconditionally — and **nothing pinned that.**
+Any one of those six call sites could have been re-opened and every suite would
+still have passed.
+
+### `v6/test/demo-entry-lock.js` (14 checks)
+
+- `demoEntryBlocked()` is permanently closed;
+- the sensitive action **refuses**, says *why*, and opens **no session**;
+- the three offline sign-in entry points are hard stubs, not back doors;
+- password derivation **refuses** rather than falling back when WebCrypto is
+  absent — and the test first proves the harness really has no WebCrypto, so
+  that assertion is not vacuous;
+- the credential store **fails closed**: corrupt JSON reads as empty, a record
+  with no digest is not a credential, and a well-formed record *is* readable —
+  which is checked so the two negative cases above cannot pass trivially.
+
+Negative controls: re-opening the predicate fails *"demoEntryBlocked() is
+permanently closed"*, and removing the guard **inside the action** while leaving
+the predicate closed fails *"the refusal names the lock rather than failing
+silently"*. The second is the one that matters — a closed predicate with an
+unguarded action would pass a predicate-only test.
+
+### Observed, not changed
+
+`OFFLINE_SIGNIN.derive()` and `newSalt()` — a complete PBKDF2-SHA256
+implementation at 210,000 iterations — are exported and reachable from any
+console in the shipped bundle, with **no caller anywhere in the client**. They
+are unrunnable as an authentication path because `remember`, `attempt` and
+`availability` are hard stubs, so this is not a defect. It is a latent hazard:
+a future change that wires `derive` back up would silently restore a 14-day
+offline credential shelf life that item 13 says is not designed yet. Recorded
+here rather than deleted, because removing code that a recovery procedure might
+depend on is a decision, not a cleanup.
+
+## v6.11.5b — the offline shell, executed rather than grepped
+
+**The work.** `v6/test/pwa-offline.js` asserted that `sw.js` *contains* the
+string `caches.match(APP_URL)`. That establishes nothing about what a caregiver
+with no signal actually sees. The worker is the one file that has to work when
+the network is gone, and no test had ever run it.
+
+### `v6/test/service-worker-behaviour.js` (14 checks)
+
+Executes the real worker in a sandbox and drives its fetch handler:
+
+- **offline with a cached shell serves the app** — the caregiver opens CareLink;
+- **offline with nothing cached returns 503 and says why** — "not available
+  offline yet. Open the app once while online" — never a blank screen;
+- **a stalled navigation falls back** within the documented six-second budget
+  (measured: 6008 ms against a fetch that never settles);
+- **a shell URL requested with an authorisation or session header is never
+  cached**;
+- API payloads, non-GET and cross-origin requests are never intercepted;
+- the **retired GitHub Pages host redirects** to the canonical origin instead of
+  serving a stale commissioning shell.
+
+### Three of my own checks were wrong, and only the controls said so
+
+1. The stalled-link assertion allowed **50 ms** against a 6-second timer. It
+   failed against correct code. The worker was right; the test was measuring
+   nothing. Now bounded at 9 s, and it also asserts the fallback did *not*
+   happen early.
+2. Removing the API/auth guard left the suite **green**. The seemingly obvious
+   fix — test `/api/state` — still passed with the guard gone, because an `/api/`
+   path is *also* declined by the shell-URL check. **Defence in depth was hiding
+   a weak assertion.** The guard is only load-bearing where the URL would
+   otherwise be handled: a shell URL requested with credentials. That case now
+   fails by name when the guard is removed.
+3. The API assertion is therefore **not uniquely load-bearing today** — the file
+   says so rather than implying otherwise — but it guards a real future change:
+   the day an API path is added to `SHELL_URLS`, patient payloads would be cached
+   and this is the check that would say so.
+
+Negative controls: retired-host redirect removed, API/auth guard removed, the
+no-shell fallback removed, and the navigation timeout raised to ten minutes.
+Each fails its named assertion.
+
+## v6.11.5a — prove the file people actually download boots
+
+**The work.** Every suite in this repository loads `v6/src/*`. The artefact a
+user downloads is a 5.3 MB single-file bundle, and nothing verified that it
+runs. A builder can concatenate modules in an order that breaks a top-level
+reference, or emit a bundle whose `APP.version` disagrees with the source, and
+every one of the 116 suites still passes.
+
+### `v6/test/bundle-boot.js` (38 checks)
+
+Loads both shipped bundles into a sandbox, executes **every** inline script
+block in document order, and then asserts what actually ran:
+
+- the bundle carries its inline application script and boots without throwing;
+- `APP.version` equals `package.json` — the version the user sees is the version
+  that shipped;
+- the subsystems the console needs exist afterwards (`render`, `renderLogin6`,
+  `DB`, `AUTH`, `SYNC`, `CARE_RULES`, `REPORTS`, `PRINT_CONTROL`, `fmtDate`,
+  `dateOnly`);
+- the register seeds and the sign-in screen renders **from the bundle alone**;
+- the 6.11.4c Kenyan civil-date renderer is present in the artefact, not only in
+  the source.
+
+### A vacuous guard in the guard, found by running it
+
+The first version selected only the **largest** inline script, and its retry
+selected blocks with a regex that had an escaped slash (`<\\/script>`) inside a
+template that already produced the literal — so the block list was empty, the
+loop ran nothing, and *"every inline script runs without throwing"* passed while
+executing zero blocks.
+
+Both were caught the same way: by injecting a deliberate failure and finding
+the test still green. The lesson is recorded in the file itself — **"nothing
+threw" is not evidence that anything ran.** The check now asserts an identifiable
+effect per block (`window.LOGO` is a `data:` image, `APP.version` is a string,
+`navigator` exists), and an empty block list throws instead of passing.
+
+Negative controls, each failing by name:
+
+| Control | Result |
+|---|---|
+| asset block **emptied** (throws nothing) | fails *"the embedded-asset block executed"* |
+| asset block **throws** | fails the same assertion |
+| application block emptied | fails *"the application block executed"* |
+| bundle ships the wrong version | fails *"APP.version is 6.11.5"* |
+| bundle predates the date fix | fails *"carries the Kenyan civil-date renderer"* |
+
+The emptied-block control is the important one: it is silent, and a
+"did anything throw?" test cannot see it.
+
+### Not a browser
+
+This proves the artefact parses, executes and wires its subsystems. It does not
+prove layout, paint or CSS — `tools/audit-tab-ink.cjs` and
+`tools/audit-surface-ink.cjs` were run separately for the cascade (all pairs
+meet 4.5:1), and real-browser acceptance stays on the pending list. A real
+Chromium could not be downloaded here: browser binaries are outside the sandbox's
+network allowlist.
+
+## v6.11.5 · 30 November 2026 · Dates that name the day they mean
+
+### Release notes
+
+- **Six fixes shipped under one unchanged version number.** PRs #120–#126
+  deployed between 28 and 30 November while `package.json`, `APP.version`, the
+  health endpoint, the entry-page cache-busters and both bundles all still read
+  **6.11.4**. Two builds with different behaviour were indistinguishable from
+  the console footer, the version history and `/api/health` — the one question
+  an operator asks when something behaves differently is *which build am I on*,
+  and the honest answer was "6.11.4, but I cannot tell you which one".
+- **This release is that bump**, and nothing else: no behaviour changes.
+- **What 6.11.4 actually contained**, retrospectively: a stale delete could
+  destroy a row written after it (fixed); long tables printed without column
+  headings (fixed); documents were stamped with the raw UTC date (fixed); six
+  server-state tables answered `processed` to a patch that changed nothing
+  (refused by name); the public header could not reflow at 400% zoom (fixed,
+  then fixed again for the search input's own floor); and the app-wide date
+  formatter shifted days for devices outside Nairobi and stored *yesterday*
+  for anything entered between midnight and 03:00 EAT (fixed).
+
+### Build notes
+
+`tools/audit-version.cjs` is the gate: it reads `package.json` and refuses to
+pass unless every place that quotes the version to a user or busts a cache with
+it agrees — the package and lock, `APP.version`, both builders' descriptions,
+the health endpoint and its fallbacks, three entry pages, the dist iframe, both
+bundles and this log. Bumping without rebuilding the bundles fails four checks
+by name, which is exactly how this entry was produced.
+
+No migration. Stored values are untouched; only the rendering and the future
+default for date fields changed in 6.11.4.
+
+## v6.11.4c — the same wrong-day defect, in the formatter the whole app uses
+
+**The work.** The previous round fixed the *print stamp* in `reports.js` and
+stopped there. `fmtDate` — the app's universal date renderer, **184 call sites in
+26 modules** — had the same defect twice over, and `dateOnly()` had a worse one.
+
+### The defects
+
+- **A real instant was read on the device clock.** `fmtDate` had no `timeZone`,
+  so a laptop still on UTC showed *3 Dec* for a record written at 02:30 EAT on
+  4 Dec. Every date in the app came from this one function.
+- **A bare `YYYY-MM-DD` was parsed as an instant.** A civil date names a day, not
+  a moment; `new Date('2026-12-04')` puts it at UTC midnight, which a device west
+  of UTC reads back as **3 Dec**. Stored intake, review and assessment dates
+  therefore displayed a day early for anyone in the Americas. This one could not
+  be dismissed as a Kenyan-only concern.
+- **`dateOnly()` stored yesterday's date.** It sliced
+  `new Date(v).toISOString()`, so between 00:00 and 03:00 EAT it returned the
+  previous day — and it feeds **stored** fields: `assessmentDate`,
+  `effectiveFrom`, `reviewDate`, `homeCheckDate`, record references and the
+  care-flow audit dates. A form filled at 02:30 was persisted with the wrong day
+  on it. This was a data defect, not a display one.
+
+### The change
+
+`CARE_TZ` moved above `fmtDate` so one constant governs every renderer. A bare
+civil date is now formatted through **noon UTC**, which no offset on earth can
+roll to another day, and never becomes an instant. A real instant is resolved
+into `Africa/Nairobi`. `dateOnly()` returns the Nairobi civil date via
+`Intl.DateTimeFormat` and is idempotent for round-tripping. The account master
+file (`entry6.js`) switched from `toLocaleString('en-GB')` to `fmtDateTime`.
+
+### A defect in the fix, caught before shipping
+
+The first version spread the parsed `Date` into the options object, which yields
+no own enumerable properties — so an instant silently lost the app-wide
+`{day:'2-digit',month:'short',year:'numeric'}` default and printed `04/12/2026`
+where every other date reads `04 Dec 2026`. **The full suite passed it.** The
+assertion that caught it now pins the exact format for instants, because a
+default-format regression is invisible to a regex that only checks the day.
+
+### Verification
+
+`report-layout-provenance` gained 12 checks covering both halves, the
+idempotent round-trip, empty and unparseable inputs, and the format regression.
+The suite runs **twice** in `test:all`, once under `TZ=America/New_York`: three
+of the defects are only observable off Nairobi time, and a UTC container can
+pass every one of them. Negative controls: dropping `timeZone` fails *"an
+instant renders as Kenyan civil date"*; parsing the bare date fails *"a bare
+civil date is not shifted by the device timezone"* (only under an eastern
+offset); slicing the UTC instant fails *"a stored default is the Nairobi civil
+date"*. Full suite, build, repository-only privacy and `diff --check` green.
+
+### Build notes
+
+**Existing records are not rewritten.** Dates already stored with the wrong
+day stay as they are — this was not migrated, deliberately: the correct value
+cannot be recovered from the stored one, since both the true date and the
+device offset are lost. Any record entered between midnight and 03:00 EAT before
+this release may carry the previous day, and that needs the Foundation's
+authorised review process, not a guess.
+
+## v6.11.4b — five defects found by probing, not by reading
+
+**The work.** A round of adversarial probing against the deployed build, in the
+order the outstanding register lists the doable items. Each defect was
+reproduced in a synthetic fixture before it was fixed, and each fix carries
+negative controls that fail a named assertion when reverted.
+
+### Release notes
+
+- **A stale delete could destroy a row written after it.** The write-receipt
+  table is bounded at 5,000 entries. Evicting a receipt is harmless for a
+  replayed create or edit — the replay is the last-write-wins the endpoint
+  already documents. A replayed *delete* carries no content, only a record
+  name, so once its receipt aged out nothing distinguished "finish the delete I
+  started" from "delete the row written since". Reproduced: a row was deleted,
+  recreated, its receipt aged out, and the stale retry removed the recreated
+  row. Each committed delete now records the identifier that performed it, one
+  entry per deleted record rather than per write, so the ledger is bounded by
+  how many records have ever been deleted. A delete matching the recorded
+  identifier is refused `stale_operation_replayed`; a *new* delete of the same
+  row still applies, which is asserted specifically because a guard that
+  refused re-deletion would be worse than the defect. The ledger is withheld
+  from snapshots, paged reads and deltas and is not client-writable.
+- **Long tables did not paginate when printed.** `.tbl th` ships
+  `position:sticky` and `white-space:nowrap` for the screen, and nothing
+  repeated `<thead>` across pages: a table longer than a page printed with
+  unlabelled columns, one sticky band over page one, and clipped headings. The
+  print block now claims the page width, repeats `thead`/`tfoot`, refuses to
+  split a row, and returns the sticky nowrap header to normal flow. Five of the
+  six declarations are load-bearing under control; the sticky-position one is
+  an honest guard because `audit6.css` already resets it.
+- **Documents were stamped with the wrong civil date.** A printed sheet carried
+  the raw UTC ISO string, so a document produced at 02:30 EAT on 4 December was
+  stamped 3 December. Displayed times now resolve to `Africa/Nairobi` through
+  `fmtDateTime`; the exact instant stays in `<time datetime="…">` for matching a
+  printout to its record.
+- **Six server-state tables answered `processed` to a patch that did nothing.**
+  `sessions`, `revokedSessions`, `deltas`, `mergeJournal`, `presence` and
+  `weatherCache` are top-level server state; a generic patch naming one fell
+  through to the ordinary array upsert and was acknowledged while changing
+  nothing that any code reads. They are now refused
+  `server_state_not_client_owned`, creates and deletes alike. The list is
+  restricted to names that are *only* server-maintained, because
+  `accountRequests`, `recoveryRequests`, `credentialExports`, `devices` and
+  `mailboxes` are written by real administrator screens — a first attempt named
+  them and a test caught the breakage.
+- **The public header could not reflow at 400% zoom.** The search input carries
+  `min-width:min(280px,52vw)` and the ≤640px rule then *set* the floor to 100%
+  instead of lowering it; the input is a plain child of a plain `div` in a flex
+  row, so nothing could absorb the difference. The input now has a
+  `max-width:100%` ceiling with `border-box` sizing, the wrapper and its flex
+  row may shrink, and the phone rule sets `width:100%` with `min-width:0`.
+- **A replayed delete no longer reads like data loss.** Refusal reasons reached
+  the operator as raw codes; `stale_operation_replayed` now says that the delete
+  was already applied and nothing written since was removed.
+
+### Verification
+
+`npm run test:all` green, `npm run build` green, repository-only privacy green
+(**identity comparison not run**), `git diff --check` clean. `collection-authority`
+gained the delete-replay and server-state blocks; `device-print-controls` gained
+the pagination rules; `report-layout-provenance` the civil-time stamp;
+`v6110-mobile-layout` the reflow block (52 checks); `v6100-sync-outbox` 105 → 108.
+
+### Build notes
+
+Merged as PRs #120–#124 and deployed to production. Item 1 is **narrowed, not
+closed**: creates and edits still rely on the bounded receipt window, the
+tombstone ledger is itself capped at 5,000 records, identifier-less deletes keep
+the older behaviour, and an aged-out *create* retry can still revert a later
+edit — that is indistinguishable from documented last-write-wins and was left
+alone rather than narrowed by guessing at policy. Item 9's physical half (printer
+output, preview sizing on real hardware, network printing) remains open.
+
+## v6.11.4a — one version number, everywhere
+
+**The report.** "Make sure everything including version number is accurately and
+truly updated."
+
+It was not. The version lived in eleven places and four of them had drifted:
+
+| where | was | consequence |
+|---|---|---|
+| `public/index.html` (the live entry page) | `?v=6.6.4` | every visitor got a cache-buster five releases stale |
+| `src/App.tsx` (the dist iframe) | `?v=6.9.4` | the shell was requested under an old key |
+| `vite.config.ts` (dist redirect stub) | `?v=6.9.4` | same |
+| `v6/src/data.js` `build:` | `2026.10.29` | the About panel reported an October build |
+
+The app itself was on 6.11.4, so the symptom was a user opening the live link
+and being served a shell from a stale cache key — which looks exactly like "the
+fix didn't ship".
+
+Three tests had *encoded* the drift rather than catching it: `workspace-
+navigation-audit` pinned `release=20261125-workspace-audit`, `canonical-host`
+listed the cache lineage up to `v16`, and `v6101-pwa-hardening` asserted
+`CACHE === 'carelink-shell-v16'`. A correct cache bump failed the suite, and a
+stale one passed it.
+
+**The fix.** All four references moved to 6.11.4, the build stamp to
+2026.11.28, and the service-worker cache to `carelink-shell-v17` so an already
+installed client actually takes the new shell. The three tests now **derive**
+their expectation — from `package.json` for the release tag, from the worker's
+own `CACHE` declaration for the lineage — so a future bump needs no test edit
+and an old value can no longer pass.
+
+**The guard.** `tools/audit-version.cjs` (`npm run test:version`, wired into
+`test:all`) reads the shipping number from `package.json` and checks
+
+    package.json, package-lock.json
+    v6/src/data.js, api/index.js
+    v6/build.py, tools/sync-lovable.mjs
+    index.html, public/index.html, src/App.tsx, vite.config.ts
+    both built bundles, BUILD_LOG.md
+
+and that the worker declares a versioned cache. **16 checks, all agree on
+6.11.4.** Release history in `dev_console6.js` is exempt by design — it is
+supposed to list old versions.
+
+## v6.11.4 — the identity block, and saying when a table slides
+
+**The report.** Two layout faults in one screenshot:
+
+1. the top-left block of every console was badly composed — the console name
+   rendered as *"Ministry Area …"*, the role name was pushed into the bottom
+   corner, and *"Signed in as Catherine Awuor Obila"* was squeezed into a
+   column too narrow for it;
+2. wide tables, registers and reports slid sideways with nothing to say so:
+   *"ensure that new users aren't confused when rows need sliding left and
+   right to view more information."*
+
+**The identity block was a structural fault, not a cosmetic one.** The
+coloured tag, the logo, the identity column and the close control were four
+flex **siblings in one row**. On a 300 px pane each starved the others: the tag
+took ~120 px, the title column got what was left and clipped to an ellipsis,
+and the account band was crammed under the role name.
+
+It is now three stacked bands, each owning its own row:
+
+| band | contents |
+|---|---|
+| 1 | the coloured department tag, with the close control opposite it |
+| 2 | the logo, then the console name (two-line clamp, wrapping) and the role |
+| 3 | "Signed in as · name" on its own rule, full pane width |
+
+The title is allowed to wrap to two lines instead of being cut. `overflow-wrap:
+anywhere` means a long name breaks rather than overflows. The folded icon rail
+hides all three bands — a 64 px rail has room for the logo only — and every
+colour is still a chrome token, so all 45 themes inherit the layout.
+
+`v6/test/v6114-identity-and-scrollers.js` checks the structure on the rendered
+shell **and sweeps every seeded account**, so the fix is not specific to the
+ministry console in the screenshot.
+
+**The scroll affordance.** A wide table looks finished: the header stops at the
+panel edge, the last visible column has a border, and a phone shows no
+scrollbar at all. `v6/src/table_hints.js` decorates every scrolling table
+family (`.tbl-wrap`, `.tbl-scroll`, `.reg-tbl-wrap`, `.reg-table-wrap`,
+`.chart-tbl-wrap`, `.monday-review-ledger`) from **measurement**, never from a
+breakpoint:
+
+* an **edge fade** on the side that still has content — so the cut reads as a
+  cut, and a sheet that fits has no fade at all;
+* a **"Slide to see all 8 columns"** pill, which names the count, is
+  `aria-hidden`, and is **spent** the first time the reader slides;
+* a **position rail** whose thumb is the visible fraction (430/1200 → 36 %),
+  draggable, so the reader can see and control how much is hidden.
+
+The scroller is focusable and labelled from the table's caption, panel heading
+or first column, with *"slide to see every column"* in its accessible name —
+the same instruction the pill gives. A swipe inside the sheet does not scroll
+the console behind it. Print shows the whole sheet with no controls; reduced
+motion drops the nudge.
+
+The same reasoning is applied to the other strips that scroll with no visible
+scrollbar: the role tabs under the banner, the sheet toolbar, and the console
+tool row now fade at their cut, and snap.
+
+**Verified.** `npm run test:all` EXIT=0, including 32 new checks
+(`npm run test:layout`). The mechanism was exercised against real numbers:
+770 px of overflow, a 36 % thumb, and the at-end state after a slide.
+
+## v6.11.3 — text on a tinted panel, the corner tab, and the themes as real choices
+
+**The report.** The hero metric cards on a Foundation console showed
+"Caregiver Feedback **71**" as white text on a pale card: the number was
+painted, and invisible. "The former default Foundation White and its beautiful
+features didn't have the issue of fonts and texts in these boxes not being
+seen."
+
+**Why it happened.** The card's SURFACE came from one layer — a 7% wash of the
+console signature over `--surface`, `#F4F1EF` — and its NUMBER came from
+another: a hard `#fff` in `entry_theme.css`. White on that wash is **1.12:1**.
+Same shape of defect as the tab in v6.11.2: two layers, each correct alone, the
+pair never solved. Two related faults came out of the same sweep:
+
+* the alert card is pale (`#fff4df`) and was also pinned to white text;
+* in a DARK theme the card panel is **darker than the page**, so a hue
+  corrected to read on the page lost contrast on the panel (**4.34:1**).
+
+**The fix.** `themes.js` now solves each signature hue a second time, against
+the panel it is actually printed on, and emits `--console-cN-panel` and
+`--console-cN-panel-ink`. The card reads that pair; the chip above it keeps the
+page-corrected one. Foundation White's card number went from **1.12:1 to
+9.17:1**; the dark themes from 4.34:1 to 4.71:1.
+
+**The audit.** `tools/audit-surface-ink.cjs` resolves the real cascade for the
+16 surfaces that carry text on a coloured banner — metric numbers, labels and
+icons, the greeting, the pills, the action button, the KPI tiles, the page tab
+— across **45 themes × 8 colour schemes × 4 account signatures: 23,040 pairs,
+all at 4.5:1 or better**.
+
+The audit itself had to be fixed before it could be trusted: it initially read
+`:root` as matching every element (so every dark theme was scored as light), it
+composited translucent fills against the page instead of the banner behind them,
+and it ignored the inline theme tokens that `themes.js` writes on `<html>`. All
+three are corrected in `tools/css-cascade.cjs`, which both this audit and the
+v6.11.2 tab audit now share.
+
+**Foundation White stays the default**, and gains what the screenshot was
+missing:
+
+* a **coloured corner tab** on the navigation block — department and console on
+  the console's own solved fill/ink pair;
+* a slim **coloured rail** across the head, and the same colour on the block's
+  edge, so the identity reads as a console rather than a page with a colour bar;
+* a **scrolling workspace banner** on a phone: the copy and the metric cards
+  keep their natural widths and the strip scrolls with snap points, instead of
+  squeezing the cards until the numbers wrap.
+
+**The themes were perfected, not replaced.** All 30 remain. The fifteen
+"additional institutional" themes were Foundation White with only chrome and
+action swapped — fifteen names for one look. Each now carries its own ground,
+surface tint, ink ramp, dark chrome, banner inks and operational colours, and
+`tools/audit-theme-catalogue.cjs` scores every theme on 13 text pairs plus the
+solved tab and card pairs. **45 themes, all at 4.5:1 or better.**
+
+The theme shelf now draws the real console — corner tab, rail, banner, metric
+cards, status row — so a palette cannot look better on the shelf than it does
+in use, and each card states its family (Warm, Cool, Botanical, Neutral) and
+whether it is a day or a night palette.
+
+**More icons.** 26 new ones (compass, sunrise, moonstar, leaf, waves, mountain,
+droplet, flame, seed, anchor, scale, handshake, badge, stethoscope, pill,
+syringe, dumbbell, apple, bedpan, ambulance, siren, chart bar, chart pie, trend,
+calendar, clock, pin, grid, list, filter, bell, quote, star, spark, tree, shield,
+book, link, message, wifi, sync, target), drawn on the same 24×24 grid at 1.9
+stroke so they take the ink of whatever they sit in.
+
+## v6.11.2 — a selected tab may not paint its text from another layer
+
+**The report.** Two phone screenshots: the current page tab had a visible shape
+and no readable label. One was a green chip with its text hidden, the other a
+navy chip carrying maroon text.
+
+**Why it happened.** A selected tab's surface and its text were painted by
+different layers, and each layer used a colour that was correct *on its own*:
+
+| Layer | What it painted | Token |
+|---|---|---|
+| `console_color_schemes.css` | the chip's fill | `--console-c1-fill` (the console's solved maroon) |
+| `carelink63.css:2103` | the label `<span>` and `<svg>` inside it | `--accent-fg` (the accent *as ink*, solved against the page) |
+
+Both pass their own contrast checks — navy on the page is 10.4:1, white on
+maroon is 12.2:1 — but navy on maroon is **1.02:1**. Every earlier review had
+checked a colour against the page. None had checked a label against the surface
+that ended up behind it, because no single stylesheet was wrong.
+
+**The fix.** One pair, declared once per state, and every selected control reads
+only those two tokens: `v6/src/tab_ink.css` (new, loaded last) sets
+`--tab-fill` and `--tab-ink` in the same declaration block for the sheet page
+tabs, module tab strips, console shortcuts, the header quick bar, the collapsed
+rail, the role chips, the Layout segment and the module tiles. The labels and
+icons of those controls are re-pointed at `--tab-ink` rather than left to
+inherit, because three other sheets colour a tab's `<span>` directly.
+
+`--accent-fg` and `--accent-soft` are no longer used to colour or wash a
+selected control: `--accent-fg` is ink solved for the page, and `--accent-soft`
+is a pale wash the console fill overpaints. The foundation theme keeps its
+crimson selected state, but now owns both halves of the pair instead of pinning
+white text while a solved ink arrived from elsewhere.
+
+**The audit.** `tools/audit-tab-ink.cjs` resolves the real cascade — importance,
+then specificity, then source order — for every theme × console colour scheme ×
+account signature, follows `color:inherit` up the tree, resolves `var()`,
+`color-mix()` and `rgba()` against the tokens the page actually emits, and
+measures the text against the surface really behind it. 18,720 pairs, minimum
+4.5:1, currently the weakest is 5.5:1. With `tab_ink.css` emptied it reports
+1,440 failures at 1.00:1, so it is a real gate and not a rubber stamp.
+
+`v6/test/v6112-tab-ink.js` (23 checks) locks the structure down: fill and ink in
+one block, a forced ink on the label and the icon, no `--accent-fg`/`--accent-soft`
+on a selected control, and no literal fill paired with a variable ink.
+
+## v6.11.0 — Monday Procurement Protocol, colour coherence, sign-in latency
+
+**Monday Procurement Protocol** (`v6/src/monday_procurement_protocol6.js`, new;
+route `foodprotocol`; console navigation, and four tabs). Every Monday the Active
+Programme Register is counted after discharges, deaths and completions, taken off
+the Foundation's 180-patients-a-week envelope, and the remainder is that week's
+new-intake target — the same number that sets how many assessment forms the week
+can accept. Household and headcount are shown side by side because a couple
+household takes one Bag 2 rather than two Bag 1s.
+
+Bag 1 and Bag 2 are bought and issued every week, and each patient alternates, so
+no patient receives the same bag twice running; a patient in a ward that week
+takes the bedside pack (milk and oranges) instead of a dry household bag. The
+item budget is per-bag contents × bags to issue, priced per unit, and a line reads
+*working* until Procurement keys the verified quotation price — the sheet says
+which figures are which, and closing the Monday freezes both quantities and
+prices so a later price change cannot rewrite the order.
+
+**The colour clash.** The current role chip filled with the raw signature hue
+(contrast-checked only against the page) while its label assumed white, so on a
+dark green console the current tab was dark-on-dark and effectively invisible —
+the phone screenshot that started this. Every filled console surface now takes
+both its fill and its ink from one solved pair (`--console-cN-fill` /
+`--console-cN-ink`, solved by `WTC.fillWithInk`, minimum 4.5:1), covering the
+current role chip, the selected navigation tile, the "all" sheet chip, the quick
+button and the workspace mode segment. Three Admin Ops index badges were also
+moved above 4.5:1.
+
+**Sign-in latency.** Measured rather than guessed: the server counts KV
+round-trips per request and `/api/auth/login?timing=1` now reports the stage
+timings (credential check, device admission, auth write) and the round-trip
+count. A device that already holds the host's current document no longer
+re-downloads the whole workspace on sign-in (with an owner check so another
+account's document is never reused), and admission no longer reconstructs a
+sharded workspace merely to read the device register. The dominant remaining
+cost is the mobile link itself: on the 15 kbps connection in the screenshot a
+first sign-in legitimately needs ~50 s to download a large register.
+
+**The three phone defects.** All three came from the screenshot and none of them
+was visible on a desktop: (1) every inner page rendered **two** role-tab rows —
+six chips in the banner and seven again in the context strip directly beneath
+it, because the strip kept its own copy of a tab bar the banner already draws;
+the strip now yields its tabs (`contextStrip(user, view, {omitTabs})`) and keeps
+only what is genuinely per-page. (2) The `Layout` chip's label was a bare text
+node with a `::after` plus sign and no gap, so it clipped; the label is now its
+own element and the indicator is `flex:0 0 auto`.
+
+**Correction: the install pill.** An earlier attempt at (2) also converted the
+install prompt from a floating pill into a flow chip inside the workspace. That
+was wrong on both counts. The pill is the one control whose job is to be
+noticed, it was already easy to see and easy to use, and being `position:fixed`
+it contributes **zero height** to the page — so it was never what pushed the
+one-screen landing or sign-in past `100dvh`. The pill is restored exactly: red,
+bottom-right, `16px` from each edge, a direct child of the body, in the flow of
+nothing. The notice strips are restored too. The only adjustment left is inside
+a signed-in console, whose bottom edge belongs to the shortcut row and the role
+strip; there the pill steps up by a **measured** clearance (bounded 64–160px,
+with a constant fallback for hosts it cannot measure), never on the entry
+pages.
+
+**Sign-in, measured on the wire at the contractual size** (4,000 patients,
+1,334 in the field officer's scope, real handler behind a real fetch):
+
+| | calls | downloaded |
+|---|---|---|
+| `auth/login` | 1 | **1.1 KB** |
+| plain snapshot | 1 | 0.41 MB |
+| compressed pack | 1 | **0.04 MB** (90.8% saving) |
+| no-op revision probe | 1 | 0.1 KB |
+
+Stages `credential_lookup 0 / password_verify 32 / device_admission 8 /
+auth_metadata_saved 27 ms`, `totalMs 67`, `kvRoundTrips 5` — the stages now sum
+to the reported total, and the KV round-trip count includes the cold read path
+(`readKvStringFromCandidate`), which it previously missed. The sign-in response
+never carried the workspace: the register is a separate request, where the
+compressed pack applies.
+
+**A reported defect that was not one.** `api/state?fast=1` sometimes answered
+`rev 1, patients 0`, which read like an empty pack a client could not boot from.
+It is what a freshly commissioned installation holds before a register has been
+imported, and the plain snapshot says exactly the same. Both routes are now
+asserted to agree on an empty install, so the real failure — the two ever
+disagreeing — is what fails a test.
+
+**Checks.** `v6110-monday-procurement-protocol` (58), `v6110-active-tab-colour-
+coherence` (28, including the solver's maths run for real across 18 hues),
+`v6110-signin-latency` (24), `v6110-mobile-layout` (43, phone **and** tablet
+tiers **and** the restored pill), `v6110-entry-one-screen` (27, the one-screen
+policy for the landing and sign-in pages),
+`v6110-signin-wire-cost` (14, measured at 4,000 patients). `npm run test:all`
+exit 0. `views.js` renders 5051 views without a fallback.
+
+## Deployed state — v6.10.0, and what is still awaited
+
+**v6.10.0** is the current release. The Foundation's preferred host is
+**https://care-link-dims-dev-three.vercel.app/** (project `dandante01-2639/care-link-dims-dev`);
+the older `care-link-dims-dev.vercel.app` and the GitHub Pages mirror are kept in
+step by the same push to `main`, so all three serve one build.
+
+### v6.10.0 — the banner height, one colour system, and motion
+
+The console banner had been made taller than it used to be: the role-tab strip
+(the row of console tabs plus the `Layout` control) had been folded *inside* the
+coloured card, so the gradient ran on past the divider that used to end it and
+covered the tabs as well.
+
+**Restored geometry (the size question, answered).** The card now contains the
+greeting, the actions and the quick metric cards and nothing else; the role strip
+is a tab bar directly below it, on the page. On desktop the card keeps the base
+`.ws67-hero` padding, **`18px 22px 14px`** (≈626px tall at 1600×900 for a console
+with six role tabs), with a **`10px`** gap to the strip.
+
+Two things had grown it. The strip's own `margin-top:20px; padding-top:18px` moved
+from inside the card to below it, and — the larger one — a "workspace breathing
+room" block in `entry_theme.css` re-declared the card padding at **`26px 28px
+22px`** *later in the cascade* than the compact palette value, adding 16px of
+padding plus 12px of gap, so the gradient reached ~835px and swallowed the tab
+row. That competing declaration is gone: the card padding is stated once. Phone
+(`14px 16px 12px`) and short-screen (`10px 20px 8px`) tiers keep the same rule.
+
+The role strip now sits on the page, so its chips are styled against the page
+rather than against the gradient: each chip carries its own signature hue and the
+current one is filled with `--console-c1`. No stylesheet may paint a border or a
+fill on the strip inside the banner, and
+`v6100-banner-height-motion-and-scheme-coherence` fails if one does.
+
+**One colour system.** Two blocks were painting a second, fixed palette on top
+of each console's own signature: a light-mode block pinned six hex tints onto the
+metric cards and role chips of every console in every scheme, and a Foundation
+block stepped `.rc68-tile`/`.ctx-rtab` through five fixed colours. A Procurement
+crimson console therefore showed teal, mauve and sand chips beside it. Both now
+derive from `--console-c1..c6`/`--console-hero-1..3` (already contrast-corrected
+by `WTHEME.safeFill`). The mauve page sheet, the blue-to-mauve sheet header, the
+three fixed navigation-tile fills and the three fixed metric fills follow the
+signature too. Alert/warning/critical colours are untouched. One accent stays
+fixed on purpose: `--console-highlight` (`#1e40af`) marks the *current* item
+beside gold, in the sidebar and the shortcut bar.
+
+**Motion.** Page changes use the browser View Transition where available and a
+short CSS fade-and-lift where not (never both). Sheets fade and scale in, and
+play a closing frame before removal — with removal guaranteed by a timer, so a
+dialog can never be trapped by an animation. Switches slide their knob
+(travel corrected to `20px` so the checked knob sits inside the 44px track),
+segmented controls and tabs cross-fade colour. Every rule is dropped for
+`prefers-reduced-motion`, for the Interface animation switch (`html[data-calm="on"]`)
+and under `@media print`; nothing animates width, height, margin, padding or font
+size.
+
+**Measured effect.** On the 6.9.7 screenshots the coloured card ended at ~835px
+in a 1599px-wide 1600×900 capture, with the tab row at ~593–620px and the
+`Layout` chip at ~643–680px painted inside it. The card is now `18px 22px 14px`
+(16px shorter than the `26px 28px 22px` that was winning the cascade) and the
+strip sits below it, so the gradient ends on the divider under the copy and the
+whole banner region is roughly a quarter shorter. The strip keeps a 10px gap.
+
+**Deployed and verified.** PR #87 → `931e192`; PR #88 → `639d712` (edge cache).
+`GET /api/health` (bare path), `/api/bootstrap`, `/api/rev`, `/api/public/statistics`
+and the served `carelink-v6.html?v=6.10.0` all report **6.10.0** on
+`care-link-dims-dev-three.vercel.app`; GitHub Pages build `built @ 639d712`;
+Vercel commit status `success`. One wrinkle worth recording: after #87 the bare
+`/api/health` kept answering `6.9.9` from a stale Vercel edge object while every
+other route (and the same route with any query string) reported 6.10.0, so the
+`/api/(.*)` rule now also sends `CDN-Cache-Control: no-store` and
+`Vercel-CDN-Cache-Control: no-store`. If a bare probe ever disagrees with
+`/api/bootstrap` again, the probe is cached, not the deployment.
+
+**Checks.** `v6100-banner-height-motion-and-scheme-coherence` (25 checks) pins the
+card boundary in real rendered markup for every account, the strip's placement,
+the signature-derived palette, the eight schemes' contrast, and each motion guard.
+`npm run test:all` → exit 0; `v697` 20/20; `v695` 16/16; `v670` 17/17;
+`v6100` **25/25**. `v65`'s version gate was widened from `6.[4-9].x` to accept
+`6.10.x` and later.
+
+### v6.9.9 — the public statistics fix
+
+Probing the live host found a real defect rather than a test problem: on a
+commissioned installation the 4,000-patient register is a **verified reference
+master in KV**, not `state.db.patients` in the process answering a public request.
+The endpoint read the rows alone and therefore reported **0 patients discharged,
+0 active caseload and 0 home visits** while the programme was running — a public
+page stating something false about the Foundation.
+
+`GET /api/public/statistics` now reports which source answered (`register rows` or
+`register metadata`), returns the register size it can see, describes the
+organisational structure (2 county offices, 10 ministry areas, 16 departments) once
+the installation is commissioned, and **withholds** any programme total it cannot
+compute for the request with an explanation instead of returning a zero. Before
+commissioning it describes nothing at all, because reporting the product's own
+defaults as the Foundation's organisation would be an invented figure.
+`public-statistics-governance` grew to **29 checks** and now drives the
+commissioned-with-no-rows shape as well as the rows-in-hand shape.
+
+The items that remain open need a person rather than a commit, and are listed once
+in [docs/OUTSTANDING-DELIVERY-TRACKER.md](../OUTSTANDING-DELIVERY-TRACKER.md) under
+*Pending on the Foundation's side*: the three decisions (52-week rule, 4,444
+reconciliation, 16→11 departments), real-device and print acceptance, the Bible
+translation licence, private storage and scanning, clinical/privacy review, and the
+signing of the Android build. Every one of them is also named in the audit record
+beside the requirement it blocks.
 
 ## Rebuild
 
@@ -177,6 +1321,36 @@ Modules added: `forms.js`, `pharmacy.js`, `leave.js`, `omaha.js`, `schedule.js`,
 - **Team Chat audio & video calling** (`v6/src/calling6.js`, `api/index.js`, `views_care.js`, `app.js`, `sync6.js`, `styles.css`): participant-only `teamCalls` rows with an `{offer, answer, callerCandidates[], calleeCandidates[]}` handshake, 45-second ring expiry, 2-hour read window, and a visible `#callUnavailable` explanation instead of hidden buttons when a device cannot call.
 - **Held work instead of a lost visit** (`v6/src/sync6.js`). A hosted tablet is a view of the shared record and deliberately does not keep the whole register in browser storage, so a save that failed could not actually be kept anywhere — the status chip said "held on this device" when it was not. Work the host has not accepted (network down, tick interrupted, session ended, browser closed mid-save) is now written to durable storage as a patch list, replayed before anything else after the next sign-in, emptied only when the host accepts it, scoped to the account that typed it, and released with a plain refusal message when the host will never accept it. The chip reads **Held on this device** with a count instead of "Online save unconfirmed".
 - **Tests:** new `v6/test/v6100-sync-outbox.js` (16 checks) drives the real `SYNC` object through those paths, including a reload and a second person signing in on the same tablet. New `v6/test/v699-demo-register-spec.js` (29 checks) asserts the register specification, the published master package, the server's single register constant and that no module still advertises the old size. `v60` (175), `v66` (77), `v665` (33), `v696` (27), `v698` (21), `reference-master-e2e`, `kv-recovery-and-autofeed` and `client-login-and-themes-e2e` updated to the 4,000-patient register. `npm run test:all` green; `npm run build` green.
+
+## v6.9.8 · 22 November 2026 · The six unbuilt requirements, built — and the five lines the audit said were partial, measured
+
+### Release notes
+
+- **Public statistics are now governed, not printed** (`api/index.js`, `v6/src/portal_content.js`, `v6/src/views_entry.js`). `GET /api/public/statistics` builds each figure from the central database and returns `{value, suppressed, reason, reviewedBy, reviewedAt, publishable, basis}` for it. Any count of people below the **suppression floor of 5** comes back with `value:null` and a reason; the portal prints only figures a named reviewer has released, and the payload always states its `basis`, `generatedAt` and `rev`. A marketing number can no longer be presented as a counted one. New `v6/test/public-statistics-governance.js` (20 checks).
+- **Announcements can be addressed** (`v6/src/announcements.js`). An announcement is aimed at `everyone`, a county, a department, an area, a role or named people, and the audience is resolved **on read** — so a person who transfers into a department sees the notice that was waiting for them. `everyone` is refused for a role that cannot reach everyone, an empty audience is refused rather than quietly widened, `receipt()` reports seen / acknowledged / outstanding, and expired announcements are hidden from readers but kept for audit. Bell, unread count and acknowledgement highlight are wired in `v6/src/app.js`. New `v6/test/scoped-announcements.js` (37 checks).
+- **Handwriting is captured, and labelled as exactly that** (`v6/src/ink.js`, `v6/src/ink_pad.js`, SOAP encounter in `v6/src/bmi_clinical6.js`). Strokes are recorded as `[x,y,pressure]` triples, normalised to canvas space, pressure-thinned, and printed as SVG paths — no rasters, so a record stays legible at any size. The pad accepts a stylus, a finger or a mouse and is keyboard-reachable. Every captured mark is `verification:'unverified'` and is described as a captured stroke, never an attested signature; a typed name is captioned `name as written: …` and marked "not a signature". **Recognition and grammar proofing are not built** and are not claimed. New `v6/test/stylus-handwriting.js` (38 checks).
+- **Offline sign-in, opt-in and fail-closed** (`v6/src/offline_signin.js`, `v6/src/entry6.js`, `v6/src/views_settings.js`). An account can tick *Remember this device for offline sign-in* **after** a successful online sign-in; the credential is a PBKDF2-SHA256 record over its own 16-byte salt with **210,000** iterations stored in `localStorage['carelink.offline.signin.v1']` — never the server digest. It expires after `security.offlineSignInDays` (default 14, clamped at 60) without an online sign-in, and is refused outright for a locked, inactive or revoked account. A browser without WebCrypto is refused with a plain sentence rather than falling back to something weaker. An offline session sets `SYNC.deviceOnlyOverride`, so nothing typed in it is claimed as saved centrally. New `v6/test/offline-signin.js` (30 checks). **Not built:** an encrypted offline copy of the register re-synced and logged on reconnect.
+- **The PDCA review engine is real, and says what it is** (`v6/src/pdca_review.js`, wired to `pdca-review-comment` in `v6/src/app.js`). It learns from both record shapes in the register — `pdcas` rows and `careReviews` narratives — the fill rate, median and p25 length of each PDCA field, refuses to judge below 40 closed cycles, and then reads a new cycle against that pattern. Findings name the field, the reason and the basis: missing, thin, restated (shares ≥80% of the plan's words), undated, unowned, or chain-incomplete (a 120-day cycle with no MCM comment). It never approves anything and the modal says so; the reviewer's own comment box is left empty for the reviewer. On the current register it reads 361 cycles, 302 closed, plan filled 302/302 at a median of 5 words, with check and act fill rates of 0% — which is itself the most useful thing it has said. New `v6/test/pdca-review-engine.js` (26 checks). **Honest limit:** the corpus is the demonstration register, not 120 real MCM-reviewed cycles.
+- **Bible references, seven translations, and no unlicensed copying** (`v6/src/scripture.js`, `v6/src/devotion_rules.js`, `v6/src/monday_procurement6.js`). References are read the way staff write them — `John 3:16`, `Jn. 3:16-18`, `1 Cor 13:4-7`, `I Pet 5:7`, `Psalm 23`, `Rom 8:28,31` — with ordinal prefixes preserved ("1 John" is not "John") and ranges formatted consistently. The seven translations are registered with their publisher and permission state; only a public-domain translation (KJV) is displayed in full, any other one can be switched on by recording the clearance in settings, and until then the reference opens at the publisher. The devotion prepare form now offers the translation, stores it with the minutes and states whether anyone has checked the reference against the printed text. New `v6/test/scripture-registry.js` (36 checks).
+
+### Build notes
+
+- **Tab-close release is real, not designed** (`v6/src/sync6.js:266`, `v6/src/app.js:220`). `SYNC.releaseOnExit()` sends a `keepalive` logout on `pagehide` and `visibilitychange` covers a phone backgrounded and then killed, so the next person does not wait out an idle window on a shared tablet. The server's head-only logout path releases the lease even when the sharded state was never loaded. Retiring the 31-minute wait did not remove the single-instance rule: a second client is refused by default and offered an explicit takeover, and the older window is told it was superseded (`session_superseded`) rather than dropped without explanation.
+- **Reveal measured against a real scrollport** (`v6/test/workspace-tab-reveal.js`, 14 checks). A purpose-built scroll container records every scroll and focus call, so the test asserts *where* the reveal lands: the pane that actually scrolls moves (not the window), the workspace view is anchored with the sticky toolbar height subtracted, the movement is `behavior:'auto'` so content is there on the click, focus uses `preventScroll`, and the legacy window-scroll path and deep links behave the same way. The rail routes through the same path rather than its own.
+- **Roster fairness counted, not asserted** (`v6/test/devotion-fairness.js`, 12 checks). Five different shuffles of a full year: spread never above one turn, every eligible person used, never two consecutive weekdays for the same person, no weekends, Tue–Thu on the 08:30–09:00 slot with Mon/Fri saying "Time not specified" rather than guessing, special days to the director, closing prayer against a named active account.
+- **Test suites:** new `public-statistics-governance` (20), `scoped-announcements` (37), `stylus-handwriting` (38), `offline-signin` (30), `pdca-review-engine` (26), `scripture-registry` (36), `devotion-fairness` (12), `workspace-tab-reveal` (14) — all added to `npm run test:all`, which is green. `wiring.js`: 527 actions / 111 forms / 244 emitted controls all handled. `views.js`: 5,037 renders. `npm run build` green (5,112.4 KB single-file artefact).
+- **Audit regrade:** `docs/audit/PROMPT-AUDIT-001.md` moves from 4 captured / 43 partial / 6 not captured to **14 captured (four with a stated limitation) / 37 partial / 1 not captured / 10 blocked / 4 unverified**, counted from the 58 requirement rows. The one remaining not-captured row (D9) needs the approved 8-of-11 mapping. No real patient record was created or modified.
+
+## v6.9.7 · 26 November 2026 · Verbatim prompt audit, report period labels & issuing-department provenance
+
+### Release notes
+
+- **The verbatim prompt set is now on record.** [docs/audit/PROMPT-SOURCE-OF-TRUTH.md](../audit/PROMPT-SOURCE-OF-TRUTH.md) records the four prompt batches supplied by the Foundation and states plainly which clauses were cut off mid-sentence. [docs/audit/PROMPT-AUDIT-001.md](../audit/PROMPT-AUDIT-001.md) reconciles roughly 68 requirements line by line against revision `347122a`: **4 captured, 43 partial, 6 not captured, 10 blocked or needing an external decision, 4 unverified.** Both reconstructed checklists now point at that audit and say they are superseded for source wording.
+- **Report periods corrected across every family.** The 52-week Monday–Friday labelling existed but was applied to one report of eleven; the rest still printed "7 days to …". `reportPeriodLabel()` now classifies weekly (`weekly_indicators`, `patient_figures`, `patient_days`, `home_visits`), monthly (`expenditure`, `referral`, `quality`, `hospital_ops`, `condition_summary`) and quarterly (`executive`, `donor`) documents, and the patient-figures subtitle no longer leaks the rolling window. Labels stay marked **"(provisional)"** until the Foundation supplies the official 52-week boundary rule.
+- **Issuing department on every document.** The report meta grid now reads `Generated by — <name> · <department>`, with the department read from `DEPARTMENTS` rather than typed per report.
+- **New test** `v6/test/report-period-labels.js` (26 checks): the week number never exceeds 52 across an 800-day sweep, two planning weeks never share a label, Mon/Fri bounds hold, each report family carries its correct period, and the issuing department appears on clinical and leadership documents.
+
+### Build notes
 
 ## v6.9.6 · 22 November 2026 · Installed-app hardening, per-department palette review, the weekly planning page & report periods
 

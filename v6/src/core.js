@@ -14,15 +14,40 @@ const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
 const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = p => p+Math.random().toString(36).slice(2,9);
 const DAY = 86400000;
+/* Displayed times are Kenyan civil time, the clock the officers who file these
+   documents read. The stored value stays an absolute UTC instant; only the
+   rendering is localised. Left to the device, a laptop still on UTC renders a
+   document produced at 02:30 EAT as the previous day, which is the wrong date
+   on a filed clinical sheet. */
+const CARE_TZ = 'Africa/Nairobi';
+/* A bare YYYY-MM-DD already is a civil date: it names a day, not an instant.
+   Parsing it would place it at UTC midnight, which a device west of UTC reads
+   back as the day before, so it is formatted without becoming a Date at all.
+   Only real instants are resolved into Nairobi time. */
+const _isDateOnly = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const _dateFmt = {day:'2-digit',month:'short',year:'numeric'};
 const fmtDate = (v, opt={}) => {
   if(!v) return '-';
+  /* Noon UTC, so no offset anywhere on earth can roll it to another day. */
+  if(_isDateOnly(v)) return new Date(v+'T12:00:00Z').toLocaleDateString('en-GB',{..._dateFmt,...opt});
   const d = new Date(v); if(isNaN(d)) return '-';
-  return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',...opt});
+  return d.toLocaleDateString('en-GB',{..._dateFmt,...opt,timeZone:CARE_TZ});
 };
-const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); };
+const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:CARE_TZ}); };
 const daysBetween = (a,b=new Date()) => Math.floor((new Date(b) - new Date(a))/DAY);
 const todayISO = () => new Date().toISOString();
-const dateOnly = v => v? new Date(v).toISOString().slice(0,10):'';
+/* The civil date in Nairobi, which is what a date field on a Kenyan form means.
+   This feeds values that are STORED (assessment date, review date, effective
+   from), so slicing a UTC instant stored yesterday's date for anything entered
+   between midnight and 03:00 EAT. */
+const dateOnly = v => {
+  if(!v) return '';
+  if(_isDateOnly(v)) return v;
+  const d = new Date(v); if(isNaN(d)) return '';
+  const p = {}; new Intl.DateTimeFormat('en-CA',{timeZone:CARE_TZ,year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(d).forEach(x=>{p[x.type]=x.value;});
+  return `${p.year}-${p.month}-${p.day}`;
+};
 const money = n => (n===null||n===undefined||isNaN(n))?'-':'KES '+(+n).toLocaleString('en-KE',{maximumFractionDigits:0});
 const num = n => (+n||0).toLocaleString('en-KE');
 const pct = (a,b) => b? Math.round((a/b)*100):0;
@@ -45,7 +70,9 @@ function leadMcmClinicalCounty(user, countyId){
     ['kisumu','homabay'].includes(String(countyId||''));
 }
 function leadMcmClinicalCap(cap){
-  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|report\.(patient_days|patient_figures|referral))/.test(cap);
+  // Paper clinical forms follow the lead MCM's existing two-county clinical
+  // reach; this does not grant the capabilities or change any other role.
+  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|form\.(view|create|verify)$|report\.(patient_days|patient_figures|referral))/.test(cap);
 }
 /* True when the signed-in role spans more than one county. */
 function isGlobal(user){
@@ -67,8 +94,15 @@ const Store = (()=>{
   try { const k='__cl_probe__'; localStorage.setItem(k,'1'); localStorage.removeItem(k); }
   catch(e){ durable = false; }
   return {
-    durable,
+    get durable(){ return durable; },
     get(k){ if(durable){ try{ return localStorage.getItem(k); }catch(e){} } return k in mem ? mem[k] : null; },
+    // Unlike get(), this does not mistake an inaccessible persistent store for
+    // an absent value. Used by the legacy outbox before warning or writing.
+    getChecked(k){
+      if(!durable) return {ok:false};
+      try{ return {ok:true, value:localStorage.getItem(k)}; }
+      catch(e){ return {ok:false}; }
+    },
     set(k,v){ if(durable){ try{ localStorage.setItem(k,v); return true; }catch(e){ durable=false; } } mem[k]=v; return false; },
     del(k){ if(durable){ try{ localStorage.removeItem(k); }catch(e){} } delete mem[k]; },
     bytes(){ try{ return new Blob([JSON.stringify(mem)]).size; }catch(e){ return 0; } }
@@ -375,6 +409,10 @@ const AUDIT = {
     return e;
   },
   verify(){
+    // A scoped hosted snapshot intentionally omits the shared audit history.
+    // Verifying the remaining local events cannot establish global integrity.
+    if(DB.db && DB.db.meta && DB.db.meta.auditHistoryUnavailable)
+      return {ok:false,unavailable:true,entries:0,broken:[]};
     const log = DB.db.audit; let broken=[];
     for(let i=0;i<log.length;i++){
       const e=log[i], prev = i? log[i-1].hash : 'GENESIS';
@@ -415,18 +453,24 @@ const AUTH = {
     /* Held in memory only: the host needs it once, to open the server
        session. It is never written to the database or to storage. */
     this._pw = String(password);
-    this.user = u;
+    this.user = u; this.online = false;
     this.mustChange = Boolean(u.mustChange || u.mustChangePassword);
     this.session = { started:todayISO(), last:Date.now(), token:uidNum()+uidNum() };
     AUDIT.append({actor:u.id,action:'auth.login',entity:'user',entityId:u.id,detail:'Signed in',meta:{role:u.roleId}});
     DB.save(); this.emit();
     return {ok:true,user:u};
   },
-  logout(){
+  logout(opts={}){
+    // Search results are outside the app root and otherwise survive account changes.
+    try{ const panel=document.querySelector('#searchPanel'); if(panel) panel.remove(); }catch(_e){}
     if(this.user) AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(typeof ENTRY_ADMIN !== 'undefined') ENTRY_ADMIN.clear();
-    this._pw=null; this.mustChange=false; this.user=null; this.session=null; DB.save(); this.emit();
+    this._pw=null; this.mustChange=false; this.user=null; this.session=null; this.online=false;
+    // Hosted sign-out callers can avoid writing an unencrypted workspace
+    // snapshot after the session token has already been removed.
+    if(opts.persist!==false) DB.save();
+    this.emit();
   },
   touch(){ if(this.session) this.session.last = Date.now(); },
   idleMs(){ return this.session? Date.now()-this.session.last : 0; },
@@ -500,14 +544,14 @@ const AUTH = {
   online:false,
   mustChange:false,
 
-  async loginOnline(username, password, device){
+  async loginOnline(username, password, device, opts={}){
     const raw = String(username||'').trim();
     const name = raw;
     if(typeof SYNC === 'undefined' || !SYNC.available()){
       return {ok:false, code:'offline', error:'No network'};
     }
     let r;
-    try{ r = await SYNC.login(name, password, device); }
+    try{ r = await SYNC.login(name, password, device, opts); }
     catch(e){ return {ok:false, code:'offline', error:'The shared online source could not be reached. Sign-in was not completed locally.'}; }
     if(!r.ok) return r;
     const resolvedName = String(r.username||name).toLowerCase();
@@ -597,35 +641,39 @@ const RBAC = {
   permsFor(user){
     if(!user) return new Set();
     const base = this.expandedPerms(user.roleId);
-    const ov = user.permOverrides||{grant:[],deny:[]};
+    const ov = user.permOverrides;
+    /* A malformed override is not a grant. Refuse to derive permissions from
+       it, and never let it throw: a single bad row must not take down every
+       screen that asks which controls to draw. The server fails closed on the
+       same shapes, so an unrecognisable override grants nothing either way. */
+    if(ov!=null && (typeof ov!=='object' || Array.isArray(ov) ||
+       (ov.deny!=null && !Array.isArray(ov.deny)) || (ov.grant!=null && !Array.isArray(ov.grant))))
+      return new Set();
     const set = new Set(base);
-    (ov.deny||[]).forEach(p=>set.delete(p));
-    (ov.grant||[]).forEach(p=>{
+    (ov?.deny||[]).forEach(p=>set.delete(p));
+    (ov?.grant||[]).forEach(p=>{
       if(p.endsWith('.*')){ const pre=p.slice(0,-1); Object.keys(CAPS).forEach(c=>{ if(c.startsWith(pre)) set.add(c); }); }
       else set.add(p);
     });
-    /* Time-boxed delegation. A delegation can only narrow, never widen:
-       the grant is intersected with what the delegator still holds. */
-    this.activeDelegations(user).forEach(d=>{
-      const from = this.expandedPerms(d.fromRoleId||'');
-      (d.caps||[]).forEach(c=>{
-        if(CAPS[c] && (from.includes(c) || (d.capsAtIssue||[]).includes(c)) && !(ov.deny||[]).includes(c)) set.add(c);
-      });
-    });
+    // Retained client-side delegation records are not server-approved grants.
     // Clinical policy changes also apply to installations retaining older
     // role definitions; a delegation cannot turn a field role into the MCM.
     if(user.roleId==='mcm')set.add('patient.enrol');else set.delete('patient.enrol');
     if(user.roleId==='coordinator')set.add('patient.view.clinical');
+    // The online referral desk has its own server-side role and facility
+    // checks. Keep its navigation available to these existing roles even when
+    // the installation still carries an older role catalogue. An explicit
+    // denial remains authoritative; this does not grant any facility access.
+    if(['mcm','countyadmin','ccc.clinician','caregiver','coordinator','chw'].includes(user.roleId)){
+      const denied=Array.isArray(ov?.deny)&&ov.deny.some(p=>p==='*'||p==='ccc.*'||p==='ccc.desk');
+      if(denied)set.delete('ccc.desk');else set.add('ccc.desk');
+    }
     return set;
   },
 
   activeDelegations(user){
-    if(!user || !DB.db) return [];
-    const now = Date.now();
-    return (DB.db.delegations||[]).filter(d=>
-      d.delegateId===user.id && d.status==='active' &&
-      new Date(d.from).getTime() <= now && new Date(d.to).getTime() >= now
-    );
+    // A client clock and mutable local flags cannot establish delegated authority.
+    return [];
   },
 
   delegationFor(user, cap){
@@ -778,6 +826,7 @@ const repo = {
   },
   auditLog(user){
     if(!RBAC.has(user,'system.audit') && !RBAC.has(user,'audit.view')){ AUDIT.deny(user,'system.audit',{},'no audit capability'); return []; }
+    if(DB.db.meta?.auditHistoryUnavailable)return [];
     return DB.db.audit.slice().reverse();
   },
 
@@ -1253,4 +1302,15 @@ function runSecuritySelfTest(user){
     detail:`Authorisation self-test: ${passed}/${total - skipped} passed, ${skipped} skipped (fixtures absent)`});
   DB.save();
   return result;
+}
+
+/* Route defaults apply once per route entry, not after every local tab click.
+   Otherwise an old deep-link tab/filter silently overwrites the new state. */
+const ROUTE_STATE_APPLIED=new WeakMap();
+function applyRouteState(state,params={}){
+  const signature=JSON.stringify(params),prior=ROUTE_STATE_APPLIED.get(state);
+  if(prior?.params===params&&prior.signature===signature)return false;
+  for(const key of Object.keys(params))if(Object.prototype.hasOwnProperty.call(state,key)&&params[key]!==undefined)state[key]=params[key];
+  ROUTE_STATE_APPLIED.set(state,{params,signature});
+  return true;
 }

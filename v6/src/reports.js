@@ -8,10 +8,36 @@
 
 const PERIOD = {
   day:d=>{ const s=new Date(d); s.setHours(0,0,0,0); return {start:s,end:new Date(s.getTime()+DAY-1)}; },
-  week:(d=new Date())=>{ /* ISO week ending Sunday, cut-off Monday 08:00 */
+  week:(d=new Date())=>{ /* Rolling period retained for existing non-planning reports. */
     const e=new Date(d); e.setHours(23,59,59,999);
     const s=new Date(e.getTime()-6*DAY); s.setHours(0,0,0,0);
     return {start:s,end:e,label:'7 days to '+fmtDate(e)};
+  },
+  workWeek:(d=new Date())=>{
+    const civil=CARE_RULES.programDate(d);
+    if(!civil) throw new Error('A valid planning date is required.');
+    const dow=new Date(civil+'T00:00:00Z').getUTCDay();
+    const monday=CARE_RULES.addDays(civil,-((dow+6)%7));
+    const friday=CARE_RULES.addDays(monday,4);
+    const fmt=s=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'}).format(new Date(s+'T00:00:00Z'));
+    // Provisional convention, chosen to match the supplied November 2026
+    // example: week 1 starts one Monday before the week containing January 1.
+    // All extra segments are labelled week 52 with their own dates. Archive
+    // keys remain the existing unique ISO keys, never rewritten retroactively.
+    const firstMonday=y=>{const jan=`${y}-01-01`;const dow=new Date(jan+'T00:00:00Z').getUTCDay();return CARE_RULES.addDays(jan,-7-((dow+6)%7));};
+    let year=Number(monday.slice(0,4));
+    if(monday>=firstMonday(year+1))year++;else if(monday<firstMonday(year))year--;
+    const ordinal=1+Math.round((Date.parse(monday+'T00:00:00Z')-Date.parse(firstMonday(year)+'T00:00:00Z'))/(7*86400000));
+    const week=Math.min(52,ordinal), extra=ordinal>52;
+    return {start:new Date(monday+'T00:00:00+03:00'),end:new Date(friday+'T23:59:59.999+03:00'),
+      civilStart:monday,civilEnd:friday,planningYear:year,planningWeek:week,extraSegment:extra,
+      label:`Week ${week} of ${year} (provisional)${extra?' · additional week 52 segment':''} · Monday ${fmt(monday)} – Friday ${fmt(friday)} · Africa/Nairobi`};
+  },
+  lastCompletedWorkWeek:(d=new Date())=>{
+    const civil=CARE_RULES.programDate(d);
+    if(!civil) throw new Error('A valid planning date is required.');
+    const day=new Date(civil+'T00:00:00Z').getUTCDay();
+    return PERIOD.workWeek(day>=1 && day<=5 ? CARE_RULES.addDays(civil,-7) : civil);
   },
   month:(d=new Date())=>{ const s=new Date(d.getFullYear(),d.getMonth(),1); const e=new Date(d.getFullYear(),d.getMonth()+1,0,23,59,59);
     return {start:s,end:e,label:s.toLocaleDateString('en-GB',{month:'long',year:'numeric'})}; },
@@ -32,26 +58,35 @@ function nextMonday0800(from=new Date()){
 }
 
 const REPORTS = {
+  /* A missing, impossible or future cycle date is unknown, not zero days.
+     This calculation is descriptive only; it is not a clinical decision. */
+  programmeDays(p,at=new Date().toISOString()){
+    const start=CARE_RULES.cycleStart(p), end=CARE_RULES.programDate(at);
+    if(!['active','extension','discharge_recommended','discharged'].includes(p?.status)||!start||!end||start>end)return null;
+    if(p.status==='discharged'){
+      const discharge=CARE_RULES.programDate(p.dischargedAt||p.discharge);
+      if(!discharge||discharge<start)return null;
+    }
+    return CARE_RULES.days(p,at);
+  },
   /* ---------- A. Patient-Days ---------- */
   patientDays(user, f={}){
     const ps = repo.patientList(user, f).filter(p=>['active','extension','discharge_recommended','discharged'].includes(p.status) || !p.status);
     const cutoff = f.cutoff? new Date(f.cutoff): new Date();
     const cutoffDay=CARE_RULES.programDate(cutoff);
     const rows = ps.map(p=>{
-      const days = CARE_RULES.days(p,cutoff.toISOString());
+      const days = this.programmeDays(p,cutoff.toISOString());
       const lastVisit = DB.visitsFor(p.id).find(v=>CARE_RULES.programDate(v.date)&&CARE_RULES.programDate(v.date)<=cutoffDay&&CARE_RULES.recordCycle(v,p,DB.db)===CARE_RULES.cycleId(p));
       const openPdca = CARE_RULES.openReviewCount(p,DB.db);
-      const milestone = days>=180?180: days>=120?120: days>=100?100: days>=60?60:0;
+      const milestone = days===null?null:days>=180?180:days>=120?120:days>=100?100:days>=60?60:0;
       return { p, days, milestone, lastVisit, openPdca,
-        readiness: days>=180?'Overdue review - discharge evaluation required'
-          : days>=120?'Extension review required'
-          : days>=100?'Approaching 120-day review'
-          : days>=60?'Standard mid-point review':'Within plan',
+        readiness: days===null?'Dates need verification':'Duration indicator only; clinical review determines next steps',
         owner: p.caregiverId };
-    }).sort((a,b)=>b.days-a.days);
-    const buckets = { m60:rows.filter(r=>r.days>=60).length, m100:rows.filter(r=>r.days>=100).length,
-                      m120:rows.filter(r=>r.days>=120).length, m180:rows.filter(r=>r.days>=180).length };
-    if(f.milestone) return {...{rows:rows.filter(r=>r.days>=+f.milestone), buckets}, period:{start:cutoff,end:cutoff}};
+    }).sort((a,b)=>a.days===null?(b.days===null?0:1):b.days===null?-1:b.days-a.days);
+    const buckets = { m60:rows.filter(r=>r.days!==null&&r.days>=60).length, m100:rows.filter(r=>r.days!==null&&r.days>=100).length,
+                      m120:rows.filter(r=>r.days!==null&&r.days>=120).length, m180:rows.filter(r=>r.days!==null&&r.days>=180).length,
+                      unknown:rows.filter(r=>r.days===null).length };
+    if(f.milestone) return {...{rows:rows.filter(r=>r.days!==null&&r.days>=+f.milestone), buckets}, period:{start:cutoff,end:cutoff}};
     return { rows, buckets, cutoff, period:{start:cutoff, end:cutoff} };
   },
 
@@ -88,10 +123,11 @@ const REPORTS = {
       return dayIn(first?.cohortSource.snapshot?.assessmentDate||first?.cycleStartedAt||p.assessmentDate||p.intake,period);
     }).concat((DB.db.careReferrals||[]).filter(r=>idset.has(r.patientId)&&dayIn(r.evaluatedAt,period)).map(r=>({...patientsById.get(r.patientId),assessmentId:r.id,assessmentDate:r.evaluatedAt})));
     const approved = all.filter(p=>dayIn(p.verifiedAt, period));
-    const weekA = new Date(cutoff.getTime()-7*DAY);
-    const dischargedWeek = cycles.filter(p=>dayIn(p.discharge,{start:weekA,end:cutoff}));
-    const monthP = PERIOD.month(cutoff);
-    const dischargedMonth = cycles.filter(p=>dayIn(p.discharge,monthP));
+    const dischargedWeek = cycles.filter(p=>dayIn(p.discharge,period));
+    // Month-to-date ends at this report's cut-off, not the end of the month.
+    const cutoffCivil = CARE_RULES.programDate(cutoff);
+    const monthStart = cutoffCivil.slice(0,7)+'-01';
+    const dischargedMonth = cycles.filter(p=>p.discharge && p.discharge>=monthStart && p.discharge<=cutoffCivil);
     const notFound = DB.db.visits.filter(v=>idset.has(v.patientId) && v.outcome==='not_found' && inRange(v.date, period));
     const openConcerns = DB.db.concerns.filter(c=>idset.has(c.patientId)&&c.status==='open');
     const cutoffDay=CARE_RULES.programDate(cutoff);
@@ -104,7 +140,14 @@ const REPORTS = {
     SUPPORT_ITEMS.forEach(i=>support[i]=0);
     DB.db.supportIssues.filter(s=>idset.has(s.patientId)&&inRange(s.date,period)).forEach(s=>{ support[s.item]=(support[s.item]||0)+1; });
     const hosp = DB.db.requests.filter(r=>idset.has(r.patientId)&&(!countyId||r.countyId===countyId));
-    const orphans = [...new Map(active.map(p=>[p.id,p])).values()].reduce((n,p)=>n+(Number(p.household?.orphansSupported)||0),0);
+    const childSupportCoverage=[...new Map(active.map(p=>[p.id,p])).values()].reduce((a,p)=>{
+      const raw=p.household?.orphansSupported;
+      if((typeof raw!=='number' && typeof raw!=='string') || String(raw).trim()==='') { a.unknown++; return a; }
+      const n=Number(raw);
+      if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(a.total+n)){a.unknown++;return a;}
+      a.total+=n;a.recorded++;return a;
+    },{total:0,recorded:0,unknown:0});
+    const orphans=childSupportCoverage.total;
 
     const areas = countyId
       ? (COUNTIES.find(c=>c.id===countyId)?.areas)||[]
@@ -123,7 +166,7 @@ const REPORTS = {
     return {
       countyId, period, cutoff, active, opening, enrolledPeriod, dischargedPeriod, newAssessed, approved,
       dischargedWeek, dischargedMonth, notFound, followup:[...followup], overdue, openConcerns,
-      support, hosp, orphans, byArea, closingCalc,
+      support, hosp, orphans, childSupportCoverage, byArea, closingCalc,
       indicators: INDICATORS
     };
   },
@@ -189,17 +232,16 @@ const REPORTS = {
      planning meeting can read: patients in programme, discharges, children
      rescued, the deceased, orphaned children, food bags by type and by bag
      number, recorded decisions, patients not found at home, inpatient and
-     outpatient activity, mattress/blanket/Bible/hygiene/net issues, and the
-     weights taken, so the three-weekly weighing schedule can be overseen.
-
-     Two rules govern the page. Every figure is counted from a record that
-     exists - nothing is estimated from a pattern. And where the register cannot
-     answer a question, the page says so instead of inventing a split: a
-     household whose decision was never recorded is reported as *not recorded*,
-     and the couple bag is shown as unreadable because the workbook issues Bag 1
-     to normal and couple households alike. */
+     outpatient activity, mattress/blanket/Bible/hygiene/net issues, and weights.
+     Source records and their provenance are not automatically verified; a
+     request or bag label alone is not proof of an episode or an issue. */
   weeklyIndicators(user, f={}){
-    const period = f.period || PERIOD.week(new Date());
+    const period = f.period || (f.date ? PERIOD.workWeek(f.date) : PERIOD.lastCompletedWorkWeek());
+    const within = value => {
+      if(!period.civilStart || !period.civilEnd) return inRange(value,period);
+      const day=CARE_RULES.programDate(value);
+      return !!day && day>=period.civilStart && day<=period.civilEnd;
+    };
     const role = roleObj(user.roleId) || { scope:{} };
     const scope = role.scope || {};
     const global = scope.geo === 'global' || !!scope.crossCounty;
@@ -207,20 +249,31 @@ const REPORTS = {
                             : (f.countyId && f.countyId !== 'all' ? f.countyId : (user.countyId || null));
     const all = repo.patientList(user, { countyId: countyId || undefined });
     const idset = new Set(all.map(p=>p.id));
-    const visitIn = v => v && inRange(v.date, period);
+    const visitIn = v => v && within(v.date);
 
     const inProgrammeStatus = ['active','extension','discharge_recommended'];
     const inProgramme = all.filter(p=>inProgrammeStatus.includes(p.status));
-    const dischargedInPeriod = all.filter(p=>p.status==='discharged' && inRange(p.discharge||p.dischargedAt, period));
+    const dischargedInPeriod = all.filter(p=>p.status==='discharged' && within(p.discharge||p.dischargedAt));
     const deceased = all.filter(p=>p.status==='deceased' || (p.master && p.master.deceasedMonth));
 
-    /* Children kept out of an orphanage while their parent stays in care, and
-       the children who were orphaned. Both are read from the household record;
-       a blank cell counts as zero and is never filled in by assumption. */
+    /* Legacy labels are reported as unverified source fields, not outcomes or
+       proof of causation. Unknown, malformed and negative values are counted
+       separately rather than silently converted to a recorded zero. */
     const caring = [...inProgramme, ...dischargedInPeriod];
-    const childrenRescued = caring.reduce((n,p)=>n + Number(((p.master||{}).orphansPrevented) || ((p.household||{}).orphansPrevented) || 0), 0);
-    const becameOrphans = caring.reduce((n,p)=>n + Number(((p.master||{}).becameOrphans)||0), 0);
-    const orphanedChildren = caring.reduce((n,p)=>n + Number((p.household||{}).orphansSupported || 0), 0);
+    const fieldTotal = get => caring.reduce((a,p)=>{
+      const raw=get(p);
+      if((typeof raw!=='number' && typeof raw!=='string') || String(raw).trim()==='') { a.unknown++; return a; }
+      const n=Number(raw);
+      if(!Number.isSafeInteger(n)||n<0 || !Number.isSafeInteger(a.total+n)){ a.unknown++; return a; }
+      a.total+=n;a.recorded++;return a;
+    },{total:0,recorded:0,unknown:0});
+    const childClaims=fieldTotal(p=>{
+      const master=p.master?.orphansPrevented;
+      return master==null||master===''?p.household?.orphansPrevented:master;
+    });
+    const orphanEvents=fieldTotal(p=>p.master?.becameOrphans);
+    const supportClaims=fieldTotal(p=>p.household?.orphansSupported);
+    const childrenRescued=childClaims.total, becameOrphans=orphanEvents.total, orphanedChildren=supportClaims.total;
 
     /* ---- visits in the period ---- */
     const visitsInPeriod = (DB.db.visits||[]).filter(v=>idset.has(v.patientId) && visitIn(v));
@@ -228,26 +281,23 @@ const REPORTS = {
     const notFoundAtHome = visitsInPeriod.filter(v=>v.outcome==='not_found').length;
     const visitsSeen = visitsInPeriod.filter(v=>v.outcome==='seen').length;
 
-    /* ---- food bags ----
-       Counted from the weekly grid's own three codes on the visits that happened
-       in this period. The workbook issues Bag 1 (BG1) to both normal and couple
-       households and Bag 2 (BG2) to family households, so a four-way split
-       cannot honestly be read off the register; the page reports the three real
-       codes and says why. */
+    /* ---- food bag labels on visit records ----
+       A legacy label is not proof of a physical issue, household type, recipe,
+       current weekly alternation or budget reconciliation. */
     const byCode = { BG1:0, BG2:0, SPB:0 };
     visitsInPeriod.forEach(v=>{ if(v.foodBag && byCode[v.foodBag]!==undefined) byCode[v.foodBag]++; });
     const supportToday = { Foodbag:0, Bible:0, 'Mosquito net':0, Mattress:0, Blanket:0, 'Special bag':0, 'Hygiene kit':0 };
-    (DB.db.supportIssues||[]).filter(s=>idset.has(s.patientId) && inRange(s.date, period))
+    (DB.db.supportIssues||[]).filter(s=>idset.has(s.patientId) && within(s.date))
       .forEach(s=>{ if(supportToday[s.item]!==undefined) supportToday[s.item]++; });
     const assignedInRegister = all.reduce((n,p)=>{ const b=(p.master||{}).bags||{}; return n + Number(b.BG1||0)+Number(b.BG2||0)+Number(b.SPB||0); }, 0);
     const foodBags = {
-      byType: { normal: byCode.BG1, family: byCode.BG2, couple: null, special: byCode.SPB },
+      byType: { normal: null, family: null, couple: null, special: null },
       byBag1: byCode.BG1, byBag2: byCode.BG2, special: byCode.SPB,
-      total: byCode.BG1 + byCode.BG2,
+      total: null,
       hygienePacks: supportToday['Hygiene kit'],
       assignedInRegister,
-      coupleNote: 'Bag 1 is issued to normal and couple households alike, so the register cannot split the two; both are counted under Bag 1 rather than guessed.',
-      source: 'Weekly grid bag codes (BG1, BG2, SPB) on visit records in this period'
+      coupleNote: 'Visit bag labels do not establish household type, actual issuance or a reconciled total. Review the source records.',
+      source: 'Unverified legacy bag labels (BG1, BG2, SPB) on visit records in this period'
     };
 
     /* ---- recorded decisions ----
@@ -261,9 +311,11 @@ const REPORTS = {
 
     /* ---- hospital activity in the period ---- */
     const hosp = (DB.db.requests||[]).filter(r=>idset.has(r.patientId) && (!countyId || r.countyId===countyId));
-    const hospInPeriod = hosp.filter(r=>inRange(r.submittedAt||r.createdAt, period) || inRange(r.serviceCompletedAt, period));
-    const inpatient = hospInPeriod.filter(r=>r.status==='admitted' || /inpatient|admit/i.test(String(r.serviceType||r.admissionType||''))).length;
-    const outpatient = hospInPeriod.filter(r=>r.status!=='admitted' && (r.serviceCompletedAt || r.clinicalReport)).length;
+    const hospInPeriod = hosp.filter(r=>within(r.submittedAt||r.createdAt) || within(r.serviceCompletedAt));
+    // A request label, completion or clinical report is not a verified
+    // admission/discharge episode or a confirmed outpatient encounter.
+    const inpatient = null;
+    const outpatient = null;
 
     /* ---- ministry areas, split into villages and slums ----
        The classification is the register's own `cls` attribute on each area
@@ -280,7 +332,7 @@ const REPORTS = {
       const vs = visitsInPeriod.filter(v=>v.areaId===a.id);
       return { area:a, countyId:a.countyId || countyId, kind: a.cls==='urban' ? 'slum' : 'village',
         patients: ps.length, inProgramme: act.length,
-        discharged: ps.filter(p=>p.status==='discharged' && inRange(p.discharge||p.dischargedAt, period)).length,
+        discharged: ps.filter(p=>p.status==='discharged' && within(p.discharge||p.dischargedAt)).length,
         visits: vs.length, notFound: vs.filter(v=>v.outcome==='not_found').length,
         weights: vs.filter(v=>Number(v.weight)>0).length };
     });
@@ -290,10 +342,11 @@ const REPORTS = {
     return {
       period, countyId,
       scope:{ countyId: countyId || 'all', areas: byArea.length, global },
-      basis: 'Counted from verified and published register records only; no figure is estimated, and a field the register does not hold is reported as not recorded.',
+      basis: 'Based on available register records; sources and operational figures require verification. Unavailable figures are not zero.',
       inProgramme: inProgramme.length,
       dischargedInPeriod: dischargedInPeriod.length,
       childrenRescued, becameOrphans, orphanedChildren,
+      childFieldCoverage:{childrenRescued:childClaims,becameOrphans:orphanEvents,orphanedChildren:supportClaims},
       deceased: deceased.length,
       foodBags,
       savedInChrist: maySeeFaith ? recordedFaith : null,
@@ -319,7 +372,7 @@ const REPORTS = {
       if(!p.phone) issues.push({level:'warn', text:`${p.code} - no contact number`});
       if(!p.intake) issues.push({level:'crit', text:`${p.code} - missing intake date`});
       if(p.intake && p.discharge && new Date(p.discharge)<new Date(p.intake)) issues.push({level:'crit', text:`${p.code} - discharge precedes intake`});
-      if(!p.docsVerified) issues.push({level:'info', text:`${p.code} - source documents not yet verified`});
+      if(p.docsVerified!==true) issues.push({level:'info', text:`${p.code} - no recorded source-document verification attestation`});
       if(p.ccc){ if(seen[p.ccc]) issues.push({level:'crit', text:`Duplicate CCC number ${p.ccc} - ${seen[p.ccc]} and ${p.code}`}); else seen[p.ccc]=p.code; }
     });
     DB.db.requests.filter(r=>ps.some(p=>p.id===r.patientId))
@@ -329,7 +382,7 @@ const REPORTS = {
     if(RBAC.has(user,'finance.view')||RBAC.has(user,'audit.view')){
       const role=roleObj(user.roleId)||{scope:{}}; const global=(role.scope||{}).geo==='global'||(role.scope||{}).crossCounty;
       DB.db.transactions.filter(t=>global||t.countyId===user.countyId)
-        .forEach(t=>{ if(!t.receipt) issues.push({level:'warn', text:`${t.no} - receipt missing`}); });
+        .forEach(t=>{ if(t.receipt!==true) issues.push({level:'warn', text:`${t.no||t.id} - no recorded receipt attestation; evidence requires independent review`}); });
     }
     return issues;
   },
@@ -358,6 +411,7 @@ const REPORTS = {
     return { enabled:s.enabled, lastRun:last, nextRun:nextMonday0800(new Date()), label:'Monday 08:00 EAT' };
   },
   mondayTick(){
+    if(this.archivePaused())return null;
     // A hosted browser is an admitted user's scoped client, not a global
     // service account or scheduler. It may not fabricate a Chief/system run
     // or dirty Chief-owned settings on an ordinary caregiver session.
@@ -402,13 +456,21 @@ const REPORTS = {
       { type:'condition_summary', title:REPORT_TITLES.condition_summary, caps:['condition.aggregate','condition.sensitive'], icon:'clipboard', desc:'Recorded conditions by classification, with small-group suppression applied.' }
     ];
   },
+  archivePaused(){
+    return !!(DB.db?.meta?.reportArchiveUnavailable || (typeof SYNC!=='undefined' && (SYNC.sessionToken || SYNC.available())));
+  },
   generate(type, params, user){
+    if(this.archivePaused())return null;
+    if(type==='weekly_indicators'){
+      const period=params.date ? PERIOD.workWeek(params.date) : PERIOD.lastCompletedWorkWeek();
+      params=Object.assign({},params,{date:period.civilStart});
+    }
     const existing = DB.db.reports.filter(r=>r.type===type && r.periodKey===periodKeyFor(type,params) && r.countyId===(params.countyId||'all'));
     const version = existing.length+1;
     const rec = {
       id:uid('r'), type, title:REPORT_TITLES[type]||titleCase(type),
       countyId: params.countyId||'all', periodKey: periodKeyFor(type,params),
-      params, generatedAt: todayISO(), generatedBy: user.id, generatedByName: user.name||'Scheduled automation',
+      params, generatedAt: todayISO(), generatedBy: user.id, generatedByName: user.name||'Scheduled automation', generatedProvenance:reportProvenance(user),
       version, scheduled: !!params.scheduled, classification:'Internal organisational', checksum:null
     };
     rec.checksum = fnv1a(rec.id+rec.type+rec.periodKey+rec.generatedAt+version);
@@ -419,6 +481,7 @@ const REPORTS = {
     return rec;
   },
   archive(user, filter={}){
+    if(this.archivePaused())return [];
     /* One source of truth for which capability a report needs. */
     const capByType = {};
     this.types().forEach(t=>{ capByType[t.type] = t.caps; });
@@ -463,7 +526,13 @@ function periodKeyFor(type, p){
     const week = Math.ceil((((iso - yearStart) / 86400000) + 1) / 7);
     return `${iso.getUTCFullYear()}-W${String(week).padStart(2,'0')}`;
   };
-  if(type==='weekly_indicators' || type==='patient_figures' || type==='patient_days' || type==='home_visits') return weekKey(when);
+  if(type==='weekly_indicators'){
+    // Archive keys remain ISO-based until the organisation defines its custom
+    // 52-week boundary rule. Preserve existing keys; never relabel history.
+    const period=p&&p.date ? PERIOD.workWeek(p.date) : PERIOD.lastCompletedWorkWeek(when);
+    return weekKey(new Date(period.civilStart+'T12:00:00Z'));
+  }
+  if(type==='patient_figures' || type==='patient_days' || type==='home_visits') return weekKey(when);
   if(type==='expenditure') return monthKey(when);
   if(type==='referral') return 'registry-'+monthKey(when);
   if(type==='executive' || type==='donor') return 'Q'+(Math.floor(new Date(when).getUTCMonth()/3)+1)+'-'+new Date(when).getUTCFullYear();
@@ -486,4 +555,19 @@ function toCSV(rows, cols){
   const body = rows.map(r=>cols.map(c=>{ const v=typeof c.get==='function'?c.get(r):r[c.key];
     return `"${String(v??'').replace(/"/g,'""')}"`; }).join(',')).join('\n');
   return '\uFEFF'+head+'\n'+body;
+}
+
+/* Output provenance is distinct from clinical authorship or approval. */
+function reportProvenance(user=AUTH.user){
+  const role=user&&roleObj(user.roleId);
+  const department=(typeof DEPARTMENTS!=='undefined'?DEPARTMENTS:[]).find(d=>d.id===(user?.departmentId||role?.dept));
+  return {userId:user?.id||'',username:user?.username||'',name:user?.displayName||user?.name||'Not recorded',department:department?.name||'Department not recorded',at:new Date().toISOString()};
+}
+function reportProvenanceText(p=reportProvenance(),action='Generated'){
+  return `${action} by: ${p.name}${p.username?' (@'+p.username+')':''} · Department: ${p.department} · ${fmtDateTime(p.at)}`;
+}
+function reportProvenanceHTML(p=reportProvenance(),action='Generated'){
+  /* The visible time is Kenyan civil time; the exact instant stays in the
+     machine-readable attribute so a copy can still be matched to a record. */
+  return `<div class="report-provenance" data-report-provenance="${esc(action)}"><strong>${esc(action)} by:</strong> ${esc(p.name)}${p.username?' (@'+esc(p.username)+')':''}<br><strong>Department:</strong> ${esc(p.department)} · <time datetime="${esc(p.at)}">${esc(fmtDateTime(p.at))}</time></div>`;
 }

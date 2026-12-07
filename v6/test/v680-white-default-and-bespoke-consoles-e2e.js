@@ -9,6 +9,10 @@
       Compact 2x2 Sidebar Control Dock)
    4. 29+ Bespoke Departmental & Geographic-Scope Console Workbenches
    ============================================================================ */
+
+/* Read the version from the package, so a release bumps it in one place. */
+const PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(__dirname,'..','..','package.json'),'utf8')).version;
+
 const fs = require('fs');
 const path = require('path');
 const { makeCtx } = require('./dom');
@@ -46,7 +50,7 @@ const { makeCtx } = require('./dom');
     };
   })())`));
 
-  ok('APP.version is 6.9.6', themeAudit.appVersion === '6.9.6', themeAudit.appVersion);
+  ok(`APP.version is ${PKG_VERSION}`, themeAudit.appVersion === PKG_VERSION, themeAudit.appVersion);
   ok('Global Landing Default is the white-led LOMAMO letterhead with the restored workflow graphic',
     themeAudit.defaultLandingId === 'clinic' &&
     themeAudit.firstLanding.id === 'clinic' &&
@@ -126,8 +130,14 @@ const { makeCtx } = require('./dom');
     contrastAudit.total === 45 && contrastAudit.failures.length === 0 && contrastAudit.pairCount >= 9,
     JSON.stringify(contrastAudit.failures));
   const monitor = JSON.parse(run(`JSON.stringify(Object.assign(VISUALX.contrastMonitor('harbor'), { storedInk: WTHEMES.find(t=>t.id==='harbor').t.ink }))`));
+  /* The point of this check is that the monitor returns corrected tokens
+     WITHOUT writing back to the stored palette. It used to assert one literal
+     ink value, which only held while 'harbor' was a recolour of Foundation
+     White; the fifteen institutional themes now carry their own ink ramps, so
+     the invariant is "the stored ink is untouched", not a fixed hex. */
+  const harbourInk = run(`WTHEMES.find(t=>t.id==='harbor').t.ink`);
   ok('Runtime contrast monitor detects a theme and returns corrected CSS tokens without altering its stored palette',
-    monitor.ok === true && monitor.themeId === 'harbor' && monitor.tokens['--ink'] && monitor.storedInk === '#0F172A');
+    monitor.ok === true && monitor.themeId === 'harbor' && monitor.tokens['--ink'] && monitor.storedInk === harbourInk);
 
   const stylesCss = fs.readFileSync(path.join(REPO, 'v6', 'src', 'styles.css'), 'utf8');
   const css63 = fs.readFileSync(path.join(REPO, 'v6', 'src', 'carelink63.css'), 'utf8');

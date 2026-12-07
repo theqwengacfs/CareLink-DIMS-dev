@@ -186,10 +186,10 @@ function renderConditions(user){
     {label:'Condition / subtype',render:x=>`${esc(x.condition.label)}${x.condition.sensitive?' '+badge('Sensitive','b-warn'):''}${x.condition.details?.tbType?`<div class="xs muted">${esc(x.condition.details.tbType)}</div>`:''}${x.condition.details?.cancerType?`<div class="xs muted">${esc(x.condition.details.cancerType)}</div>`:''}${x.condition.details?.hivStatus?`<div class="xs muted">${esc(x.condition.details.hivStatus)}</div>`:''}`},
     {label:'Status / severity',render:x=>`${badge(titleCase(x.condition.status),'b-neutral')}${x.condition.details?.severity||x.condition.details?.anaemiaSeverity?`<div class="xs">${esc(x.condition.details.severity||x.condition.details.anaemiaSeverity)}</div>`:''}`},
     {label:'Treatment dates & history',render:x=>{const d=x.condition.details||{};const history=d.tbTreatmentHistory||[];const note=d.treatmentHistory||'';return d.treatmentStartedAt||d.expectedCompletionAt||history.length||note?`<div class="xs">${d.treatmentStartedAt?`Started: ${esc(d.treatmentStartedAt)}<br>`:''}${d.expectedCompletionAt?`Expected completion: ${esc(d.expectedCompletionAt)}<br>`:''}${history.length?esc(history.map(h=>`${h.date} ${h.event}`).join(' · ')):esc(note)}</div>`:'-' }},
-    {label:'BMI / MUAC',render:x=>canAnthro?`${x.condition.details?.bmi||x.patient.clinical?.bmi||'-'} · ${x.condition.details?.muacCm||x.patient.clinical?.muacCm||'-'} cm`:'Restricted'}
+    {label:'BMI / MUAC',render:x=>canAnthro?`${esc(String(x.condition.details?.bmi ?? x.patient.clinical?.bmi ?? '-'))} · ${esc(String(x.condition.details?.muacCm ?? x.patient.clinical?.muacCm ?? '-'))} cm`:'Restricted'}
   ],profileRows,{emptyMsg:'No condition records are visible in your current scope and clearance.'});
 
-  return `${pageHead('Condition register','Scoped disease profiles with role- and clearance-based clinical detail.',
+  return `${pageHead('Condition register','Recorded condition review. Hosted sensitive-field authorization and historical data need further review.',
       `<select class="input input-sm" data-filter="countyId" data-view="conditions" style="width:auto">
         ${isGlobal(user)?`<option value="all" ${countyId==='all'?'selected':''}>Both counties</option>`:''}
         ${counties.map(c=>`<option value="${c.id}" ${countyId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}
@@ -200,14 +200,14 @@ function renderConditions(user){
       ${kpi('Conditions recorded', agg.rows.reduce((a,r)=>a+(r.n||0),0), 'Excludes withheld categories', '', 'layers')}
       ${kpi('Small groups suppressed', agg.suppressed, 'Fewer than five patients', '', 'shield')}
     </div><div class="grid g2">
-      ${card('Distribution', chartRows({ rows:agg.rows.map(r=>({label:r.label, value:r.n===null?5:r.n})), unit:'patients',title:'Recorded conditions' }), {sub: agg.note || 'Counts are of patients, not episodes. A patient with two conditions appears twice.'})}
+      ${card('Distribution', chartRows({ rows:agg.rows.filter(r=>r.n!==null).map(r=>({label:r.label, value:r.n})), unit:'patients',title:'Recorded conditions' }), {sub:'Suppressed categories are omitted from this chart, not plotted as five. Counts are of patients, not episodes; a patient may appear in multiple categories. Suppression alone cannot prevent inference.'})}
       ${card('Aggregate register', table([
         {label:'Condition', render:r=>`${esc(r.label)}${r.sensitive?' '+badge('Sensitive','b-warn'):''}`},
         {label:'Classification', render:r=>esc((COND.def(r.key)||{}).cls||'-')},
         {label:'Patients', cls:'right', render:r=>r.n===null?`<span class="small muted">${esc(r.band)}</span>`:`<b>${r.n}</b>`}
       ], agg.rows), {sub:'Sensitive categories are only counted for roles with explicit authority.'})}
     </div>${!agg.maySeeSensitive?`<div class="note" style="margin-top:14px">${ic('shield',14)}<span>Sensitive HIV/TB, cancer and related clinical categories are withheld from aggregate reporting for this role.</span></div>`:''}`:''}
-    ${canDetails?card('Scoped disease profiles',profileTable,{sub:'Named records are limited to your authorised patient scope. Sensitive diagnoses and treatment detail are withheld unless your role has explicit sensitive-data clearance.'}):''}
+    ${canDetails?card('Scoped disease profiles',profileTable,{sub:'This view applies client-side patient and sensitive-category checks. They do not establish hosted sensitive-field isolation; do not rely on this screen as a privacy boundary.'}):''}
   `;
 }
 
@@ -216,22 +216,15 @@ function renderDelegation(user){
   if(!RBAC.has(user,'delegation.manage') && !(DELEGATION.forUser(user).length)) return deniedPanel('delegation.manage');
   const issued = DELEGATION.issuedBy(user);
   const received = DELEGATION.forUser(user);
-  const active = received.filter(d=>d.status==='active');
-  const candidates = DB.db.users.filter(u=>u.status==='active' && u.id!==user.id &&
-    (isGlobal(user) || u.countyId===user.countyId));
-  const myCaps = RBAC.expandedPerms(user.roleId).filter(c=>CAPS[c]);
-
-  return `${pageHead('Delegation','Time-bound authority given to a named colleague. Never a shared password.',
-      RBAC.has(user,'delegation.manage')?`<button class="btn btn-primary btn-sm" data-act="delegation-issue">${ic('plus',15)} Issue delegation</button>`:'')}
-    ${active.length? `<div class="alert info" style="margin-bottom:16px">${ic('info',16)}<div><b>You are acting under delegated authority</b>
-      <span class="small">${active.map(d=>`${esc(d.caps.map(c=>capLabel(c)).join(', '))} from ${esc(d.fromName)} until ${esc(d.to.slice(0,10))}`).join('; ')}. The delegation expires automatically and every action remains recorded against your own name.</span></div></div>`:''}
+  return `${pageHead('Delegation review','Retained client entries are not verified server grants.')}
+    <div class="alert warn" role="alert"><div><b>Delegation paused</b><span class="small">Legacy records cannot establish approval, authority or server-side revocation. Use the authorized manual process and contact an administrator about access. Entries are preserved for review.</span></div></div>
     <div class="grid g2">
       ${card('Authority you have issued', issued.length? table([
         {label:'Delegate', render:d=>`<b>${esc(userName(d.delegateId))}</b>`},
         {label:'Responsibilities', render:d=>`<span class="small">${esc(d.caps.map(c=>capLabel(c)).join(', '))}</span>`},
         {label:'Window', render:d=>`<span class="small">${esc(d.from.slice(0,10))} to ${esc(d.to.slice(0,10))}</span>`},
         {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':d.status==='expired'?'b-neutral':'b-warn')},
-        {label:'', cls:'right', render:d=>d.status==='active'?`<button class="btn btn-ghost btn-sm" data-act="delegation-revoke" data-id="${d.id}">Revoke</button>`:''}
+        {label:'Review', render:d=>'Unverified legacy entry'}
       ], issued) : emptyState('Nothing issued','Use a delegation to cover planned absence without sharing credentials.','key'))}
       ${card('Authority delegated to you', received.length? table([
         {label:'From', render:d=>esc(d.fromName)},
@@ -240,7 +233,7 @@ function renderDelegation(user){
         {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':'b-neutral')}
       ], received) : emptyState('Nothing delegated to you','Your permissions are your own role permissions.','key'))}
     </div>
-    <div class="note" style="margin-top:14px">${ic('shield',14)}<span>A delegation can only contain responsibilities the delegating officer holds, lasts no longer than 120 days, and is withdrawn the moment it is revoked or expires. It never transfers identity: the audit trail records both people.</span></div>
+    <div class="note" style="margin-top:14px">${ic('shield',14)}<span>Stored dates and status are not proof of an approved absence or server-enforced access.</span></div>
   `;
 }
 
@@ -306,12 +299,9 @@ function renderDonor(user){
         <div class="sync-row"><span>Closed with a clinical report</span><b>${num(f.closed.length)}</b></div>
         <div class="sync-row"><span>Care plans on file</span><b>${num(f.withPlan)} of ${num(f.patients.length)}</b></div>
         <div class="sync-row"><span>Patients with a recorded condition</span><b>${num(new Set((DB.db.patientConditions||[]).filter(c=>f.patients.some(p=>p.id===c.patientId)).map(c=>c.patientId)).size)}</b></div>`)}
-      ${card('Resources', f.finance? `
-        <div class="sync-row"><span>Approved budget</span><b>${money(f.finance.budget)}</b></div>
-        <div class="sync-row"><span>Committed</span><b>${money(f.finance.committed||0)}</b></div>
-        <div class="sync-row"><span>Paid and reconciled</span><b>${money(f.finance.paid)}</b></div>
-        <div class="sync-row"><span>Remaining</span><b>${money(f.finance.remaining)}</b></div>`
-        : note('Financial figures are shown only to roles with financial authority. They are not withheld from this summary because they are secret, but because they are outside your remit.'))}
+      ${card('Resources', f.finance?
+        note('Period budget and remaining balance unavailable pending finance review. Recorded commitments and payments require reconciliation with authorised accounting records.')
+        : note('Financial figures are available only to roles with financial authority.'))}
     </div>
 
     ${card('What these figures do and do not say', `
@@ -537,11 +527,11 @@ function renderMessages(user, params={}){
       <section class="msg-pane">
         ${active? `
           <div class="msg-pane-h">
-            <div>
+            <div class="msg-pane-heading">
               <b>${esc(threadLabel(active).title)}</b>
               <span>${esc(threadLabel(active).sub)} · ${active.msgs.length} message(s)</span>
             </div>
-            <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div class="row msg-pane-actions">
               ${active.kind==='direct' && dmOtherId(active) ? presenceTag(dmOtherId(active)) : badge(active.kind==='global'?'Global Broadcast':active.kind==='area'?'Ministry Area Chat':'Department Chat','b-info','nodot')}
               <button class="btn btn-sm btn-primary" data-act="call-start" data-thread="${esc(active.thread)}" data-kind="audio" title="Audio call ${esc(threadLabel(active).title)}"${callBlocked?' aria-describedby="callUnavailable"':''}>${ic('phone',14)} Audio call</button>
               <button class="btn btn-sm btn-ghost" data-act="call-start" data-thread="${esc(active.thread)}" data-kind="video" title="Video call ${esc(threadLabel(active).title)}"${callBlocked?' aria-describedby="callUnavailable"':''}>${ic('video',14)} Video</button>
@@ -571,12 +561,12 @@ function renderMessages(user, params={}){
             <input class="input" type="search" placeholder="Search ${colleagues.length} staff to chat..." oninput="const q=this.value.toLowerCase();this.closest('.card-b').querySelectorAll('.msg-person-row').forEach(el=>{el.style.display=el.dataset.search.includes(q)?'flex':'none';});">
           </div>
           <div class="col msg-people-scroll" style="gap:6px">${colleagues.map(u=>`
-          <div class="row msg-person-row" data-search="${esc((u.name+' '+(roleObj(u.roleId)?.name||'')+' '+u.username).toLowerCase())}" style="gap:8px;justify-content:space-between">
+          <div class="row msg-person-row" data-search="${esc((u.name+' '+(roleObj(u.roleId)?.name||'')+' '+u.username).toLowerCase())}">
             <button class="msg-person" data-act="msg-open" data-u="${u.id}" title="Open instant chat with ${esc(u.name.replace(/^Demo - /,''))}">
-              <span class="avatar" style="width:24px;height:24px;font-size:10px;background:${WTHEME.safeFill((deptObj((roleObj(u.roleId)||{}).dept)||{}).accent||'#475569')}">${initials(u.name)}</span>
-              <span><b>${esc(u.name.replace(/^Demo - /,''))}</b><em>${esc(roleObj(u.roleId)?.name||'')}</em></span>
+              <span class="avatar" style="width:32px;height:32px;font-size:10px;background:${WTHEME.safeFill((deptObj((roleObj(u.roleId)||{}).dept)||{}).accent||'#475569')}">${initials(u.name)}</span>
+              <span class="msg-person-copy"><b>${esc(u.name.replace(/^Demo - /,''))}</b><em>${esc(roleObj(u.roleId)?.name||'')}</em></span>
             </button>
-            <span class="row" style="gap:4px">
+            <span class="row msg-person-actions">
               ${presenceTag(u.id)}
               <button class="icon-btn" data-act="call-person" data-u="${u.id}" data-kind="audio" title="Audio call ${esc(u.name.replace(/^Demo - /,''))}" aria-label="Audio call ${esc(u.name.replace(/^Demo - /,''))}">${ic('phone',13)}</button>
               <button class="icon-btn" data-act="call-person" data-u="${u.id}" data-kind="video" title="Video call ${esc(u.name.replace(/^Demo - /,''))}" aria-label="Video call ${esc(u.name.replace(/^Demo - /,''))}">${ic('video',13)}</button>

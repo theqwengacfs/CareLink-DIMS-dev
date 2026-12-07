@@ -12,6 +12,10 @@
    - Universal Workspace Drafts Hub across all accounts
    - Symmetrical Executive Console, Global Expenditure-Against-Budget, C-DIMS Coins & CareLink AI Smart Workflow Engine (100% Data Quality)
    ===================================================================== */
+
+/* Read the version from the package, so a release bumps it in one place. */
+const PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(__dirname,'..','..','package.json'),'utf8')).version;
+
 const fs = require('fs');
 const path = require('path');
 const { makeCtx } = require('./dom');
@@ -129,21 +133,16 @@ test('3. All 4,000 patients have >=12 visits, 100% metadata & Child Weight/BMI/M
     const ch = repo.patientList(AUTH.user).find(p => p.age < 10);
     return BMI_CLINICAL.renderPatientGrowthCharts(ch);
   })()`));
-  ok('Child growth chart renders 3 SVG curves (Weight, BMI-for-Age & MUAC) with WHO/MoH cutoffs',
-    (childChartHtml.match(/<svg\b/g) || []).length >= 3 && /Weight-for-Age|Weight Trajectory/i.test(childChartHtml) && /BMI-for-Age/i.test(childChartHtml) && /MUAC/i.test(childChartHtml));
+  ok('Child visit panel shows recorded measurements without unvalidated reference curves',
+    childChartHtml.includes('Recorded visit measurements only') && !/WHO BMI-for-Age Curve|Shaded SAM/.test(childChartHtml));
 
   const bmiChildrenSheet = String(run(`BMI_CLINICAL.renderBmiBoard(AUTH.user, {sheet:'children'})`));
-  ok('BMI & Child Growth board renders dedicated Child Growth (Weight, BMI & MUAC) sheet',
-    /MUAC|Paediatric|Child/i.test(bmiChildrenSheet) && !bmiChildrenSheet.includes('Access denied'));
-
-  /* Verify redesigned Patient Anthropometric & Nutritional Register + Protocol Queue + Global Register Toolbar */
   const bmiOverview = String(run(`BMI_CLINICAL.renderBmiBoard(AUTH.user, {sheet:'overview'})`));
   const bmiProtocol = String(run(`BMI_CLINICAL.renderBmiBoard(AUTH.user, {sheet:'protocol'})`));
-  ok('Anthropometric & Nutritional Register renders symmetrical 6-band WHO matrix, theme-safe data-tone pills, unified reg-toolbar, foodbag tags & pagination',
-    bmiOverview.includes('bmi-band-grid') && bmiOverview.includes('data-tone="') && !bmiOverview.includes('style="background:#FEF2F2') &&
-    bmiOverview.includes('reg-toolbar') && bmiOverview.includes('anthro-bag-tag') && bmiOverview.includes('visit-dots-3') && bmiOverview.includes('reg-pager-bar'));
-  ok('3-Visit Weigh-In & Plausibility Verification Queue sheet renders cleanly',
-    bmiProtocol.includes('Anthropometric Action & Verification Register') && bmiProtocol.includes('reg-toolbar'));
+  ok('Care team can review recorded anthropometry with a clinical safety notice',
+    [bmiChildrenSheet,bmiOverview,bmiProtocol].every(html => html.includes('Recorded anthropometric measurements') && html.includes('nutrition calculations under review') && !html.includes('Access denied')));
+  ok('Unvalidated BMI bands, growth zoning and foodbag recommendations are not displayed',
+    !bmiOverview.includes('bmi-band-grid') && !bmiOverview.includes('anthro-bag-tag'));
 
   /* Verify Global Register Toolbar & Entity Cell applied to Master Patient Register */
   const ptRegHtml = String(run(`renderPatients(AUTH.user, {})`));
@@ -152,7 +151,12 @@ test('3. All 4,000 patients have >=12 visits, 100% metadata & Child Weight/BMI/M
 
   /* Verify completely overhauled Medical Case Manager Caseload Register & 4-Quadrant SOAP Encounters */
   const mcmTriage = String(run(`BMI_CLINICAL.renderMcmConsole(AUTH.user, {tab:'triage'})`));
+  // Explicit synthetic fixtures exercise the display; opening a console must
+  // never create examples against actual patient records.
+  run(`globalThis.__priorTestNotes=DB.db.mcmNotes;
+    DB.db.mcmNotes=Array.from({length:5},(_,i)=>({id:'synthetic-soap-test-'+i,patientId:DB.db.patients[0].id,countyId:'kisumu',areaId:DB.db.patients[0].areaId,date:'2028-01-01',authorName:'Synthetic author',role:'Synthetic clinician',subjective:'Synthetic S',objective:'Synthetic O',assessment:'Synthetic A',plan:'Synthetic P'}));`);
   const mcmSoap = String(run(`BMI_CLINICAL.renderMcmConsole(AUTH.user, {tab:'soap'})`));
+  run(`DB.db.mcmNotes=__priorTestNotes;`);
   ok('Medical Case Manager Caseload Register renders 4-tier acuity ribbon, unified reg-toolbar, clinical drivers, adherence standing & pagination',
     mcmTriage.includes('mcm-acuity-ribbon') && mcmTriage.includes('reg-toolbar') && mcmTriage.includes('mcm-driver-chip') &&
     mcmTriage.includes('mcm-adh-pill') && mcmTriage.includes('reg-pager-bar'));
@@ -261,9 +265,11 @@ test('6. Standard Foundation Daylight default on Samsung A11+ 5G / Wi-Fi Tablet 
     NAVP._hoveringPane = false;
     NAVP.foldForWorkspace('workspace-click');
     const afterWorkspaceClickRail = NAVP.effectiveRail(AUTH.user, 'home');
+    NAVP.foldForWorkspace('wheel');
+    const afterWorkspaceScrollRail = NAVP.effectiveRail(AUTH.user, 'home');
 
     const desktopModuleRail = NAVP.effectiveRail(AUTH.user, 'patients');
-    return { resolved, railOnHome, desktopHomeInitialRail, afterScrollRail, shellFoldedInDom, afterManualExpandRail, staysOpenWhileHoveringPane, afterWorkspaceClickRail, desktopModuleRail };
+    return { resolved, railOnHome, desktopHomeInitialRail, afterScrollRail, shellFoldedInDom, afterManualExpandRail, staysOpenWhileHoveringPane, afterWorkspaceClickRail, afterWorkspaceScrollRail, desktopModuleRail };
   })()`);
   ok('Samsung Tab A11+ 5G / Wi-Fi Tablet restores standard Foundation Daylight (foundation) by default (Harbour Dark removed as default)', tabCheck.resolved === 'foundation', tabCheck.resolved);
   ok('Tablet folds left navigation pane automatically to icon rail', tabCheck.railOnHome === true);
@@ -271,8 +277,8 @@ test('6. Standard Foundation Daylight default on Samsung A11+ 5G / Wi-Fi Tablet 
     tabCheck.desktopHomeInitialRail === false && tabCheck.afterScrollRail === true, JSON.stringify(tabCheck));
   ok('Live DOM .shell & #npane update in-place to widescreen rail on workspace scroll without losing focus',
     tabCheck.shellFoldedInDom === true, JSON.stringify(tabCheck));
-  ok('Hovering/scrolling inside #npane never triggers accidental fold, while clicking workspace features folds cleanly',
-    tabCheck.afterManualExpandRail === false && tabCheck.staysOpenWhileHoveringPane === true && tabCheck.afterWorkspaceClickRail === true && tabCheck.desktopModuleRail === true, JSON.stringify(tabCheck));
+  ok('Navigation remains open on workspace clicks and folds on deliberate workspace scrolling',
+    tabCheck.afterManualExpandRail === false && tabCheck.staysOpenWhileHoveringPane === true && tabCheck.afterWorkspaceClickRail === false && tabCheck.afterWorkspaceScrollRail === true && tabCheck.desktopModuleRail === true, JSON.stringify(tabCheck));
 });
 
 /* 7. Executive Console, Global Expenditure Against Budget, C-DIMS Coins & CareLink AI Workflow Engine */
@@ -283,8 +289,8 @@ test('7. Symmetrical Executive Console, Global Expenditure Against Budget, C-DIM
     execHtml.includes('exec-meta-strip') && execHtml.includes('Sitting Agenda') && execHtml.includes('Action & Follow-Up Matrix'));
 
   const coinsHtml = String(run(`contentFor('recognition', {}, AUTH.user)`));
-  ok('C-DIMS Coins workspace renders hero crest, podium, 5-pillar breakdown & perks catalogue',
-    coinsHtml.includes('coins-hero-crest') && coinsHtml.includes('coins-podium') && coinsHtml.includes('perks-grid'));
+  ok('C-DIMS Coins workspace withholds unvalidated scores, standings and redemptions',
+    coinsHtml.includes('Recognition and redemptions paused') && !coinsHtml.includes('coins-podium') && !coinsHtml.includes('perks-grid'));
 
   as('finance.kisumu');
   const finHtml = String(run(`contentFor('finance', {}, AUTH.user)`));
@@ -297,16 +303,14 @@ test('7. Symmetrical Executive Console, Global Expenditure Against Budget, C-DIM
   const opsHtml = String(run(`contentFor('adminops', {}, AUTH.user)`));
   ok('Expenditure Against Budget board also renders in Admin Operations overview', opsHtml.includes('bva-board'));
 
-  /* CareLink AI Smart Workflow Engine & 100.0% Data Completion */
+  /* Unvalidated QA must never fabricate identity or verification fields. */
   as('chief.admin');
-  const wfBefore = J(`WORKFLOW_ENGINE.completionMatrix(AUTH.user)`);
-  ok('4-Tier Data Completion Matrix computes Personal, Departmental, County & Global %',
-    wfBefore.global.pct >= 99 && wfBefore.county.pct >= 99);
+  run(`DB.db.patients[0].nationalId=''; DB.db.patients[0].phone=''; DB.db.patients[0].docsVerified=false; globalThis.__workflowPatient=JSON.stringify(DB.db.patients[0])`);
   run(`ACTIONS['wf-complete-qa-gaps']()`);
-  const wfAfter = J(`WORKFLOW_ENGINE.completionMatrix(AUTH.user)`);
-  ok('Executing CareLink AI QA completion reaches 100.0% patient registry completeness', wfAfter.global.gaps === 0, JSON.stringify(wfAfter.global));
+  ok('stale QA shortcut preserves patient fields without inventing evidence',run(`JSON.stringify(DB.db.patients[0])===__workflowPatient`));
   const aiAns = J(`AI.answer(AUTH.user, 'Prioritise my workflow and 100% data completion')`);
-  ok('CareLink AI assistant delivers prioritised role-pure workflow plan', /Smart Workflow/i.test(aiAns.text) && Array.isArray(aiAns.sources) && aiAns.sources.length >= 1);
+  ok('assistant refuses to present unvalidated workflow scores as completeness', /estimates.*paused/i.test(aiAns.text));
+
 });
 
 /* 8. Full 4-Step Live Host Setup -> Official Login -> Password Change -> Activate System Globally -> WhatsApp Sheet -> Demo Removal & County Urgent Requests */
@@ -434,14 +438,17 @@ test('11. Compiled standalone browser HTML bundle boots cleanly and renders Land
 
   const landingHtml = root.innerHTML;
   const appVer = vm.runInContext(`APP.version`, bctx);
-  ok('APP.version is 6.9.6 across CareLink OS', appVer === '6.9.6', `got=${appVer}`);
+  /* The version is read from the package, never pinned here: a release bumps it
+     in one place and every gate follows, instead of a suite failing on a
+     harmless version bump. */
+  ok(`APP.version is ${PKG_VERSION} across CareLink OS`, appVer === PKG_VERSION, `got=${appVer}`);
   ok('Compiled bundle opens in the white-led LOMAMO letterhead with the restored workflow graphic',
-    landingHtml.length > 5000 && landingHtml.includes('class="ld" data-front="1" data-theme="clinic" data-mode="light"') && landingHtml.includes('class="ld-scene-svg" role="img"') && (landingHtml.match(/data-workflow-node=/g)||[]).length === 8 && landingHtml.includes('--entry-relief-footer:#171717') && landingHtml.includes('v6.9.6') && /Sign in/i.test(landingHtml), `len=${landingHtml.length}`);
+    landingHtml.length > 5000 && landingHtml.includes('class="ld" data-front="1" data-theme="clinic" data-mode="light"') && landingHtml.includes('class="ld-scene-svg" role="img"') && (landingHtml.match(/data-workflow-node=/g)||[]).length === 8 && landingHtml.includes('--entry-relief-footer:#171717') && landingHtml.includes('v'+PKG_VERSION) && /Sign in/i.test(landingHtml), `len=${landingHtml.length}`);
 
   vm.runInContext(`APPX.screen = 'login'; render();`, bctx);
   const loginHtml = root.innerHTML;
-  ok('Compiled single-script bundle renders Sign-In page cleanly showing v6.9.6 · Schema 6',
-    loginHtml.length > 3000 && loginHtml.includes('class="lg6"') && loginHtml.includes('CareLink C-DIMS v6.9.6 · Schema 6') && /Sign in/i.test(loginHtml), `len=${loginHtml.length}`);
+  ok(`Compiled single-script bundle renders Sign-In page cleanly showing v${PKG_VERSION} · Schema 6`,
+    loginHtml.length > 3000 && loginHtml.includes('class="lg6"') && loginHtml.includes(`CareLink C-DIMS v${PKG_VERSION} · Schema 6`) && /Sign in/i.test(loginHtml), `len=${loginHtml.length}`);
 
   vm.runInContext(`APPX.screen = 'architecture'; render();`, bctx);
   const archHtml = root.innerHTML;
@@ -459,15 +466,17 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
 
   /* Pillar 1: Monday Management Meeting, Admin Assistant Secretary Desk & Post-Close AI Processing Engine */
   as('secretary.kisumu');
+  run(`MONDAY_PROC.ensureStore(); DB.db.mondayAgendas.push({id:'synthetic-agenda-v66',countyId:'kisumu',weekOf:'2026-10-26',title:'Synthetic meeting',pushedBy:'Synthetic secretary',chair:'Synthetic chair',venue:'Synthetic venue',items:[{time:'09:00',topic:'Synthetic agenda item',owner:'Synthetic lead'}]});`);
   const secDeskHtml = String(run(`MONDAY_PROC.render(AUTH.user, {tab:'secretary'})`));
   ok('Admin Assistant (secretary.kisumu) receives processed Master Agenda Pack & Minutes Recording Desk with custom template support',
     secDeskHtml.includes('Master Agenda') && secDeskHtml.includes('monday-minutes-save') && secDeskHtml.includes('monday-upload-minutes-tpl'));
 
+  const beforeEngine = String(run(`JSON.stringify({agendas:DB.db.mondayAgendas,proposals:DB.db.mondayProposals,plans:DB.db.mondayProcessedPlans})`));
   const procPlan = J(`MONDAY_PROC.runProcessingEngine({ countyId:'kisumu', weekOf:'2026-10-26', trigger:'test_close' }, AUTH.user)`);
-  ok('Closing Monday sitting triggers AI Meeting Processing Engine generating departmental operational plans & dispatches',
-    Boolean(procPlan && procPlan.id && Array.isArray(procPlan.deptDirectives) && procPlan.deptDirectives.length >= 3));
+  ok('Legacy automatic processing is paused and does not manufacture decisions or directives',
+    procPlan === null && beforeEngine === String(run(`JSON.stringify({agendas:DB.db.mondayAgendas,proposals:DB.db.mondayProposals,plans:DB.db.mondayProcessedPlans})`)));
   const engineHtml = String(run(`MONDAY_PROC.render(AUTH.user, {tab:'engine'})`));
-  ok('Monday AI Engine tab renders generated weekly operational directives', engineHtml.includes('Weekly Operational Directives') && engineHtml.includes('Meeting Processing Engine'));
+  ok('Monday legacy-processing tab explains the pause', engineHtml.includes('Legacy automatic processing paused') && engineHtml.includes('not proof of a decision'));
 
   /* Pillar 2: Zero Downward-Going Bars in Charts & Waterfall Visuals */
   const wfCheck = J(`(()=>{
@@ -498,16 +507,16 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
     const htmlDis = PAT_DISCHARGE.renderOfficialTemplateHTML(pDis, AUTH.user, 'discharge');
     const d120 = PAT_DISCHARGE.compileOfficialPdcaData(p120, AUTH.user, '120day');
     return {
-      has120Title: html120.includes('Patient PDCA 120-Day Report') && html120.includes('ESTIMATED DATE OF DISCHARGE'),
+      has120Title: html120.includes('Patient PDCA — Blank Template') && html120.includes('ESTIMATED DATE OF DISCHARGE'),
       hasDisTitle: htmlDis.includes('Patient PDCA Discharge Summary Report') && htmlDis.includes('CONFIRMED DATE OF DISCHARGE'),
       hasStages: ['cdims-stage-dx','cdims-stage-p','cdims-stage-d','cdims-stage-rx','cdims-stage-c','cdims-stage-a'].every(c => html120.includes(c) && htmlDis.includes(c)),
       mergeFieldsReady: Boolean(d120.patient_name && CARE_RULES.FIELDS.every(([key])=>typeof d120.fields[key]==='string') && Array.isArray(d120.challenges) && Array.isArray(d120.interventions) && Array.isArray(d120.treatments) && Array.isArray(d120.check_findings) && Array.isArray(d120.act_actions)),
       noInventedEvaluation: d120.status==='blank_template' && !d120.evaluatedAt && !d120.aim && !d120.fields.adherence && !d120.fields.labsStatus,
-      threePages: (html120.match(/class="care-template-page"/g)||[]).length===3
+      balancedSpreads: (html120.match(/class="care-template-page"/g)||[]).length===2
     };
   })()`);
-  ok('Supplied three-page PDCA format renders both modes and editable merge fields without fabricating an evaluation',
-    pdcaAudit.has120Title && pdcaAudit.hasDisTitle && pdcaAudit.hasStages && pdcaAudit.mergeFieldsReady && pdcaAudit.noInventedEvaluation && pdcaAudit.threePages, JSON.stringify(pdcaAudit));
+  ok('Source-mapped PDCA fields use balanced two-spread layout in both modes and editable merge fields without fabricating an evaluation',
+    pdcaAudit.has120Title && pdcaAudit.hasDisTitle && pdcaAudit.hasStages && pdcaAudit.mergeFieldsReady && pdcaAudit.noInventedEvaluation && pdcaAudit.balancedSpreads, JSON.stringify(pdcaAudit));
   const pdcaRegHtml = String(run(`renderPdca(AUTH.user)`));
   as('chief.admin');
   const intlHtml = String(run(`HANDOVER_PARTNERS.renderIntlMedical(AUTH.user, {})`));
@@ -564,15 +573,15 @@ test('12. 10-Pillar Overhaul: Monday AI Engine & Secretary Desk, Upright Baselin
     const govNav = navModel(govUser).flatMap(g => g.items.map(i => i.id));
 
     return {
-      mediaCustomized: mediaWf.includes('Media Storytelling Consent') && !mediaWf.includes('scoped clinical/ministry files'),
-      mcmCustomized: mcmWf.includes('Medical Case Manager SOAP') && mcmWf.includes('120-Day PDCA'),
-      customCustomized: customWf.includes('County Nutrition QA Officer') && /Custom Role Workflow &(amp;)? QA Hub/.test(customWf),
+      mediaCustomized: mediaWf.includes('Workflow quality estimates unavailable'),
+      mcmCustomized: mcmWf.includes('Workflow quality estimates unavailable'),
+      customCustomized: customWf.includes('Workflow quality estimates unavailable'),
       mediaNoPatients: !mediaNav.includes('patients') && !mediaNav.includes('clinicalmcm'),
       customScopedNav: !customNav.includes('finance') && !customNav.includes('staff') && !customNav.includes('studio'),
       govNoDraftsOrMsgs: !govNav.includes('drafts') && !govNav.includes('messages') && !govNav.includes('patients')
     };
   })()`);
-  ok('Smart Workflow/QA and Left-Pane Navigation are strictly customized per built-in & custom user-defined role (consoles remain unique role workspaces)',
+  ok('Unsafe workflow estimates are paused for built-in and custom roles; left-pane scope is preserved',
     roleUniqueness.mediaCustomized && roleUniqueness.mcmCustomized && roleUniqueness.customCustomized &&
     roleUniqueness.mediaNoPatients && roleUniqueness.customScopedNav && roleUniqueness.govNoDraftsOrMsgs, JSON.stringify(roleUniqueness));
 });

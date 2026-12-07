@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Defense in depth for Android versions that use full-backup-content rules.
+
+  This Capacitor wrapper has no approved encrypted per-account vault, offline
+  authorization, or recovery process. Do not copy WebView state, held work, or
+  future application files into cloud/device backup while those requirements
+  remain open. android:allowBackup="false" is the primary control; these
+  exclusions make the same intent explicit for backup-rule consumers.
+-->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>
