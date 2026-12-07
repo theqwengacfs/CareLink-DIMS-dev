@@ -2623,6 +2623,41 @@ function collectionWriteRefusal(state, sess, collection, patch = null) {
   return 'collection_authority_required';
 }
 
+/* A visit is what happened on a day, recorded by the person who was there, and
+   a form record is a sheet a patient or family signed. The generic path let any
+   clinical writer delete an encounter or move one - or a verified form - onto a
+   different patient. The patient record already refuses an identity rewrite and
+   the episode ledger refuses a patient re-bind; these collections had neither.
+   A delete is only half the hazard: the same writer who was refused the delete
+   of a verified form could still re-bind it, which silently credits one
+   patient's signed evidence to another.
+
+   So: an encounter cannot be deleted at all (there is no screen that does it),
+   and neither an encounter, a form record nor a document upload may be moved to
+   another patient or given another identifier. A form that was entered against
+   the wrong person is discarded - the existing lifecycle rule allows that for an
+   unverified form - and re-entered, which leaves a gap in numbering but no
+   evidence attached to the wrong household. Field edits are still accepted: a
+   correction trail for an edited record does not exist yet, and that is stated
+   as open rather than papered over. */
+const RECORD_BOUND_COLLECTIONS = new Set(['visits', 'encounters', 'formRecords', 'documents']);
+const UNDELETABLE_HISTORY = new Set(['visits', 'encounters']);
+function clinicalHistoryRefusal(patch, db) {
+  if (!patch || !RECORD_BOUND_COLLECTIONS.has(patch.c)) return '';
+  const rows = Array.isArray(db[patch.c]) ? db[patch.c] : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id));
+  if (!current) return '';
+  const isForm = patch.c === 'formRecords';
+  if (patch.del) return UNDELETABLE_HISTORY.has(patch.c) ? 'clinical_history_retained' : '';
+  const set = safeObject(patch.set);
+  const same = (a, b) => String(a == null ? '' : a) === String(b == null ? '' : b);
+  if (Object.hasOwn(set, 'patientId') && !same(set.patientId, current.patientId))
+    return isForm ? 'form_patient_rebind_denied' : 'clinical_record_rebind_denied';
+  if (Object.hasOwn(set, 'id') && !same(set.id, patch.id))
+    return isForm ? 'form_identity_rewrite_denied' : 'clinical_record_identity_rewrite_denied';
+  return '';
+}
+
 function clinicalPatchPolicy(patch, db, sess) {
   const current=(Array.isArray(db[patch.c])?db[patch.c]:[]).find(r=>r?.id===patch.id);
   const set=safeObject(patch.set), next={...(current||{}),...set};
@@ -2632,6 +2667,8 @@ function clinicalPatchPolicy(patch, db, sess) {
   if(patch.c==='dqIssues') return 'quality_command_required';
   if(careWorkflow.OWNED.includes(patch.c)||patch.c==='pdcas') return 'clinical_command_required';
   if(patch.c==='calendarEvents' && (current?.careReviewId || next.careReviewId || /pdca/i.test(String(current?.kind||'')+String(next.kind||'')) || next.source==='care-review')) return 'clinical_command_required';
+  const historyRefusal=clinicalHistoryRefusal(patch, db);
+  if (historyRefusal) return historyRefusal;
   if(patch.c!=='patients') return '';
   if(set.id && set.id!==patch.id) return 'immutable_patient_identity';
   const locked=['careCycleId','cycleStartedAt','enrolledAt','enrolDate','enrolledBy','enrolledDecisionAt','enrolmentOfficeConfirmed',
