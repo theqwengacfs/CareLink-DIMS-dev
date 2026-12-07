@@ -2559,8 +2559,35 @@ const SERVER_STATE_ONLY = new Set([
    server-owned list, with their own reasons. They are deliberately not named
    here, because a blanket refusal would break the admin screens that use them. */
 
+/* The permission catalogue is not application data. The generic patch path
+   accepted it from any signed-in account: `roles` carried no governing
+   capability, so one forged row could redefine a compiled role for every
+   console in the installation - a catalogue entry with `perms: ['*']` and a
+   `geo: 'global'` scope is a privilege escalation drawn on other people's
+   screens, and a forged delete removes a role they are working under. It had
+   teeth because the client resolves a role from the shared state *before* its
+   compiled catalogue; the server's own decisions use compiled role sets and
+   were not escalated, which is exactly why the two must not disagree. Nothing
+   legitimate is refused for `roles`: the only writer is the server-side setup
+   merge. `customRoles` is different - the development console's configuration
+   rollback restores it - so the system administrator keeps that path and
+   everyone else is refused by name. An explicit denial still applies. */
+function roleCatalogueRefusal(state, sess, collection) {
+  if (collection === 'roles') return 'role_catalogue_server_owned';
+  if (collection !== 'customRoles') return '';
+  const scope = principalScope(state, sess);
+  if (!SYSTEM_ADMIN_ROLES.has(scope.roleId)) return 'role_catalogue_authority_required';
+  const denied = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find((u) => u && String(u.username || '').toLowerCase() === scope.username)?.permOverrides?.deny;
+  if (Array.isArray(denied) && denied.some((p) => p === '*' || p === 'system.*' || p === 'role.manage'))
+    return 'role_catalogue_authority_required';
+  return '';
+}
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
   if (SERVER_STATE_ONLY.has(collection)) return 'server_state_not_client_owned';
+  const catalogueRefusal = roleCatalogueRefusal(state, sess, collection);
+  if (catalogueRefusal) return catalogueRefusal;
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
   if (cap === OWNER_ONLY) {

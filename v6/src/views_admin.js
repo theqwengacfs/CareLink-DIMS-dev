@@ -459,12 +459,18 @@ function renderUsers(user){
 }
 
 function renderRoles(user){
-  const roles = (DB.db.roles?.length? DB.db.roles : ROLES);
+  /* The list the capability checks actually use, not whatever rows arrived in
+     the shared state. A row that claims a compiled id is named below instead of
+     being displayed as if it were the configuration in force. */
+  const roles = RBAC.catalogue();
+  const shadowed = RBAC.shadowedCatalogueRows();
   const groups = [...new Set(Object.values(CAPS).map(c=>c.g))];
   return pageHead('Roles & permissions','Backend-enforced capability templates with geographic, departmental and record-level scope.',
     `<button class="btn btn-sm btn-ghost" data-act="export-matrix">${ic('download',14)} Export matrix</button>`)
   + `<div class="alert neutral" style="margin-bottom:16px">${ic('info',18)}<div><b>Separation of duties</b>
       <span class="small">The Chief System Administrator configures the platform but does not hold clinical authority by default. Audit is read-only. The Media & Information Governance function cannot restore a database unilaterally.</span></div></div>`
+  + (shadowed.length ? `<div class="alert warn" style="margin-bottom:16px" role="status">${ic('info',18)}<div><b>${shadowed.length} role row${shadowed.length===1?'':'s'} in the shared state ${shadowed.length===1?'was':'were'} ignored</b>
+      <span class="small">A row claiming a compiled role id (${esc([...new Set(shadowed.map(r=>r.id))].join(', '))}) cannot change that role here: the compiled catalogue defines it, the server never reads these rows for authority, and the generic write path now refuses them. The matrix below is the catalogue every check in this application actually uses.</span></div></div>` : '')
   + card('Role matrix', `<div class="tbl-wrap"><table class="tbl" style="min-width:900px">
       <thead><tr><th style="width:220px">Role</th><th>Scope</th>${groups.map(g=>`<th class="center" style="font-size:9.5px">${esc(g)}</th>`).join('')}<th class="right">Caps</th></tr></thead>
       <tbody>${roles.map(r=>{
