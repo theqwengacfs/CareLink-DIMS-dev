@@ -694,7 +694,7 @@ function renderPatients(user, params){
       <div class="reg-toolbar-main">
         <div class="reg-search">
           ${ic('search',16)}
-          <input class="input" placeholder="Search beneficiary name, CareLink code or CCC number..." value="${esc(params.q||'')}" data-filter="q" data-view="patients">
+          <input class="input" placeholder="Search beneficiary name, CareLink code or CCC number..." aria-label="Search the patient register" value="${esc(params.q||'')}" data-filter="q" data-view="patients">
         </div>
         <select class="input reg-select" data-filter="area" data-view="patients" aria-label="Filter by ministry area">
           <option value="">All ministry areas (${areas.length})</option>

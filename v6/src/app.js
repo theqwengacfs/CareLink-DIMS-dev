@@ -729,6 +729,45 @@ function renderOnboardingLegacy(){
 }
 
 /* ---------------- Shell ---------------- */
+/* Tab semantics, applied once to whatever a template drew.
+   Several views build their own rows of controls with `class="tab"`. To a
+   screen reader those were unlabelled buttons with no relationship to the panel
+   they switch, and no statement of which one is selected. Rather than ask every
+   template to remember, the shell marks them: role=tab and aria-selected from
+   the class it already carries. `aria-controls` is still absent where a view
+   does not publish a panel id, and no roving tabindex is applied, so this is
+   real improvement rather than complete ARIA tabs. */
+/* A label beside a field is not a label for a field. The dominant pattern in
+   this codebase is `<div class="field"><label>From</label><input ...>`, which
+   looks right and reads wrong: a screen reader announces an unnamed control,
+   and clicking the text does not focus it. This pass gives each such control an
+   id (when it has none) and points its label at it, once, for the whole page.
+   Controls that already carry aria-label/aria-labelledby, or whose label
+   already has `for`, are left untouched. Modals are rendered separately and are
+   not covered by this pass. */
+function labelFieldsIn(html){
+  let n = 0;
+  return String(html||'').replace(
+    /<div class="field"[^>]*>\s*<label(\s[^>]*)?>([\s\S]*?)<\/label>\s*<(input|select|textarea)([^>]*)>/g,
+    (whole, labelAttrs, labelText, tag, attrs) => {
+      if (/\bfor=/.test(labelAttrs || '')) return whole;
+      if (/aria-label=|aria-labelledby=/.test(attrs)) return whole;
+      if (/type="hidden"/.test(attrs)) return whole;
+      const id = (attrs.match(/\bid="([^"]+)"/) || [])[1] || `cl-field-${++n}`;
+      const withId = /\bid="/.test(attrs) ? attrs : `${attrs} id="${id}"`;
+      const cleanLabel = String(labelText || '').replace(/<[^>]+>/g, '').trim().slice(0, 80);
+      const labelled = cleanLabel ? ` for="${id}"` : ` for="${id}"`;
+      return `<div class="field"><label${labelAttrs || ''}${labelled}>${labelText}</label><${tag}${withId}>`;
+    });
+}
+function ariaTabsIn(html){
+  return String(html||'').replace(/<button([^>]*\bclass="[^"]*\btab\b[^"]*"[^>]*)>/g,(whole,attrs)=>{
+    if(/aria-selected=/.test(attrs))return whole;
+    const active=/(^|[\s"])active([\s"])/.test(attrs);
+    const role=/\brole="/.test(attrs)?'':` role="tab"`;
+    return `<button${attrs}${role} aria-selected="${active?'true':'false'}">`;
+  });
+}
 function renderShell(){
   const user = AUTH.user;
   const groups = navModel(user);
@@ -761,7 +800,7 @@ function renderShell(){
     qtabs:(typeof ROLE_CTX!=='undefined' && ROLE_CTX.heroQuickTabs) ? ROLE_CTX.heroQuickTabs(user) : [] };
   const roleHero = (typeof WORKSPACE_LAYOUTS!=='undefined' && WORKSPACE_LAYOUTS.renderHomeHero)
     ? WORKSPACE_LAYOUTS.renderHomeHero(user, heroCtx) : '';
-  return `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
+  const shell = `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
     ${paneOn? NAVP.html(user, here) : ''}${paneOn? `<button type="button" class="np-scrim" data-act="nav-close" aria-label="Close navigation" tabindex="${APPX.navOpen?'0':'-1'}" ${APPX.navOpen?'':'aria-hidden="true"'}></button>` : ''}
     <header class="topbar cbar ${railOn?'cbar-rail':'cbar-open'}" data-role="${esc(user.roleId)}" data-dept="${esc(role.dept||'exec')}">
       <img class="cb-logo" src="${window.LOGO||''}" alt="CareLink · LOMAMO Foundation">
@@ -815,6 +854,7 @@ function renderShell(){
       ${PAGER.bar(user, here)}</main>
     ${(typeof CALLING!=='undefined' && CALLING.incomingBanner) ? CALLING.incomingBanner() : ''}
   </div>`;
+  return labelFieldsIn(ariaTabsIn(shell));
 }
 var view='home';
 function viewCrumb(){

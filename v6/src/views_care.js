@@ -190,7 +190,7 @@ function renderConditions(user){
   ],profileRows,{emptyMsg:'No condition records are visible in your current scope and clearance.'});
 
   return `${pageHead('Condition register','Recorded condition review. Hosted sensitive-field authorization and historical data need further review.',
-      `<select class="input input-sm" data-filter="countyId" data-view="conditions" style="width:auto">
+      `<select class="input input-sm" aria-label="County" data-filter="countyId" data-view="conditions" style="width:auto">
         ${isGlobal(user)?`<option value="all" ${countyId==='all'?'selected':''}>Both counties</option>`:''}
         ${counties.map(c=>`<option value="${c.id}" ${countyId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}
       </select>`)}
@@ -542,7 +542,7 @@ function renderMessages(user, params={}){
           </div>
           <form class="msg-compose" data-form="message" id="msgForm">
             <input type="hidden" name="thread" value="${esc(active.thread)}">
-            <textarea class="input" name="text" id="msgComposeInput" rows="2" ${params.focusChat?'autofocus':''} placeholder="Write a professional coordination message to ${esc(threadLabel(active).title)} (no patient names, codes or phone numbers)..." required>${esc(prefillText)}</textarea>
+            <textarea class="input" name="text" id="msgComposeInput" aria-label="Message to the selected colleague or team" rows="2" ${params.focusChat?'autofocus':''} placeholder="Write a professional coordination message to ${esc(threadLabel(active).title)} (no patient names, codes or phone numbers)..." required>${esc(prefillText)}</textarea>
             <div class="col" style="gap:6px;justify-content:flex-end">
               <button class="btn btn-primary btn-sm" type="submit">${ic('send',13)} Send</button>
               <button class="btn btn-ghost btn-xs" type="button" data-act="msg-save-draft" data-thread="${esc(active.thread)}" data-title="${esc(threadLabel(active).title)}">Save Draft</button>
@@ -553,7 +553,7 @@ function renderMessages(user, params={}){
       <aside class="msg-side">
         ${card(`Direct Colleagues (${colleagues.length})`, `
           <div class="msg-filter-wrap" style="margin-bottom:8px">
-            <input class="input" type="search" placeholder="Search ${colleagues.length} staff to chat..." oninput="const q=this.value.toLowerCase();this.closest('.card-b').querySelectorAll('.msg-person-row').forEach(el=>{el.style.display=el.dataset.search.includes(q)?'flex':'none';});">
+            <input class="input" type="search" aria-label="Search colleagues to message" placeholder="Search ${colleagues.length} staff to chat..." oninput="const q=this.value.toLowerCase();this.closest('.card-b').querySelectorAll('.msg-person-row').forEach(el=>{el.style.display=el.dataset.search.includes(q)?'flex':'none';});">
           </div>
           <div class="col msg-people-scroll" style="gap:6px">${colleagues.map(u=>`
           <div class="row msg-person-row" data-search="${esc((u.name+' '+(roleObj(u.roleId)?.name||'')+' '+u.username).toLowerCase())}">

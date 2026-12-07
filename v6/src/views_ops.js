@@ -161,7 +161,7 @@ function renderFinance(user, params){
   const colours = typeof chartColours==='function' ? chartColours(activeRows.length||6) : CHART_PALETTE;
   return pageHead('Expenditure & Financial Position', `${e.period.label} · ${countyName(e.countyId)||'All authorised counties'}`,
     `<div class="row" style="gap:8px;flex-wrap:wrap">
-      ${roleObj(user.roleId)?.scope?.geo==='global'?`<select class="input" style="width:auto" data-filter="county" data-view="finance">
+      ${roleObj(user.roleId)?.scope?.geo==='global'?`<select class="input" aria-label="County" style="width:auto" data-filter="county" data-view="finance">
         <option value="all">All counties</option>${COUNTIES.map(c=>`<option value="${c.id}" ${params.county===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`:''}
       <button class="btn btn-sm ${tblMode?'btn-primary':'btn-ghost'}" data-act="toggle-chart-table-mode">${ic('columns',14)} ${tblMode?'Charts & tables view':'View all as tables'}</button>
       ${RBAC.has(user,'admin.ops')?`<button class="btn btn-sm btn-ghost" data-act="go" data-v="adminops">${ic('calendar',14)} Admin Operations & 9th Statutory</button>`:''}

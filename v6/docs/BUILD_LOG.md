@@ -14,6 +14,20 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5y — group A: a label beside a field is now a label for it, and every tab is announced
+
+### Release notes
+
+- **Two rendering passes, applied to the whole shell.** Every page in this codebase assembled its own rows of `class="tab"` controls and its own `<div class="field"><label>…</label><input>` blocks. Both looked right and read wrong: a screen reader met unnamed fields and unlabelled buttons with no statement of which view was selected. The shell now marks tab controls with `role="tab"` and `aria-selected` (from the `active` class each view already sets), and points each field's label at its control (`for`/`id`), leaving alone anything that already had a `for`, an `aria-label` or an `aria-labelledby`. Hidden inputs are not labelled.
+- **A structural audit with a fixed floor.** `v6/test/accessibility-audit.js` renders the real shell for **every demo account across 65 views** (6,231 pages in this run) and asserts: no page repeats an element id, every field has a label, every button has an accessible name, every image has an alt, and every tab says it is a tab and whether it is selected. It also proves the two passes leave existing correct markup untouched and rename no action.
+- **Three real defects fixed in place, not papered over by the pass.** The patient-register search box, the Settings account switches (the two `select`s and the demonstration-badge toggle) and the three inline fields on the Messages, Conditions, Finance and Import pages had no programmatic label at all; they now carry one. `personalToggle()` takes the setting's name so a switch is never anonymous.
+
+### Build notes
+
+- **Evidence.** The suite is in `test:all` and reports its own coverage (`6231 pages, 705142 buttons, 8140 fields`). Negative controls, each run and reverted: removing the label pass fails "every field has a label…" naming the households/costing/governance fields; removing the tab pass fails "every tab is announced…" naming the sheet nav's 37 tabs. Both restored, audit re-run green.
+- **Also re-validated.** `views.js` (5,154 renders), `wiring.js` (every emitted control still has a handler; the passes add no action), `v64.js` (79/79), `smoke.js` (25).
+- **Deliberately not claimed.** This sandbox has no browser engine, so nothing here measures **contrast as painted, real screen-reader output, keyboard order in a browser, 200%/400% zoom and reflow, touch-target geometry, or any device**. Those remain unmeasured, and the test's own header says so. Modals are rendered by a separate path and are not covered by either pass. `aria-controls` and roving tabindex are still absent: the panels have no published ids, so claiming a full ARIA tab pattern would be false.
+
 ## v6.11.5x — group A: a special budget line is versioned, and the spend behind it is summed
 
 ### Release notes
