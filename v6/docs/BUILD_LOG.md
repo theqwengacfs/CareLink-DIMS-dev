@@ -14,6 +14,21 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5q — group A: the care-cycle file is sealed, citable and its access history is append-only
+
+### Release notes
+
+- **A care-cycle file is now an issued document, not a fresh calculation.** Each open seals a manifest with an id, a per-patient version, a SHA-256 digest over its content and a named issuer (account, role, device). Issuing the same patient again makes version 2 and leaves version 1 exactly as it was, so a file that was discussed in a meeting can be cited and re-read later without the record having quietly moved underneath it.
+- **Re-opening is by id, and refuses to serve an altered file.** `GET /api/care/cycle-file?id=…` returns the stored payload only while its digest verifies. A stored file that no longer matches its digest is refused with `409 cycle_file_integrity_failed`, the altered content is not served, and the attempt is recorded — in the access history and in the audit trail.
+- **The access history is append-only and attributable.** Every open records the manifest, person, role, device, time and outcome, with a sequence number and a hash chain (`prevHash` → `hash`). An altered, reordered or removed entry stops both issuing and re-opening with `503 cycle_file_audit_integrity_failed` rather than continuing from a laundered history. A pre-existing, unchained history from an older build is sealed into the first chained entry, so it too cannot be edited afterwards; the number of unchained entries is reported rather than hidden.
+- **Nothing is claimed that was not saved.** If the sealed file and its access entry cannot be saved to the shared source, the issue fails with `503 cycle_file_not_saved` instead of handing back a file the source does not hold. Attempts by somebody outside the patient scope remain a 404 and write no access entry, so the endpoint is not an existence oracle.
+
+### Build notes
+
+- **Evidence.** New `v6/test/cycle-file-sealing.mjs` (29 checks, in `test:all`) drives the real handler behind the clinical fixture: issue, re-issue, re-open by id, scope refusal, attribution of each access entry, chain order and sequence, a tampered payload (refused, recorded, not served), an altered entry (issue refused), a removed entry (re-open refused), and the legacy-prefix seal. `v6/test/cycle-file-api.mjs` still passes unchanged.
+- **Negative controls, each run and reverted.** Removing the digest comparison serves the altered file (`200`) and fails "a stored file that no longer matches its digest is refused"; removing the chain check in the write path fails "an altered access entry stops a new file being issued". Both restored, suite re-run green.
+- **Not acceptance.** There is no archive/WORM storage, no signature or timestamping authority, no retention schedule enforcement and no independent custodian: this is a digest and a chain inside the same database, and an operator able to rewrite the whole document could rewrite both together. The chain is verified on every access, which is bounded at 5,000 entries and refuses rather than truncates at that limit. Real clinical content and a real archive were not used.
+
 ## v6.11.5p — group A: search and assistant results are records, and an acknowledgement is only a receipt once the host has it
 
 ### Release notes
