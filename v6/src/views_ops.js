@@ -950,6 +950,11 @@ function renderReportView(user, params){
   const countyId = reportCountyForUser(user,rec?rec.countyId:params.countyId);
   const tblMode = (typeof isChartTableMode==='function' && isChartTableMode());
   let html;
+  /* True only when an archived report has no verified preserved copy, so the
+     page is current data wearing a historical title. The note below is gated on
+     this rather than on "is it archived", which is what made a verified
+     preserved report carry a live-reconstruction warning. */
+  let reconstruction = false;
   if(rec){
     /* An archived report is shown as the document that was issued, provided its
        content still matches the hash stored with it. A report whose preserved
@@ -957,13 +962,13 @@ function renderReportView(user, params){
        reason - it is never presented as the issued document. */
     const preserved = REPORTS.preserved(rec);
     if(preserved.ok){
-      html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
       html = preserved.html.replace('<div class="report-doc" id="reportDoc"',
         `<div class="report-doc" id="reportDoc" data-preserved="true" data-sha256="${preserved.sha256}"`);
       html = html.replace('<div class="rpt-body-flow">',
         `<div class="alert info" data-preserved-note="true" style="margin:10px 0"><b>Preserved report</b>
           <span class="small">· generated ${fmtDateTime(rec.generatedAt)} · v${rec.version} · content hash ${esc(preserved.sha256.slice(0,16))}… verified. This is the document as issued, not a reconstruction.</span></div><div class="rpt-body-flow">`);
     }else{
+      reconstruction = true;
       html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
       html = html.replace('<div class="report-doc" id="reportDoc"',
         `<div class="report-doc" id="reportDoc" data-preserved="false"><p data-reconstruction-reason="${esc(preserved.code||'report_snapshot_absent')}"><strong>Live reconstruction:</strong> ${esc(preserved.reason||'no preserved copy is stored')} This is current data, not a preserved historical report.</p>`);
@@ -983,5 +988,5 @@ function renderReportView(user, params){
         <button class="btn btn-sm ${tblMode?'btn-primary':'btn-ghost'}" data-act="toggle-chart-table-mode">${ic('columns',14)} ${tblMode?'Show Charts & Tables':'Tables Only'}</button>
         ${exportMenu}
       </div>
-    </div>${rec?'<div class="note no-print" style="margin-bottom:12px">This is a live reconstruction using current data, not a preserved copy of the report at generation time.</div>':''}${html}`;
+    </div>${reconstruction ? '<div class="note no-print" style="margin-bottom:12px">This is a live reconstruction using current data, not a preserved copy of the report at generation time.</div>' : ''}${html}`;
 }
