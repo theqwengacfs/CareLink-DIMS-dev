@@ -331,19 +331,46 @@ function renderAudit(user){
 function renderHistory(user){
   if(AUDIT.verify().unavailable) return pageHead('Audit trail','Shared audit history is withheld pending privacy review.')+
     note('The shared history and its integrity cannot be inspected here. Withheld does not mean that there are no entries.');
-  const rows = repo.auditLog(user);
-  return pageHead('Audit trail','Append-only and hash-chained. No role may edit or delete an entry.',
+  /* The same event can arrive twice: once as the row the browser reported and
+     once as the stamped copy the server stored. The attributable copy is the
+     one shown, so a reader does not see one event as two. */
+  const raw = repo.auditLog(user);
+  const attributed = new Set(raw.filter(a=>a && a.source).map(a=>`${a.seq}|${a.hash}`));
+  const seen = new Set();
+  const rows = raw.filter(a=>{
+    if(!a) return false;
+    /* Only a row with both chain fields identifies one event; a malformed
+       legacy row without them is shown as its own entry, never collapsed. */
+    if(a.seq===undefined || a.hash===undefined) return true;
+    const pair = `${a.seq}|${a.hash}`;
+    if(seen.has(pair)) return false;
+    if(!a.source && attributed.has(pair)) return false;
+    seen.add(pair); return true;
+  });
+  /* Only a named person can be "named by the reporter": rows that say
+     'system' or 'anonymous' are not a person being misattributed. */
+  const namedPerson = (a) => Boolean(a.actor && a.actor!==a.submittedBy &&
+    (DB.db.users||[]).some(u=>u && (u.id===a.actor || u.username===a.actor)));
+  const count = (kind) => rows.filter(a=>a.source===kind).length;
+  const legacy = rows.filter(a=>!a.source).length;
+  const origin = (a)=> a.source==='server'
+    ? badge('Recorded by the server','b-ok','nodot')
+    : a.source==='client'
+      ? `<span class="small">${esc(userName(a.submittedBy||'unknown').replace(/^Demo - /,''))}<br><span class="xs muted">self-reported</span></span>`
+      : `<span class="xs muted">origin not recorded</span>`;
+  return pageHead('Audit trail','Append-only and hash-chained. No role may edit or delete an entry. An actor named in a self-reported row is that reporter\'s claim, not the server\'s finding.',
     `<button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('lock',14)} Verify chain</button>`)
   + card('', table([
       {label:'Seq',cls:'num',render:a=>`<span class="mono xs">${a.seq}</span>`},
       {label:'Time',render:a=>`<span class="small">${fmtDateTime(a.ts)}</span>`},
-      {label:'Actor',render:a=>`<span class="small">${esc(userName(a.actor).replace(/^Demo - /,''))}</span>`},
+      {label:'Actor',render:a=>`<span class="small">${esc(userName(a.actor).replace(/^Demo - /,''))}${a.source==='client'&&namedPerson(a)?'<br><span class="xs muted">named by the reporter</span>':''}</span>`},
+      {label:'Origin',render:origin},
       {label:'Action',render:a=>badge(a.action,a.action.includes('denied')||a.action.includes('failed')?'b-crit':a.action.includes('auth')?'b-info':'b-neutral','nodot')},
       {label:'Entity',render:a=>`<span class="mono xs">${esc(a.entity)}${a.entityId!=='-'?':'+esc(a.entityId):''}</span>`},
       {label:'Detail',render:a=>`<span class="small muted">${esc(a.detail)}</span>`},
       {label:'Hash',render:a=>`<span class="mono xs muted">${esc(a.hash)}</span>`}
     ], rows.slice(0,80)),
-    {foot:`<span>${ic('lock',13)} ${rows.length} entries · each hash covers the previous entry, so tampering breaks the chain.</span>`});
+    {foot:`<span>${ic('lock',13)} ${rows.length} entries · ${count('server')} recorded by the server · ${count('client')} self-reported by the session that submitted them · ${legacy} without an origin (written before entries were stamped). Each hash covers the previous entry, so tampering breaks the chain.</span>`});
 }
 
 function renderSecurity(user){
