@@ -40,7 +40,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(c.run('SYNC._clinicalBusy'),true);assert.equal(c.requests.length,1);
   const second=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-second-click')`);assert.equal(second.ok,false);
   await c.run('SYNC.tick()');assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(await c.run('SYNC.attemptOutbox()'),false);await c.run('SYNC.push()');
-  assert.equal(c.requests.length,1);put.resolve(reply({ok:true,rev:13,rejected:[]}));await microtasks();
+  assert.equal(c.requests.length,1);put.resolve(reply({ok:true,rev:13,appliedCount:1,rejected:[]}));await microtasks();
   assert.equal(c.requests.length,2);assert.equal(c.requests[1].url,'api/care/command');
   post.resolve(reply({ok:true,rev:14,patches:[]}));assert.equal((await first).ok,true);assert.equal(c.run('SYNC._clinicalBusy'),false);
  });
@@ -65,31 +65,54 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
  });
  await check('host refusals inside HTTP200 stay unsaved and stop clinical preflight',async()=>{
   const c=hosted();c.run(`DB.db.visits[0].notes='Synthetic refused visit';APPX.dirty=true;`);
-  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:true,rev:13,rejected:[{c:'visits',id:'synthetic-v1',reason:'clinical_scope_denied'}]});};
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:true,rev:13,appliedCount:0,rejected:[{c:'visits',id:'synthetic-v1',reason:'clinical_scope_denied'}]});};
   const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-refused-preflight')`);
   assert.equal(r.ok,false);assert.equal(c.requests.length,1);assert.equal(c.requests[0].url,'api/state');assert.equal(c.run('SYNC.patches().length'),1);assert.equal(c.run('APPX.dirty'),true);assert.equal(c.run('SYNC._clinicalBusy'),false);
  });
- await check('a refused settings row remains unsaved without stranding newer accessibility preferences',async()=>{
+ await check('a refusal pauses queued accessibility edits rather than retrying an uncertain batch',async()=>{
   const c=hosted(),first=deferred();let puts=0;
   c.run(`DB.db.settings.syntheticRefused='Synthetic settings change';DB.db.personalPrefs[AUTH.user.id]={wtheme:'harbour'};APPX.dirty=true;`);
-  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});if(++puts===1)return first.promise;return reply({ok:true,rev:14,rejected:[{c:'settings',id:'settings',reason:'chief_configuration_required'}]});};
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});puts++;return first.promise;};
   const saving=c.run('SYNC.push()');
   c.run(`DB.db.personalPrefs[AUTH.user.id].font='editorial';DB.db.personalPrefs[AUTH.user.id].textScale=110;`);
   const queued=c.run('SYNC.push()');first.resolve(reply({ok:true,rev:13,rejected:[{c:'settings',id:'settings',reason:'chief_configuration_required'}]}));
-  await Promise.all([saving,queued]);assert.equal(puts,2,'queued edits are sent once; refusals alone do not loop');
-  const second=JSON.parse(c.requests[1].opts.body).patches.find(p=>p.c==='personalPrefs');assert.equal(second.set.font,'editorial');assert.equal(second.set.textScale,110);
-  assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='settings').length`),1);assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='personalPrefs').length`),0);assert.equal(c.run('APPX.dirty'),true);
+  await Promise.all([saving,queued]);assert.equal(puts,1,'the refused batch and later edits are not automatically resent');
+  assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='settings').length`),1);assert.equal(c.run(`SYNC.patches().filter(p=>p.c==='personalPrefs').length`),1);
+  assert.equal(c.run(`SYNC.loadOutbox().patches.some(p=>p.c==='personalPrefs' && p.set.font==='editorial')`),true);
+  assert.equal(c.run('APPX.dirty'),true);assert.match(c.run('SYNC.message'),/paused/);
  });
  await check('full refresh waits for an already-started ordinary save instead of failing first-login reconciliation',async()=>{
   const c=hosted(),put=deferred();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return put.promise;};
   c.run(`DB.db.visits[0].notes='Synthetic just-saved note';`);const saving=c.run('SYNC.push()');
   const refreshing=c.run(`SYNC.pullFull({inlineState:{db:DB.db,rev:13}})`);await microtasks();assert.equal(c.run('SYNC._inflight'),true);
-  put.resolve(reply({ok:true,rev:13,rejected:[]}));await saving;assert.equal(await refreshing,true);assert.equal(c.run('DB.db.visits[0].notes'),'Synthetic just-saved note');
+  put.resolve(reply({ok:true,rev:13,appliedCount:1,rejected:[]}));await saving;assert.equal(await refreshing,true);assert.equal(c.run('DB.db.visits[0].notes'),'Synthetic just-saved note');
  });
  await check('held work blocks office decisions without changing the outbox or issuing network requests',async()=>{
   const c=hosted();c.run(`DB.db.visits[0].notes='Synthetic already held';SYNC.holdWork();`);const before=c.ctx.localStorage.getItem('carelink.sync.outbox');
   const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-held-preflight')`);
   assert.equal(r.ok,false);assert.equal(c.requests.length,0);assert.equal(c.ctx.localStorage.getItem('carelink.sync.outbox'),before);assert.equal(c.run('SYNC._clinicalBusy'),false);
+ });
+ await check('unreadable legacy work and failed retention block office decisions and admin refresh',async()=>{
+  for(const mode of ['malformed','denied','failed-retention']){
+   const c=hosted(),storage=c.ctx.localStorage,raw='{synthetic malformed box';
+   if(mode==='malformed')storage.setItem('carelink.sync.outbox',raw);
+   if(mode==='denied'){const get=storage.getItem;storage.getItem=(key)=>{if(key==='carelink.sync.outbox')throw Error('synthetic read denied');return get(key);};}
+   if(mode==='failed-retention')c.run('SYNC._outboxStorageFailed=true');
+   const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-unreadable-preflight')`);
+   assert.equal(r.ok,false);assert.match(r.msg,/unconfirmed|cannot be checked/);assert.equal(c.requests.length,0);assert.equal(c.run('SYNC._clinicalBusy'),false);
+   c.run(`SYNC.pullFull=async()=>{__refreshCalls++;return true};`);c.ctx.__refreshCalls=0;
+   await c.run(`ENTRY_ADMIN.refreshAfterWrite({rev:13})`);assert.equal(c.ctx.__refreshCalls,0);
+   if(mode==='malformed')assert.equal(storage.getItem('carelink.sync.outbox'),raw);
+  }
+ });
+ await check('a legacy read failure during preflight stops the subsequent office command',async()=>{
+  const c=hosted(),put=deferred();c.run(`DB.db.visits[0].notes='Synthetic pending work';APPX.dirty=true;`);
+  c.ctx.__transport=(url,opts)=>{c.requests.push({url,opts});return put.promise;};
+  const result=c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-read-failure-during')`);
+  assert.equal(c.requests.length,1);const storage=c.ctx.localStorage,get=storage.getItem;
+  storage.getItem=(key)=>{if(key==='carelink.sync.outbox')throw Error('synthetic denied');return get(key);};
+  put.resolve(reply({ok:true,rev:13,rejected:[]}));
+  const r=await result;assert.equal(r.ok,false);assert.equal(c.requests.length,1);assert.equal(c.run('SYNC._clinicalBusy'),false);
  });
  await check('response-loss retry uses the same request ID; receipt-only replay does not skip the missing decision',async()=>{
   const c=hosted();let attempts=0;c.ctx.__transport=async(url,opts)=>{
@@ -102,10 +125,180 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(JSON.parse(c.requests[0].opts.body).requestId,JSON.parse(c.requests[1].opts.body).requestId);
   await c.run('SYNC.tick()');assert.equal(c.requests[2].url,'api/state?since=12');assert.equal(c.run('DB.db.patients[0].careCycleId'),'synthetic-committed-cycle');assert.equal(c.run('SYNC.rev'),13);
  });
+ await check('clinical uncertainty blocks new actions and retries the exact original serialized request',async()=>{
+  const c=hosted();let attempt=0;
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});if(++attempt===1)throw Error('Synthetic lost response');
+   if(attempt===2)return reply({ok:false,code:'clinical_version_conflict'},409);
+   return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});};
+  const first=await c.run(`CARE_REVIEW.command('monday_draw',{patientId:'synthetic-p1',week:'2026-11-23'},'synthetic-draw-id')`);
+  assert.equal(first.code,'clinical_unconfirmed');assert.equal(c.run('CARE_REVIEW.clinicalPending()'),true);
+  assert.equal(c.run('SYNC.transitionWorkAtRisk()'),true);assert.match(c.run('CARE_REVIEW.clinicalRetryNotice()'),/care-retry-command/);
+  assert.equal((await c.run(`CARE_REVIEW.command('monday_draw',{patientId:'synthetic-p1',week:'2026-11-30'},'other-id')`)).code,'clinical_pending');
+  assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'other-id')`)).code,'clinical_pending');assert.equal(c.requests.length,1);
+  assert.equal((await c.run('CARE_REVIEW.retryClinical()')).code,'clinical_unconfirmed');
+  const r=await c.run('CARE_REVIEW.retryClinical()');assert.equal(r.duplicate,true);assert.equal(c.run('SYNC.pendingRemote'),true);
+  assert.equal(c.requests[0].opts.body,c.requests[1].opts.body);assert.equal(c.requests[1].opts.body,c.requests[2].opts.body);
+  assert.equal(c.run('CARE_REVIEW.clinicalPending()'),false);
+ });
+ await check('clinical malformed success retains the slot; definitive first refusal releases it',async()=>{
+  const c=hosted();let attempt=0;c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});
+   if(++attempt===1)return reply({ok:false,code:'clinical_scope_denied'},403);
+   if(attempt===2)return reply({ok:true,rev:13});return reply({ok:true,rev:13,patches:[]});};
+  assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-first')`)).code,'clinical_scope_denied');
+  assert.equal(c.run('CARE_REVIEW.clinicalPending()'),false);
+  assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-second')`)).code,'command_response_incomplete');
+  assert.equal(c.run('CARE_REVIEW.clinicalPending()'),true);assert.equal((await c.run('CARE_REVIEW.retryClinical()')).ok,true);
+  assert.equal(c.requests[1].opts.body,c.requests[2].opts.body);
+ });
+ await check('pending clinical request cannot cross a session, scope or offline preview boundary',async()=>{
+  const c=hosted();c.run(`AUTH.session={id:'original'};globalThis.__clinicalOriginal=AUTH.session;`);
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});throw Error('Synthetic loss');};
+  await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-private')`);
+  c.run(`AUTH.session={id:'replacement'};`);assert.equal(c.run('CARE_REVIEW.clinicalCanRetry()'),false);
+  assert.equal((await c.run('CARE_REVIEW.retryClinical()')).ok,false);
+  c.run(`AUTH.session=__clinicalOriginal;AUTH.user.countyId='homabay';`);assert.equal(c.run('CARE_REVIEW.clinicalCanRetry()'),false);
+  c.run(`SYNC.storeToken(null);DB.db.meta.label='synthetic';DB.db.patients=[];`);
+  assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'another')`)).code,'clinical_pending');
+  assert.equal((await c.run(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'synthetic-p1'})`)).code,'clinical_pending');
+  assert.equal(c.requests.length,1);
+ });
+ await check('clinical payload is snapshotted before asynchronous preflight',async()=>{
+  const c=hosted(),put=deferred(),post=deferred();
+  c.run(`DB.db.visits.push({id:'synthetic-dirty-clinical'});APPX.dirty=true;globalThis.__clinicalPayload={patientId:'synthetic-p1',note:'Synthetic initial'};`);
+  c.ctx.__transport=(url,opts)=>{c.requests.push({url,opts});return opts?.method==='PUT'?put.promise:post.promise;};
+  const action=c.run(`CARE_REVIEW.command('enrol_fresh',__clinicalPayload,'synthetic-captured')`);
+  c.run(`__clinicalPayload.note='Synthetic changed';`);put.resolve(reply({ok:true,rev:13,rejected:[]}));await microtasks();
+  assert.equal(JSON.parse(c.requests[1].opts.body).payload.note,'Synthetic initial');post.reject(Error('Synthetic lost'));await action;
+  assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',__clinicalPayload,'new')`)).code,'clinical_pending');
+ });
  await check('intervening revisions are polled rather than skipped after a successful command',async()=>{
   const c=hosted();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return url==='api/care/command'?reply({ok:true,rev:14,patches:[{c:'patients',id:'synthetic-p1',set:{status:'active'}}]}):reply({ok:true,rev:14,patches:[{c:'patients',id:'synthetic-p2',set:{notes:'Synthetic other device decision'}},{c:'patients',id:'synthetic-p1',set:{status:'active'}}]});};
   await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-revision-gap')`);assert.equal(c.run('SYNC.rev'),12);
   await c.run('SYNC.tick()');assert.equal(c.requests[1].url,'api/state?since=12');assert.equal(c.run('DB.db.patients[1].notes'),'Synthetic other device decision');
+ });
+ await check('devotion lost response retains an exact request across new clicks and later refusals',async()=>{
+  const c=hosted();let attempt=0;c.ctx.__transport=async(url,opts)=>{
+   c.requests.push({url,opts});attempt++;
+   if(attempt===1)throw Error('Synthetic response lost');
+   if(attempt===2)return reply({ok:false,code:'devotion_conflict',error:'Synthetic conflict'},409);
+   return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});
+  };
+  const first=await c.run(`CARE_REVIEW.command('share',{countyId:'kisumu',date:'2026-11-23',version:1},'synthetic-first-id','devotion')`);
+  assert.equal(first.code,'devotion_unconfirmed');assert.equal(c.run('CARE_REVIEW.devotionPending()'),true);
+  const different=await c.run(`CARE_REVIEW.command('share',{countyId:'kisumu',date:'2026-11-23',version:2},'synthetic-new-id','devotion')`);
+  assert.equal(different.code,'devotion_pending');assert.equal(c.requests.length,1);
+  const another=await c.run(`CARE_REVIEW.command('generate',{countyId:'kisumu',year:2026},'synthetic-new-id','devotion')`);
+  assert.equal(another.code,'devotion_pending');assert.equal(c.requests.length,1);
+  const refused=await c.run(`CARE_REVIEW.command('share',{countyId:'kisumu',date:'2026-11-23',version:1},'synthetic-new-id','devotion')`);
+  assert.equal(refused.code,'devotion_unconfirmed');assert.equal(c.run('CARE_REVIEW.devotionPending()'),true);
+  const last=await c.run('CARE_REVIEW.retryDevotion()');assert.equal(last.duplicate,true);assert.match(last.msg,/Refresh/);
+  assert.equal(c.run('CARE_REVIEW.devotionPending()'),false);assert.equal(c.run('SYNC.pendingRemote'),true);
+  assert.equal(c.requests.length,3);assert.equal(c.requests[0].opts.body,c.requests[1].opts.body);assert.equal(c.requests[1].opts.body,c.requests[2].opts.body);
+  assert.equal(JSON.parse(c.requests[2].opts.body).requestId,'synthetic-first-id');
+ });
+ await check('Share click retry reuses the original ID and a receipt-only replay asks for refresh',async()=>{
+  const c=hosted();let attempt=0;
+  c.run(`globalThis.__toasts=[];toast=(...args)=>__toasts.push(args);render=()=>{};`);
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});if(++attempt===1)throw Error('Synthetic lost share');
+   return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});};
+  await c.run(`ACTIONS['devotion-share']({county:'kisumu',date:'2026-11-23',version:'1'})`);
+  assert.equal(c.run('__toasts[0][0]'),'Share not confirmed');
+  assert.match(c.run('MONDAY_PROC.devotionRetryNotice()'),/data-act="devotion-retry"/);
+  await c.run(`ACTIONS['devotion-share']({county:'kisumu',date:'2026-11-23',version:'1'})`);
+  assert.equal(c.requests[0].opts.body,c.requests[1].opts.body);assert.equal(c.run('__toasts[1][0]'),'Earlier action recognized');
+  assert.match(c.run('__toasts[1][1]'),/Refresh/);assert.equal(c.run('CARE_REVIEW.devotionPending()'),false);
+ });
+ await check('definitive initial devotion refusal releases the slot, while malformed success retains it',async()=>{
+  const c=hosted();let attempt=0;c.ctx.__transport=async(url,opts)=>{
+   c.requests.push({url,opts});attempt++;
+   if(attempt===1)return reply({ok:false,code:'devotion_policy_denied',error:'Synthetic refusal'},400);
+   if(attempt===2)return reply({ok:true,rev:13});
+   return reply({ok:true,rev:13,patches:[]});
+  };
+  const first=await c.run(`CARE_REVIEW.command('save',{countyId:'kisumu',date:'2026-11-23',version:0},'synthetic-refusal-id','devotion')`);
+  assert.equal(first.code,'devotion_policy_denied');assert.equal(c.run('CARE_REVIEW.devotionPending()'),false);
+  const next=await c.run(`CARE_REVIEW.command('save',{countyId:'kisumu',date:'2026-11-23',version:0},'synthetic-malformed-id','devotion')`);
+  assert.equal(next.code,'command_response_incomplete');assert.equal(c.run('CARE_REVIEW.devotionPending()'),true);
+  assert.equal((await c.run(`CARE_REVIEW.command('save',{countyId:'kisumu',date:'2026-11-23',version:0,reference:'changed'},'synthetic-altered-id','devotion')`)).code,'devotion_pending');
+  assert.equal(c.requests.length,2);assert.equal((await c.run('CARE_REVIEW.retryDevotion()')).ok,true);
+  assert.equal(c.requests[1].opts.body,c.requests[2].opts.body);assert.equal(c.run('CARE_REVIEW.devotionPending()'),false);
+ });
+ await check('unrecognized HTTP refusals remain uncertain rather than proving no commit',async()=>{
+  const c=hosted();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code:'http_400',error:'Synthetic gateway refusal'},400);};
+  const result=await c.run(`CARE_REVIEW.command('share',{countyId:'kisumu',date:'2026-11-23',version:1},'synthetic-proxy-id','devotion')`);
+  assert.equal(result.code,'devotion_unconfirmed');assert.equal(c.run('CARE_REVIEW.devotionPending()'),true);
+  const again=await c.run(`CARE_REVIEW.command('generate',{countyId:'kisumu',year:2026},'synthetic-other','devotion')`);
+  assert.equal(again.code,'devotion_pending');assert.equal(c.requests.length,1);
+ });
+ await check('pending devotion payload is isolated from switched sessions and changed scopes',async()=>{
+  const c=hosted();c.run(`AUTH.session={id:'original'};globalThis.__originalSession=AUTH.session;`);
+  c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});throw Error('Synthetic lost response');};
+  await c.run(`CARE_REVIEW.command('monday_minutes',{countyId:'kisumu',week:'2026-11-23',version:0,customNotes:'Synthetic private'},'synthetic-private-id','devotion')`);
+  c.run(`AUTH.session={id:'replacement'};`);assert.equal(c.run('CARE_REVIEW.devotionCanRetry()'),false);
+  assert.equal((await c.run('CARE_REVIEW.retryDevotion()')).ok,false);
+  assert.equal((await c.run(`CARE_REVIEW.command('monday_minutes',{countyId:'kisumu',week:'2026-11-23',version:0,customNotes:'Synthetic private'},'synthetic-new-session','devotion')`)).code,'devotion_pending');
+  assert.equal(c.requests.length,1);
+  c.run(`AUTH.session=__originalSession;AUTH.user.countyId='homabay';`);assert.equal(c.run('CARE_REVIEW.devotionCanRetry()'),false);
+  c.run(`SYNC.storeToken(null);DB.db.meta.synthetic=true;DB.db.meta.label='synthetic';DB.db.patients=[];`);
+  assert.equal((await c.run(`CARE_REVIEW.command('monday_minutes',{countyId:'kisumu',week:'2026-11-23',version:0},'synthetic-offline','devotion')`)).code,'devotion_pending');
+  assert.equal(c.requests.length,1);
+ });
+ await check('devotion payload is captured before an asynchronous preflight',async()=>{
+  const c=hosted(),put=deferred(),post=deferred();
+  c.run(`DB.db.visits.push({id:'synthetic-dirty-devotion'});APPX.dirty=true;globalThis.__devotionPayload={countyId:'kisumu',week:'2026-11-23',version:0,customNotes:'Synthetic first'};`);
+  c.ctx.__transport=(url,opts)=>{c.requests.push({url,opts});return opts?.method==='PUT'?put.promise:post.promise;};
+  const action=c.run(`CARE_REVIEW.command('monday_minutes',__devotionPayload,'synthetic-captured-devotion','devotion')`);
+  c.run(`__devotionPayload.customNotes='Synthetic changed while preflight was pending';`);put.resolve(reply({ok:true,rev:13,rejected:[]}));await microtasks();
+  assert.equal(c.requests.length,2);assert.equal(JSON.parse(c.requests[1].opts.body).payload.customNotes,'Synthetic first');
+  post.reject(Error('Synthetic lost response'));assert.equal((await action).code,'devotion_unconfirmed');
+  assert.equal((await c.run(`CARE_REVIEW.command('monday_minutes',__devotionPayload,'another-id','devotion')`)).code,'devotion_pending');assert.equal(c.requests.length,2);
+ });
+ await check('an incomplete or malformed success response never mutates state or reports confirmation',async()=>{
+  const bodies=[{}, {ok:false,rev:13,patches:[]},{ok:true,rev:13}, {ok:true,rev:0,patches:[]},
+   {ok:true,rev:13,duplicate:true,patches:[]},
+   {ok:true,rev:13,patches:[{c:'patients',id:'synthetic-p1',set:{status:'active'}},{c:'patients',id:'bad',del:true}]},
+   {ok:true,rev:13,patches:[{c:'patients',id:'synthetic-p1',set:{status:'active'}},{c:'patients',id:'synthetic-p1',set:{status:'discharged'}}]},
+   {ok:true,rev:13,patches:[{c:'__proto__',id:'bad',set:{polluted:true}}]}];
+  for(const body of bodies){
+   const c=hosted();c.ctx.__transport=async()=>reply(body);const before=c.run('JSON.stringify(DB.db)'),shadow=c.run('JSON.stringify(SYNC._shadow)');
+   const result=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-bad-response')`);
+   assert.equal(result.ok,false);assert.equal(result.code,'command_response_incomplete');assert.match(result.msg,/may already have been applied/);
+   assert.equal(c.run('JSON.stringify(DB.db)'),before);assert.equal(c.run('JSON.stringify(SYNC._shadow)'),shadow);assert.equal(c.run('SYNC.rev'),12);
+  }
+ });
+ await check('a session change during preflight prevents the clinical action being sent',async()=>{
+  const c=hosted(),put=deferred();
+  c.run(`DB.db.visits.push({id:'synthetic-preflight'});APPX.dirty=true;`);
+  c.ctx.__transport=(url,opts)=>{c.requests.push({url,opts});return put.promise;};
+  const command=c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-preflight-switch')`);
+  c.run(`SYNC.storeToken('new-session');AUTH.user={id:'new-user',username:'new.user'};AUTH.session={};`);
+  put.resolve(reply({ok:true,rev:13,rejected:[]}));const result=await command;
+  assert.equal(result.ok,false);assert.equal(result.code,'session_changed');assert.equal(c.requests.length,1);
+  assert.equal(c.requests[0].url,'api/state');assert.equal(c.run('SYNC._clinicalBusy'),false);
+ });
+ for(const kind of ['clinical','devotion'])for(const failure of [false,true]){
+  await check(`${kind} ${failure?'failed':'successful'} response after session switch never updates the new workspace`,async()=>{
+   const c=hosted(),post=deferred();c.ctx.__transport=(url,opts)=>{c.requests.push({url,opts});return post.promise;};
+   c.run(`AUTH.session={id:'old-session'};globalThis.__persistCount=0;DB.persistState=()=>{__persistCount++;};`);
+   const command=c.run(`CARE_REVIEW.command('synthetic_action',{patientId:'synthetic-p1'},'synthetic-command-switch',${JSON.stringify(kind)})`);await microtasks();
+   assert.equal(c.requests.length,1);
+   c.run(`SYNC.storeToken('new-token');AUTH.user={id:'new-user',username:'new.user'};AUTH.session={id:'new-session'};
+     DB.db=DB.blank();DB.db.patients=[{id:'new-patient',notes:'Synthetic new workspace'}];SYNC.rev=21;SYNC.rebase();APPX.dirty=false;`);
+   const before=c.run('JSON.stringify(DB.db)'),shadow=c.run('JSON.stringify(SYNC._shadow)');
+   if(failure)post.reject(Error('Synthetic response loss'));else post.resolve(reply({ok:true,rev:13,patches:[{c:'patients',id:'synthetic-p1',set:{status:'active'}}]}));
+   const result=await command;
+   assert.equal(result.ok,false);assert.equal(result.code,'session_changed');assert.match(result.msg,/may have completed/);
+   assert.equal(c.run('JSON.stringify(DB.db)'),before);assert.equal(c.run('JSON.stringify(SYNC._shadow)'),shadow);
+   assert.equal(c.run('SYNC.rev'),21);assert.equal(c.run('__persistCount'),0);
+   assert.equal(c.run('SYNC._transitionWorkPending'),true);assert.equal(c.run('SYNC._clinicalBusy'),false);
+  });
+ }
+ await check('a replacement session for the same account cannot consume an earlier command response',async()=>{
+  const c=hosted(),post=deferred();c.ctx.__transport=()=>post.promise;
+  c.run(`AUTH.session={id:'first'};`);const action=c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-same-account')`);await microtasks();
+  c.run(`AUTH.session={id:'second'};`);post.resolve(reply({ok:true,rev:13,patches:[{c:'patients',id:'synthetic-p1',set:{status:'active'}}]}));
+  const result=await action;assert.equal(result.code,'session_changed');assert.equal(c.run(`DB.db.patients[0].status`),'approved_enrolment');
+  assert.equal(c.run('SYNC.rev'),12);assert.equal(c.run('SYNC._transitionWorkPending'),true);
  });
  await check('delta patch and partial transports preserve unrelated edits and local deletions in touched collections',async()=>{
   const c=hosted();c.run(`DB.db.visits.push({id:'synthetic-v2',notes:'Synthetic newly typed visit'});DB.db.visits[0].notes='Synthetic local edited note';

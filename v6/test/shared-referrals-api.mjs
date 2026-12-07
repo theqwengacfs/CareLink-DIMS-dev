@@ -1,0 +1,30 @@
+/* Normal shared API with synthetic accounts and in-memory KV only. */
+import assert from 'node:assert/strict';
+import {clinicalFixture} from './clinical-api-fixture.mjs';
+const f=await clinicalFixture();process.env.VERCEL_ENV='production';
+// Reassign one synthetic fixture seat only; no external account is contacted.
+const cccUsername='synthetic-homa-assistant.localtest';
+f.change(s=>{const u=s.db.users.find(x=>x.username===cccUsername),c=s.creds[cccUsername];u.roleId=c.roleId='ccc.clinician';u.countyId=c.countyId='kisumu';u.areaIds=c.areaIds=[];s.db.referralEntities=[{id:'synthetic-facility',name:'Synthetic hospital',county:'Kisumu',status:'verified',active:true}];});
+await f.call('auth/logout',{method:'POST',token:f.tokens[cccUsername]});
+const login=await f.call('auth/login',{method:'POST',body:{username:cccUsername,password:f.passwords[cccUsername]}});assert.equal(login.status,200);const ccc=login.body.token;
+const before=f.state(),id=before.db.users.find(u=>u.username===cccUsername).id;
+const mcm=f.tokens['mcm.kisumu'],admin=f.tokens['kisumu.admin'],field=f.tokens['caregiver.nairobird'],other=f.tokens['synthetic-finance.localtest'];
+const call=(token,command,payload,requestId)=>f.call('workspace-flows',{method:'POST',token,body:{command,payload,requestId}});
+let r=await call(ccc,'referral.submit',{patientId:'long',facility:'Example hospital',notes:'Synthetic note'},'referral-before-auth-001');assert.equal(r.body.code,'desk_not_authorized');
+r=await f.call('workspace-flows/patients?q=long',{token:ccc});assert.equal(r.status,403);
+r=await call(admin,'desk.permit',{id,facilityId:'synthetic-facility'},'referral-wrong-role-001');assert.equal(r.status,403);
+r=await call(admin,'desk.authorize',{id,facilityId:'synthetic-facility'},'referral-wrong-order-01');assert.equal(r.body.code,'desk_order');
+r=await call(mcm,'desk.permit',{id,facilityId:'synthetic-facility'},'referral-permission-001');assert.equal(r.status,200,JSON.stringify(r.body));
+r=await call(admin,'desk.authorize',{id,facilityId:'synthetic-facility'},'referral-authorize-0001');assert.equal(r.status,200,JSON.stringify(r.body));
+r=await f.call('workspace-flows/patients?q=long',{token:ccc});assert.equal(r.status,200);assert.ok(r.body.patients.some(p=>p.id==='long'));
+const payload={patientId:'long',facilityId:'synthetic-facility',notes:'Synthetic referral detail'};
+f.loseNextCommitResponse();r=await call(ccc,'referral.submit',payload,'referral-lost-reply-001');assert.equal(r.status,503);
+const afterLost=JSON.stringify(f.state().workspaceFlowLedger);r=await call(ccc,'referral.submit',payload,'referral-lost-reply-001');assert.equal(r.body.duplicate,true);assert.equal(JSON.stringify(f.state().workspaceFlowLedger),afterLost);
+const referral=f.state().workspaceFlowLedger.referrals[0];
+r=await f.call('workspace-flows',{token:field});assert.equal(r.body.referrals.length,0);
+r=await call(admin,'referral.approve',{id:referral.id},'referral-bad-approver-01');assert.equal(r.status,403);
+r=await call(mcm,'referral.approve',{id:referral.id},'referral-approval-0001');assert.equal(r.status,200);
+r=await f.call('workspace-flows',{token:field});assert.equal(r.body.referrals.length,1);assert.equal(r.body.referrals[0].status,'approved');
+r=await f.call('workspace-flows',{token:other});assert.equal(r.body.referrals.length,0);
+const final=f.state();assert.equal(JSON.stringify(final.db.users),JSON.stringify(before.db.users));assert.equal(JSON.stringify(final.creds),JSON.stringify(before.creds));
+console.log('Shared referral API: normal signed-in accounts, desk order, scoped search, exact retry and approval passed with synthetic data.');

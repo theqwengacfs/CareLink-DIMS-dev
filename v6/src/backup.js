@@ -19,7 +19,8 @@ const BACKUP = {
      deliberately excluded from a record restore: see the limitation note. */
   RECORD_KEYS: ['patients','visits','requests','encounters','transactions','budgets','documents',
     'support','supportIssues','clinicalRx','omahaPlans','formRecords','hardcopyBatches','homestays',
-    'careCycles','careReferrals','careEvidence','programAdmissions','careReviews','careReviewRevisions','intlPdcaDossiers',
+    'careCycles','careReferrals','careEvidence','programAdmissions','careReviews','careReviewRevisions','intlPdcaDossiers','mondayAssessmentReceipts',
+    'devotionRosters','devotionMeetings','mondaySittingMinutes',
     'concerns','pdcas','pdcaDiscussions','referralEntities','employees','leaveRequests','welfareContributions',
     'welfareActivities','vehicles','trips','targets','accountRequests','patientConditions',
     'careBeds','careResidents','careLogs','careIncidents','delegations','reports','notifications'],
@@ -83,7 +84,9 @@ const BACKUP = {
           if(a[i].prev && a[i-1].hash && a[i].prev!==a[i-1].hash){ chainOk=false; brokenAt=i; break; }
         }
       }catch(e){ chainOk=false; }
-      add('The audit trail inside the copy is unbroken', chainOk, chainOk? `${(db.audit||[]).length} entries` : `Break detected near entry ${brokenAt}`);
+      const auditWithheld=!!db.meta?.auditHistoryUnavailable;
+      add('The audit trail inside the copy is unbroken', !auditWithheld && chainOk,
+        auditWithheld?'Shared audit history was withheld from this copy; integrity is not verified.':chainOk? `${(db.audit||[]).length} entries` : `Break detected near entry ${brokenAt}`);
 
       /* Referential integrity: every child row must point at a parent in the copy. */
       const pids = new Set((db.patients||[]).map(p=>p.id));
@@ -180,6 +183,8 @@ const BACKUP = {
 
   /* 5. Activate - dual approval, then apply, preserving what was replaced */
   requestActivation(user, id){
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken)
+      return {ok:false,msg:'Hosted approvals are paused pending a server-controlled dual-approval workflow. Existing records are preserved.'};
     const b = DB.db.backups.find(x=>x.id===id);
     if(!b) return {ok:false, msg:'Backup not found'};
     if(!b.validation?.ok) return {ok:false, msg:'Stage 2 (Validate) has not passed for this copy'};

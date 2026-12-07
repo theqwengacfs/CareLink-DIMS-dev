@@ -1,0 +1,28 @@
+/* Synthetic browser containment for hosted approval pauses and sync IDs. */
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {webcrypto}=require('node:crypto');
+const {makeCtx}=require('./dom');
+const c=makeCtx({crypto:webcrypto});
+c.run(`DB.db=DB.blank(); DB.db.approvals=[]; AUTH.user={id:'synthetic-actor',username:'synthetic',roleId:'chief'};
+  SYNC.sessionToken='synthetic-session'; globalThis.__approvalMessages=[]; toast=(...x)=>__approvalMessages.push(x);
+  DB.save=()=>{};`);
+c.run(`ACTIONS['request-export'](); ACTIONS['request-restore']();`);
+assert.equal(c.run('DB.db.approvals.length'),0);
+assert.equal(c.run('__approvalMessages.length'),2);
+assert.equal(c.run(`APPROVALS.request('full database export',AUTH.user,{})`),null);
+assert.equal(c.run(`APPROVALS.approve('synthetic',AUTH.user).ok`),false);
+assert.equal(c.run(`APPROVALS.canExecute({status:'approved',approvals:[{userId:'one'},{userId:'two'}],required:2})`),false);
+assert.equal(c.run(`BACKUP.requestActivation(AUTH.user,'synthetic').ok`),false);
+assert.match(c.run('renderBackup(AUTH.user)'),/Shared backup history unavailable/);
+const first=c.run('SYNC._writeIdFor()'),second=c.run('SYNC._writeIdFor()');
+assert.match(first,/^op-[a-f0-9]{32}$/);assert.notEqual(first,second);
+const noCrypto=makeCtx();assert.equal(noCrypto.run('SYNC._writeIdFor()'),'');
+const entry=fs.readFileSync(path.join(__dirname,'../src/entry6.js'),'utf8');
+assert.match(entry,/Unsaved work there may be lost or may not be retained/);
+assert.match(entry,/other window may not notice until it reconnects/);
+assert.doesNotMatch(entry,/anything it had typed but not yet saved is held for it/);
+c.run(`SYNC.sessionToken='';`);
+assert.equal(c.run(`APPROVALS.request('full database export',AUTH.user,{}).status`),'pending','standalone synthetic approval remains available');
+console.log('Hosted approval controls pause truthfully; cryptographic sync IDs are content-free and non-repeating.');

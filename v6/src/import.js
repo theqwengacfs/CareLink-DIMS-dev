@@ -197,6 +197,10 @@ const REFERENCE_MASTER = {
       this.error='Only the Chief System Administrator can import the full reference master.';
       this.phase='ready'; render(); return;
     }
+    if(SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal()){
+      this.error='Pending or unconfirmed browser work prevents this import. Keep the page and browser data; resolve the sync warning before importing.';
+      this.phase='ready'; render(); return;
+    }
     this.phase='uploading'; this.error='';
     if(typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
     render();
@@ -256,6 +260,12 @@ const REFERENCE_MASTER = {
       this.error=msg;
       if(!silent){ toast('Online connection required', msg, 'warn'); render(); }
       return {ok:false, error:msg};
+    }
+    if(SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal()){
+      const msg='Pending or unconfirmed browser work prevents this import. Keep the page and browser data; resolve the sync warning before importing.';
+      this.error=msg;
+      if(!silent){ toast('Import paused',msg,'warn'); render(); }
+      return {ok:false,error:msg};
     }
     this.phase='loading'; this.error='';
     if(typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);

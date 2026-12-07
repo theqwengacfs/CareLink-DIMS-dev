@@ -37,8 +37,9 @@ function renderRequests(user, params){
     {sub:'Bridges hospital service & financial reconciliation directly to MOPC / GOPC / SOPC / Physiotherapy / Facility Referral care.'}
   ) : '';
 
-  return pageHead('Hospital requests','Clinical approval, transport authorisation, payment, reconciliation and post-visit clinic follow-up are tracked end to end.',
+  return pageHead('Hospital requests','Review recorded requests and verify each step through the authorised process.',
     RBAC.has(user,'hosp.request.create')?`<button class="btn btn-sm btn-primary" data-act="new-request">${ic('plus',15)} New request</button>`:'')
+  + `<div class="alert warn" style="margin-bottom:16px">${ic('alert',16)}<div><b>Legacy workflow requires review</b><span class="small">A request or status is not proof of treatment, prescription, transport, payment or verified evidence. Use the authorised clinical and finance processes; do not delay urgent care for this system.</span></div></div>`
   + `<div class="grid g5" style="margin-bottom:16px">
       ${kpi('Awaiting clinical review', num(counts.submitted),'Medical Case Manager','warn','hospital')}
       ${kpi('Approved', num(counts.approved),'Awaiting assignment','','check')}
@@ -75,6 +76,19 @@ function renderLiaison(user){
   const done = mine.filter(r=>r.status==='completed');
   const feedbackItems = mine.filter(r=>r.postFollowUp);
   const unacked = feedbackItems.filter(r=>!r.postFollowUp.hospitalAck);
+  // A form describes a recorded encounter, not a confirmed current admission.
+  // Restrict the panel to patients in this focal person's assignments and the
+  // existing form visibility policy; never infer an outpatient from missing data.
+  const assignedPatientIds=new Set(mine.map(r=>r.patientId).filter(Boolean));
+  const forms=(typeof FORMSX!=='undefined' ? FORMSX.records(user) : [])
+    .filter(r=>assignedPatientIds.has(r.patientId) && ['submitted','verified'].includes(r.status));
+  const hospitalForms=kind=>forms.filter(r=>r.kind===kind);
+  const formSection=(kind,title)=>card(title,table([
+    {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||'Patient not available')},
+    {label:'Recorded visit date',render:r=>r.visitDate?esc(fmtDate(r.visitDate)):'Not recorded'},
+    {label:'Form status',render:r=>esc(titleCase(r.status))},
+    {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="open-form" data-id="${esc(r.id)}">Open form</button>`}
+  ],hospitalForms(kind),{emptyMsg:'No accessible submitted or verified forms of this type.'}));
   return pageHead('Focal person assignments','Only assignments made to you are visible, plus live post-visit caregiver clinic feedback (MOPC, GOPC, SOPC, Physiotherapy, Facility Referral).',
     '')
   + `<div class="grid g4" style="margin-bottom:16px">
@@ -82,6 +96,11 @@ function renderLiaison(user){
       ${kpi('Evidence to submit', num(done.length),'Receipts & clinical report',done.length?'warn':'ok','receipt')}
       ${kpi('Caregiver clinic feedback', num(unacked.length), `${feedbackItems.length} total MOPC/GOPC/Physio notes`, unacked.length?'info':'ok','send')}
       ${kpi('Completed', num(mine.filter(r=>['reconciled','closed'].includes(r.status)).length),'Reconciled or closed','ok','check')}
+    </div>
+    <div class="alert warn" role="alert" style="margin-bottom:14px">${ic('info',15)}<div><b>Current admission status unavailable</b><span class="small">Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types, not confirmation of current admission or discharge. The same patient may appear in both. Check the current facility record before providing inpatient-only support.</span></div></div>
+    <div class="grid g2" style="margin-bottom:16px">
+      ${formSection('hospital_inpatient','Recorded inpatient forms')}
+      ${formSection('hospital_outpatient','Recorded outpatient forms')}
     </div>
     ${feedbackItems.length ? card('Caregiver Post-Visit Clinic & Referral Feedback Queue', table([
       {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
@@ -148,18 +167,19 @@ function renderFinance(user, params){
       <button class="btn btn-sm btn-ghost" data-act="export-finance">${ic('download',14)} CSV</button>
       <button class="btn btn-sm btn-primary" data-act="generate" data-type="expenditure">${ic('file',14)} Generate report</button>
     </div>`)
+  + `<div class="alert warn" role="alert"><div><b>Unverified financial estimates</b><span class="small">The figures below are derived from legacy client records, not a server-owned approved ledger. Budget sums combine stored periods and versions; comparisons and projections do not represent a valid period budget or available balance. Category totals may omit unallocated transactions. Status and receipt fields do not verify payment or evidence. Do not rely on these figures for authorization, reconciliation or commitments.</span></div></div>`
   + `<div class="grid g5" style="margin-bottom:16px">
-      ${kpi('Budgeted', money(e.tot.budget), e.period.label,'','layers')}
-      ${kpi('Committed', money(e.tot.committed),'Authorised, unpaid','info','clock')}
-      ${kpi('Paid', money(e.tot.paid),`${pct(e.tot.paid,e.tot.budget)}% of budget`,'','wallet')}
-      ${kpi('Reconciled', money(e.tot.reconciled),'Evidence verified','ok','check')}
-      ${kpi('Remaining available', money(e.tot.remaining), e.tot.remaining<0?'Overspent':'Available to commit',e.tot.remaining<0?'crit':'ok','layers')}
+      ${kpi('Budget for period', 'Not verified', 'Stored periods and versions require review','warn','layers')}
+      ${kpi('Committed', money(e.tot.committed),'Recorded, not verified','info','clock')}
+      ${kpi('Paid', money(e.tot.paid),'Recorded, not verified','','wallet')}
+      ${kpi('Reconciled', money(e.tot.reconciled),'Recorded status only; included in paid','info','check')}
+      ${kpi('Available balance', 'Not verified', 'Do not use to authorize spending','warn','layers')}
     </div>`
-  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Expenditure Against Approved Budget — Executive Clarity Board',
+  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Legacy expenditure comparison · unverified',
       budgetVsActualBoard(activeRows.map((r,i)=>({
         label:r.cat.name, sub:r.cat.group, budget:r.budget, spent:r.paid, committed:r.committed, color:colours[i%colours.length]
       })), { totalBudget:e.tot.budget, totalSpent:e.tot.paid, showCommitted:true, periodLabel:e.period.label }),
-      {sub:'Crystal-clear comparison of Approved Budget, Paid, Committed, Remaining Headroom & % Utilisation across every line.'})}</div>` : '')
+      {sub:'Client-derived categories and statuses require independent review.'})}</div>` : '')
   + `<div class="grid g2" style="margin-bottom:16px">
       ${card('Paid expenditure mix by category', chartDonut(
         activeRows.filter(r=>r.paid>0).map((r,i)=>({ label:r.cat.name.split(' (')[0], value:Math.round(r.paid), color:colours[i%colours.length] })),
@@ -173,7 +193,7 @@ function renderFinance(user, params){
           { label:'Committed', values:activeRows.slice(0,8).map(r=>Math.round(r.committed)), color:CHART_PALETTE[1] }
         ],
         fmt:v=>money(v), title:'Budget vs paid and committed', labelHead:'Budget category', height:236
-      }), {sub:'Paid and committed compared symmetrically against approved budget lines.'})}
+      }), {sub:'Recorded amounts compared with legacy budget entries; not verified.'})}
     </div>`
   + `<div class="grid g2" style="margin-bottom:16px">
       ${card('Budget utilisation by category', activeRows.filter(r=>r.budget).map(r=>`
@@ -182,7 +202,7 @@ function renderFinance(user, params){
             <span class="xs mono muted">${money(r.paid)} / ${money(r.budget)} (${r.usedPct}%)</span></div>
           <div class="progress ${r.usedPct>95?'crit':r.usedPct>80?'warn':'ok'}"><i style="width:${clamp(r.usedPct,0,100)}%"></i></div>
         </div>`).join('') || emptyState('No budget lines configured','Add versioned budget lines to track utilisation.','layers'),
-        {sub:'Paid and committed against the current budget version'})}
+        {sub:'Recorded amounts compared with the stored budget label; not verified'})}
       ${card('Month-end projection & Operational cadence', `<div class="dl">
           <dt>Days elapsed</dt><dd class="mono">${e.daysElapsed} of ${e.daysInMonth}</dd>
           <dt>Spend to date</dt><dd class="mono">${money(e.tot.paid+e.tot.committed)}</dd>
@@ -221,10 +241,11 @@ function renderFinance(user, params){
 function renderBudget(user){
   const rows = repo.budget(user);   /* scoped: a county administrator sees only their own county */
   const e = REPORTS.expenditure(user, {});
-  return pageHead('Budget lines & expenditure against budget','Versioned monthly & annual budget ceilings paired with live actual expenditure and remaining headroom.',
+  return pageHead('Budget lines & expenditure against budget','Legacy budget entries and client-derived comparisons; amounts and versions require independent review.',
     `<div class="row" style="gap:8px">${RBAC.has(user,'admin.ops')?`<button class="btn btn-sm btn-ghost" data-act="go" data-v="adminops" data-tab="annual">${ic('calendar',14)} Annual Budgeting & Societies</button>`:''}
     ${RBAC.has(user,'finance.budget.manage')?`<button class="btn btn-sm btn-primary" data-act="edit-budget">${ic('plus',15)} New budget version</button>`:''}</div>`)
-  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Live Expenditure Against Approved Budget Lines',
+  + `<div class="alert warn" role="alert"><div><b>Legacy budget figures are unverified</b><span class="small">These client-derived amounts are not a server-owned approved ledger or verified live spend. Versions, approvals, reconciliation and historical period integrity are not established. Do not use this view to authorize commitments.</span></div></div>`
+  + (typeof budgetVsActualBoard==='function' ? `<div style="margin-bottom:16px">${card('Legacy budget comparison · unverified',
       budgetVsActualBoard(e.rows.filter(r=>r.budget>0||r.paid>0||r.committed>0).map(r=>({
         label:r.cat.name, sub:r.cat.group, budget:r.budget, spent:r.paid, committed:r.committed
       })), { totalBudget:e.tot.budget, totalSpent:e.tot.paid, showCommitted:true, periodLabel:e.period.label }))}</div>` : '')
@@ -237,7 +258,7 @@ function renderBudget(user){
       {label:'Effective from',render:b=>fmtDate(b.effectiveFrom)},
       {label:'Set by',render:b=>`<span class="small">${esc(userName(b.setBy).replace(/^Demo - /,''))}</span>`}
     ], rows),
-    {foot:'<span>Budget changes are audited. Historical reports retain the target and budget version used at generation time.</span>'});
+    {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'});
 }
 function renderProcurement(user){
   const suppliers = (typeof ADMIN_OPS!=='undefined') ? ADMIN_OPS.scopedList(user, 'adminOpsSuppliers') : [];
@@ -275,13 +296,14 @@ function renderReports(user){
     .map(c => ({ type:c.type, icon:c.icon, desc:c.desc, title:c.title }));
   const monday = REPORTS.mondayStatus();
   return pageHead('Report centre','Every report states its period, data source, version and limitations.',
-    `<button class="btn btn-sm btn-ghost" data-act="go" data-v="archive">${ic('archive',14)} Archive</button>`)
+    `<button class="btn btn-sm btn-primary" data-act="shared-reports-open">Department reports</button> <button class="btn btn-sm btn-ghost" data-act="go" data-v="archive">${ic('archive',14)} Archive</button>`)
+  + (REPORTS.archivePaused()?`<div class="alert warn"><div><b>Report archive and publication paused</b><span>Legacy records are retained on the server but unavailable pending privacy review. Previews use current data; they are not private drafts or preserved snapshots.</span></div></div>`:'')
   + `<div class="card" style="margin-bottom:18px"><div class="card-b">${mondayCardBody(user)}</div></div>`
   + `<div class="grid g3">${cards.map(c=>`<div class="card"><div class="card-b">
       <div class="row" style="gap:11px;align-items:flex-start"><div style="width:40px;height:40px;border-radius:11px;background:var(--accent-soft);color:var(--accent-fg);display:grid;place-items:center">${ic(c.icon,19)}</div>
       <div><div class="bold" style="font-size:14.5px">${c.title}</div><div class="xs muted" style="margin-top:3px">${c.desc}</div></div></div>
       <div class="row" style="margin-top:16px">
-        <button class="btn btn-sm btn-primary" data-act="generate" data-type="${c.type}">${ic('file',13)} Generate</button>
+        ${REPORTS.archivePaused()?'':`<button class="btn btn-sm btn-primary" data-act="generate" data-type="${c.type}">${ic('file',13)} Generate</button>`}
         <button class="btn btn-sm btn-ghost" data-act="preview-report" data-type="${c.type}">Preview</button>
       </div></div></div>`).join('')}</div>`
   + card('Recent generations', table([
@@ -290,13 +312,13 @@ function renderReports(user){
       {label:'Generated',render:r=>fmtDateTime(r.generatedAt)},
       {label:'By',render:r=>`<span class="small">${esc(r.generatedByName)}</span>`},
       {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="view-report" data-id="${r.id}">Open</button>`}
-    ], REPORTS.archive(user,{}).slice(0,8), {empty:emptyState('No reports yet','Generate a report to archive it with its period and integrity block.','file')}),
+    ], REPORTS.archive(user,{}).slice(0,8), {empty:REPORTS.archivePaused()?emptyState('Archive unavailable','Existing server records are retained; access is paused pending privacy review.','lock'):emptyState('No reports yet','Generate a report to retain its generation record. Reports reopen using current data.','file')}),
     {actions:`<button class="btn btn-xs btn-ghost" data-act="go" data-v="archive">View archive ${ic('chevron',12)}</button>`});
 }
 
 function renderArchive(user){
   const rows = REPORTS.archive(user,{});
-  return pageHead('Report archive','Issued reports are preserved. Regeneration creates a new version rather than overwriting.')
+  return pageHead('Report archive',REPORTS.archivePaused()?'Archive access and publication paused pending privacy review. Existing server records are retained.':'Generation records are retained; opening a record rebuilds its report from current data, not a preserved historical snapshot.')
   + card('', table([
       {label:'Report',render:r=>`<div class="cellname">${esc(r.title)}<span class="sm">${esc(r.periodKey)} ${r.scheduled?'· scheduled':''}</span></div>`},
       {label:'Scope',render:r=>esc(r.countyId==='all'?'Organisation':countyName(r.countyId))},
@@ -304,8 +326,8 @@ function renderArchive(user){
       {label:'Generated',render:r=>fmtDateTime(r.generatedAt)},
       {label:'Checksum',render:r=>`<span class="mono xs muted">${esc(r.checksum)}</span>`},
       {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="view-report" data-id="${r.id}">Open</button>`}
-    ], rows, {emptyMsg:'No archived reports yet.'}),
-    {foot:`<span>${ic('lock',13)} Archive entries are append-only. Each carries a checksum for integrity verification.</span>`});
+    ], rows, {emptyMsg:REPORTS.archivePaused()?'Archive unavailable pending privacy review.':'No archived reports yet.'}),
+    {foot:`<span>${ic('lock',13)} The checksum identifies the generation record; it does not verify a preserved report or its underlying data.</span>`});
 }
 
 function renderTargets(user){
@@ -390,6 +412,7 @@ function reportShell({title, sub, meta, body, footerNote='', classification='Int
     <div class="rpt-trirule" aria-hidden="true"><i style="background:#162F59;flex:5"></i><i style="background:#1E6FA8;flex:2"></i><i style="background:#C8102E;flex:1.5"></i></div>
     <h2>${esc(title)}</h2>
     <div class="rsub">${sub}</div>
+    ${reportProvenanceHTML()}
     <div class="meta-grid">${meta.map(m=>`<div><b>${esc(m.k)}</b>${esc(m.v)}</div>`).join('')}</div>
     <div class="rpt-body-flow">${body}</div>
     <div class="rfoot">
@@ -399,52 +422,83 @@ function reportShell({title, sub, meta, body, footerNote='', classification='Int
   </div>`;
 }
 
+function reportCountyForUser(user, requested){
+  const scope=roleObj(user.roleId)?.scope||{};
+  if(scope.geo!=='global'&&!scope.crossCounty) return user.countyId;
+  return requested&&requested!=='all'?requested:(scope.geo==='global'?'all':user.countyId);
+}
+
+/* Which reports are filed by work week and which by calendar month or quarter.
+   A weekly report that still says "7 days to ..." cannot be reconciled against
+   the 52-week planning year, so the weekly family is labelled in the same form
+   the Monday meeting uses: week number, working year, and the Mon-Fri span. */
+const WEEKLY_REPORT_TYPES = ['weekly_indicators','patient_figures','patient_days','home_visits'];
+/* Expenditure is committed by calendar month, and the leadership summaries by
+   quarter, so neither may borrow the weekly label. */
+const MONTHLY_REPORT_TYPES = ['expenditure','referral','quality','hospital_ops','condition_summary'];
+const QUARTERLY_REPORT_TYPES = ['executive','donor'];
+function reportPeriodLabel(type){
+  if(WEEKLY_REPORT_TYPES.includes(type)) return PERIOD.lastCompletedWorkWeek().label;
+  if(QUARTERLY_REPORT_TYPES.includes(type)) return PERIOD.quarter().label;
+  if(MONTHLY_REPORT_TYPES.includes(type)) return PERIOD.month().label;
+  return PERIOD.week().label;
+}
+
 function buildReportDoc(type, params, user){
-  const countyId = params.countyId && params.countyId!=='all' ? params.countyId : (roleObj(user.roleId)?.scope?.geo==='global'? 'all': user.countyId);
-  const metaBase = (extra=[])=>[
-    { k:'Reporting period', v: extra.period||PERIOD.week().label },
-    { k:'Cut-off', v: fmtDate(new Date())+' 23:59 EAT' },
+  const countyId = reportCountyForUser(user,params.countyId);
+  /* The department that owns the document, taken from the org chart rather than
+     typed into each report, so a printed report always states who issued it. */
+  const deptName = (()=>{
+    try{
+      const role = roleObj(user.roleId) || {};
+      const dept = (typeof deptObj==='function' && deptObj(role.dept)) || null;
+      return dept ? dept.name : '';
+    }catch(e){ return ''; }
+  })();
+  const metaBase = (extra=[],actual={})=>[
+    { k:'Reporting period', v: actual.period || extra.period || reportPeriodLabel(type) },
+    { k:'Cut-off', v: actual.cutoff || fmtDate(new Date())+' 23:59 EAT' },
     { k:'County office', v: countyId==='all'?'All authorised counties':countyName(countyId) },
     { k:'Generated', v: fmtDateTime(new Date()) },
-    { k:'Generated by', v: user.name||'Scheduled automation' },
+    { k:'Generated by', v: (user.name||'Scheduled automation') + (deptName? ' · '+deptName : '') },
     { k:'Data source', v:'LOMAMO C-DIMS operational database' },
     ...extra.filter(e=>!e.period)
   ];
 
   if(type==='patient_figures'){
-    const f = REPORTS.patientFigures(user,{countyId});
-    const tgt = k => REPORTS.targetsFor(countyId==='all'?'kisumu':countyId, k, new Date().toISOString().slice(0,7));
-    const t = k => tgt(k)?.value ?? null;
+    // The planning report is labelled Monday–Friday, so calculate from that
+    // exact window rather than the engine's default rolling seven days.
+    const f = REPORTS.patientFigures(user,{countyId,period:PERIOD.lastCompletedWorkWeek()});
+    // The legacy target registry does not establish approved scope, period or
+    // version, and weekly actuals cannot be compared to monthly targets.
+    // Withhold comparisons rather than substitute one county's target.
     const rows = [
       ['Active patients at cut-off', f.active.length, 'active_caseload'],
-      ['New patients assessed', f.newAssessed.length, 'new_assessed'],
+      ['Initial and repeat assessment records (not unique patients)', f.newAssessed.length, 'new_assessed'],
       ['Approved for enrolment', f.approved.length, null],
       ['Enrolled this reporting week', f.enrolledPeriod.length, null],
-      ['Discharged previous week', f.dischargedWeek.length, null],
+      ['Discharged in report period', f.dischargedWeek.length, null],
       ['Discharged month to date', f.dischargedMonth.length, 'discharged_month'],
       ['Requiring follow-up', f.followup.length, null],
-      ['Not found at home (7 days)', f.notFound.length, null],
-      ['Inpatients', 0, null],
-      ['Outpatients (tracked)', DB.db.encounters.length, null],
-      ['Foodbags issued', f.support['Foodbag']||0, null],
-      ['Bibles issued', f.support['Bible']||0, null],
-      ['Mosquito nets issued', f.support['Mosquito net']||0, null],
-      ['Mattresses issued', f.support['Mattress']||0, null],
-      ['Blankets issued', f.support['Blanket']||0, null],
-      ['Special bags / other support', f.support['Special bag']||0, null],
-      ['Children in orphan-prevention outcome', f.orphans, null],
+      ['Not found at home (report period)', f.notFound.length, null],
+      ['Inpatients', null, 'inpatient'],
+      ['Outpatients (tracked)', null, 'outpatient'],
+      ['Foodbag support records', f.support['Foodbag']||0, null],
+      ['Bible support records', f.support['Bible']||0, null],
+      ['Mosquito net support records', f.support['Mosquito net']||0, null],
+      ['Mattress support records', f.support['Mattress']||0, null],
+      ['Blanket support records', f.support['Blanket']||0, null],
+      ['Special bag support records', f.support['Special bag']||0, null],
+      ['Children recorded as supported in households (unverified)', f.childSupportCoverage.recorded?f.orphans:null, null],
       ['Hospital requests submitted', f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
       ['Hospital requests approved', f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
       ['Hospital requests completed', f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
       ['Hospital requests outstanding', f.hosp.filter(r=>!['closed','rejected'].includes(r.status)).length, null]
     ];
     const targetRows = ['active_caseload','new_assessed','discharged_month'].map(k=>{
-      const target=t(k);
       const actual = k==='active_caseload'? f.active.length : k==='new_assessed'? f.newAssessed.length : f.dischargedMonth.length;
-      const v = target? actual-target: null;
-      return `<tr><td>${INDICATORS[k].l}</td><td class="tnum">${target??'-'}</td><td class="tnum">${actual}</td>
-        <td class="tnum">${v===null?'-':(v>=0?'+':'')+v}</td><td class="tnum">${target?pct(actual,target)+'%':'-'}</td>
-        <td>${v===null?'No target set':v>=0?'On track':'Below target'}</td></tr>`;
+      return `<tr><td>${INDICATORS[k].l}</td><td class="tnum">Unavailable</td><td class="tnum">${actual}</td>
+        <td class="tnum">Unavailable</td><td class="tnum">Unavailable</td><td>Review required</td></tr>`;
     }).join('');
 
     const areaRows = f.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
@@ -453,7 +507,7 @@ function buildReportDoc(type, params, user){
     const body = `
       <h4>1. Programme indicators</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Definition source</th></tr></thead><tbody>
-        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
+        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[0].startsWith('Children recorded')?esc(`${f.childSupportCoverage.recorded} valid values; ${f.childSupportCoverage.unknown} missing or invalid`):r[1]===null?'Verified hospital episode data not available':esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
       </tbody></table>
 
       <h4>2. Caseload calculation</h4>
@@ -461,20 +515,20 @@ function buildReportDoc(type, params, user){
         <tr><td>Opening active caseload (start of period)</td><td class="tnum" style="text-align:right">${num(f.opening.length)}</td></tr>
         <tr><td>Add: enrolments effective in period</td><td class="tnum" style="text-align:right">+${num(f.enrolledPeriod.length)}</td></tr>
         <tr><td>Less: discharges effective in period</td><td class="tnum" style="text-align:right">−${num(f.dischargedPeriod.length)}</td></tr>
-        <tr><td>Transfers and other authorised status changes</td><td class="tnum" style="text-align:right">0</td></tr>
-        <tr style="font-weight:700"><td>Calculated closing caseload</td><td class="tnum" style="text-align:right">${num(f.closingCalc)}</td></tr>
+        <tr><td>Transfers and other authorised status changes</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
+        <tr style="font-weight:700"><td>Partial calculation excluding transfers</td><td class="tnum" style="text-align:right">${num(f.closingCalc)}</td></tr>
         <tr><td>System active count at cut-off</td><td class="tnum" style="text-align:right">${num(f.active.length)}</td></tr>
         <tr><td>Variance</td><td class="tnum" style="text-align:right">${f.closingCalc-f.active.length}</td></tr>
       </tbody></table>
-      <p style="font-size:11px;color:#5F6B7A">A variance other than zero indicates a status change or effective date outside the reporting window. The responsible officer must reconcile it before the report is issued to management.</p>
+      <p style="font-size:11px;color:#5F6B7A">Transfers and other changes are not assessed. This partial calculation and its variance do not establish a reconciled closing caseload or explain a discrepancy; review the sources.</p>
       ${chartWaterfall([
         {label:'Opening caseload', value:f.opening.length, kind:'total'},
         {label:'Enrolments', value:f.enrolledPeriod.length, color:CHART_PALETTE[3]},
         {label:'Discharges', value:-f.dischargedPeriod.length, color:CHART_PALETTE[6]},
-        {label:'Closing (calculated)', value:f.closingCalc, kind:'total'},
+        {label:'Partial calculation', value:f.closingCalc, kind:'total'},
         {label:'System count', value:f.active.length, kind:'total'}
       ], {title:'Caseload movement in the period', height:220,
-        caption:'Opening caseload, plus enrolments, less discharges, against the system count at cut-off.'})}
+        caption:'Partial calculation excludes unassessed transfers and other changes; it is not a reconciled balance.'})}
 
       <h4>3. Ministry area breakdown</h4>
       <table><thead><tr><th>Ministry area</th><th>Classification</th><th style="text-align:right">Active</th><th style="text-align:right">New</th><th style="text-align:right">Discharged</th><th style="text-align:right">Follow-up</th><th style="text-align:right">Requests</th></tr></thead>
@@ -490,37 +544,24 @@ function buildReportDoc(type, params, user){
           {label:'Hospital requests', values:f.byArea.map(a=>a.requests), color:CHART_PALETTE[5]}
         ],
         title:'Caseload by ministry area', labelHead:'Ministry area', height:230,
-        caption:'Active caseload, new enrolments, discharges and hospital requests for each ministry area in the reporting period.'})}
+        caption:'Active caseload at cut-off and enrolments and discharges in the reporting period. Requests are current recorded totals, not period-limited.'})}
 
       <h4>4. Targets and variance</h4>
       <table><thead><tr><th>Indicator</th><th class="num">Target</th><th class="num">Actual</th><th class="num">Variance</th><th class="num">Achieved</th><th>Trajectory</th></tr></thead><tbody>${targetRows}</tbody></table>
-      <p style="font-size:11px;color:#5F6B7A">Targets are versioned. Historical reports retain the target version in force at the time of generation. Only the office that owns a level may set it: area, county or national.</p>
-      ${(()=>{
-        const pairs = ['active_caseload','new_assessed','discharged_month'].map(k=>{
-          const target = t(k);
-          const actual = k==='active_caseload'? f.active.length : k==='new_assessed'? f.newAssessed.length : f.dischargedMonth.length;
-          return { k, label:INDICATORS[k].l, target, actual };
-        }).filter(x=>x.target);
-        if(!pairs.length) return '<p style="font-size:11px;color:#5F6B7A">No target is set for this period, so no achievement chart is drawn. A chart is never drawn against a figure that does not exist.</p>';
-        return chartGrouped({
-          labels:pairs.map(p=>String(p.label).slice(0,26)),
-          series:[{label:'Target', values:pairs.map(p=>p.target), color:CHART_PALETTE[7]},
-                  {label:'Actual', values:pairs.map(p=>p.actual), color:CHART_PALETTE[3]}],
-          title:'Target against actual', labelHead:'Indicator', height:220,
-          caption:'Each indicator is drawn against the target version in force for this period.'})
-        + '<div class="rpt-gauges">' + pairs.map(p=>chartGauge(p.actual, p.target, {label:String(p.label).slice(0,22)})).join('') + '</div>';
-      })()}
+      <p style="font-size:11px;color:#5F6B7A">Target comparisons are withheld: scope, reporting periods and target versions require review. Reopened reports use current data, not a preserved historical target snapshot.</p>
+      <p style="font-size:11px;color:#5F6B7A">No target is set for comparison until scope, period and version are verified; the absence of a chart does not mean no target was recorded.</p>
 
       <h4>5. Notes and limitations</h4>
       <ul>
-        <li>Inpatient and outpatient figures reflect hospital encounters recorded in the DDMS; facilities that do not yet submit structured returns will under-report.</li>
-        <li>Children in orphan-prevention work are counted only where the approved outcome definition is evidenced - not every child in an enrolled household.</li>
+        <li>Open concerns, follow-up and outstanding requests reflect current records, not a reconstructed historical snapshot at the report cut-off.</li>
+        <li>Inpatient and outpatient figures are unavailable until verified hospital episode data and definitions are in place. Recorded requests and forms do not establish current admission or discharge.</li>
+        <li>Household child-support values are recorded counts, not independently verified orphan-prevention outcomes.</li>
         <li>Reported faith engagement is a restricted field and is excluded from this report.</li>
-        <li>Support items are physical distributions evidenced by field records, not monetary transfers.</li>
+        <li>Support counts are recorded labels, not independently verified distributions; they may include duplicates and are not reconciled issuance totals.</li>
         <li>Where source documents remain unverified, figures are provisional and marked as such.</li>
       </ul>`;
-    return reportShell({ title:'Patient Figures Report', sub:`${f.period.label} · ${countyId==='all'?'All authorised counties':countyName(countyId)}`,
-      meta: metaBase([{k:'Report version',v:'v1'},{k:'Target version',v:(tgt('active_caseload')?.version? 'v'+tgt('active_caseload').version:'none')},{k:'Period key',v:f.period.label}]),
+    return reportShell({ title:'Patient Figures Report', sub:`${esc(f.period.label)} · ${countyId==='all'?'All authorised counties':countyName(countyId)}`,
+      meta: metaBase([{k:'Report version',v:'Current preview'},{k:'Target version',v:'Unavailable pending review'}],{period:f.period.label,cutoff:f.period.end.toISOString()+' (UTC)'}),
       body, footerNote:'Indicator definitions are held in the DDMS indicator dictionary and are not editable by report authors.' });
   }
 
@@ -529,8 +570,9 @@ function buildReportDoc(type, params, user){
      from a record; where the register cannot answer the question the row says
      so rather than showing a guessed number. */
   if(type==='weekly_indicators'){
-    const w = REPORTS.weeklyIndicators(user,{countyId});
-    const row = (label, value, note) => `<tr><td>${esc(label)}</td><td class="tnum" style="text-align:right"><b>${value===null?'<span style="font-weight:400">restricted</span>':num(value)}</b></td><td style="font-size:10px;color:#5F6B7A">${esc(note||'')}</td></tr>`;
+    const w = REPORTS.weeklyIndicators(user,{countyId,date:params.date});
+    const row = (label, value, note) => `<tr><td>${esc(label)}</td><td class="tnum" style="text-align:right"><b>${value===null?'<span style="font-weight:400">Unavailable</span>':num(value)}</b></td><td style="font-size:10px;color:#5F6B7A">${esc(note||'')}</td></tr>`;
+    const childRow=(label,key,value)=>{const c=w.childFieldCoverage[key];return row(label,c.recorded?value:null,`Legacy field; unverified. ${c.recorded} records contain valid values; ${c.unknown} are missing or invalid.`);};
     const areaRows = w.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
       <td class="tnum">${num(a.patients)}</td><td class="tnum">${num(a.inProgramme)}</td><td class="tnum">${num(a.discharged)}</td>
       <td class="tnum">${num(a.visits)}</td><td class="tnum">${num(a.weights)}</td><td class="tnum">${num(a.notFound)}</td></tr>`).join('');
@@ -539,24 +581,24 @@ function buildReportDoc(type, params, user){
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Basis</th></tr></thead><tbody>
         ${row('Patients in programme', w.inProgramme, 'Active, extension and discharge-recommended cases')}
         ${row('Discharged this week', w.dischargedInPeriod, 'Discharge date inside the period')}
-        ${row('Children rescued from orphanhood', w.childrenRescued, 'Household record; counted when the parent stays in care')}
-        ${row('Children who became orphans', w.becameOrphans, 'Recorded in the household record, never inferred')}
-        ${row('Orphaned children supported', w.orphanedChildren, 'Children living in a supported household')}
-        ${row('Deceased patients', w.deceased, 'Recorded on the patient record')}
+        ${childRow('Legacy recorded orphan-prevention field', 'childrenRescued', w.childrenRescued)}
+        ${childRow('Legacy recorded orphanhood field', 'becameOrphans', w.becameOrphans)}
+        ${childRow('Legacy recorded household child-support field', 'orphanedChildren', w.orphanedChildren)}
+        ${row('Recorded deceased patients', w.deceased, 'Current register flag or legacy month; not necessarily deaths during this period')}
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">These are incomplete, unverified legacy fields, not confirmed outcomes or evidence that an intervention prevented orphanhood. Household fields are not limited to this week.</p>
 
-      <h4>2. Food bags, by type and by bag number</h4>
-      <table><thead><tr><th>Code</th><th>Type</th><th style="text-align:right">Issued this week</th></tr></thead><tbody>
-        <tr><td>BG1</td><td>Bag 1 - normal and couple households</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag1)}</b></td></tr>
-        <tr><td>BG2</td><td>Bag 2 - family</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag2)}</b></td></tr>
-        <tr><td>SPB</td><td>Special dietary bag</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.special)}</b></td></tr>
-        <tr style="font-weight:700"><td colspan="2">Total food bags issued</td><td class="tnum" style="text-align:right">${num(w.foodBags.total)}</td></tr>
-        <tr><td colspan="2">Couple households</td><td class="tnum" style="text-align:right"><span style="font-weight:400">not separable</span></td></tr>
+      <h4>2. Legacy food bag labels on visits</h4>
+      <table><thead><tr><th>Code</th><th style="text-align:right">Visit records with label</th></tr></thead><tbody>
+        <tr><td>BG1</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag1)}</b></td></tr>
+        <tr><td>BG2</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.byBag2)}</b></td></tr>
+        <tr><td>SPB</td><td class="tnum" style="text-align:right"><b>${num(w.foodBags.special)}</b></td></tr>
+        <tr><td>Verified issue total and household-type split</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
       </tbody></table>
-      <p style="font-size:11px;color:#5F6B7A">${esc(w.foodBags.coupleNote)} Bags standing against the register (all periods): <b>${num(w.foodBags.assignedInRegister)}</b>. The register holds ${num(w.foodBags.hygienePacks)} hygiene pack(s) issued this week; the four-way type split the trial report asks for cannot be read from bag codes alone, so the three real codes are shown instead of an invented split.</p>
+      <p style="font-size:11px;color:#5F6B7A">${esc(w.foodBags.coupleNote)} These labels may be duplicated or historical and must not be used as a procurement or reconciliation total.</p>
 
-      <h4>3. Support issued this week</h4>
-      <table><thead><tr><th>Item</th><th style="text-align:right">Issued</th></tr></thead><tbody>
+      <h4>3. Support records this week</h4>
+      <table><thead><tr><th>Recorded item label</th><th style="text-align:right">Records</th></tr></thead><tbody>
         <tr><td>Mattresses</td><td class="tnum" style="text-align:right">${num(w.mattresses)}</td></tr>
         <tr><td>Blankets</td><td class="tnum" style="text-align:right">${num(w.blankets)}</td></tr>
         <tr><td>Bibles</td><td class="tnum" style="text-align:right">${num(w.bibles)}</td></tr>
@@ -564,17 +606,19 @@ function buildReportDoc(type, params, user){
         <tr><td>Mosquito nets</td><td class="tnum" style="text-align:right">${num(w.mosquitoNets)}</td></tr>
         <tr><td>Special bags</td><td class="tnum" style="text-align:right">${num(w.specialBags)}</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">Recorded labels may include duplicates and do not independently verify physical issue or usage.</p>
 
       <h4>4. Home visits, weights and hospital activity</h4>
       <table><tbody>
         <tr><td>Visits recorded</td><td class="tnum" style="text-align:right">${num(w.visitsRecorded)}</td></tr>
         <tr><td>Patients seen at home</td><td class="tnum" style="text-align:right">${num(w.visitsSeen)}</td></tr>
         <tr><td>Patients not found at home</td><td class="tnum" style="text-align:right">${num(w.notFoundAtHome)}</td></tr>
-        <tr><td>Weight measurements taken (three-weekly schedule)</td><td class="tnum" style="text-align:right">${num(w.weightsTaken)}</td></tr>
+        <tr><td>Visit records with weight (source unverified)</td><td class="tnum" style="text-align:right">${num(w.weightsTaken)}</td></tr>
         <tr><td>Hospital requests in the period</td><td class="tnum" style="text-align:right">${num(w.hospitalRequests)}</td></tr>
-        <tr><td>Inpatient activity</td><td class="tnum" style="text-align:right">${num(w.inpatient)}</td></tr>
-        <tr><td>Outpatient activity</td><td class="tnum" style="text-align:right">${num(w.outpatient)}</td></tr>
+        <tr><td>Inpatient activity</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
+        <tr><td>Outpatient activity</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">Hospital activity figures require verified episode data; request labels and completion do not establish admission or outpatient status.</p>
 
       <h4>5. Recorded decisions</h4>
       <table><tbody>
@@ -594,26 +638,27 @@ function buildReportDoc(type, params, user){
       <tbody>${areaRows||'<tr><td colspan="8">No ministry areas in scope</td></tr>'}</tbody></table>
       <p style="font-size:11px;color:#5F6B7A">${esc(w.basis)}</p>`;
     return reportShell({ title:'Weekly Planning Indicators',
-      sub:'The figures a Monday planning meeting reads, counted from the record rather than typed',
-      meta: metaBase(), body });
+      sub:'Monday–Friday working week · dated activity comes from recorded events; standing totals use the current register. The 52-week numbering convention is provisional pending the official calendar.',
+      meta: metaBase().map(m=>m.k==='Reporting period'?{...m,v:w.period.label}:m.k==='Cut-off'?{...m,k:'Working period ends',v:`${w.period.civilEnd} 23:59 EAT`}:m), body });
   }
 
   if(type==='patient_days'){
     const d = REPORTS.patientDays(user,{countyId});
     const rows = d.rows.slice(0,60).map(r=>`<tr>
       <td>${esc(r.p.code)}</td><td>${esc(r.p.name)}</td><td>${esc(areaName(r.p.areaId))}</td>
-      <td>${fmtDate(r.p.intake)}</td><td class="tnum"><b>${r.days}</b></td>
+      <td>${fmtDate(r.p.intake)}</td><td class="tnum"><b>${r.days===null?'Unavailable':r.days}</b></td>
       <td>${r.lastVisit?fmtDate(r.lastVisit.date):'-'}</td><td class="tnum">${r.openPdca}</td>
       <td>${esc(WORKFLOW.patient.labels[r.p.status]||r.p.status)}</td>
       <td style="font-size:10.5px">${esc(r.readiness)}</td><td style="font-size:10.5px">${esc(userName(r.owner).replace(/^Demo - /,''))}</td></tr>`).join('');
     const body = `
       <h4>Milestone summary</h4>
-      <table><thead><tr><th>Milestone</th><th style="text-align:right">Patients at or beyond</th><th>Required action</th></tr></thead><tbody>
-        <tr><td>60 days</td><td class="tnum">${d.buckets.m60}</td><td>Standard mid-point review</td></tr>
-        <tr><td>100 days</td><td class="tnum">${d.buckets.m100}</td><td>Approaching extension review</td></tr>
-        <tr><td>120 days</td><td class="tnum">${d.buckets.m120}</td><td>Documented extension review required</td></tr>
-        <tr><td>180 days</td><td class="tnum">${d.buckets.m180}</td><td>Discharge evaluation with evidence required</td></tr>
+      <table><thead><tr><th>Recorded-day indicator</th><th style="text-align:right">Patients at or beyond</th><th>Interpretation</th></tr></thead><tbody>
+        <tr><td>60 days</td><td class="tnum">${d.buckets.m60}</td><td>Duration indicator only</td></tr>
+        <tr><td>100 days</td><td class="tnum">${d.buckets.m100}</td><td>Duration indicator only</td></tr>
+        <tr><td>120 days</td><td class="tnum">${d.buckets.m120}</td><td>Duration indicator only</td></tr>
+        <tr><td>180 days</td><td class="tnum">${d.buckets.m180}</td><td>Duration indicator only</td></tr>
       </tbody></table>
+      <p style="font-size:11px;color:#5F6B7A">${d.buckets.unknown} records have missing, invalid or inconsistent dates and are excluded from these counts. These thresholds do not establish eligibility, discharge readiness or an approved exception policy.</p>
       ${chartBars({rows:[
           {label:'60 days', value:d.buckets.m60},
           {label:'100 days', value:d.buckets.m100},
@@ -625,8 +670,8 @@ function buildReportDoc(type, params, user){
       <table style="font-size:10.5px"><thead><tr><th>Code</th><th>Patient</th><th>Area</th><th>Intake</th><th style="text-align:right">Days</th><th>Last visit</th><th style="text-align:right">PDCA</th><th>Status</th><th>Readiness</th><th>Owner</th></tr></thead>
       <tbody>${rows||'<tr><td colspan="10">No records</td></tr>'}</tbody></table>
       <p style="font-size:11px;color:#5F6B7A">Programme duration alone does not discharge a patient. A discharge requires a documented evaluation supporting evidence and approval by the authorised officer.</p>`;
-    return reportShell({ title:'Patient-Days Report', sub:`Days in programme as at ${fmtDate(d.cutoff)}`, meta: metaBase(), body,
-      footerNote:'Days are calendar days from the recorded intake date to the cut-off or discharge date.' });
+    return reportShell({ title:'Patient-Days Report', sub:`Days in programme as at ${fmtDate(d.cutoff)}`, meta: metaBase([],{period:'Snapshot as at '+d.cutoff.toISOString(),cutoff:d.cutoff.toISOString()+' (UTC)'}), body,
+      footerNote:'Days use the recorded cycle start to the cut-off or discharge date. Source dates and policy require review.' });
   }
 
   if(type==='expenditure'){
@@ -635,8 +680,9 @@ function buildReportDoc(type, params, user){
       <td class="tnum">${money(r.paid)}</td><td class="tnum">${money(r.reconciled)}</td><td class="tnum">${money(r.remaining)}</td>
       <td class="tnum">${r.usedPct}%</td><td class="tnum">${r.missingReceipt||'-'}</td></tr>`).join('');
     const body = `
-      <h4>Budget position</h4>
-      <table><thead><tr><th>Category</th><th style="text-align:right">Budget</th><th style="text-align:right">Committed</th><th style="text-align:right">Paid</th><th style="text-align:right">Reconciled</th><th style="text-align:right">Remaining</th><th style="text-align:right">Used</th><th style="text-align:right">Missing receipts</th></tr></thead>
+      <p style="font-weight:700">UNVERIFIED LEGACY ESTIMATES — Budget sums combine stored periods and versions and do not establish a period budget or available balance. Listed-category totals may omit unallocated transactions. Do not use this report to authorize spending, reconciliation or commitments; finance must review the source records.</p>
+      <h4>Legacy comparison · not a verified budget position</h4>
+      <table><thead><tr><th>Category</th><th style="text-align:right">Budget sum, all periods</th><th style="text-align:right">Committed</th><th style="text-align:right">Paid</th><th style="text-align:right">Reconciled</th><th style="text-align:right">Difference, not balance</th><th style="text-align:right">Calculated %</th><th style="text-align:right">Missing receipts</th></tr></thead>
       <tbody>${rows}
         <tr style="font-weight:700;border-top:2px solid #15171A"><td>Total</td><td class="tnum">${money(e.tot.budget)}</td><td class="tnum">${money(e.tot.committed)}</td>
         <td class="tnum">${money(e.tot.paid)}</td><td class="tnum">${money(e.tot.reconciled)}</td><td class="tnum">${money(e.tot.remaining)}</td><td class="tnum">${pct(e.tot.paid+e.tot.committed,e.tot.budget)}%</td><td></td></tr>
@@ -648,7 +694,7 @@ function buildReportDoc(type, params, user){
         {label:'Paid', value:-e.tot.paid, color:CHART_PALETTE[6]},
         {label:'Remaining', value:e.tot.remaining, kind:'total'}
       ], {title:'Budget movement in the period', fmt:v=>money(Math.abs(v)), height:220,
-        caption:'Budget less commitments less payments, against the remaining available balance. Commitment, payment and reconciliation are distinct accounting states.'})}
+        caption:'Legacy arithmetic only: the budget sum combines periods and versions, and the difference is not an available balance. Reconciled amounts are included in paid.'})}
       <h4>Where the money went</h4>
       ${chartDonut(e.rows.filter(r=>r.paid>0).map((r,i)=>({label:r.cat.name, value:Math.round(r.paid), color:CHART_PALETTE[i%CHART_PALETTE.length]})),
         {title:'Paid by budget category', fmt:v=>money(v), centerValue:money(e.tot.paid), centerLabel:'PAID', size:190})}
@@ -658,13 +704,12 @@ function buildReportDoc(type, params, user){
                 {label:'Paid', values:e.rows.filter(r=>r.budget||r.paid).map(r=>Math.round(r.paid)), color:CHART_PALETTE[3]},
                 {label:'Committed', values:e.rows.filter(r=>r.budget||r.paid).map(r=>Math.round(r.committed)), color:CHART_PALETTE[1]}],
         title:'Budget, paid and committed by category', fmt:v=>money(v), labelHead:'Category', height:230,
-        caption:'Each category drawn against its own budget line for the period.'})}
+        caption:'Legacy comparison only; budget sums include stored periods and versions and are not verified for this period.'})}
       <h4>Projection</h4>
-      <p style="font-size:12px">Days elapsed ${e.daysElapsed} of ${e.daysInMonth}. At the current rate, month-end expenditure is projected at <b>${money(e.projected)}</b> against a budget of ${money(e.tot.budget)} (${e.tot.budget-e.projected>=0?'favourable':'unfavourable'} variance of ${money(Math.abs(e.tot.budget-e.projected))}).</p>
-      ${chartGauge(e.projected, e.tot.budget, {label:'Projected month-end spend', fmt:v=>money(v)})}
-      <h4>Evidence exceptions</h4>
-      ${e.flags.length? `<ul>${e.flags.slice(0,12).map(f=>`<li>${esc(f.text)}</li>`).join('')}</ul>`:'<p style="font-size:12px">No evidence exceptions detected.</p>'}
-      <p style="font-size:11px;color:#5F6B7A">Budgeted, committed, paid, reconciled and remaining are distinct accounting states. Medical approval of a request does not imply payment.</p>`;
+      <p style="font-size:12px">Legacy extrapolation: days elapsed ${e.daysElapsed} of ${e.daysInMonth}; projected recorded expenditure <b>${money(e.projected)}</b>. This is not a verified forecast or comparison against an approved budget.</p>
+      <h4>Review flags</h4>
+      ${e.flags.length? `<ul>${e.flags.slice(0,12).map(f=>`<li>${esc(f.text)}</li>`).join('')}</ul>`:'<p style="font-size:12px">No review flags detected; underlying records and evidence still require review.</p>'}
+      <p style="font-size:11px;color:#5F6B7A">Reconciled amounts are included in paid. Medical approval of a request does not imply payment.</p>`;
     return reportShell({ title:'Expenditure Report', sub:`${e.period.label} · ${countyId==='all'?'All authorised counties':countyName(countyId)}`, meta: metaBase(), body,
       classification:'Restricted departmental' });
   }
@@ -712,14 +757,15 @@ function buildReportDoc(type, params, user){
   if(type==='home_visits'){
     const ids = new Set(repo.patientList(user).map(p=>p.id));
     const vs = DB.db.visits.filter(v=>ids.has(v.patientId)).sort((a,b)=>new Date(b.date)-new Date(a.date));
-    const week = vs.filter(v=>daysBetween(v.date)<=7);
+    const period = PERIOD.lastCompletedWorkWeek();
+    const week = vs.filter(v=>inRange(v.date,period));
     const seen = week.filter(v=>v.outcome==='seen').length;
     const nf = week.filter(v=>v.outcome==='not_found').length;
     const declined = week.filter(v=>v.outcome==='refused').length;
     const referred = week.filter(v=>v.outcome==='referred').length;
     const byCare = {};
     week.forEach(v=>{ byCare[v.caregiverId]=(byCare[v.caregiverId]||0)+1; });
-    const rows = vs.slice(0,70).map(v=>{
+    const rows = week.slice(0,70).map(v=>{
       const p=DB.db.patients.find(x=>x.id===v.patientId)||{};
       return `<tr><td>${esc(p.code||'-')}</td><td>${esc(p.name||'-')}</td><td>${esc(areaName(p.areaId))}</td>
         <td>${fmtDate(v.date)}</td><td>${esc(titleCase(v.type))}</td><td>${esc(titleCase(v.outcome))}</td>
@@ -727,7 +773,7 @@ function buildReportDoc(type, params, user){
         <td style="font-size:10.5px">${esc(userName(v.caregiverId).replace(/^Demo - /,''))}</td></tr>`;
     }).join('');
     const body = `
-      <h4>1. Visit activity (last 7 days)</h4>
+      <h4>1. Visit activity (reporting work week)</h4>
       <table><thead><tr><th>Outcome</th><th style="text-align:right">Visits</th><th>Definition</th></tr></thead><tbody>
         <tr><td>Patient seen</td><td class="tnum">${seen}</td><td style="font-size:10.5px">A documented visit where the patient was present</td></tr>
         <tr><td>Not found at home</td><td class="tnum">${nf}</td><td style="font-size:10.5px">Documented attempt; the patient could not be located</td></tr>
@@ -739,11 +785,11 @@ function buildReportDoc(type, params, user){
       <table><thead><tr><th>Caregiver</th><th style="text-align:right">Visits</th></tr></thead><tbody>
         ${Object.entries(byCare).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(userName(k).replace(/^Demo - /,''))}</td><td class="tnum">${v}</td></tr>`).join('')||'<tr><td colspan="2">No visits recorded</td></tr>'}
       </tbody></table>
-      <h4>3. Visit log</h4>
+      <h4>3. Visit log (up to 70 records)</h4>
       <table style="font-size:10.5px"><thead><tr><th>Code</th><th>Patient</th><th>Area</th><th>Date</th><th>Type</th><th>Outcome</th><th style="text-align:right">Weight</th><th>Notes</th><th>Recorded by</th></tr></thead>
       <tbody>${rows||'<tr><td colspan="9">No visits</td></tr>'}</tbody></table>
       <p style="font-size:11px;color:#5F6B7A">A failed visit is recorded with an outcome. Silence is not evidence that a patient was visited.</p>`;
-    return reportShell({ title:'Home Visit Report', sub:'Field activity for the reporting week', meta: metaBase(), body });
+    return reportShell({ title:'Home Visit Report', sub:'Field activity for the reporting week', meta: metaBase([],{period:period.label,cutoff:period.end.toISOString()+' (UTC)'}), body });
   }
 
   if(type==='hospital_ops'){
@@ -787,7 +833,7 @@ function buildReportDoc(type, params, user){
       ${q.map(i=>`<tr><td>${esc(titleCase(i.level))}</td><td>${esc(i.text)}</td><td>${i.level==='crit'?'Responsible department':'Data officer'}</td></tr>`).join('')||'<tr><td colspan="3">No findings</td></tr>'}
       </tbody></table>
       <h4>Audit trail integrity</h4>
-      <p style="font-size:12px">${(()=>{const v=AUDIT.verify(); return `${v.entries} entries · hash chain ${v.ok?'intact':'BROKEN at '+v.broken.join(', ')}`;})()}</p>`;
+      <p style="font-size:12px">${(()=>{const v=AUDIT.verify(); return v.unavailable?'Shared audit history withheld; integrity not verified.':`${v.entries} entries · hash chain ${v.ok?'intact':'BROKEN at '+v.broken.join(', ')}`;})()}</p>`;
     return reportShell({ title:'Data Quality & Integrity Report', sub:'Validation, duplicate detection and reconciliation gaps', meta: metaBase(), body, classification:'Restricted departmental' });
   }
 
@@ -843,22 +889,26 @@ function buildReportDoc(type, params, user){
 }
 
 function renderReportView(user, params){
-  const rec = DB.db.reports.find(r=>r.id===params.id);
+  const rec = params.id ? REPORTS.archive(user,{}).find(r=>r.id===params.id) : null;
+  if(params.id&&!rec) return emptyState('Report unavailable','This report cannot be found in your authorised archive.','lock');
   const type = rec? rec.type : params.type;
-  const countyId = rec? rec.countyId : (params.countyId||user.countyId);
+  const definition=REPORTS.types().find(t=>t.type===type);
+  if(!definition||!definition.caps.some(cap=>RBAC.has(user,cap))) return emptyState('Report unavailable','This report is not available to your account.','lock');
+  const countyId = reportCountyForUser(user,rec?rec.countyId:params.countyId);
   const tblMode = (typeof isChartTableMode==='function' && isChartTableMode());
-  const html = buildReportDoc(type,{countyId: countyId==='all'?'all':countyId}, user);
+  let html = buildReportDoc(type,{...(rec?.params||params),countyId: countyId==='all'?'all':countyId}, user);
+  if(rec) html=html.replace('<div class="report-doc" id="reportDoc">','<div class="report-doc" id="reportDoc"><p><strong>Live reconstruction:</strong> current data, not a preserved historical report.</p>');
   const exportMenu = (typeof utilMenu==='function') ? utilMenu('Export & Print', [
     { label:'Print / Save PDF', icon:'download', act:'print' },
-    { label:'Download Word (.doc)', icon:'file', act:'export-report-docx', attrs:`data-type="${esc(type||'')}" data-county-id="${esc(countyId||'')}"` },
-    ...(rec ? [{ label:'Download Structured CSV', icon:'columns', act:'export-report', attrs:`data-id="${esc(rec.id)}"` }] : [])
+    { label:'Download Word (.docx)', icon:'file', act:'export-report-docx', attrs:`data-type="${esc(type||'')}" data-id="${esc(rec?.id||'')}" data-county-id="${esc(countyId||'')}" data-date="${esc(rec?.params?.date||params.date||'')}"` },
+    ...(rec ? [{ label:type==='patient_figures'?'Download current area figures CSV':'Download generation metadata CSV', icon:'columns', act:'export-report', attrs:`data-id="${esc(rec.id)}"` }] : [])
   ], { icon:'download', primary:true }) : `<button class="btn btn-sm btn-primary" data-act="print">${ic('download',14)} Print / PDF</button>`;
   return `<div class="row no-print" style="margin-bottom:14px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <button class="btn btn-sm btn-ghost" data-act="go" data-v="reports">${ic('back',13)} Back to Report Centre</button>
       <div class="row" style="gap:8px;flex-wrap:wrap">
-        ${rec?`<span class="chip">${esc(rec.title)} · ${esc(rec.periodKey)} · v${rec.version}</span>`:`<span class="chip">Live Report Preview</span>`}
+        ${rec?`<span class="chip">${esc(rec.title)} · ${type==='weekly_indicators'?'provisional ISO key ':''}${esc(rec.periodKey)} · v${rec.version}</span>`:`<span class="chip">Live Report Preview</span>`}
         <button class="btn btn-sm ${tblMode?'btn-primary':'btn-ghost'}" data-act="toggle-chart-table-mode">${ic('columns',14)} ${tblMode?'Show Charts & Tables':'Tables Only'}</button>
         ${exportMenu}
       </div>
-    </div>${html}`;
+    </div>${rec?'<div class="note no-print" style="margin-bottom:12px">This is a live reconstruction using current data, not a preserved copy of the report at generation time.</div>':''}${html}`;
 }

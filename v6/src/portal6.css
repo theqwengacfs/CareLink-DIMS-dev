@@ -43,10 +43,14 @@
 .portal .portal-brand img{width:42px;height:42px;object-fit:contain;background:#fff;border-radius:10px;padding:4px}
 .portal .portal-brand b{font-size:13px;letter-spacing:.11em;text-transform:uppercase;color:var(--pt-ink)}
 .portal .portal-brand span{font-size:11px;color:var(--pt-muted)}
-.portal .portal-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.portal .portal-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto;min-width:0;max-width:100%}
+.portal .portal-search{min-width:0;max-width:100%}
 .portal .portal-search input{
   background:rgba(255,255,255,.07);border:1px solid var(--pt-line);border-radius:10px;
-  color:var(--pt-ink);padding:9px 12px;font-size:12.6px;min-width:min(280px,52vw);outline:none}
+  color:var(--pt-ink);padding:9px 12px;font-size:12.6px;
+  /* Preferred width is viewport-aware, but a narrower parent must be allowed
+     to shrink it. A minimum can override max-width and overflow that parent. */
+  width:min(280px,52vw);min-width:0;max-width:100%;box-sizing:border-box;outline:none}
 .portal .portal-search input::placeholder{color:#93A2BA}
 .portal .portal-search input:focus{border-color:var(--pt-gold);background:rgba(255,255,255,.10)}
 .portal .btn{border-radius:10px;font-weight:650;font-size:12.4px;padding:9px 14px;min-height:38px;
@@ -255,7 +259,10 @@
 }
 @media (max-width:640px){
   .portal .portal-actions{width:100%;justify-content:flex-start}
-  .portal .portal-search input{min-width:100%}
+  /* was min-width:100%, which raises the floor instead of lowering it: an
+     input cannot then shrink below its container and the row overflows. */
+  .portal .portal-search{width:100%;min-width:0}
+  .portal .portal-search input{width:100%;min-width:0}
   .portal .portal-gallery{padding:0 var(--pt-gap)}
   .portal .ps{padding:18px var(--pt-gap)}
 }

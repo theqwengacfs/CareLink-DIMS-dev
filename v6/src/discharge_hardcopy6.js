@@ -101,164 +101,53 @@ const DISCHARGE_HARDCOPY = {
   },
 
   watchlistBannerFor(matches){
-    this.ensureStore();
-    const flagged = (matches||[]).filter(p=>p.dischargeAdvisory && p.dischargeAdvisory.flagged);
-    if(!flagged.length) return '';
-    return flagged.map(p=>{
-      const adv = p.dischargeAdvisory;
-      const high = adv.severity === 'high';
-      return `<div class="alert ${high?'a-crit':'a-warn'}" style="margin-top:10px">
-        ${ic('alert',18)}
-        <div style="flex:1">
-          <b>${high?'HIGH POLICY / CONDUCT WATCHLIST ALERT':'CAREGIVER DISCHARGE ADVISORY ALERT'} · Returning Patient ${esc(p.name)} (${esc(p.code)})</b>
-          <div class="small" style="margin-top:3px"><b>Prior Discharge Flag:</b> ${esc(adv.category||'Caregiver discharge advisory')} · <b>Area:</b> ${esc(areaName(p.areaId))}</div>
-          <div class="xs" style="margin-top:3px">${esc(adv.note||'Consult Area Coordinator and Medical Case Manager before opening a new assessment.')}</div>
-          <div class="xs muted" style="margin-top:4px">Recorded by ${esc(adv.recordedByName||'Care Team')} · Automatic alert routed to ${esc(areaName(p.areaId))} Caregiver & Coordinator on re-application.</div>
-        </div>
-        <button class="btn btn-xs btn-ghost" data-act="watch-notify-team" data-id="${esc(p.id)}">${ic('send',12)} Alert Area Team Now</button>
-      </div>`;
-    }).join('');
+    const flagged=(matches||[]).filter(p=>p.dischargeAdvisory && p.dischargeAdvisory.flagged);
+    return flagged.map(p=>`<div class="alert warn" role="status"><div><b>Prior advisory recorded · ${esc(p.name)} (${esc(p.code)})</b><span class="small">The retained entry has not been verified. Consult an authorized clinician using an approved private process; do not infer eligibility or automatic notification from this flag.</span></div></div>`).join('');
   },
 
   watchlistSummaryCard(user){
     this.ensureStore();
     if(!RBAC.has(user,'patient.list')) return '';
-    const ps = repo.patientList(user).filter(p=>p.dischargeAdvisory && p.dischargeAdvisory.flagged);
-    const canFlag = RBAC.has(user,'visit.create') || RBAC.has(user,'patient.discharge.recommend') || RBAC.has(user,'patient.discharge.approve') || RBAC.has(user,'hardcopy.intake');
-    return `<div class="card" style="margin-top:16px">
-      <div class="card-h">
-        <h3>${ic('shield',16)} Returning-Patient Discharge Advisory Watchlist (${ps.length})</h3>
-        ${canFlag?`<button class="btn btn-xs btn-primary" data-act="watch-add-modal">${ic('plus',13)} Record Caregiver Discharge Advisory</button>`:''}
-      </div>
-      <div class="card-b">
-        <div class="xs muted" style="margin-bottom:10px">Records objective caregiver & coordinator discharge advisories (e.g. policy violations, chain smoking / alcohol misuse, repeated medication default, supply diversion) so returning applicants automatically alert the concerned ministry area before re-enrolment.</div>
-        ${table([
-          {label:'Patient', render:p=>`<button class="linkbtn cellname" data-act="go" data-v="patient" data-id="${esc(p.id)}">${esc(p.name)}</button><div class="xs muted mono">${esc(p.code)} · ${esc(areaName(p.areaId))}</div>`},
-          {label:'Patient Status', render:p=>pBadge(p.status)},
-          {label:'Watchlist Level', render:p=>badge(p.dischargeAdvisory.severity==='high'?'High Policy Alert':'Advisory Watch', p.dischargeAdvisory.severity==='high'?'b-crit':'b-warn')},
-          {label:'Advisory Category & Guidance', render:p=>`<b>${esc(p.dischargeAdvisory.category)}</b><div class="xs muted">${esc(p.dischargeAdvisory.note||'')}</div>`},
-          {label:'Action', cls:'act', render:p=>`<button class="btn btn-xs btn-ghost" data-act="watch-notify-team" data-id="${esc(p.id)}">Notify Area Team</button>`}
-        ], ps, {emptyMsg:'No active returning-patient discharge advisories in your scope.'})}
-      </div>
-    </div>`;
+    const ps=repo.patientList(user).filter(p=>p.dischargeAdvisory && p.dischargeAdvisory.flagged);
+    return card('Retained discharge advisory references',
+      `<p class="small">These flags are unverified. Advisory creation and messaging are paused pending a reviewed, private and authorized process. Existing entries are preserved.</p>`+
+      table([
+        {label:'Patient',render:p=>`${esc(p.name)} · ${esc(p.code)}`},
+        {label:'Recorded flag',render:()=> 'Unverified — seek authorized review'}
+      ],ps,{emptyMsg:'No visible advisory references.'}));
+  },
+
+  batchVisible(user,b){
+    if(!user || !b || !RBAC.can(user,'hardcopy.intake',{countyId:b.countyId,areaId:b.areaId}).ok) return false;
+    const p=(DB.db.patients||[]).find(x=>x.id===b.patientId);
+    return !!p && RBAC.patientVisible(user,p) && p.countyId===b.countyId;
   },
 
   renderHardcopyDesk(user, params={}){
     if(!RBAC.can(user,'hardcopy.intake',{}).ok) return deniedPanel('hardcopy.intake');
     this.ensureStore();
-    const tab = params.tab || 'all';
-    const batches = (DB.db.hardcopyBatches||[]).filter(b=>isGlobal(user) || !user.countyId || b.countyId===user.countyId);
-    const shown = batches.filter(b=>tab==='all' || b.kind===tab);
-    const assessCount = batches.filter(b=>b.kind==='patient_assessment'||b.kind==='minor_assessment').length;
-    const dischCount = batches.filter(b=>b.kind==='discharge').length;
-    const totalPages = batches.reduce((n,b)=>n+(b.uploadedPages?.length||0),0);
-
-    return pageHead('Hard-copy initial assessment & discharge intake + multi-page scan archive',
-      'Physical field forms are completed and signed in hard copy first. County Admin Assistants enter every field here, propagate updates directly to the concerned Ministry Area & Clinical consoles, and attach clean scans of ALL signed pages.',
-      `<button class="btn btn-sm btn-ghost" data-act="hc-intake-modal" data-kind="discharge">${ic('upload',15)} Enter Signed Discharge + Scans</button>
-       <button class="btn btn-sm btn-primary" data-act="hc-intake-modal" data-kind="patient_assessment">${ic('plus',15)} Enter Signed Initial Assessment + Scans</button>`)
-    + `<div class="grid g4" style="margin-bottom:16px">
-        ${kpi('Hard-copy packets archived', num(batches.length), `${num(assessCount)} assessments · ${num(dischCount)} discharges`, 'ok', 'clipboard')}
-        ${kpi('Scanned signed pages', num(totalPages), '100% multi-page signature proof preserved', 'info', 'image')}
-        ${kpi('Ministry area propagation', 'Live sync', 'Updates Coordinator, Caregiver & MCM consoles', 'ok', 'route')}
-        ${kpi('Watchlist advisories linked', num((DB.db.patients||[]).filter(p=>p.dischargeAdvisory?.flagged && (isGlobal(user)||p.countyId===user.countyId)).length), 'Alerts Returning Patient Checker automatically', 'warn', 'shield')}
-      </div>`
-    + `<div class="note" style="margin-bottom:14px">${ic('shieldcheck',16)}<span><b>Mandatory Physical Signature & Multi-Page Scan Protocol:</b> Initial Assessments (LMMK 001 / LMMK 004 — all 4 pages) and End-of-Cycle Discharges (all 2 pages) remain physical hard-copy primary records. County Admin Assistants verify that <b>both the patient/guardian and the visiting LOMAMO staff</b> signed the paper pages, enter the structured data, and upload clean scans of every single page.</span></div>`
-    + `<div class="tabs">
-        <button class="tab ${tab==='all'?'active':''}" data-act="go" data-v="hardcopy" data-tab="all">All Hard-Copy Packets (${batches.length})</button>
-        <button class="tab ${tab==='patient_assessment'?'active':''}" data-act="go" data-v="hardcopy" data-tab="patient_assessment">Initial Assessments (${assessCount})</button>
-        <button class="tab ${tab==='discharge'?'active':''}" data-act="go" data-v="hardcopy" data-tab="discharge">End-of-Cycle Discharges (${dischCount})</button>
-      </div>`
-    + card('Digitised hard-copy packets & multi-page signed scan proof', table([
-        {label:'Packet & Form', render:b=>`<b>${esc(b.kind==='discharge'?'Patient Discharge Form':'Initial Assessment ('+b.formCode+')')}</b><div class="xs muted mono">${esc(b.id)} · Entered ${esc(fmtDate(b.enteredAt))}</div>`},
-        {label:'Patient & Ministry Area', render:b=>`<button class="linkbtn cellname" data-act="go" data-v="patient" data-id="${esc(b.patientId)}">${esc(b.patientName)}</button><div class="xs muted">${esc(b.patientCode||'')} · ${esc(areaName(b.areaId))}</div>`},
-        {label:'Scanned Pages', render:b=>{
-          const got = (b.uploadedPages||[]).length;
-          const okAll = got >= (b.expectedPages||1);
-          return `${badge(`${got} / ${b.expectedPages} pages scanned`, okAll?'b-ok':'b-warn')}<div class="xs muted" style="margin-top:2px">${(b.uploadedPages||[]).map(pg=>'P'+pg.page).join(', ')}</div>`;
-        }},
-        {label:'Physical Signatures Verified', render:b=>`<div class="xs"><b>Patient/Guardian:</b> ${b.patientSigned?'Signed ✓':'Pending'}<br><b>Visiting Staff:</b> ${esc(b.visitingStaff1||'Signed')} · ${esc(b.visitingStaff2||'Signed')}</div>`},
-        {label:'Propagated Consoles', render:b=>`<div class="row" style="gap:4px;flex-wrap:wrap">${(b.propagatedAreas||[]).map(a=>`<span class="badge b-info nodot">${esc(a)}</span>`).join('')}</div>`},
-        {label:'Proof', cls:'act', render:b=>`<button class="btn btn-xs btn-ghost" data-act="hc-view-scans" data-id="${esc(b.id)}">${ic('eye',12)} Inspect Scans</button>`}
-      ], shown, {emptyMsg:'No hard-copy packets recorded in this tab yet.'}))
-    + this.watchlistSummaryCard(user);
+    const batches=(DB.db.hardcopyBatches||[]).filter(b=>this.batchVisible(user,b));
+    return pageHead('Hard-copy record references','Retained legacy metadata; not a signed scan archive.',
+      `<button class="btn btn-sm btn-ghost" data-act="hc-intake-modal">${ic('clipboard',15)} Physical source guidance</button>`)
+      + `<div class="alert warn" role="alert"><div><b>Source verification required</b><span class="small">The entries below contain labels and filenames, not verified file bytes. They do not prove upload, signatures, consent, completeness or propagation. Retain and review the actual paper source. Secure document storage and patient-level authorization remain unavailable.</span></div></div>`
+      + card('Retained packet metadata · unverified',table([
+        {label:'Reference',render:b=>esc(b.id||'Not recorded')},
+        {label:'Patient',render:b=>`${esc(b.patientName||'Not recorded')} · ${esc(b.patientCode||'')}`},
+        {label:'Kind',render:b=>esc(b.kind||'Not recorded')},
+        {label:'Page references',render:b=>`${(b.uploadedPages||[]).length} recorded labels`},
+        {label:'',cls:'act',render:b=>`<button class="btn btn-xs btn-ghost" data-act="hc-view-scans" data-id="${esc(b.id)}">Inspect metadata</button>`}
+      ],batches,{emptyMsg:'No visible linked packet metadata.'}),{sub:'Entries with missing or out-of-scope patient links are not shown here; records are not deleted.'})
+      + this.watchlistSummaryCard(user);
   }
+
 };
 
 Object.assign(ACTIONS, {
-  'watch-notify-team': (d={}) => {
-    const p = (DB.db.patients||[]).find(x=>x.id===d.id);
-    if(!p) return;
-    const adv = p.dischargeAdvisory || {};
-    const areaUsers = (DB.db.users||[]).filter(u=>u.active && (u.id===p.caregiverId || (u.areaIds||[]).includes(p.areaId) || (u.countyId===p.countyId && ['mcm','countyadmin'].includes(u.roleId))));
-    areaUsers.forEach(u=>notify(u.id, `Returning-Patient Watchlist Alert · ${p.code}`, `${p.name} (${areaName(p.areaId)}): ${adv.category||'Discharge advisory'} — ${adv.note||'Review before re-intake.'}`, 'warn'));
-    AUDIT.append({ actor:AUTH.user.id, action:'patient.watchlist.alerted', entity:'patient', entityId:p.id, detail:`Alerted ${areaUsers.length} caregiver/coordinator/MCM accounts for ${p.code}` });
-    DB.save();
-    toast('Concerned area team alerted', `Sent returning-patient watchlist alert to ${areaUsers.length} Caregiver, Coordinator & MCM account(s) for ${areaName(p.areaId)}.`, 'ok');
-    render();
-  },
-
-  'watch-add-modal': () => {
-    const ps = repo.patientList(AUTH.user);
-    if(!ps.length) return toast('No patients in scope','','warn');
-    openModal({
-      title:'Record Caregiver / Coordinator Discharge Advisory',
-      sub:'Places an automatic returning-patient watchlist alert on this beneficiary if they re-apply in the future.',
-      wide:false,
-      body:`<form id="watchAddForm">
-        <div class="field"><label>Patient *</label>
-          <select class="input" name="patientId" required>
-            ${ps.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.code)} · ${esc(areaName(p.areaId))} · ${esc(p.status)})</option>`).join('')}
-          </select>
-        </div>
-        <div class="grid g2">
-          <div class="field"><label>Watchlist severity *</label>
-            <select class="input" name="severity">
-              <option value="watch">Caregiver Advisory Watch — Review before re-intake</option>
-              <option value="high">High Policy / Conduct Alert — Mandatory Coordinator & MCM clearance</option>
-            </select>
-          </div>
-          <div class="field"><label>Primary reason *</label>
-            <select class="input" name="category">
-              ${DISCHARGE_HARDCOPY.ADVISORY_CATEGORIES.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        <div class="field"><label>Objective caregiver & coordinator advisory note *</label>
-          <textarea class="input" name="note" rows="3" required placeholder="State dates, facts observed, counselling given, and what future intake teams must check if this patient returns..."></textarea>
-        </div>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="watch-add-save">${ic('shield',14)} Save Watchlist Advisory</button>`
-    });
-  },
-
-  'watch-add-save': () => {
-    const f = document.querySelector('#watchAddForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const noteTxt = String(fd.get('note')||'').trim();
-    if(!noteTxt) return toast('Advisory note required','Provide objective details for future intake teams.','err');
-    const p = repo.patient(AUTH.user, fd.get('patientId'));
-    if(!p) return toast('Patient not found','','err');
-    p.dischargeAdvisory = {
-      flagged: true,
-      severity: fd.get('severity')==='high' ? 'high' : 'watch',
-      category: String(fd.get('category')||'Caregiver discharge advisory'),
-      note: noteTxt,
-      recordedBy: AUTH.user.id,
-      recordedByName: AUTH.user.name.replace(/^Demo - /,''),
-      recordedAt: new Date().toISOString(),
-      areaId: p.areaId,
-      countyId: p.countyId
-    };
-    AUDIT.append({ actor:AUTH.user.id, action:'patient.watchlist.flagged', entity:'patient', entityId:p.id,
-      detail:`${p.code} flagged (${p.dischargeAdvisory.severity}): ${p.dischargeAdvisory.category}` });
-    DB.save();
-    closeModal(true);
-    toast('Watchlist advisory saved', `${p.name} will automatically trigger an alert in Returning Patient Checker if re-entered.`, 'ok');
-    render();
-  },
+  // These legacy shortcuts overwrote advisory history and broadcast sensitive
+  // details using an inferred audience. Preserve records; do not claim delivery.
+  'watch-notify-team': () => toast('Notification paused','No message was sent. Use an approved private process.','warn'),
+  'watch-add-modal': () => toast('Advisory changes paused','Existing entries are preserved for authorized review.','warn'),
+  'watch-add-save': () => toast('Advisory changes paused','No advisory was saved or replaced.','warn'),
 
   'hc-intake-modal': (d={}) => {
     if(!RBAC.can(AUTH.user,'hardcopy.intake',{}).ok)return toast('Not authorized','Hard-copy source intake authority required.','err');
@@ -274,15 +163,15 @@ Object.assign(ACTIONS, {
   'hc-view-scans': (d={}) => {
     DISCHARGE_HARDCOPY.ensureStore();
     const b = (DB.db.hardcopyBatches||[]).find(x=>x.id===d.id);
-    if(!b) return;
+    if(!DISCHARGE_HARDCOPY.batchVisible(AUTH.user,b)) return toast('Not available','Packet metadata is unavailable in your scope.','warn');
     openModal({
-      title:`Multi-Page Signed Hard-Copy Scan Archive · ${b.patientName}`,
-      sub:`${b.formCode} · ${areaName(b.areaId)} · Entered by ${b.enteredByName} on ${fmtDate(b.enteredAt)}`,
+      title:`Unverified hard-copy metadata · ${b.patientName}`,
+      sub:`${esc(b.formCode||'Not recorded')} · ${esc(areaName(b.areaId))} · Entered by ${esc(b.enteredByName||'Not recorded')} on ${esc(fmtDate(b.enteredAt))}`,
       wide:true,
       body:`<div class="grid g2" style="gap:12px">
         ${(b.uploadedPages||[]).map(pg=>`<div class="hc-scan-page">
           <div class="spread" style="margin-bottom:8px">
-            <span class="badge b-ok">Page ${pg.page} of ${b.expectedPages}</span>
+            <span class="badge b-ok">Page ${esc(pg.page)} of ${esc(b.expectedPages)}</span>
             <span class="xs mono muted">${esc(pg.fileName)}</span>
           </div>
           <div class="hc-scan-sheet">
@@ -290,13 +179,13 @@ Object.assign(ACTIONS, {
             <b style="display:block;margin:4px 0">${esc(pg.label)}</b>
             <div class="xs muted">Beneficiary: <b>${esc(b.patientName)} (${esc(b.patientCode||'')})</b> · Area: <b>${esc(areaName(b.areaId))}</b></div>
             <div class="hc-sig-box">
-              <span>${ic('check',13)} Patient / Guardian Physical Signature: <b>Legacy metadata only — inspect the source</b></span>
-              <span>${ic('check',13)} Visiting LOMAMO Staff: <b>${esc(b.visitingStaff1)} · ${esc(b.visitingStaff2)}</b></span>
+              <span>${ic('check',13)} Patient / Guardian Signature: <b>Unverified metadata — inspect the source</b></span>
+              <span>${ic('check',13)} Recorded staff labels (unverified): <b>${esc(b.visitingStaff1||'Not recorded')} · ${esc(b.visitingStaff2||'Not recorded')}</b></span>
             </div>
           </div>
         </div>`).join('')}
       </div>`,
-      footer:`<button class="btn btn-primary" data-act="close-modal">Close Scan Viewer</button>`
+      footer:`<button class="btn btn-primary" data-act="close-modal">Close metadata viewer</button>`
     });
   }
 });

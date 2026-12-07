@@ -59,14 +59,17 @@ Endpoints
 Security posture
 ----------------
 * Credentials never leave the host. Only a salted PBKDF2 hash is stored.
-* Authorization is enforced here for administrative endpoints and, at collection
-  level, for every patch. Fine-grained capability checks also exist in the client
-  and in the data layer; the server is the outer wall, not the only wall.
-* Sessions are in memory, tied to an idle window, and refused when expired.
-* Every accepted write, refusal, merge, sign-in and administrative action is
-  appended to a hash-chained audit table.
-* This is a trusted-LAN server. It is **not** hardened for exposure to the
-  internet: put it behind TLS and the organisation's VPN or reverse proxy.
+* Patch checks are largely collection-level and do not establish patient or
+  document-level authorization. The legacy file routes permit any session to
+  list and download files; they are not a secure sharing service.
+* Sessions are in memory and expire after inactivity. Patch requests also
+  recheck the current account and credential, but other routes need review.
+* The hash-chained server audit and local document access trace are not an
+  independently protected audit service and do not cover every action.
+* Generic sync still lacks a confidential durable client queue and reviewed
+  recovery; overlapping fields can be resolved by last edit wins.
+* This legacy LAN server is **not** hardened for internet exposure or approved
+  clinical/document use. TLS or a VPN alone does not resolve these gaps.
 """
 from __future__ import annotations
 
@@ -85,11 +88,12 @@ import ssl
 import sys
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import token_urlsafe
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, quote
 
 APP_VERSION = "6.0.0"
 SCHEMA_VERSION = 6
@@ -235,8 +239,19 @@ def init_db() -> None:
             id TEXT PRIMARY KEY, name TEXT, mime TEXT, bytes INTEGER, sha TEXT,
             patient TEXT, kind TEXT, retention TEXT, note TEXT, uploader TEXT,
             created TEXT, payload BLOB);
+        -- Separate server-only access trace. A download event records an
+        -- attempt to serve bytes, not proof that a person viewed them.
+        CREATE TABLE IF NOT EXISTS doc_file_access (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+            actor TEXT NOT NULL, action TEXT NOT NULL, file_id TEXT);
         CREATE INDEX IF NOT EXISTS idx_audit_ts ON server_audit(ts);
         """)
+        # Retain existing op IDs verbatim. Older entries have no trustworthy
+        # actor or payload digest and cannot be treated as matched receipts.
+        op_columns = {row["name"] for row in con.execute("PRAGMA table_info(ops)")}
+        for name, typ in (("actor", "TEXT"), ("account_id", "TEXT"), ("digest", "TEXT"), ("patch_count", "INTEGER")):
+            if name not in op_columns:
+                con.execute(f"ALTER TABLE ops ADD COLUMN {name} {typ}")
 
 
 # ------------------------------------------------------------- credentials
@@ -380,6 +395,20 @@ def server_audit(con, actor: str, action: str, detail: str = "", entity: str = "
                  json.dumps(meta or {}), prev, h))
 
 
+def document_access_trace(con, actor: str, action: str, file_id: str | None = None) -> None:
+    # Do not place names, patient IDs, notes or content in this trace. This is
+    # local operational evidence, not an independently tamper-proof audit.
+    con.execute("INSERT INTO doc_file_access (ts,actor,action,file_id) VALUES (?,?,?,?)",
+                (now_iso(), actor, action, file_id))
+
+
+def document_credential_active(con, session: dict) -> bool:
+    # A live in-memory session alone does not survive credential revocation.
+    # This is a minimum gate, NOT per-document authorization or identity proof.
+    row = con.execute("SELECT status FROM credentials WHERE username=?", (session["user"],)).fetchone()
+    return bool(row and row["status"] == "active")
+
+
 # ------------------------------------------------------------------ patches
 MISSING = object()
 
@@ -511,10 +540,10 @@ def delta_since(con, since: int):
 
 
 # ------------------------------------------------------------------ sessions
-def new_session(username: str, device: str, ip: str) -> dict:
+def new_session(username: str, device: str, ip: str, account_id: str = "") -> dict:
     token = token_urlsafe(32)
-    s = {"token": token, "user": username, "started": time.time(), "last": time.time(),
-         "device": device[:120], "ip": ip}
+    s = {"token": token, "user": username, "account_id": account_id,
+         "started": time.time(), "last": time.time(), "device": device[:120], "ip": ip}
     with SESSIONS_LOCK:
         SESSIONS[token] = s
         for t in [t for t, v in SESSIONS.items() if time.time() - v["last"] > IDLE_SECONDS * 4]:
@@ -763,26 +792,61 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"items": items})
             m = re.fullmatch(r"/api/files/([A-Za-z0-9_-]{6,60})", path)
             if m:
-                if not self._session_or_401():
+                s = self._session_or_401()
+                if not s:
                     return
                 with LOCK, connect() as con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not document_credential_active(con, s):
+                        return self._json(403, {"ok": False, "code": "file_access_unavailable", "error": "File access is unavailable for this account."})
                     row = con.execute("SELECT * FROM doc_files WHERE id=?", (m.group(1),)).fetchone()
-                if not row:
-                    return self._json(404, {"error": "File not found"})
+                    if not row:
+                        return self._json(404, {"error": "File not found"})
+                    # A stored checksum is consistency evidence, not malware
+                    # scanning or provenance. Preserve a mismatch for review.
+                    payload, stored_sha = row["payload"], row["sha"]
+                    intact = (isinstance(payload, bytes) and isinstance(row["bytes"], int) and
+                              len(payload) == row["bytes"] and isinstance(stored_sha, str) and
+                              re.fullmatch(r"[0-9a-f]{64}", stored_sha) and
+                              hmac.compare_digest(hashlib.sha256(payload).hexdigest(), stored_sha))
+                    document_access_trace(con, s["user"], "download_started" if intact else "integrity_refused", m.group(1))
+                # The trace transaction must commit before any response or bytes.
+                if not intact:
+                    return self._json(503, {"ok": False, "code": "file_integrity_review_required",
+                                            "error": "The stored file requires integrity review; it was not changed."})
+                # Historical metadata is untrusted too: never interpolate a stored
+                # filename or MIME value into headers. Always force a download and
+                # encode the display name; the original database record is unchanged.
+                name = str(row["name"] or "document")
+                # Suppress Unicode control/format characters, including bidi
+                # overrides, and bound legacy names before percent-encoding.
+                # This changes the download label only, never stored metadata.
+                name = "".join(c for c in name if not unicodedata.category(c).startswith("C"))
+                name = name.replace("/", "_").replace("\\", "_").strip()[:160]
+                if not name or name in (".", ".."):
+                    name = "document"
                 self.send_response(200)
-                self.send_header("Content-Type", row["mime"] or "application/octet-stream")
-                self.send_header("Content-Length", str(row["bytes"]))
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(row["payload"])))
                 self.send_header("Content-Disposition",
-                                 f'attachment; filename="{row["name"].replace(chr(34), "")}"')
-                self.send_header("X-CareLink-Sha256", row["sha"])
+                                 "attachment; filename=\"document\"; filename*=UTF-8''" + quote(name, safe=""))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if re.fullmatch(r"[0-9a-f]{64}", str(row["sha"] or "")):
+                    self.send_header("X-CareLink-Sha256", row["sha"])
                 self.end_headers()
                 return self.wfile.write(row["payload"])
             if path == "/api/files":
-                if not self._session_or_401():
+                s = self._session_or_401()
+                if not s:
                     return
                 with LOCK, connect() as con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not document_credential_active(con, s):
+                        return self._json(403, {"ok": False, "code": "file_access_unavailable", "error": "File access is unavailable for this account."})
                     rows = con.execute("SELECT id,name,mime,bytes,sha,patient,kind,retention,note,"
                                        "uploader,created FROM doc_files ORDER BY created DESC LIMIT 500").fetchall()
+                    document_access_trace(con, s["user"], "register_opened")
                 return self._json(200, {"files": [dict(r) for r in rows]})
             if path in ("/", "/index.html"):
                 return self._serve(ROOT / APP_FILE)
@@ -804,38 +868,57 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
-        if "db" in body and not body.get("patches"):
-            op_id = str(body.get("opId") or "")[:80]
-            actor = str(body.get("actor") or s["user"])[:80]
-            with LOCK, connect() as con:
-                if op_id:
-                    seen = con.execute("SELECT rev FROM ops WHERE op_id=?", (op_id,)).fetchone()
-                    if seen:
-                        return self._json(200, {"ok": True, "rev": seen["rev"], "replayed": True})
-                cur = load_current(con, force=True)
-                rev = cur["rev"] + 1
-                save_state(con, rev, body.get("db") or {}, actor, "state.put")
-                if op_id:
-                    con.execute("INSERT OR REPLACE INTO ops (op_id,rev,ts) VALUES (?,?,?)", (op_id, rev, now_iso()))
-            return self._json(200, {"ok": True, "rev": rev, "reconciled": True, "saved": now_iso()})
-        patches = body.get("patches") or []
-        op_id = str(body.get("opId") or "")[:64]
+        # A legacy full-snapshot PUT bypassed collection authorization and
+        # could replace every record for any signed-in account. Preserve both
+        # the host and the client's pending work; this route cannot safely
+        # migrate or authorize such a snapshot. Even a mixed request is refused.
+        if not isinstance(body, dict):
+            return self._json(400, {"ok": False, "code": "invalid_patch_batch", "error": "A patch request is required."})
+        if "db" in body:
+            return self._json(403, {"ok": False, "code": "snapshot_write_paused",
+                                    "error": "Whole-database replacement is paused. Keep this device's pending work for authorized review."})
+        patches = body.get("patches")
+        op_id = body.get("opId", "")
         actor = s["user"]
         ts = str(body.get("ts") or now_iso())[:40]
         if not isinstance(patches, list):
             return self._json(400, {"error": "patches must be a list"})
+        if not isinstance(op_id, str) or len(op_id) > 64:
+            return self._json(400, {"ok": False, "code": "invalid_operation_id", "error": "The operation identifier is invalid."})
+        if any(not isinstance(p, dict) or not isinstance(p.get("c"), str) or not p.get("c") or
+               not isinstance(p.get("id"), (str, int)) or isinstance(p.get("id"), bool) or not str(p.get("id") or "") or
+               ("del" in p and not isinstance(p["del"], bool)) or
+               (not p.get("del") and not isinstance(p.get("set"), dict)) or
+               (not p.get("del") and "id" in p["set"] and str(p["set"]["id"]) != str(p["id"])) or
+               ("before" in p and not isinstance(p["before"], dict)) for p in patches):
+            return self._json(400, {"ok": False, "code": "invalid_patch_batch", "error": "The patch batch is invalid; no changes were applied."})
+        try:
+            # Bind a receipt to the entire request, not a client-provided hash.
+            digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                               ensure_ascii=True, allow_nan=False).encode("utf-8")).hexdigest()
+        except (ValueError, TypeError):
+            return self._json(400, {"ok": False, "code": "invalid_patch_batch", "error": "The patch batch is invalid; no changes were applied."})
         if not patches:
+            if op_id:
+                return self._json(400, {"ok": False, "code": "invalid_patch_batch", "error": "An identified operation must contain a patch."})
             with LOCK, connect() as con:
                 cur = load_current(con)
             return self._json(200, {"ok": True, "rev": cur["rev"], "count": 0, "merged": 0})
 
         with LOCK, connect() as con:
-            if op_id:
-                prior = con.execute("SELECT rev FROM ops WHERE op_id=?", (op_id,)).fetchone()
-                if prior:
-                    return self._json(200, {"ok": True, "rev": prior["rev"], "replayed": True})
             cur = load_current(con, force=True)
             payload = json.loads(json.dumps(cur["payload"] or {}))
+            users = payload.get("users") if isinstance(payload.get("users"), list) else []
+            matches = [u for u in users if isinstance(u, dict) and str(u.get("username") or "").lower() == actor.lower()]
+            account = matches[0] if len(matches) == 1 else None
+            account_id = str(account.get("id") or "") if account else ""
+            credential = con.execute("SELECT status FROM credentials WHERE username=?", (actor,)).fetchone()
+            if (not account_id or account_id != s.get("account_id") or account.get("active") is False or
+                account.get("status") not in (None, "active") or
+                sum(1 for u in users if isinstance(u, dict) and str(u.get("id") or "") == account_id) != 1 or
+                not credential or credential["status"] != "active"):
+                return self._json(403, {"ok": False, "code": "account_review_required",
+                                        "error": "The account identity or access changed; preserve the pending operation for review."})
             caps = user_caps(payload, s["user"])
             touched = {p.get("c") for p in patches if p.get("c")}
             for c in touched:
@@ -848,6 +931,29 @@ class Handler(BaseHTTPRequestHandler):
                     server_audit(con, actor, "state.denied", f"{c} requires {cap}", "collection", c)
                     return self._json(403, {"ok": False, "code": "forbidden",
                                             "error": f"Your role may not change {c}."})
+            # Check current permissions before confirming even a matching retry.
+            # An unbound pre-upgrade op is inconclusive: do not replay or guess.
+            if op_id:
+                prior = con.execute("SELECT rev,actor,account_id,digest,patch_count FROM ops WHERE op_id=?", (op_id,)).fetchone()
+                if prior:
+                    if prior["actor"] is None or prior["account_id"] is None or prior["digest"] is None or prior["patch_count"] is None:
+                        return self._json(409, {"ok": False, "code": "legacy_operation_review_required",
+                                                "error": "The earlier operation requires authorized review; no changes were applied."})
+                    if (not isinstance(prior["actor"], str) or not prior["actor"] or
+                        not isinstance(prior["account_id"], str) or not prior["account_id"] or
+                        not isinstance(prior["digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", prior["digest"]) or
+                        not isinstance(prior["patch_count"], int) or prior["patch_count"] < 1 or
+                        not isinstance(prior["rev"], int) or prior["rev"] < 1 or prior["rev"] > cur["rev"] or
+                        not con.execute("SELECT 1 FROM snapshots WHERE rev=?", (prior["rev"],)).fetchone()):
+                        return self._json(503, {"ok": False, "code": "operation_receipt_invalid",
+                                                "error": "The stored operation requires authorized review; no changes were applied."})
+                    if prior["actor"] != actor or prior["account_id"] != account_id or not hmac.compare_digest(prior["digest"], digest) or prior["patch_count"] != len(patches):
+                        return self._json(409, {"ok": False, "code": "operation_id_conflict",
+                                                "error": "This operation identifier cannot be used for this request."})
+                    return self._json(200, {"ok": True, "rev": prior["rev"], "replayed": True})
+            if any(c in payload and not isinstance(payload[c], list) for c in touched):
+                return self._json(409, {"ok": False, "code": "collection_review_required",
+                                        "error": "Stored collection data needs review; no changes were applied."})
             journal = []
             merged = 0
             for p in patches:
@@ -866,7 +972,8 @@ class Handler(BaseHTTPRequestHandler):
                          f"{len(patches)} patch(es) across {len(touched)} collection(s); {merged} merged",
                          meta={"rev": rev})
             if op_id:
-                con.execute("INSERT OR REPLACE INTO ops (op_id,rev,ts) VALUES (?,?,?)", (op_id, rev, now_iso()))
+                con.execute("INSERT INTO ops (op_id,rev,ts,actor,account_id,digest,patch_count) VALUES (?,?,?,?,?,?,?)",
+                            (op_id, rev, now_iso(), actor, account_id, digest, len(patches)))
         return self._json(200, {"ok": True, "rev": rev, "count": len(patches),
                                 "merged": merged, "journal": len(journal), "saved": now_iso()})
 
@@ -880,62 +987,9 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if path in ("/api/ai/probe", "/api/ai/chat"):
-                s = self._session_or_401()
-                if not s:
+                if not self._session_or_401():
                     return
-                import ipaddress
-                import urllib.request as _urlreq
-                explicit_ep = str(body.get("endpoint") or "").strip()
-                if explicit_ep and explicit_ep != "/api/ai":
-                    base = explicit_ep.rstrip("/")
-                    host_part = (urlparse(base).hostname or "").strip().lower()
-                    is_private = host_part == "localhost"
-                    if not is_private:
-                        try:
-                            ip_obj = ipaddress.ip_address(host_part)
-                            is_private = bool(ip_obj.is_loopback or ip_obj.is_private)
-                        except ValueError:
-                            is_private = False
-                    if not is_private:
-                        return self._json(400, {"ok": False, "error": "Private or loopback host endpoint required for local AI."})
-                    if path == "/api/ai/probe":
-                        try:
-                            req = _urlreq.Request(base + "/api/tags", headers={"Accept": "application/json"})
-                            with _urlreq.urlopen(req, timeout=2) as resp:
-                                data = json.loads(resp.read().decode("utf-8", "replace"))
-                            models = [m.get("name") for m in (data.get("models") or []) if m.get("name")]
-                            return self._json(200, {"ok": True, "online": True, "reachable": True, "mode": "host-ollama", "hostEndpoint": base, "models": models})
-                        except Exception as exc:
-                            return self._json(200, {"ok": False, "error": f"No answer from {base}: {exc}"})
-                else:
-                    base = str(os.environ.get("CARELINK_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
-                    if path == "/api/ai/probe":
-                        try:
-                            req = _urlreq.Request(base + "/api/tags", headers={"Accept": "application/json"})
-                            with _urlreq.urlopen(req, timeout=1.5) as resp:
-                                data = json.loads(resp.read().decode("utf-8", "replace"))
-                            models = [m.get("name") for m in (data.get("models") or []) if m.get("name")]
-                            return self._json(200, {"ok": True, "online": True, "reachable": True, "mode": "host-ollama", "hostEndpoint": base, "models": models})
-                        except Exception:
-                            return self._json(200, {"ok": True, "online": True, "reachable": True, "mode": "online-cloud",
-                                                    "models": ["carelink-online-v6.4"], "engine": "CareLink Shared Online Intelligence"})
-                model = str(body.get("model") or "carelink-online-v6.4").strip()
-                messages = body.get("messages")
-                prompt = str(body.get("prompt") or "")[:4000]
-                try:
-                    if isinstance(messages, list) and messages:
-                        payload_b = json.dumps({"model": model, "messages": messages, "stream": False}).encode("utf-8")
-                        req = _urlreq.Request(base + "/api/chat", data=payload_b, headers={"Content-Type": "application/json"})
-                    else:
-                        payload_b = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
-                        req = _urlreq.Request(base + "/api/generate", data=payload_b, headers={"Content-Type": "application/json"})
-                    with _urlreq.urlopen(req, timeout=8) as resp:
-                        data = json.loads(resp.read().decode("utf-8", "replace"))
-                    reply_txt = (data.get("message") or {}).get("content") or data.get("response", "")
-                    return self._json(200, {"ok": True, "reply": reply_txt, "message": {"content": reply_txt}, "model": model, "via": "host-ollama-proxy"})
-                except Exception:
-                    return self._json(200, {"ok": True, "online": True, "engine": "CareLink Shared Online Intelligence",
-                                            "reply": "CareLink Shared Online Intelligence active on unified host database.", "model": "carelink-online-v6.4"})
+                return self._json(503, {"ok": False, "code": "ai_review_paused", "error": "AI processing is paused pending privacy and security review."})
             if path == "/api/admin/silent-override":
                 s = self._session_or_401()
                 if not s:
@@ -1140,7 +1194,7 @@ class Handler(BaseHTTPRequestHandler):
             user_id = (user or {}).get("id") or row["user_id"]
             if row["must_change"]:
                 con.execute("UPDATE credentials SET must_change=1 WHERE username=?", (username,))
-        s = new_session(username, device, self._ip())
+        s = new_session(username, device, self._ip(), str(user_id or ""))
         with LOCK, connect() as con:
             con.execute("INSERT OR REPLACE INTO sessions_meta (token,username,device,started) VALUES (?,?,?,?)",
                         (s["token"][:12], username, device[:120], now_iso()))
@@ -1517,12 +1571,18 @@ class Handler(BaseHTTPRequestHandler):
         fid = token_urlsafe(12).replace("-", "a").replace("_", "b")
         digest = hashlib.sha256(payload).hexdigest()
         with LOCK, connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not document_credential_active(con, s):
+                return self._json(403, {"ok": False, "code": "file_access_unavailable", "error": "File access is unavailable for this account."})
             con.execute("INSERT INTO doc_files (id,name,mime,bytes,sha,patient,kind,retention,note,"
                         "uploader,created,payload) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (fid, name, mime, len(payload), digest, str(body.get("patient") or "")[:40] or None,
                          str(body.get("kind") or "document")[:40], retention,
                          str(body.get("note") or "")[:400], s["user"], now_iso(), sqlite3.Binary(payload)))
-            server_audit(con, s["user"], "file.stored", f"{fid} · {name} · {len(payload)} bytes · {retention}")
+            # The legacy audit endpoint is broadly readable. Do not add names,
+            # patient links or other document metadata to that shared feed.
+            document_access_trace(con, s["user"], "stored", fid)
+            server_audit(con, s["user"], "file.stored", "A file was stored; document metadata omitted.")
         return self._json(200, {"ok": True, "id": fid, "sha256": digest, "bytes": len(payload)})
 
     # -- static ------------------------------------------------------------

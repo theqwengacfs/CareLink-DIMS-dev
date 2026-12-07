@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {readWorkspaceFlows, workspaceFlowCommand, workspaceFlowReceipt, cancelWorkspaceFlow} from './api/workspace-flows.mjs';
+const user=(id,roleId)=>({id,username:id,name:'Synthetic '+id,roleId,countyId:'kisumu',status:'active',areaIds:['a']});
+const users=[user('m','mcm'),user('a','countyadmin'),user('c','ccc.clinician'),user('n','nurse'),user('w','welfare'),user('r','caregiver')];
+const scope=id=>{const u=users.find(x=>x.id===id);return {userId:u.id,username:u.username,roleId:u.roleId,countyId:u.countyId,areaIds:u.areaIds};};
+const db={users,patients:[{id:'p',name:'Synthetic',countyId:'kisumu',areaId:'a'}],referralEntities:[{id:'f',name:'Synthetic clinic',county:'Kisumu',status:'verified',active:true}]};
+let l={desks:[],referrals:[],reports:[],receipts:[],unknown:{keep:true}};let count=0;
+function command(id,cmd,payload){let result=workspaceFlowCommand(l,scope(id),db,cmd,payload,{requestId:'synthetic_request_'+(++count),digest:'digest',now:'2026-01-01T00:00:00Z',id:prefix=>prefix+'-'+count,visiblePatient:id=>id==='p'});assert.equal(result.ok,true,JSON.stringify(result));l=result.ledger;return result;}
+command('m','desk.permit',{id:'c',facilityId:'f'});command('a','desk.authorize',{id:'c',facilityId:'f'});command('c','referral.submit',{patientId:'p',facilityId:'f',notes:'Synthetic'});
+command('w','welfare.record',{ownerId:'r',type:'example',amount:'10',currency:'KES',reference:'sample'});command('n','supply.order',{patientId:'p',item:'example',reference:'sample',unit:'unit',quantity:3,confirmSynthetic:true});
+const report=command('n','report.save',{recipientId:'r',title:'Published',body:'published'});command('n','report.publish',{id:report.id,version:1});command('n','report.save',{id:report.id,version:1,recipientId:'r',title:'unpublished',body:'unpublished'});
+const own=readWorkspaceFlows(l,scope('n'),db,{visiblePatient:id=>id==='p'});assert.equal(own.supply.length,1);assert.equal(own.reports[0].title,'unpublished');
+const recipient=readWorkspaceFlows(l,scope('r'),db);assert.equal(JSON.stringify(recipient.reports).includes('unpublished'),false);assert.equal(recipient.reports[0].publications[0].title,'Published');assert.equal(recipient.welfare.length,1);assert.equal('people' in recipient,false);assert.equal(l.unknown.keep,true);
+assert.equal(readWorkspaceFlows(l,{...scope('r'),roleId:'mcm'},db).ok,false);assert.equal(readWorkspaceFlows(l,scope('r'),{...db,users:[...users,users[5]]}).ok,false);
+assert.equal(workspaceFlowReceipt(l,scope('c'),db,'synthetic_request_3').found,true);assert.equal(workspaceFlowReceipt(l,scope('r'),db,'synthetic_request_3').found,false);
+assert.equal(cancelWorkspaceFlow(l,scope('c'),db,'synthetic_request_3','2026').outcome,'completed');
+const malformed={...l,legacyLinks:{}};assert.equal(readWorkspaceFlows(malformed,scope('r'),db).code,'workflow_invalid');
+console.log('Merged ledger synthetic probe passed');

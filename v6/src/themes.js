@@ -146,6 +146,13 @@ const DEPT_PALETTES = {
 /* Each account type has an independent, coherent identity; personal scheme
    selections still take precedence. Colors are corrected for contrast in apply(). */
 const ROLE_PALETTES = {
+  founder: ['#312E81','#5B56AC','#9A7531'],
+  cofounder: ['#164E63','#367F91','#986A4B'],
+  'board.member': ['#334155','#64748B','#997A4E'],
+  'intl.advisory': ['#3730A3','#7165B8','#987C39'],
+  'intl.finance': ['#065F46','#3C8A68','#A17D40'],
+  'intl.legal': ['#581C87','#8B56AA','#A77554'],
+  'intl.data': ['#075985','#388BA5','#6D799F'],
   chief:             ['#143454','#236795','#0F766E'],
   president:         ['#39245F','#7452A3','#B8860B'],
   director:          ['#193B70','#3268A8','#BD7C19'],
@@ -194,7 +201,7 @@ function deptPaletteFor(user){
 /* Personal multi-colour schemes tint navigation, workspace metrics and card edges,
    while leaving Foundation White surfaces and status colours untouched. */
 const CONSOLE_COLOR_SCHEMES = [
-  { id:'department', name:'Role signature', description:'A distinct palette for this role.', colors:null },
+  { id:'department', name:'Account signature', description:'A stable account-specific default palette; personal selections override it.', colors:null },
   { id:'sapphire', name:'Heritage Sapphire', description:'Classic blue with teal, amber and violet accents.', colors:['#1E3A8A','#2563EB','#0F766E','#A16207','#6D28D9','#166534'] },
   { id:'lake', name:'Lake & sky', description:'Lake teal, sky blue and clear indigo.', colors:['#0F766E','#0369A1','#1D4ED8','#0E7490','#854D0E','#6D28D9'] },
   { id:'forest', name:'Forest & fern', description:'Evergreen with green-teal, clay and blue highlights.', colors:['#14532D','#047857','#0F766E','#92400E','#1E40AF','#6D28D9'] },
@@ -207,6 +214,28 @@ function consoleSchemeColors(id, deptPalette=DEPT_PALETTES.exec){
   const scheme = CONSOLE_COLOR_SCHEMES.find(s=>s.id===id) || CONSOLE_COLOR_SCHEMES[0];
   if(scheme.colors) return scheme.colors;
   return [deptPalette.c1, deptPalette.c2, deptPalette.c3, '#1D4ED8', '#A16207', '#6D28D9'];
+}
+
+/* Stable visual signature for the account, not an authentication factor.
+   Explicit colour schemes remain personal choices; a hash cannot guarantee
+   visually unique colours for an unlimited number of accounts. */
+function accountSignaturePalette(user, fallback){
+  if(!user || user.id==null || String(user.id)==='') return fallback;
+  const key=String(user.id);
+  let hash=2166136261;
+  for(let i=0;i<key.length;i++) hash=Math.imul(hash ^ key.charCodeAt(i),16777619)>>>0;
+  const hue=(hash%36000)/100;
+  const saturation=0.48+((hash>>>16)%17)/100;
+  function color(h, light){
+    h=((h%360)+360)%360;
+    const chroma=(1-Math.abs(2*light-1))*saturation;
+    const x=chroma*(1-Math.abs((h/60)%2-1));
+    const sector=Math.floor(h/60);
+    const rgb=[[chroma,x,0],[x,chroma,0],[0,chroma,x],[0,x,chroma],[x,0,chroma],[chroma,0,x]][sector];
+    const m=light-chroma/2;
+    return '#'+rgb.map(v=>Math.round((v+m)*255).toString(16).padStart(2,'0')).join('').toUpperCase();
+  }
+  return {...fallback,c1:color(hue,0.25),c2:color(hue+30+(hash>>>24)%25,0.31),c3:color(hue+95+(hash>>>20)%30,0.29)};
 }
 
 /* ---------------- Creative studio ----------------
@@ -334,30 +363,110 @@ const WTC = {
   mix(a,b,t){ const A=WTC.rgb(a), B=WTC.rgb(b); return WTC.hex(A.map((v,i)=>v+(B[i]-v)*t)); },
   lum(h){ const f=c=>{ c/=255; return c<=0.03928? c/12.92 : Math.pow((c+0.055)/1.055,2.4); };
           const [r,g,b]=WTC.rgb(h); return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b); },
-  contrast(a,b){ let x=WTC.lum(a), y=WTC.lum(b); if(x<y){ const t=x; x=y; y=t; } return (x+0.05)/(y+0.05); }
+  contrast(a,b){ let x=WTC.lum(a), y=WTC.lum(b); if(x<y){ const t=x; x=y; y=t; } return (x+0.05)/(y+0.05); },
+
+  /* Solve a fill/ink pair that a stylesheet can trust: move the hue until one
+     of the two extremes reaches the minimum contrast on it, and return both.
+     Forcing white text onto a dark hue is the classic way to end up with dark
+     text on a dark highlight, which is exactly the shape of the bug this
+     replaces; here the hue is nudged *away* from the ink instead, so the
+     signature colour survives while the label stays readable. `toward` is the
+     direction the theme prefers the fill move when both options work. */
+  fillWithInk(hex, preferredInk='#FFFFFF', dark=false, minimum=4.5){
+    if(!/^#[0-9A-Fa-f]{6}$/.test(String(hex||''))) return { fill:hex, ink:preferredInk };
+    const other = preferredInk === '#FFFFFF' ? '#000000' : '#FFFFFF';
+    let fill = hex;
+    for(let n=0; n<=40; n++){
+      const onPreferred = WTC.contrast(fill, preferredInk);
+      const onOther = WTC.contrast(fill, other);
+      if(onPreferred >= minimum) return { fill, ink:preferredInk };
+      if(onOther >= minimum) return { fill, ink:other };
+      fill = WTC.mix(fill, dark ? '#FFFFFF' : '#000000', 0.05);
+    }
+    /* forty steps could not reach the gate: pick whichever extreme is best */
+    return WTC.contrast(fill, preferredInk) >= WTC.contrast(fill, other)
+      ? { fill, ink:preferredInk } : { fill, ink:other };
+  },
 };
 
-/* Fifteen additional institutional themes. Their palette families are
-   deliberately distinct; all use the contrast-audited Foundation surface
-   tokens and high-luminance-contrast chrome/action inks. */
+/* Fifteen additional institutional themes.
+   These used to be the Foundation palette with only chrome and action swapped,
+   which is why a sweep found 30 near-identical theme pairs: fifteen names for
+   one look. Each now defines its own warm or cool ground, its own surface tint,
+   its own ink ramp, a DARK chrome (so the identity reads as a console with a
+   head, not a white page with a coloured bar), banner inks solved for that
+   chrome, a second action step, and its own operational status colours. The
+   contrast audit (tools/audit-theme-catalogue.cjs) scores every one of them on
+   the same gate as Foundation White. */
 const ADDITIONAL_THEME_PALETTES = [
-  ['harbor','Harbour Teal','#115E59'], ['acacia','Acacia Green','#166534'],
-  ['mauve','Mauve Ledger','#6B21A8'], ['copper','Copper Coast','#9A3412'],
-  ['sapphire','Lake Sapphire','#1E40AF'], ['baobab','Baobab Bark','#713F12'],
-  ['orchid','Orchid Bloom','#86198F'], ['mangrove','Mangrove Shade','#065F46'],
-  ['amberstone','Amberstone Ledger','#713F0D'], ['slate','Slate Executive','#334155'],
-  ['garnet','Garnet Governance','#9F1239'], ['lagoon','Lagoon Blue','#075985'],
-  ['olive','Olive Grove','#3F6212'], ['mulberry','Mulberry Archive','#581C87'],
-  ['ironwood','Ironwood Charcoal','#374151']
+  /* dark chrome, ground, surface, ink, status trio */
+  /* 'harbour' above is the dark Harbour Dark; this one is its daylight twin,
+     so it keeps the family name but reads as Harbour Day on a mineral-washed
+     ground rather than repeating Lake Victoria. */
+  { id:'harbor', name:'Harbour Day', chrome:'#0B3B45', bg:'#DEF0F2', surface:'#FBFDFD', surface2:'#F0F7F8',
+    ink:'#0A2830', ink2:'#1B4450', muted:'#436B74', line:'#CBE2E6', action:'#0F766E', action2:'#0D9488',
+    ok:'#0B6B47', okBg:'#E3F5EC', warn:'#8A4B00', warnBg:'#FFF1D8', crit:'#A3122B', critBg:'#FDE8EC', info:'#13619E', infoBg:'#E6F1FA' },
+  { id:'acacia', name:'Acacia Green', chrome:'#22380F', bg:'#F6FAEE', surface:'#FFFFFF', surface2:'#FAFCF3',
+    ink:'#15240A', ink2:'#2C4515', muted:'#52683A', line:'#D8E6C4', action:'#4D7C0F', action2:'#65A30D',
+    ok:'#146B3A', okBg:'#E5F5EA', warn:'#7F4E00', warnBg:'#FFF2D6', crit:'#9E1030', critBg:'#FCE9EC', info:'#11588F', infoBg:'#E7F0F8' },
+  { id:'mauve', name:'Mauve Ledger', chrome:'#43166E', bg:'#F8F3FC', surface:'#FFFFFF', surface2:'#FCF9FE',
+    ink:'#1D0F2B', ink2:'#3B1F57', muted:'#63507C', line:'#E3D5F0', action:'#86198F', action2:'#A21CAF',
+    ok:'#13694A', okBg:'#E5F4EC', warn:'#7C4A00', warnBg:'#FEF1D9', crit:'#A01034', critBg:'#FCE7EC', info:'#12528A', infoBg:'#E6EEF8' },
+  { id:'copper', name:'Copper Coast', chrome:'#4A230F', bg:'#FDF4EE', surface:'#FFFFFF', surface2:'#FFF9F5',
+    ink:'#2A1206', ink2:'#4F2410', muted:'#75452C', line:'#F2D6C1', action:'#C2410C', action2:'#EA580C',
+    ok:'#12663F', okBg:'#E4F4EA', warn:'#8A5200', warnBg:'#FFF2DA', crit:'#A3111F', critBg:'#FDE8E8', info:'#14508A', infoBg:'#E6EEF8' },
+  { id:'sapphire', name:'Lake Sapphire', chrome:'#122A4F', bg:'#EEF3FB', surface:'#FFFFFF', surface2:'#F6F9FE',
+    ink:'#0B1D38', ink2:'#1D3760', muted:'#455F84', line:'#CFDCF0', action:'#1D4ED8', action2:'#2563EB',
+    ok:'#0E6B45', okBg:'#E4F5EC', warn:'#855000', warnBg:'#FEF2D9', crit:'#A2112E', critBg:'#FDE8EC', info:'#0F4E9C', infoBg:'#E5EEFB' },
+  { id:'baobab', name:'Baobab Bark', chrome:'#3B2610', bg:'#FAF5EB', surface:'#FFFDF8', surface2:'#FBF7EF',
+    ink:'#241605', ink2:'#452C12', muted:'#6B5233', line:'#E6D8BF', action:'#94600C', action2:'#B4730F',
+    ok:'#12683F', okBg:'#E4F4EA', warn:'#7E4A00', warnBg:'#FFF0D2', crit:'#9E1222', critBg:'#FCE8EA', info:'#13518D', infoBg:'#E6EFF9' },
+  { id:'orchid', name:'Orchid Bloom', chrome:'#4A1042', bg:'#FBF2FA', surface:'#FFFFFF', surface2:'#FEF9FE',
+    ink:'#26091F', ink2:'#4C1440', muted:'#7A4A70', line:'#EED2E8', action:'#A21CAF', action2:'#C026D3',
+    ok:'#0F6A47', okBg:'#E4F4EC', warn:'#7F4B00', warnBg:'#FEF1D8', crit:'#A01032', critBg:'#FCE7EC', info:'#134F8C', infoBg:'#E6EEF9' },
+  { id:'mangrove', name:'Mangrove Shade', chrome:'#0A2E24', bg:'#EDF6F1', surface:'#FFFFFF', surface2:'#F5FBF7',
+    ink:'#08251B', ink2:'#16412F', muted:'#3F6552', line:'#C9E3D5', action:'#047857', action2:'#059669',
+    ok:'#0A6644', okBg:'#E2F4EA', warn:'#7E4D00', warnBg:'#FEF1D9', crit:'#A01226', critBg:'#FCE7EA', info:'#12518B', infoBg:'#E6EEF9' },
+  { id:'amberstone', name:'Amberstone Ledger', chrome:'#3F2B07', bg:'#FDF8EA', surface:'#FFFDF6', surface2:'#FEFBF1',
+    ink:'#271A03', ink2:'#48320B', muted:'#6D5626', line:'#EADCB9', action:'#8A5A05', action2:'#A86E06',
+    ok:'#10663D', okBg:'#E3F4EA', warn:'#7A4500', warnBg:'#FFEFD0', crit:'#9C1220', critBg:'#FCE8E9', info:'#11508C', infoBg:'#E5EEF9' },
+  { id:'slate', name:'Slate Executive', chrome:'#1E293B', bg:'#F1F5F9', surface:'#FFFFFF', surface2:'#F8FAFC',
+    ink:'#0B1220', ink2:'#253451', muted:'#4A5B76', line:'#D3DCE7', action:'#334155', action2:'#475569',
+    ok:'#0F6742', okBg:'#E4F4EB', warn:'#7E4C00', warnBg:'#FEF2D9', crit:'#9D1226', critBg:'#FCE7EB', info:'#12518C', infoBg:'#E6EEF9' },
+  { id:'garnet', name:'Garnet Governance', chrome:'#45091B', bg:'#FCF2F4', surface:'#FFFFFF', surface2:'#FEF8F9',
+    ink:'#260710', ink2:'#4B1222', muted:'#7A3F4E', line:'#F0D2D9', action:'#9F1239', action2:'#BE123C',
+    ok:'#0E6844', okBg:'#E3F4EB', warn:'#7E4A00', warnBg:'#FEF1D8', crit:'#8A0A1E', critBg:'#FCE6E9', info:'#12508B', infoBg:'#E6EEF9' },
+  { id:'lagoon', name:'Lagoon Blue', chrome:'#073A52', bg:'#EDF6FA', surface:'#FFFFFF', surface2:'#F5FAFD',
+    ink:'#062430', ink2:'#124355', muted:'#3B6474', line:'#C7E0E9', action:'#0369A1', action2:'#0284C7',
+    ok:'#0D6843', okBg:'#E3F4EB', warn:'#7E4D00', warnBg:'#FEF1D9', crit:'#9F1229', critBg:'#FCE7EB', info:'#0B4D86', infoBg:'#E5EDF8' },
+  { id:'olive', name:'Olive Grove', chrome:'#2F3A12', bg:'#F7F9ED', surface:'#FFFFFF', surface2:'#FBFCF3',
+    ink:'#1C2209', ink2:'#364214', muted:'#5B6637', line:'#DCE3C0', action:'#4D7C0F', action2:'#3F6212',
+    ok:'#12673E', okBg:'#E4F4EA', warn:'#7C4E00', warnBg:'#FEF1D7', crit:'#9D1226', critBg:'#FCE7EA', info:'#12508B', infoBg:'#E6EEF9' },
+  { id:'mulberry', name:'Mulberry Archive', chrome:'#38103C', bg:'#F9F2F9', surface:'#FFFFFF', surface2:'#FDF9FD',
+    ink:'#220C25', ink2:'#43194A', muted:'#714B76', line:'#E9D2EB', action:'#7E22CE', action2:'#9333EA',
+    ok:'#0F6845', okBg:'#E3F4EB', warn:'#7D4B00', warnBg:'#FEF1D8', crit:'#9E1030', critBg:'#FCE7EB', info:'#12508B', infoBg:'#E6EEF9' },
+  { id:'ironwood', name:'Ironwood Charcoal', chrome:'#1F2329', bg:'#F4F5F6', surface:'#FFFFFF', surface2:'#FAFBFC',
+    ink:'#101317', ink2:'#2C3238', muted:'#525A63', line:'#D9DDE1', action:'#374151', action2:'#4B5563',
+    ok:'#0E6641', okBg:'#E3F4EA', warn:'#7D4A00', warnBg:'#FEF1D8', crit:'#9C1124', critBg:'#FCE7EA', info:'#11508A', infoBg:'#E6EEF9' }
 ];
-for(const [id,name,color] of ADDITIONAL_THEME_PALETTES){
-  const base = WTHEMES.find(t=>t.id==='foundation');
-  const tokens = Object.assign({}, base.t, {
-    chrome:color, chrome2:color, chromeInk:'#FFFFFF', chromeMuted:'#FFFFFF',
-    chromeLine:color, action:color, action2:color, actionInk:'#FFFFFF'
-  });
-  WTHEMES.push({ id, name, mode:'light', accent:color, brand:color, gold:'#9A6700',
-    blurb:`${name}: a distinct CareLink palette on Foundation high-clarity surfaces.`, t:tokens });
+/* One construction path for all fifteen, so a new entry cannot drift from the
+   shape: the chrome ink and muted ink are solved against that theme's own
+   chrome, never assumed white. */
+for(const def of ADDITIONAL_THEME_PALETTES){
+  const { id, name, chrome, bg, surface, surface2, ink, ink2, muted, line, action, action2, ok, okBg, warn, warnBg, crit, critBg, info, infoBg } = def;
+  const chromeInk = WTC.contrast(chrome, '#FFFFFF') >= 4.5 ? '#FFFFFF' : '#0B0F14';
+  const chromeMuted = chromeInk === '#FFFFFF'
+    ? WTC.mix(chrome, '#FFFFFF', 0.78)
+    : WTC.mix(chrome, '#000000', 0.72);
+  const tokens = {
+    bg, surface, surface2, ink, ink2, ink3:muted, muted, line, line2:surface2,
+    bar:surface, chrome, chrome2:chrome, chromeInk, chromeMuted, chromeLine:WTC.mix(chrome, chromeInk, 0.22),
+    action, action2, actionInk: WTC.contrast(action, '#FFFFFF') >= 4.5 ? '#FFFFFF' : '#0B0F14',
+    ok, okBg, warn, warnBg, crit, critBg, info, infoBg
+  };
+  WTHEMES.push({ id, name, mode:'light', accent:action, brand:chrome, gold:'#9A6700',
+    blurb:`${name}: its own ${chrome === '#FFFFFF' ? 'white' : 'deep'} console chrome, a ${surface.toLowerCase() === '#ffffff' ? 'clean' : 'tinted'} reading surface and matched operational colours — not a recolour of Foundation White.`,
+    t:tokens });
 }
 
 const WTHEME = {
@@ -589,6 +698,7 @@ const WTHEME = {
     const id = user? WTHEME.resolveId(user) : 'foundation';
     const theme = WTHEME.byId(id) || WTHEME.byId('foundation');
     WTHEME._active = theme;
+    if(typeof CLIENT_UI!=='undefined') CLIENT_UI.apply(user);
     let dept = '#1E3A8A';
     if(user){
       const role = roleObj(user.roleId);
@@ -598,7 +708,8 @@ const WTHEME = {
     const st = user? WTHEME.studio(user) : null;
     const dp = deptPaletteFor(user);
     const schemeId = (st && st.colorScheme) || STUDIO.colorScheme.def;
-    const schemeColors = consoleSchemeColors(schemeId, dp);
+    const signature = accountSignaturePalette(user, dp);
+    const schemeColors = consoleSchemeColors(schemeId, signature);
     const schemeAccent = (st && st.accentPick) || (schemeId !== 'department' ? schemeColors[0] : '');
     const vars = WTHEME.vars(theme, dept, schemeAccent);
     Object.keys(vars).forEach(k=>set(k, vars[k]));
@@ -609,9 +720,40 @@ const WTHEME = {
       while(WTC.contrast(safe, target) < 4.6 && tries++ < 48) safe = WTC.mix(safe, direction, 0.055);
       return safe;
     });
+      /* --console-cN is the signature hue corrected as INK: it only has to read
+       against the page. The moment that hue is used as a FILL - the current
+       role chip, a filled button, a sheet head - the text on it needs its own
+       answer, and "assume white" is the wrong one: a dark hue that reads
+       beautifully as text is nearly the same colour as white text on itself.
+       Each hue therefore also gets a solved pair here:
+         --console-cN-fill  the hue moved (in whichever direction the theme
+                            needs) until some ink reaches 4.5:1 on it, and
+         --console-cN-ink   that ink, white or near-black.
+       Solving it once means the chip, the button and the sheet head cannot
+       disagree, and no stylesheet has to guess the colour of its own text. */
     schemeInk.forEach((color, i)=>{
+      const dark = theme.mode === 'dark';
+      /* White ink is what a selected chip, a filled button or a sheet head
+         expects, so it is tried first and the fill is moved until white
+         works. Only a hue that cannot carry white at all - a pale blue, the
+         gold - is given dark ink instead. */
+      const fill = WTC.fillWithInk(color, '#FFFFFF', dark, 4.5);
       set(`--console-c${i+1}`, color);
+      set(`--console-c${i+1}-fill`, fill.fill);
+      set(`--console-c${i+1}-ink`, fill.ink);
       set(`--console-soft-${i+1}`, WTC.mix(theme.t.surface, color, 0.055));
+      /* A tinted PANEL is not the page. The metric cards mix 5-7% of the hue
+         into --surface, so in a dark theme the card is slightly darker than
+         the page, and a hue corrected to read ON the page can lose the last
+         few tenths of contrast on it (night: 4.34:1). Solve the same hue
+         again against the panel it is actually printed on, and give the card
+         that value; the chip above it keeps the page-corrected one. */
+      const panel = WTC.mix(theme.t.surface, color, dark ? 0.045 : 0.055);
+      let onPanel = color, tries2 = 0;
+      const dir2 = dark ? '#FFFFFF' : '#000000';
+      while(WTC.contrast(onPanel, panel) < 4.6 && tries2++ < 48) onPanel = WTC.mix(onPanel, dir2, 0.055);
+      set(`--console-c${i+1}-panel`, WTC.mix(theme.t.surface, color, dark ? 0.045 : 0.055));
+      set(`--console-c${i+1}-panel-ink`, onPanel);
     });
     set('--console-hero-1', WTHEME.safeFill(schemeColors[0]));
     set('--console-hero-2', WTHEME.safeFill(schemeColors[1]));
@@ -806,7 +948,7 @@ const WTHEME = {
 const ENTRY_THEMES = [
   {id:'clinic',name:'LOMAMO Letterhead Light',mode:'light',accent:'#EE0000',
     blurb:'The default: a white-led letterhead, red-centred workflow and restrained teal, gold and blue accents.',
-    bg:'#FFFFFF',surface:'#FFFFFF',ink:'#202020',muted:'#595959',line:'#E1E1E1',soft:'#F5F3F0',emphasis:'#B31C2B',teal:'#17645D',gold:'#85570B',blue:'#335D91'},
+    bg:'#FFFFFF',surface:'#FFFFFF',ink:'#202020',muted:'#595959',line:'#E1E1E1',soft:'#F5F3F0',emphasis:'#B81935',teal:'#17645D',gold:'#85570B',blue:'#335D91'},
   {id:'heritage',name:'LOMAMO Emblem Dark',mode:'dark',accent:'#EE0000',
     blurb:'A charcoal front door with a red-centred workflow, coloured highlights and the same white sign-in form.',
     bg:'#1C1C1C',surface:'#252525',ink:'#FFFFFF',muted:'#CCCCCC',line:'#454545',soft:'#303030',emphasis:'#FFB8B8',teal:'#8ED8CE',gold:'#F2C56F',blue:'#A9CFF5'}
@@ -817,7 +959,7 @@ const ENTRY_THEME = {
   previewId:null, previewed:new Set(),
   tokens(id){
     const t=ENTRY_THEMES.find(x=>x.id===id)||ENTRY_THEMES[0];
-    const fill=WTHEME.safeFill(t.accent), badge=WTHEME.badgeOnFill('#D9D9D9',fill);
+    const fill=WTHEME.safeFill('#C51F3B'), badge=WTHEME.badgeOnFill('#D9D9D9',fill);
     return {...t,fill,badge,fillInk:'#FFFFFF'};
   },
   measurements(id){
@@ -844,8 +986,8 @@ const ENTRY_THEME = {
         {label:key+' workflow label / coloured node',ratio:WTC.contrast(r.ink,r[key+'-fill'])},
         {label:key+' counter / graphite',ratio:WTC.contrast(r[key],r.raised)}
       ]),
-      {label:'Workflow core / emblem red',ratio:WTC.contrast('#FFFFFF','#B31C2B')},
-      {label:'Workflow core subtitle / emblem red',ratio:WTC.contrast('#FFE0E5','#B31C2B')},
+      {label:'Workflow core / emblem red',ratio:WTC.contrast('#FFFFFF','#C51F3B')},
+      {label:'Workflow core subtitle / emblem red',ratio:WTC.contrast('#FFE0E5','#C51F3B')},
       {label:'Red workflow connector / backdrop',ratio:WTC.contrast(r.red,r.backdrop)},
       {label:'Online status / pale teal',ratio:WTC.contrast('#205A50','#EAF5F1')},
       {label:'Device notice / pale gold',ratio:WTC.contrast('#725016','#FFF6E5')},
@@ -881,3 +1023,29 @@ const ENTRY_THEME = {
     if(typeof SYNC==='undefined' || !SYNC.available()) DB.save();
   }
 };
+
+/* Device hints customise layout only; they are never authentication evidence. */
+const CLIENT_UI = {
+  snapshot(env={}){
+    const nav=env.navigator||(typeof navigator!=='undefined'?navigator:{});
+    const width=env.width||(typeof window!=='undefined'?window.innerWidth:1280)||1280;
+    const height=env.height||(typeof window!=='undefined'?window.innerHeight:800)||800;
+    const ua=String(nav.userAgent||'');
+    const ipad=/iPad/.test(ua)||(/Mac/.test(nav.platform||'')&&Number(nav.maxTouchPoints)>1);
+    const phone=/iPhone|Android.*Mobile|Windows Phone/i.test(ua)||nav.userAgentData?.mobile===true;
+    const tablet=ipad||(/Android/.test(ua)&&!phone);
+    const type=phone?'phone':tablet?'tablet':'computer';
+    const platform=/Windows/.test(ua)?'Windows':/Android/.test(ua)?'Android':ipad?'iPadOS':/iPhone/.test(ua)?'iOS':/Mac/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'Browser';
+    const browser=/Edg\//.test(ua)?'Edge':/Firefox\//.test(ua)?'Firefox':/Chrome\//.test(ua)?'Chromium':/Safari\//.test(ua)?'Safari':'Browser';
+    return {type,platform,browser,width,height,layout:width<700?'compact':width<1180?'medium':'wide',orientation:width>height?'landscape':'portrait',label:`${platform} ${type} · ${browser}`};
+  },
+  apply(user){
+    const info=this.snapshot(),root=document.documentElement;
+    if(root&&root.setAttribute){root.setAttribute('data-client-kind',info.type);root.setAttribute('data-client-layout',info.layout);root.setAttribute('data-client-orientation',info.orientation);root.setAttribute('data-client-role',user?.roleId||'public');}
+    return info;
+  }
+};
+if(typeof window!=='undefined'&&window.addEventListener){
+  let resizeTimer;
+  window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>CLIENT_UI.apply(typeof AUTH!=='undefined'?AUTH.user:null),120);});
+}

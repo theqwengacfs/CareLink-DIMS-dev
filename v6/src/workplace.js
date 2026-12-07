@@ -214,14 +214,14 @@ function renderExecConsole(user){
     </div>` : emptyState('No agenda open','The Country Director has not published the next agenda.','calendar'));
 
   const actionsCard = card(`Executive Action & Follow-Up Matrix (${openActions.length} open · ${doneActions.length} completed)`,
-    allActions.length ? table([
+    allActions.length ? `<div class="exec-action-matrix">${table([
       { label:'Action Item', render:a=>`<div class="cellname">${esc(a.text)}<span class="sm">${esc(a.meeting)}</span></div>` },
       { label:'Lead Owner', render:a=>`<span class="small">${esc(userName(a.owner)||'-')}</span>` },
       { label:'Due Date', cls:'mono', render:a=>fmtDate(a.due) },
       { label:'Status', render:a=>(a.done||a.status==='done') ? badge('Completed','b-ok') : badge(a.priority==='high'?'Urgent Open':'Open','b-warn') },
       { label:'', cls:'act', render:a=>(!a.done && a.status!=='done' && RBAC.has(user,'exec.manage'))
         ? `<button class="btn btn-xs btn-primary" data-act="exec-done" data-m="${esc(a.meetingId)}" data-i="${a.actionIdx}">Mark done</button>` : '' }
-    ], sheet==='actions' ? allActions : openActions.concat(doneActions.slice(0,2))) : emptyState('Every action is closed','Nothing is outstanding from executive sittings.','check'));
+    ], sheet==='actions' ? allActions : openActions.concat(doneActions.slice(0,2)))}</div>` : emptyState('Every action is closed','Nothing is outstanding from executive sittings.','check'));
 
   const archiveCards = meetings.map(m=>card(`${esc(m.title)} · ${fmtDate(m.date)}`,
     `<div class="exec-meta-strip">
@@ -268,6 +268,7 @@ function renderExecConsole(user){
       ${kpi('Agenda & resolutions', `${num(totalAgenda)} / ${num(totalMinutes)}`, 'Published items vs recorded minutes', 'ok', 'clipboard')}
       ${kpi('Executive actions', num(openActions.length), openActions.length ? `${num(doneActions.length)} completed · ${num(openActions.length)} open` : '100% closed on schedule', openActions.length?'warn':'ok', 'target')}
     </div>`
+  + executiveCommitteePanel(user)
   + tabBar
   + (sheet==='agenda' ? agendaCard
     : sheet==='actions' ? actionsCard
@@ -442,14 +443,11 @@ function renderPresence(user){
   if(!RBAC.has(user,'presence.view') && !RBAC.has(user,'message.use')) return deniedPanel('presence.view');
   const people = (DB.db.users||[]).filter(u=>u.status==='active');
   const online = people.filter(u=>PRESENCE.online(u));
-  const loc = (DB.db.presence||{})[user.id] || {};
   return pageHead('Who is on the network',
-    'Live presence across the shared online workspace, and a location a person shares deliberately. There is no background tracking.',
-    `<button class="btn btn-sm btn-primary" data-act="presence-share">${ic('target',15)} Share my location</button>`) +
-  `<div class="grid g3">
-    ${kpi('Online now', num(online.length), 'signed in within 12 minutes','ok','wifi')}
-    ${kpi('With a shared location', num(online.filter(u=>(DB.db.presence||{})[u.id]?.lat).length), 'coordinates added','','target')}
-    ${kpi('Your location', loc.lat? loc.lat.toFixed(3)+', '+loc.lon.toFixed(3) : 'not shared', loc.at? 'updated '+fmtDateTime(loc.at):'press the button to share','','info')}
+    'Presence is approximate and may be stale. Location sharing is paused pending privacy review.') +
+  `<div class="alert warn"><div><b>Location sharing unavailable</b><span class="small">Previously recorded locations may still exist in other copies or systems. This pause does not remove them.</span></div></div>
+  <div class="grid g3">
+    ${kpi('Recently seen', num(online.length), 'presence within 12 minutes; not proof of current activity','info','wifi')}
   </div>
   <div class="card" style="margin-top:16px"><div class="card-b">
   ${table([
@@ -458,7 +456,6 @@ function renderPresence(user){
     {label:'Where', render:u=>esc(countyName(u.countyId))+(u.areaIds&&u.areaIds.length?' · '+esc(areaName(u.areaIds[0])):'')},
     {label:'Presence', render:u=>PRESENCE.online(u)?'<span class="badge b-ok">Online</span>':'<span class="badge b-neutral">Offline</span>'},
     {label:'Last seen', render:u=>{ const p=(DB.db.presence||{})[u.id]; return p? fmtDateTime(p.at): (u.lastLogin? fmtDateTime(u.lastLogin):' - '); }},
-    {label:'Location', render:u=>{ const p=(DB.db.presence||{})[u.id]; return p&&p.lat? `<span class="mono xs">${(+p.lat).toFixed(3)}, ${(+p.lon).toFixed(3)}${p.accuracy?' ±'+p.accuracy+'m':''}</span>`:'<span class="xs muted">not shared</span>'; }},
     {label:'', render:u=>u.id===user.id?'':(MESSAGING.inReach(user,u)
       ? `<button class="btn btn-xs btn-primary" data-act="msg-open" data-u="${u.id}">${ic('send',11)} Message</button>`
       : `<button class="btn btn-xs btn-ghost" data-act="msg-open" data-u="${u.id}" title="Cross-county colleague — opens Global Broadcast">${ic('wifi',11)} Global Chat</button>`)}
@@ -690,14 +687,8 @@ Object.assign(ACTIONS, {
     </form>`, footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
       <button class="btn btn-primary" data-act="submit" data-form="ohs-add">Report</button>`}),
   'presence-share': async () => {
-    toast('Reading your location','Your browser will ask for permission.','info');
-    const loc = await PRESENCE.locate();
-    if(!loc.ok) return toast('Location not shared', loc.error, 'warn');
-    PRESENCE.mark(AUTH.user, loc);
-    AUDIT.append({actor:AUTH.user.id, action:'presence.location_shared', entity:'user', entityId:AUTH.user.id,
-      detail:`${loc.lat}, ${loc.lon} ±${loc.accuracy} m`});
-    toast('Location shared', 'Visible to colleagues for the next twelve minutes.', 'ok');
-    render();
+    // Also guard stale pages and direct action calls; do not prompt or log GPS.
+    toast('Location sharing unavailable','Paused pending privacy review. Previously recorded data is not removed by this pause.','warn');
   },
   'weather-refresh': async () => {
     try{ await WEATHER.load(); toast('Weather updated','The reading is cached on this device for offline use.','ok'); render(); }

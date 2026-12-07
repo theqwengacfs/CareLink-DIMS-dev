@@ -22,7 +22,12 @@ const ONB = {
 
 const LOGIN6 = {
   tab:'signin', error:'', notice:'', busy:false, mustChangeBusy:false, usernameDraft:'', results:null,
-  slide:0, demoFilter:'all'
+  slide:0, demoFilter:'all',
+  /* Set when the host reports the account is live on another browser; the form
+     turns it into one explicit takeover button instead of a wait. */
+  conflict:null, takeover:false,
+  /* Set when this session was opened from the device's own offline credential. */
+  offlineNotice:null
 };
 
 const LOGIN_TEAM_SLIDES = [
@@ -63,7 +68,18 @@ async function hostProbe(){
 /* Entry-point state comes from the same health document on every client.  A
    hosted browser with no health answer is pending/fail-closed, never a new
    demo installation. */
+function setupOutcomeUnconfirmed(){
+  return typeof PROD_SETUP !== 'undefined' && PROD_SETUP._setupUnconfirmed === true;
+}
 function hostedEntryPending(){
+  if(setupOutcomeUnconfirmed()) return true;
+  if(typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const isNative = typeof location !== 'undefined' && (
+    location.protocol === 'capacitor:' ||
+    location.protocol === 'file:' ||
+    (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform))
+  );
+  if(isNative) return false;
   return typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() &&
     !(typeof APPX !== 'undefined' && APPX.host) && !(SYNC.server);
 }
@@ -103,7 +119,7 @@ function credMasterText(issued, host){
     (a.activation ? `    Activation ${a.activation}\n` : '')
   ).join('\n');
   return `${line}\n  LOMAMO FOUNDATION · CARELINK C-DIMS v${APP.version}\n  OFFICIAL ACCOUNT MASTER FILE  -  CONFIDENTIAL\n${line}\n
-Generated      ${new Date().toLocaleString('en-GB')}
+Generated      ${fmtDateTime(new Date().toISOString())}
 Organisation   ${orgName()}
 Host computer  ${host || 'the computer running server.py'}
 Accounts       ${issued.length}
@@ -138,81 +154,42 @@ function downloadText(name, text, mime='text/plain'){
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
 }
 
-/* Activate the synthetic evaluation set only before the host is commissioned.
-   A globally activated host is a hard boundary, not merely a hidden button:
-   never seed the browser first and then discover that the server refused the
-   bootstrap, because that would leave a convincing local demo beside live data. */
+/* Shared demo bootstrap is paused. Never seed, overwrite or restore a local
+   document around a network request: either side could contain unsaved work.
+   Isolated synthetic preview is a separate in-memory mechanism. */
 async function activateFullDemoDataset(){
-  if(!DB.db) DB.load();
-  const globallyActivated = () => typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
-  if(globallyActivated()) throw new Error('Demonstration data is locked after global activation.');
-  if(commissionedEntryActive()) throw new Error('Demonstration data is locked on this commissioned online installation.');
-
-  let host = (typeof APPX !== 'undefined' && APPX.host) || null;
-  if(typeof SYNC !== 'undefined' && SYNC.available()){
-    /* Probe before touching the local document.  A commissioned host is not an
-       evaluation target, even if it has not completed global activation yet. */
-    const probed = await hostProbe();
-    if(!probed) throw new Error('The shared online source could not be verified; demonstration data was not loaded locally.');
-    host = probed; APPX.host = probed; SYNC.server = probed;
-    if(host.globallyActivated || host.demoDisabled){
-      throw new Error('Demonstration data is locked after global activation.');
-    }
-    if(host.setup){
-      throw new Error('Demonstration bootstrap is locked on this commissioned online installation.');
-    }
-  }
-
-  const previousRaw = JSON.stringify(DB.db);
-  const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
-  try{
-    const count = DB.seedSynthetic({ patients:DEMO_REGISTER.patients, mustChange:false });
-    if(typeof SYNC !== 'undefined' && SYNC.available()){
-      let r;
-      try{
-        r = await SYNC._json('api/public/demo-bootstrap', {
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ db: DB.db })
-        });
-      }catch(e){
-        throw new Error('The shared online source could not be reached; demonstration data was not loaded locally.');
-      }
-      if(!r || !r.ok || (r.body && r.body.skipped)){
-        if(r && r.body && r.body.globallyActivated){
-          APPX.host = Object.assign({}, host || {}, { globallyActivated:true, demoDisabled:true });
-        }
-        throw new Error((r && r.body && r.body.error) || 'The online source refused demonstration bootstrap.');
-      }
-      const refreshed = await hostProbe();
-      if(!refreshed || refreshed.demoMode !== true){
-        throw new Error('The online demonstration state could not be verified; no local demo success is being claimed.');
-      }
-      APPX.host = refreshed; SYNC.server = refreshed; SYNC.rev = refreshed.rev || 0;
-    }
-    return count;
-  }catch(e){
-    /* Roll back the local seed on a server-side lock/refusal.  The previous
-       document may contain real unsynchronised work and must not be lost. */
-    try{ DB.db = JSON.parse(previousRaw); Store.set(DB.KEY, previousRaw); }catch(_e){}
-    if(typeof APPX !== 'undefined') APPX.dirty = previousDirty;
-    throw e;
-  }
+  if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())
+    throw new Error('Demonstration data is locked after global activation.');
+  throw new Error('Demonstration data is locked; no local or shared bootstrap was started.');
 }
 
-/* Original eight-department hub-and-spoke workflow. Red leads the shared
+/* Foundation-confirmed organisation display; does not grant RBAC capabilities. */
+const MAJOR_DEPARTMENTS = [
+  {name:'Administration',detail:'Founder / President / CEO, Co-Founder, Country Director, County Administrators and County Admin Assistants.'},
+  {name:'Field Care',detail:'Ministry Area Coordinators, Caregivers, Community Health Promoters and Community Health Volunteers.'},
+  {name:'Hospital',detail:'Medical Case Managers, Nurses / Nurse Assistants, Clinical Officers, approved Community Health Promoters and Hospital Liaison.'},
+  {name:'Transport',detail:'Drivers who also serve as caregivers; transport staff may hold procurement head/deputy responsibilities. Each duty requires its own authorisation.'},
+  {name:'Media & IT',detail:'Media and information technology.'},
+  {name:'Homestay',detail:'Homestay care coordination.'},
+  {name:'Procurement',detail:'Sourcing materials across the organisation.'},
+  {name:'Finance',detail:'Financial records, expenditure and budgets.'},
+  {name:'HR & Staff',detail:'Staff administration.'},
+  {name:'Welfare Department',detail:'Staff welfare.'},
+  {name:'Internal Operations',detail:'Internal operational coordination.'}
+];
+/* Eight featured departments in a symmetric hub-and-spoke workflow. Red leads the shared
    centre/connections; secondary colours distinguish departments, never status.
    Keep it semantic, self-contained and available in the Chief's inert preview. */
 function renderLandingWorkflow6(){
   const nodes=[
-    [230,24,'Field Care','red'], [324,52,'Hospital','red'],
-    [354,112,'M&E / DHIS','teal'], [322,174,'Finance','gold'],
-    [230,200,'Homestay','red'], [138,174,'Media & IT','blue'],
-    [106,112,'HR & Leave','red'], [136,52,'Transport','teal']
+    [230,22,'Administration','red'], [324,52,'Field Care','teal'],
+    [354,112,'Hospital','red'], [324,172,'Transport','gold'],
+    [230,202,'Media & IT','blue'], [136,172,'Homestay','red'],
+    [106,112,'Procurement','teal'], [136,52,'Finance','red']
   ];
-  return `<svg viewBox="50 0 360 224" class="ld-scene-svg" role="img" aria-labelledby="ld-workflow-title" aria-describedby="ld-workflow-desc" focusable="false">
+  return `<svg viewBox="40 0 380 224" class="ld-scene-svg" role="img" aria-labelledby="ld-workflow-title" aria-describedby="ld-workflow-desc" focusable="false">
     <title id="ld-workflow-title">CareLink system workflow</title>
-    <desc id="ld-workflow-desc">CareLink is the shared centre connecting Field Care, Hospital, M&amp;E / DHIS, Finance, Homestay, Media &amp; IT, HR &amp; Leave and Transport. Every department coordinates through one shared system.</desc>
+    <desc id="ld-workflow-desc">CareLink is the shared centre connecting Administration, Field Care, Hospital, Transport, Media &amp; IT, Homestay, Procurement and Finance: eight featured teams from 11 Major Departments. Every department coordinates through one shared system.</desc>
     <g class="ld-workflow-orbits" fill="none" aria-hidden="true">
       <circle cx="230" cy="112" r="82" stroke-dasharray="4 5"/>
       <circle cx="230" cy="112" r="55"/>
@@ -222,9 +199,9 @@ function renderLandingWorkflow6(){
     </g>
     <circle class="ld-workflow-halo" cx="230" cy="112" r="41" fill="none" aria-hidden="true"/>
     ${nodes.map(([x,y,label,tone])=>`<g class="ld-workflow-node" data-workflow-node="${esc(label)}" data-tone="${tone}" style="--node-fill:var(--entry-relief-${tone}-fill);--node-accent:var(--entry-relief-${tone})">
-      <rect x="${x-48}" y="${y-13}" width="96" height="26" rx="13"/>
-      <circle cx="${x-36}" cy="${y}" r="2.6" aria-hidden="true"/>
-      <text x="${x+5}" y="${y}" dy=".35em" text-anchor="middle">${esc(label)}</text>
+      <rect x="${x-56}" y="${y-13}" width="112" height="26" rx="13"/>
+      <circle cx="${x-44}" cy="${y}" r="2.6" aria-hidden="true"/>
+      <text x="${x-34}" y="${y}" dy=".35em" text-anchor="start"${label==='Administration'?' textLength="76" lengthAdjust="spacingAndGlyphs"':''}>${esc(label)}</text>
     </g>`).join('')}
     <g class="ld-workflow-core">
       <circle cx="230" cy="112" r="35"/>
@@ -240,11 +217,13 @@ function renderLanding6(){
   const isActivated = (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
   const isCommissioned = isActivated || commissionedEntryActive();
   const setupPending = hostedEntryPending();
+  const layout = typeof CLIENT_UI!=='undefined' ? CLIENT_UI.snapshot() : {width:1280};
+  const lakeSource = typeof location!=='undefined' && /^https?:$/.test(location.protocol) ? `./media/lake-workspace-${layout.width>=1600?3840:layout.width>=700?1920:960}.webp` : carelinkPhoto('lake_kisumu');
   const facts = [
     { n: Object.keys(CAPS||{}).length, l:'Capabilities' },
     { n: (typeof COUNTIES!=='undefined'?COUNTIES.length:2), l:'County Offices' },
     { n: (typeof COUNTIES!=='undefined'?COUNTIES.reduce((a,c)=>a+c.areas.length,0):10), l:'Ministry Areas' },
-    { n: DEPARTMENTS.length, l:'Departments' }
+    { n: 11, l:'Major Departments' }
   ];
 
   return `<div class="ld" data-front="1" data-theme="${esc(th.id)}" data-mode="${esc(th.mode||'dark')}" style="${ENTRY_THEME.style(th.id)}">
@@ -260,13 +239,14 @@ function renderLanding6(){
         </div>
       </div>
       <nav class="row ld-nav" aria-label="Public and institutional navigation" style="gap:8px;flex-wrap:wrap">
+        <span class="network-indicator" data-network-indicator role="status" ${typeof navigator==='undefined' || navigator.onLine!==false?'hidden':''}>No network</span>
         <button class="btn ld-btn-arch btn-sm" data-act="goto-architecture"><img src="${carelinkPhoto('united_hands')}" alt="" class="ld-arch-thumb"> How CareLink works</button>
         <button class="btn ld-btn-secondary btn-sm" data-act="goto-public">${ic('eye',14)} Public Impact Portal</button>
         ${!isActivated ? `<button class="btn ld-btn-secondary btn-sm" data-act="login-request">${ic('userplus',14)} Request Access</button>` : ''}
       </nav>
     </header>
 
-    <div class="ld-container ld-front-main">
+    <div class="ld-container ld-front-main" style="--landing-lake:url('${lakeSource}')">
       ${trialEntryActive()?`<div class="alert warn" role="status"><b>TEAM TRIAL · SYNTHETIC DATA ONLY</b><span>Shared evaluation environment. Never enter real patient, staff or confidential information.</span></div>`:''}
       <section class="ld-hero ld-hero-tight">
         <div class="ld-hero-copy">
@@ -291,7 +271,7 @@ function renderLanding6(){
           <div class="ld-canvas-card ld-canvas-tight">
             <figure class="ld-workflow" aria-labelledby="ld-workflow-heading">
               <figcaption class="ld-workflow-head">
-                <span class="ld-workflow-kicker">The CareLink workflow</span>
+                <span class="ld-workflow-kicker">11 Major Departments · 8 featured teams</span>
                 <h2 id="ld-workflow-heading">One system. Every team connected.</h2>
               </figcaption>
               ${renderLandingWorkflow6()}
@@ -321,9 +301,9 @@ function renderLanding6(){
 /* ------------------------------------------------------------ dedicated architecture & departments page */
 function renderArchitecture6(){
   const th = (typeof landingTheme==='function') ? landingTheme() : { id:'clinic', mode:'light', accent:'#EE0000' };
-  const departments = DEPARTMENTS.slice(0, 10);
+  const departments = MAJOR_DEPARTMENTS.map((d,i)=>({id:'major-'+i,name:d.name,accent:['#b91c3c','#0f655d','#1e40af'][i%3],...d}));
   const dept = d => `<div class="ld-dept" style="--c:${d.accent}">
-      <span class="dot"></span><b>${esc(d.name)}</b><span>${esc(d.short)}</span></div>`;
+      <span class="dot" aria-hidden="true"></span><div class="ld-dept-copy"><b>${esc(d.name)}</b><span>${esc(d.detail||d.short||'')}</span></div></div>`;
   const areaCount = (typeof COUNTIES!=='undefined'?COUNTIES.reduce((a,c)=>a+c.areas.length,0):10);
   const step = (icn, badgeTxt, title, body) => `<article class="ld-step">
       <div class="ld-step-top">
@@ -385,7 +365,7 @@ function renderArchitecture6(){
           <p class="ld-band-sub">One continuous pipeline connecting household visits, clinical decisions and verified county reporting across PCs and tablets.</p>
         </div>
         <div class="ld-flow">
-          ${step('clipboard','Capture','Online & Offline Field Records','Record assessments with instant National ID returning-beneficiary checks, physical hard-copy form digitisations, 30-day PDCA reviews, child Weight/BMI/MUAC curves and hospital dispatches on tablets or PCs.')}
+          ${step('clipboard','Capture','Online Field Records','Record assessments, returning-beneficiary checks, hard-copy digitisation and PDCA reviews online. Secure offline clinical access is not yet available.')}
           ${step('chart','Analyse','Live Pivot Tables, Budgets & Maps','Cross-tabulate active caseloads in interactive pivot matrices, track Expenditure Against Budget in real time, inspect Kisumu and Homa Bay ministry-area maps, and generate aligned Monday reports.')}
           ${step('flow','Interoperate','KHIS / DHIS2 Drafts & CareLink AI','Prepare verified Ministry of Health draft summaries, export DHIS2 dataValueSets and FHIR R4 bundles, and run the AI-assisted Intelligent Workflow Engine toward 100% data completion.')}
         </div>
@@ -411,7 +391,8 @@ function renderArchitecture6(){
             </div>
           </article>`).join('')}
         </div>
-        <div class="ld-strip">${departments.map(dept).join('')}</div>
+        <div class="ld-band-head"><div><h3>11 Major Departments</h3></div><p class="ld-band-sub">The same structure applies in each county. Cross-department duties require their own authorisation.</p></div>
+        <div class="ld-strip" aria-label="All 11 major departments">${departments.map(dept).join('')}</div>
       </section>
 
       <section class="ld-band">
@@ -425,7 +406,7 @@ function renderArchitecture6(){
         <div class="ld-pillars">
           ${pillar('users','Role-Pure Department Consoles','Caregivers, Hospital Focal Persons, Medical Case Managers, Finance, Fleet, Media, HR and Leadership each see exclusively the tools belonging to their office.')}
           ${pillar('shield','Confidentiality in the Data Layer','Clinical diagnoses, HIV/TB status and safeguarding notes are enforced directly in repository queries and governed by recorded consent.')}
-          ${pillar('sparkles','C-DIMS Coins & Staff Recognition','Transparent usage scores, data efficiency ratings, tier badges and C-DIMS Coins celebrate timely field documentation across every county office.')}
+          ${pillar('sparkles','C-DIMS Coins & Staff Recognition','Recognition, rankings and redemptions are paused while fairness, privacy and ledger safeguards are reviewed.')}
           ${pillar('route','AI-Assisted Intelligent Workflow Engine','Smart daily priorities and 100% data-quality guidance assist every staff member across personal, departmental, county and global scopes.')}
         </div>
         <div class="ld-policy">
@@ -472,7 +453,9 @@ function renderLogin6(){
   const host = APPX.host;
   const pCount = (DB.db && DB.db.patients) ? DB.db.patients.length : 0;
   const uCount = (DB.db && DB.db.users) ? DB.db.users.length : 0;
-  const hostLine = trialEntryActive()
+  const hostLine = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
+    ? `<div class="lg-host ok">${ic('database',13)}<span>Development workspace · ${num(pCount)} patients · provisional accounts</span></div>`
+    : trialEntryActive()
     ? `<div class="lg-host warn">${ic('shield',13)}<span>TEAM TRIAL · SYNTHETIC DATA ONLY · Never enter real or confidential information.</span></div>`
     : isActivated
     ? `<div class="lg-host ok">${ic('shieldcheck',13)}<span>Production active · Issued staff accounts only</span></div>`
@@ -494,20 +477,16 @@ function renderLogin6(){
         <input class="input" id="lg-u" name="username" value="${esc(LOGIN6.usernameDraft||'')}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Assigned username or confirmed work email" required></div>
       <div class="field"><label for="lg-p">Password</label>
         <div class="pw-wrap"><input class="input" id="lg-p" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
-      ${trialEntryActive() ? '' : `<div class="grid g2 lg-device-fields" style="gap:8px">
-        <div class="field"><label for="lg-device-label">Device label</label><input class="input" id="lg-device-label" aria-describedby="lg-device-note" name="deviceLabel" maxlength="100" autocomplete="off" placeholder="e.g. Field tablet 3" value="${esc(LOGIN6.deviceLabel||'')}" required></div>
-        <div class="field"><label for="lg-device-type">Device type</label><select class="input" id="lg-device-type" aria-describedby="lg-device-note" name="deviceType"><option value="computer">Computer</option><option value="tablet">Tablet</option><option value="phone">Phone</option><option value="other">Other</option></select></div>
-      </div>`}
-      <p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Registered devices</span> Chief-approved device registration required. Unknown browsers stay pending; the public portal remains open.</p>
+      ${typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE ? '<p class="lg-note">Development sign-in examples: chief.admin, kisumu.assistant, mcm.kisumu, kisumu.admin and ccc.jootrh. Provisional password: LOMAMO2026.</p>' : '<p class="lg-note lg-device-note" id="lg-device-note"><span class="entry-security-badge">Secure access</span> Sign in from your browser with your own account. Access and activity are managed by the shared service.</p>'}
       <label class="lg-check"><input type="checkbox" name="remember" checked> Keep session active on this device while in active use</label>
+      ${typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE ? '' : '<p class="lg-note" role="status">Secure offline sign-in is not available. Connect to the shared service; do not use real patient data on an unverified offline client.</p>'}
       <button class="btn btn-primary btn-block" type="submit" ${LOGIN6.busy?'disabled':''}>${LOGIN6.busy?'Verifying...':'Sign In to CareLink C-DIMS'} ${ic('chevron',16)}</button>
     </form>
     <div class="lg-links">
       <button class="linkbtn" data-act="login-tab" data-tab="request" type="button">Request county account</button>
       <button class="linkbtn" data-act="login-tab" data-tab="forgot" type="button">Forgotten password?</button>
       <button class="linkbtn" data-act="open-dpa-statement" type="button">Kenya DPA (2019) Notice</button>
-      ${!trialEntryActive() && !isActivated && !commissionedEntryActive() ? `<button class="linkbtn" data-act="goto-onboard" type="button">First-run online setup</button>` : ''}
-      ${!trialEntryActive() && !isActivated && commissionedEntryActive() ? `<button class="linkbtn" data-act="reset-first-run-fresh" type="button">Reset pre-activation setup</button>` : ''}
+      ${!trialEntryActive() && !isActivated && !commissionedEntryActive() && !hostedEntryPending() ? `<button class="linkbtn" data-act="goto-onboard" type="button">First-run online setup</button>` : ''}
     </div>`;
 
   const allUsers = (DB.db && DB.db.users && DB.db.users.length) ? DB.db.users : [];
@@ -634,14 +613,21 @@ function renderLogin6(){
           </div>
           <button class="btn btn-xs btn-ghost" data-act="goto-landing" type="button">Front page</button>
         </div>
+        <span class="network-indicator network-indicator-login" data-network-indicator role="status" ${typeof navigator==='undefined' || navigator.onLine!==false?'hidden':''}>No network · Online sign-in requires a connection</span>
         ${hostLine}
         ${LOGIN6.error?(()=>{
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
-          const showResetBtn = !trialEntryActive() && !isActivated && !isKvUnavailable && (commissionedEntryActive() || (host && host.setup) || /invalid online database|malformed JSON|WRONGTYPE|corrupted|KV/i.test(LOGIN6.error));
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}${showResetBtn ? `<button class="btn btn-xs btn-primary" type="button" data-act="reset-first-run-fresh">${ic('refresh',12)} Reset 4-Step Setup &amp; Set Fresh Password</button>` : ''}</div></div></div>`;
+          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
+        ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
+          <b>This account is open on another browser</b>
+          <div class="xs">Only one browser may hold an account at a time. Taking over revokes the earlier session; that window may not notice until it reconnects. Unsaved work there may be lost or may not be retained. If possible, return to that window and preserve or save its work before continuing.</div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-xs btn-primary" type="button" data-act="login-takeover">${ic('logout',12)} Sign out the other browser and continue</button>
+            <button class="btn btn-xs btn-ghost" type="button" data-act="login-conflict-dismiss">Not me — cancel</button>
+          </div></div></div>`:''}
         <div class="lg-tabs" role="group" aria-label="Account access">
           ${tabBtn('signin','Sign in')}
           ${tabBtn('activate','Activate')}
@@ -694,6 +680,9 @@ function renderMustChange(){
 /* ------------------------------------------------------------ first run */
 function renderOnboarding6(){
   const isActivated = typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
+  if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP._setupUnconfirmed){
+    return `<div class="lg6 one"><main class="lg6-panel"><div class="lg6-card"><h2>Setup outcome unconfirmed</h2><p class="lg-note">Keep this device's data intact. The shared installation may already have accepted setup. Arrange authorized review of the shared state before retrying.</p><button class="btn btn-ghost" data-act="goto-landing" type="button">Front page</button></div></main></div>`;
+  }
   const demoBlocked = demoEntryBlocked();
   const hostedSetup = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
   /* Deep links and stale rendered actions must not bypass the same lock used by
@@ -768,10 +757,9 @@ function renderOnboarding6(){
             <span>Writes a request to the host. ${esc(hs.admins&&hs.admins.length? 'The senior offices who can approve it: '+hs.admins.join(', ')+'.':'The Chief Administrator approves it from Users & accounts.')}</span></button>
           <button class="ob-choice" type="button" data-act="ob-attach-device">
             <b>3 · Continue on this device only</b>
-            <span>Keeps working offline on this device with its own record. It does not touch the host installation, and it can be joined to it later from Settings.</span></button>
-          ${!isActivated ? `<button class="ob-choice" type="button" data-act="reset-first-run-fresh">
-            <b>4 · Reset unfinished setup &amp; start a fresh 4-Step Commissioning</b>
-            <span>Clears an unactivated or interrupted pre-activation setup in Cloud KV and restarts at Step 1 of 4. Permanently disabled once Global System Activation is locked.</span></button>` : ''}
+            <span>Local synthetic demonstration only. This is not secure offline clinical access, and it does not save to the shared installation.</span></button>
+          ${!isActivated ? `<div class="ob-choice"><b>Existing or interrupted setup</b>
+            <span>Reset is paused to preserve records. Keep online and browser data intact and arrange authorized recovery review.</span></div>` : ''}
         </div>
         ${ONB.advice?`<div class="alert info lg6-alert">${ic('info',15)}<span>${esc(ONB.advice)}</span></div>`:''}
       </div>`
@@ -784,7 +772,7 @@ function renderOnboarding6(){
   if(step===4){
     body = `${hostedSetup
       ? `<p class="lg-note">Live Vercel commissioning starts with an <b>empty production register</b>. After these four steps, the Chief can open <b>Master data import</b> before global activation to download and upload the complete reference master in verified chunks. The large package is deliberately not part of this initial request because of Vercel's 4.5 MB Function request limit.</p>`
-      : `<p class="lg-note">Choose whether to start with the full ${num(DEMO_REGISTER.patients)}-patient synthetic reference register across all 10 ministry areas and 14 departments, or an empty production register ready for live intake.</p>`}
+      : `<p class="lg-note">Choose whether to start with the full ${num(DEMO_REGISTER.patients)}-patient synthetic reference register across all 10 ministry areas and 11 major departments, or an empty production register ready for live intake.</p>`}
       <div class="alert info" style="margin-bottom:12px">${ic('info',16)}<div>
         <b>Staff credential downloads follow global activation</b>
         <span class="small">Finish setup, sign in as Chief System Administrator and change your password. After you activate the system globally, download the confidential SMS CSV or text pack from the activation screen.</span>
@@ -838,6 +826,7 @@ Object.assign(ACTIONS, {
   'goto-landing': () => { APPX.screen='landing'; LOGIN6.error=''; render(); window.scrollTo({top:0}); },
   'goto-architecture': () => { APPX.screen='architecture'; LOGIN6.error=''; render(); window.scrollTo({top:0}); },
   'goto-onboard': () => {
+    if(setupOutcomeUnconfirmed()) { APPX.screen='onboard'; return render(); }
     if ((typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) || commissionedEntryActive()) {
       APPX.screen='login'; LOGIN6.tab='signin';
       LOGIN6.notice = 'This shared online installation is already commissioned. Sign in with your issued account; first-run setup is not available on this client.';
@@ -848,12 +837,9 @@ Object.assign(ACTIONS, {
     render(); window.scrollTo({top:0});
   },
 
-  /* Works everywhere (PC, Tablet, Onboarding, Sign-In, Settings) in one tap */
+  /* A stale demo action must not reset an in-flight setup or sign-in. */
   'load-demo': () => {
-    LOGIN6.busy = false; ONB.busy = false; LOGIN6.tab = 'signin';
-    APPX.screen = 'login';
-    toast('Demonstration accounts unavailable', 'The Chief System Administrator must commission this installation before any role accounts are issued.', 'info');
-    render();
+    return toast('Demonstration accounts unavailable', 'The Chief System Administrator must commission this installation before any role accounts are issued. No setup or session was changed.', 'info');
   },
 
   'ob-seed': d => {
@@ -885,63 +871,7 @@ Object.assign(ACTIONS, {
   'ob-device': () => { ONB.mode='device'; ONB.step=2; render(); },
   'ob-toggle-autofeed': () => { ONB.autoFeedCloudMaster = ONB.autoFeedCloudMaster === false ? true : false; render(); },
   'reset-first-run-fresh': async () => {
-    if (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) {
-      return toast('Reset Locked', 'This installation is globally activated and permanently locked.', 'warn');
-    }
-    ONB.busy = true; LOGIN6.busy = true; ONB.error = ''; LOGIN6.error = ''; render();
-    try {
-      if (typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()) {
-        clearTimeout(SYNC._timer);
-        if (SYNC.stopPolling) SYNC.stopPolling();
-        if (SYNC.storeToken) SYNC.storeToken(null);
-        const res = await SYNC._json('api/setup/reset-first-run', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirm: 'RESET-FIRST-RUN' }),
-          skipAuthHeader: true,
-          timeoutMs: 15000
-        });
-        if (!res.ok || !res.body || !res.body.ok) {
-          throw new Error((res.body && res.body.error) || 'Could not reset pre-activation Cloud KV setup.');
-        }
-      }
-      try {
-        localStorage.removeItem(DB.KEY);
-        sessionStorage.removeItem('carelink.session');
-        sessionStorage.removeItem('carelink.lastUser');
-        sessionStorage.removeItem('carelink.pendingCloudAutoFeed');
-      } catch (_e) {}
-      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout();
-      if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
-      DB.db = DB.blank();
-      APPX.dirty = false;
-      ONB.hostSetup = null;
-      ONB.advice = '';
-      ONB.step = 1;
-      ONB.seed = 'empty';
-      ONB.autoFeedCloudMaster = false;
-      ONB._pendingCloudAutoFeed = false;
-      let freshHealth = null;
-      for (const ms of [0, 200, 450, 900]) {
-        if (ms > 0) await new Promise(r => setTimeout(r, ms));
-        freshHealth = await hostProbe();
-        if (freshHealth && !freshHealth.setup) break;
-      }
-      APPX.host = freshHealth;
-      ONB.host = freshHealth;
-      if (typeof SYNC !== 'undefined') SYNC.server = freshHealth;
-      ONB.busy = false; LOGIN6.busy = false;
-      APPX.screen = 'onboard';
-      toast('Fresh First-Run Setup Ready', 'Pre-activation KV state cleared. Complete Steps 1–4 cleanly below.', 'ok');
-      render();
-      if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo({ top: 0 });
-    } catch (e) {
-      ONB.busy = false; LOGIN6.busy = false;
-      const msg = e.message || 'Could not reset First-Run setup.';
-      ONB.error = msg; LOGIN6.error = msg;
-      toast('Reset Failed', msg, 'err');
-      render();
-    }
+    return toast('Reset paused', 'Keep online and browser data intact and arrange authorized recovery review.', 'warn');
   },
   'sync-retry': async () => {
     closeModal();
@@ -965,7 +895,11 @@ Object.assign(ACTIONS, {
     if (typeof SYNC !== 'undefined') await SYNC.start();
   },
   'login-retry-kv': async () => {
-    if (typeof SYNC !== 'undefined') { SYNC.deviceOnlyOverride = false; SYNC.resetKvBackoff(); }
+    if (typeof SYNC !== 'undefined') {
+      if(SYNC._entryRetryInProgress) return;
+      SYNC._entryRetryInProgress = true;
+      SYNC.deviceOnlyOverride = false; SYNC.resetKvBackoff();
+    }
     LOGIN6.busy = true; LOGIN6.error = ''; LOGIN6.notice = ''; render();
     try {
       const diag = (typeof SYNC !== 'undefined' && SYNC._json)
@@ -989,65 +923,41 @@ Object.assign(ACTIONS, {
       LOGIN6.error = (e && e.message) || 'Could not reach Cloud KV diagnostics.';
       toast('Cloud KV Unavailable', LOGIN6.error, 'err');
       render();
+    } finally {
+      if(typeof SYNC !== 'undefined') SYNC._entryRetryInProgress = false;
     }
   },
-  'login-offline-device-mode': async () => {
-    if (demoEntryBlocked()) {
-      return toast('Offline Evaluation Locked', 'This installation is globally activated and requires the shared online KV store.', 'err');
-    }
-    const typedUser = String((($('#lg-u') || {}).value) || LOGIN6.usernameDraft || 'director').trim().toLowerCase();
-    if (typeof SYNC !== 'undefined') {
-      clearTimeout(SYNC._timer);
-      if (SYNC.stopPolling) SYNC.stopPolling();
-      if (SYNC.storeToken) SYNC.storeToken(null);
-      SYNC.deviceOnlyOverride = true;
-      SYNC.state = 'device';
-      SYNC.message = 'Offline/static mode — local records only';
-      SYNC.bump();
-    }
-    if (!(DB.db && Array.isArray(DB.db.patients) && DB.db.patients.length >= 100)) {
-      DB.seedSynthetic({ patients: DEMO_REGISTER.patients, mustChange: false });
-    } else if (DB.db && Array.isArray(DB.db.users)) {
-      DB.db.users.forEach(u => {
-        if (u && !u.hash) {
-          u.salt = u.salt || newSalt();
-          u.hash = strongHash('LOMAMO2026', u.salt);
-          u.status = 'active';
-          u.active = true;
-          u.mustChange = false;
-        }
-      });
-    }
-    const users = (DB.db && Array.isArray(DB.db.users)) ? DB.db.users : [];
-    const target = users.find(u =>
-      String(u.username || '').toLowerCase() === typedUser ||
-      String(u.email || '').toLowerCase() === typedUser ||
-      String(u.roleId || '').toLowerCase() === typedUser
-    ) || users.find(u => u.username === 'director') || users[0];
-    if (!target) {
-      return toast('No Local Account Found', 'Could not provision local evaluation accounts.', 'err');
-    }
-    if (!target.hash || !target.salt) {
-      target.salt = newSalt();
-      target.hash = strongHash('LOMAMO2026', target.salt);
-    }
-    target.mustChange = false;
-    target.mustChangePassword = false;
-    target.status = 'active';
-    target.active = true;
-    const localRes = AUTH.login(target.username, 'LOMAMO2026');
-    if (!localRes.ok) {
-      LOGIN6.error = '';
-      LOGIN6.notice = `Switched this tab to Offline Device Mode (${num(DEMO_REGISTER.patients)} patients). Sign in with demonstration password LOMAMO2026 (e.g. ${target.username}).`;
-      return render();
-    }
+  /* Takeover is a second, deliberate sign-in carrying the same credentials plus an
+     explicit flag. It never happens as a side effect of a retry. */
+  'login-takeover': async () => {
+    const c = LOGIN6.conflict;
+    if (!c) return;
+    LOGIN6.conflict = null;
+    LOGIN6.takeover = true;
     LOGIN6.error = '';
-    LOGIN6.busy = false;
-    APPX.screen = 'app';
-    SESSION.start();
-    NAVH.reset(); NAVH.push('home', {}); APPX.view = 'home'; APPX.params = {};
-    render();
-    toast('Offline Device Console Opened', `Signed in as ${target.jobTitle || target.name} on this device only while Cloud KV is offline.`, 'warn');
+    const btn = $('[data-act="login-takeover"]');
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy','true'); }
+    try {
+      /* Re-post exactly the credentials that were just accepted, adding only the
+         takeover flag. Nothing else about the sign-in changes. */
+      await FORMS.login6({ get: (k) => (k === 'username' ? c.username : k === 'password' ? c.password : '') });
+    } finally { LOGIN6.takeover = false; }
+  },
+  'login-conflict-dismiss': () => { LOGIN6.conflict = null; LOGIN6.error = ''; render(); },
+  /* Sign in from the device's own credential without waiting for a network call
+     to time out first. The password is still required. */
+  'login-offline-now': async () => {
+    LOGIN6.forceOffline = false;
+    return toast('Offline sign-in unavailable','Connect to the shared service. Existing device data has not been removed.','warn');
+  },
+  'forget-offline-device': () => {
+    const u = String(LOGIN6.usernameDraft || '').trim();
+    if(!u) return toast('Nothing to forget','Type the account name first.','warn');
+    return toast('Removal paused', 'No stored credential was removed by this action. Secure offline sign-in remains unavailable; arrange authorized device review for removal.', 'warn');
+  },
+  'login-offline-device-mode': async () => {
+    // No local credentials, account provisioning, demo seed or sync transition.
+    return toast('Offline Evaluation Locked', 'Secure offline sign-in is unavailable. No device data or session was changed.', 'warn');
   },
   'ob-retry-host': async () => {
     ONB.busy = true; ONB.error = ''; render();
@@ -1171,9 +1081,8 @@ Object.assign(ACTIONS, {
     toast('Saved to Workspace Drafts','Open Workspace Drafts in the left navigation at any time to review or send.','ok');
     render();
   },
-  'mj-load': async () => {
-    SYNC.journal = await SYNC.mergeJournal();
-    render();
+  'mj-load': () => {
+    toast('Journal unavailable','Diagnostic access is paused for privacy review. This does not mean there are no conflicts.','warn');
   }
 });
 
@@ -1193,33 +1102,34 @@ Object.assign(FORMS, {
     }
     LOGIN6.error=''; LOGIN6.notice=''; LOGIN6.busy=true; render();
     try{
+      if(LOGIN6.forceOffline){
+        LOGIN6.forceOffline = false;
+        LOGIN6.busy = false;
+        LOGIN6.error = 'Secure offline sign-in is unavailable. Connect to the shared service.';
+        render(); return;
+      }
       const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
       if(!AUTH.user && typeof SYNC !== 'undefined'){
         clearTimeout(SYNC._timer);
         if(SYNC.stopPolling) SYNC.stopPolling();
         if(SYNC.storeToken) SYNC.storeToken(null);
       }
-      LOGIN6.deviceLabel=String(d.get('deviceLabel')||'Staff browser').trim().slice(0,100);
-      let res = await AUTH.loginOnline(username, password, {label:LOGIN6.deviceLabel,type:String(d.get('deviceType')||'other')});
-      if(!res.ok && !hosted){
-        /* Local PBKDF2/hash sign-in is exclusively an offline/static-file
-           feature.  A Vercel client never turns a failed server login into a
-           device-local account or an automatic demo installation. */
-        const hostUnprovisioned = !APPX.host || !APPX.host.setup;
-        const isGloballyActive = (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
-        const localCandidate = (DB.db && Array.isArray(DB.db.users))
-          ? DB.db.users.find(x => x.username.toLowerCase()===username || String(x.email||'').toLowerCase()===username || ((username==='system.admin'||username==='chief.admin') && x.roleId==='chief'))
-          : null;
-        if((localCandidate && localCandidate.hash && localCandidate.salt) || res.code==='offline' || res.code==='failed' || res.status===0 || hostUnprovisioned){
-          const local = AUTH.login(username, password);
-          res = local.ok
-            ? { ok:true, user:local.user, mustChange:Boolean(local.user.mustChange || local.user.mustChangePassword) }
-            : { ok:false, error: local.msg };
-        }
+      // Device admission is tied to the server-issued cookie and approval code,
+      // not a label typed at sign-in. Do not require staff to name their device.
+      let res = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
+        ? AUTH.login(username,password)
+        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+      if(res.ok && typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) try{sessionStorage.setItem('carelink.development.user',AUTH.user.username);}catch(_e){}
+      if(!res.ok){
+        // Never fall back to a cached verifier after *any* server refusal.
+        // Neither local time nor this device establishes a managed offline grant.
+        LOGIN6.error = res.error || res.msg || 'The shared online source could not be reached. Secure offline sign-in is unavailable.';
       }
       LOGIN6.busy = false;
       if(res.ok){
         LOGIN6.usernameDraft = '';
+        LOGIN6.conflict = null;
+        LOGIN6.takeover = false;
         if(typeof ACCOUNT_SWITCHER !== 'undefined' && ACCOUNT_SWITCHER.rememberUsername && AUTH.user){
           ACCOUNT_SWITCHER.rememberUsername(AUTH.user.username);
         }
@@ -1236,8 +1146,29 @@ Object.assign(FORMS, {
         NAVH.reset(); NAVH.push('home',{}); APPX.view='home'; APPX.params={};
         render();
         if(typeof SYNC!=='undefined' && SYNC.sessionToken) SYNC.startPolling();
+        // Legacy device credentials are preserved, but are not created or renewed.
+        /* The earlier token is retired on the server. Its browser may still
+           display the old workspace until it notices, and unsaved work is not
+           guaranteed to be retained. */
+        if(res.offline && LOGIN6.offlineNotice && typeof toast==='function'){
+          toast(LOGIN6.offlineNotice.title, LOGIN6.offlineNotice.body, 'warn');
+        }
+        if(!res.offline) LOGIN6.offlineNotice = null;
+        if(res.supersededClient && typeof toast==='function'){
+          toast('Earlier session revoked',
+            'The other window may not notice until it reconnects. Its unsaved work may not be retained.', 'warn');
+        }
+      } else if(res.code === 'session_conflict' && res.canTakeover){
+        /* The account is open on another browser. Say so once, plainly, and offer
+           the takeover rather than a waiting room: the person typing the password
+           may be the one who left the other window open, and fifteen minutes is a
+           long time to be told to come back. */
+        LOGIN6.error = res.error || 'This account is signed in on another browser.';
+        LOGIN6.conflict = { username, password, heldForSeconds: res.heldForSeconds };
+        render();
       } else {
         LOGIN6.error = res.error || res.msg || 'That username and password were not accepted.';
+        LOGIN6.conflict = null;
         render();
       }
     }catch(e){
@@ -1286,9 +1217,15 @@ Object.assign(FORMS, {
            it only with a fresh authorised snapshot after the password commits. */
         if(SYNC._passwordBeforeWorkspace){
           clearTimeout(SYNC._timer); APPX.dirty = false;
-          const pulled = await SYNC.pullFull({minRev:r.rev || 0});
+          const workspaceToken=SYNC.sessionToken,workspaceUser=AUTH.user;
+          const pulled = await SYNC.pullFull({minRev:r.rev || 0,afterPasswordChange:true});
+          if(SYNC.sessionToken!==workspaceToken || AUTH.user!==workspaceUser){
+            LOGIN6.mustChangeBusy=false;
+            toast('Session changed','The password change may have completed, but the workspace was not opened. Review the current session before continuing.','warn');
+            return;
+          }
           if(!pulled){
-            await SYNC.logout(); AUTH.logout(); LOGIN6.mustChangeBusy = false;
+            await SYNC.logout(); AUTH.logout({persist:false}); LOGIN6.mustChangeBusy = false;
             APPX.screen='login'; LOGIN6.error='Your private password was saved, but the workspace could not load. Sign in again with your new password.';
             return render();
           }

@@ -3,7 +3,7 @@
    The API is the production authority. Generic sync cannot write these rows. */
 const CARE_WORKFLOW = (()=>{
   const R=typeof CARE_RULES!=='undefined'?CARE_RULES:require('./care_rules.js');
-  const OWNED=Object.freeze(['careCycles','careReferrals','careEvidence','programAdmissions','careReviews','careReviewRevisions','intlPdcaDossiers','careCommandReceipts']);
+  const OWNED=Object.freeze(['careCycles','careReferrals','careEvidence','programAdmissions','careReviews','careReviewRevisions','intlPdcaDossiers','mondayAssessmentReceipts','careCommandReceipts']);
   const READ_ROLES=['mcm','caregiver','coordinator','assistant','countyadmin','nurse','chw','liaison','homestay'];
   const copy=x=>JSON.parse(JSON.stringify(x));
   const text=(x,max=4000)=>String(x??'').trim().slice(0,max);
@@ -31,12 +31,63 @@ const CARE_WORKFLOW = (()=>{
     const success=(rec,event)=>({ok:true,rec:copy(rec),event,patches:staged,msg:'Clinical record saved with its history.'});
     if(!user?.id||!user.roleId) return fail('Sign in to continue.','sign_in_required',401);
     let p=get('patients',payload.patientId);
-    const recCollection=command==='international_review'?'intlPdcaDossiers':command.includes('referral')?'careReferrals':'careReviews';
+    const dossierCommand=['international_review','dossier_comment','dossier_reply'].includes(command);
+    const recCollection=dossierCommand?'intlPdcaDossiers':command.includes('referral')?'careReferrals':'careReviews';
     const existing=payload.id?get(recCollection,payload.id):null;
     if(!p&&existing) p=get('patients',existing.patientId);
-    const intl=command==='international_review'&&user.roleId==='intl.medical';
+    const intl=dossierCommand&&user.roleId==='intl.medical';
     if(!p||(!intl&&!(options.visible?options.visible(p):canSee(user,p)))) return fail('Patient record is outside your clinical scope.','clinical_scope_denied',403);
     const scoped={patientId:p.id,countyId:p.countyId,areaId:p.areaId};
+    if(['monday_receipt','monday_draw','monday_advance'].includes(command)){
+      if(user.roleId!=='assistant'||user.countyId!==p.countyId)
+        return fail('Only the county admin assistant may record paper receipt and guide this review.','monday_secretary_required',403);
+      const week=String(payload.week||'');
+      if(!R.date(week)||!/^\d{4}-\d{2}-\d{2}$/.test(week)||new Date(week+'T00:00:00Z').getUTCDay()!==1)
+        return fail('Choose the actual meeting Monday.');
+      const start=R.addDays(week,-7), rows=()=>list('mondayAssessmentReceipts').filter(r=>r.countyId===p.countyId&&r.week===week);
+      if(command==='monday_receipt'){
+        const sourceType=String(payload.sourceType||''), sourceId=String(payload.sourceId||'');
+        if(!['formRecords','hardcopyBatches'].includes(sourceType))return fail('Select a recorded assessment source.');
+        const source=get(sourceType,sourceId);
+        if(!source||source.patientId!==p.id||!['patient_assessment','minor_assessment'].includes(source.kind)||
+          (sourceType==='formRecords'?!['submitted','verified','approved','completed'].includes(source.status):['draft','returned','rejected','void'].includes(source.status)))
+          return fail('The selected submitted assessment is not available for this patient.');
+        const receivedDate=String(payload.receivedDate||'');
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(receivedDate)||!R.date(receivedDate)||receivedDate<start||receivedDate>=week||receivedDate>today)
+          return fail('Enter the actual physical submission date in the preceding Monday–Sunday, not a future date.');
+        if(payload.physicalConfirmed!==true)return fail('Confirm that the paper assessment was actually received.');
+        const linked=sourceType==='hardcopyBatches'&&source.formRecordId?get('formRecords',source.formRecordId):null;
+        if(source.formRecordId&&(!linked||linked.patientId!==p.id||linked.kind!==source.kind))return fail('The linked assessment form must belong to the same patient and type.');
+        const canonical=linked?'formRecords:'+linked.id:sourceType+':'+sourceId;
+        if(list('mondayAssessmentReceipts').some(r=>r.sourceKey===canonical))return fail('A paper receipt is already recorded for this assessment.','monday_duplicate_receipt',409);
+        if(rows().some(r=>r.drawnAt))return fail('The meeting order is already drawn; late receipts require a separate reviewed process.','monday_draw_locked',409);
+        const raw=[source.enteredAt,source.createdAt,source.submittedAt].find(v=>instant(v));
+        const receipt=put('mondayAssessmentReceipts',{id:id('monday-paper'),...scoped,week,receivedDate,receivedAt:now,receivedBy:user.id,
+          sourceType,sourceId,sourceKey:canonical,sourceKind:source.kind,enteredAt:raw?instant(raw):'',caregiverId:p.caregiverId||'',status:'received',version:1});
+        return success(receipt,'monday.paper_received');
+      }
+      const receipt=get('mondayAssessmentReceipts',payload.id);
+      if(!receipt||receipt.patientId!==p.id||receipt.week!==week||receipt.countyId!==p.countyId)return fail('The selected receipt is not in this county meeting.');
+      if(command==='monday_draw'){
+        if(today<week)return fail('The meeting order can be drawn on or after its Monday, once the previous week has ended.');
+        const pending=rows();
+        if(pending.some(r=>r.drawnAt))return fail('This meeting order has already been drawn.','monday_draw_locked',409);
+        if(!pending.length||pending.length>500)return fail('Draw requires between 1 and 500 confirmed paper receipts.');
+        const areas=[...new Set(pending.map(r=>r.areaId||''))].sort();
+        for(let i=areas.length-1;i>0;i--){const j=options.randomInt?options.randomInt(i+1):Math.floor(Math.random()*(i+1));[areas[i],areas[j]]=[areas[j],areas[i]];}
+        const ordered=areas.flatMap(area=>pending.filter(r=>(r.areaId||'')===area).sort((a,b)=>
+          (!a.enteredAt)-(!b.enteredAt)||String(a.enteredAt).localeCompare(String(b.enteredAt))||String(a.id).localeCompare(String(b.id))));
+        ordered.forEach((r,i)=>put('mondayAssessmentReceipts',{...r,areaOrder:areas.indexOf(r.areaId||'')+1,position:i+1,status:i===0?'current':'pending',drawnAt:now,drawnBy:user.id,version:r.version+1}));
+        return success(get('mondayAssessmentReceipts',receipt.id),'monday.order_drawn');
+      }
+      if(receipt.status!=='current'||receipt.version!==Number(payload.version))return fail('The current presentation changed. Refresh before advancing.','monday_progress_conflict',409);
+      const sequence=rows().filter(r=>r.drawnAt).sort((a,b)=>a.position-b.position);
+      if(sequence.filter(r=>r.status==='current').length!==1)return fail('Meeting progression requires review before continuing.','monday_progress_conflict',409);
+      const done=put('mondayAssessmentReceipts',{...receipt,status:'discussed',discussedAt:now,discussedBy:user.id,version:receipt.version+1});
+      const next=sequence.find(r=>r.status==='pending');
+      if(next)put('mondayAssessmentReceipts',{...next,status:'current',version:next.version+1});
+      return success(done,'monday.presentation_advanced');
+    }
     const mcm=()=>isMcm(user);
     const notify=(userId,title,body,link)=>{if(userId)put('notifications',{id:id('cn'),userId,title,body,kind:'info',link,read:false,at:now});};
     const notifyMcms=(title,link)=>list('users').filter(u=>u.roleId==='mcm'&&u.countyId===p.countyId&&u.active!==false&&!u.unconfirmed&&u.status==='active')
@@ -163,6 +214,36 @@ const CARE_WORKFLOW = (()=>{
         foundationSupported:true,supportReference:text(payload.supportReference,500),evidenceId:evidence.id,confirmedBy:user.id,confirmedAt:now});
       return success(admission,'program_admission.confirmed');
     }
+    if(command==='dossier_comment'||command==='dossier_reply'){
+      const dossier=get('intlPdcaDossiers',payload.id);
+      const authorization=dossier&&get('careReviewRevisions',dossier.authorizedRevisionId);
+      const allowedLocal=mcm()||(user.roleId==='caregiver'&&p.caregiverId===user.id);
+      if((command==='dossier_comment'&&!intl)||(command==='dossier_reply'&&!intl&&!allowedLocal)||!dossier||dossier.patientId!==p.id||!dossier.sharedAt||
+        !authorization||authorization.event!=='authorized'||authorization.reviewId!==dossier.reviewId||authorization.patientId!==dossier.patientId||
+        authorization.cycleId!==dossier.cycleId||authorization.by!==dossier.authorizedBy||JSON.stringify(authorization.fields)!==JSON.stringify(dossier.fields))
+        return fail('Only the authorized clinical participants may discuss an explicitly shared revision.','international_scope_denied',403);
+      if(dossier.version!==Number(payload.version)) return fail('This discussion changed. Reopen it before saving.','clinical_version_conflict',409);
+      const message=String(payload.message??'').trim();
+      if(!message||message.length>4000) return fail('Enter a comment of at most 4,000 characters; nothing has been saved.');
+      const threads=copy(dossier.comments||[]);
+      if(command==='dossier_comment'){
+        const field=String(payload.field||''),line=Number(payload.line);
+        if(!R.FIELDS.some(([key])=>key===field)||!Number.isInteger(line)||line<0)return fail('Choose a valid report field and line.');
+        const lines=String(dossier.fields?.[field]||'').split(/\r?\n/);
+        if(line>=lines.length)return fail('That line is not in the authorized revision.');
+        if(!['comment','question','clarification','evidence_request'].includes(payload.kind))return fail('Choose a valid advisory category.');
+        threads.push({id:id('pdca-comment'),field,line,quote:lines[line],kind:payload.kind,message,by:user.id,role:user.roleId,at:now,replies:[]});
+      }else{
+        const thread=threads.find(t=>t.id===payload.commentId);
+        if(!thread)return fail('The requested comment is not in this shared revision.');
+        thread.replies=[...(thread.replies||[]),{id:id('pdca-reply'),message,by:user.id,role:user.roleId,at:now}];
+      }
+      const updated=put('intlPdcaDossiers',{...dossier,version:dossier.version+1,comments:threads});
+      if(intl){notifyMcms('International PDCA discussion updated',`patient:${p.id}`);notifyCaregiver('International PDCA discussion updated');}
+      else list('users').filter(u=>u.roleId==='intl.medical'&&u.status==='active'&&u.active!==false&&!u.unconfirmed)
+        .forEach(u=>notify(u.id,'PDCA discussion response received','A shared report has a new scoped discussion response.','intlmedical'));
+      return success(updated,command==='dossier_comment'?'pdca.international_comment_added':'pdca.international_comment_replied');
+    }
     if(command==='international_review'){
       const dossier=get('intlPdcaDossiers',payload.id);
       const authorization=dossier&&get('careReviewRevisions',dossier.authorizedRevisionId);
@@ -231,7 +312,7 @@ const CARE_WORKFLOW = (()=>{
       report.policyDays=Math.max(report.policyDays,R.days(p,now));
       if(!writer(user,p,report,db,now))return fail('The preparation rule changed at day 120 or after an admission. The required preparer must save this draft before submission.','pdca_preparer_required',403);
       if(R.mcmPrepares(p,report,db,now)?report.preparedRole!=='mcm':!['caregiver','coordinator'].includes(report.preparedRole))return fail('The required preparer must save the report first.');
-      const error=R.validateFields(report.fields);if(error)return fail(error);
+      const error=R.validateFields(report.fields,{policyDays:report.policyDays});if(error)return fail(error);
       report.status='submitted';report.submittedBy=user.id;report.submittedAt=now;
       revision('submitted');notifyMcms('PDCA submitted for MCM review',`patient:${p.id}`);return success(report,'pdca.submitted');
     }
@@ -255,22 +336,25 @@ const CARE_WORKFLOW = (()=>{
     if(command==='resubmit_review'){
       if((long?user.roleId!=='caregiver':!['caregiver','coordinator'].includes(user.roleId))||report.status!=='correcting'||report.correctedBy!==user.id) return fail('The caregiver must save corrections before resubmitting.','caregiver_corrections_required',403);
       if(!text(payload.correctionNote||report.correctionNote))return fail('Explain the corrections made in response to the MCM comments.');
-      const error=R.validateFields(report.fields);if(error)return fail(error);
+      const error=R.validateFields(report.fields,{policyDays:report.policyDays});if(error)return fail(error);
       report.status='resubmitted';report.correctionNote=text(payload.correctionNote||report.correctionNote);report.resubmittedBy=user.id;report.resubmittedAt=now;
       revision('resubmitted',report.correctionNote);notifyMcms('Corrected PDCA resubmitted',`patient:${p.id}`);return success(report,'pdca.resubmitted');
     }
     if(command==='authorize_review'){
       if(!mcm())return fail('Only the MCM may authorize sharing.','mcm_required',403);
-      if(!long||report.status!=='resubmitted'||report.correctedRole!=='caregiver'||!report.reviewComment||!report.resubmittedAt)return fail('120+ sharing requires MCM comments, a saved caregiver correction and resubmission, in that order.','pdca_review_chain_required',403);
-      if(R.supportedAdmission(p,db)&&report.preparedRole!=='mcm')return fail('Supported hospitalization was recorded after preparation. Review again and return this report for MCM re-preparation before authorization.','pdca_mcm_repreparation_required',409);
+      if(long && (report.status!=='resubmitted'||report.correctedRole!=='caregiver'||!report.reviewComment||!report.resubmittedAt))return fail('120+ sharing requires MCM comments, a saved caregiver correction and resubmission, in that order.','pdca_review_chain_required',403);
+      if(!long && (report.status!=='reviewed'||!report.reviewedBy||!report.reviewedAt||!report.reviewComment))return fail('The MCM must review the submitted PDCA before authorizing its sharing.','pdca_review_chain_required',403);
+      if(long&&R.supportedAdmission(p,db)&&report.preparedRole!=='mcm')return fail('Supported hospitalization was recorded after preparation. Review again and return this report for MCM re-preparation before authorization.','pdca_mcm_repreparation_required',409);
       if(!text(payload.comment))return fail('Record the MCM authorization decision.');
       report.status='authorized';report.authorizedBy=user.id;report.authorizedAt=now;
       const rid=revision('authorized',payload.comment);report.authorizedRevisionId=rid;put('careReviews',report);
+      notifyCaregiver('PDCA authorized for international sharing');
       return success(report,'pdca.sharing_authorized');
     }
     if(command==='share_review'){
-      if(!mcm()||!long||report.status!=='authorized')return fail('An MCM-authorized 120+ report is required before international sharing.','pdca_authorization_required',403);
-      if(R.supportedAdmission(p,db)&&report.preparedRole!=='mcm')return fail('Newly confirmed supported hospitalization requires a new MCM-prepared evaluation and review chain. This earlier authorization cannot be shared.','pdca_mcm_repreparation_required',409);
+      const assignedCaregiver=user.roleId==='caregiver' && !!p.caregiverId && user.id===p.caregiverId;
+      if((!mcm()&&!assignedCaregiver)||report.status!=='authorized')return fail('Only the MCM or the assigned caregiver may share an MCM-authorized report.','pdca_authorization_required',403);
+      if(long&&R.supportedAdmission(p,db)&&report.preparedRole!=='mcm')return fail('Newly confirmed supported hospitalization requires a new MCM-prepared evaluation and review chain. This earlier authorization cannot be shared.','pdca_mcm_repreparation_required',409);
       const authorized=get('careReviewRevisions',report.authorizedRevisionId);
       if(!authorized||authorized.event!=='authorized'||JSON.stringify(authorized.fields)!==JSON.stringify(report.fields))return fail('The authorized revision is missing or changed. Nothing was shared.','pdca_authorization_required',403);
       report.status='shared';report.sharedAt=now;report.sharedBy=user.id;
@@ -281,7 +365,10 @@ const CARE_WORKFLOW = (()=>{
         fields:copy(authorized.fields),diagnosis:authorized.fields.diagnoses,planStage:authorized.fields.plan,
         doStage:authorized.fields.actions,checkStage:authorized.fields.resolvedSymptoms,actStage:authorized.fields.nextSteps,
         preparedBy:report.preparedBy,reportVersion:authorized.version,submittedBy:user.id,submittedAt:now,intlStatus:'awaiting_intl_review',intlReviewer:'',intlRecommendation:'',version:1,advisories:[]});
-      revision('shared');return success(report,'pdca.shared');
+      revision('shared');
+      list('users').filter(u=>u.roleId==='intl.medical'&&u.status==='active'&&u.active!==false&&!u.unconfirmed)
+        .forEach(u=>notify(u.id,'Authorized PDCA awaiting advisory','An MCM-authorized report was shared for professional review.', 'intlmedical'));
+      return success(report,'pdca.shared');
     }
     if(command==='schedule_review'){
       if(long||report.status!=='reviewed'||!['mcm','caregiver','coordinator'].includes(user.roleId))return fail('Under-120 PDCAs need completed MCM review before scheduling.','pdca_mcm_review_required',403);
@@ -291,7 +378,7 @@ const CARE_WORKFLOW = (()=>{
       report.status='scheduled';report.nextReviewAt=nextReviewAt;revision('scheduled');return success(report,'pdca.scheduled');
     }
     if(command==='archive_review'){
-      if(!['mcm','caregiver','coordinator'].includes(user.roleId)||!(long?report.status==='shared':['reviewed','scheduled'].includes(report.status)))return fail('MCM review is required before Beneficiary Archive; 120+ reports must complete the review and sharing chain.','pdca_mcm_review_required',403);
+      if(!['mcm','caregiver','coordinator'].includes(user.roleId)||!(long?report.status==='shared':['reviewed','scheduled','shared'].includes(report.status)))return fail('MCM review is required before Beneficiary Archive; 120+ reports must complete the review and sharing chain.','pdca_mcm_review_required',403);
       report.status='archived';report.archivedBy=user.id;report.archivedAt=now;revision('archived');return success(report,'pdca.archived');
     }
     return fail('Unknown clinical command.','clinical_command_not_found',404);

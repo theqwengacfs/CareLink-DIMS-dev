@@ -156,6 +156,7 @@ const RX = {
   },
 
   prescribe(user, {patientId, lines, reason, overrideReason, countyId}){
+    return {ok:false,msg:'Pharmacy actions are paused pending clinical and stock review. Use the authorised process; do not delay urgent care.'};
     const p = repo.patient(user, patientId);
     if(!p) return {ok:false,msg:'Patient not found in your scope.'};
     if(!p.intake || !['active','extension','discharge_recommended'].includes(p.status))
@@ -252,6 +253,7 @@ const RX = {
   },
 
   dispense(user, rxId, note=''){
+    return {ok:false,msg:'Pharmacy actions are paused pending clinical and stock review. Use the authorised process; do not delay urgent care.'};
     const rx = this.rx(user,rxId);
     if(!rx) return {ok:false,msg:'Prescription not found in your scope.'};
     if(!RBAC.can(user,'clinical.dispense',{countyId:rx.countyId,areaId:rx.areaId}).ok)
@@ -299,6 +301,7 @@ const RX = {
   },
 
   cancel(user, rxId, reason){
+    return {ok:false,msg:'Pharmacy actions are paused pending clinical and stock review. Use the authorised process; do not delay urgent care.'};
     const rx=this.rx(user,rxId);
     if(!rx) return {ok:false,msg:'Prescription not found.'};
     if(!RBAC.has(user,'clinical.prescribe')) return {ok:false,msg:'Your role may not cancel a prescription.'};
@@ -310,6 +313,7 @@ const RX = {
   },
 
   receive(user, {itemId, batch, expiry, qty, supplier, unitCost, countyId, note}){
+    return {ok:false,msg:'Pharmacy actions are paused pending clinical and stock review. Use the authorised process; do not delay urgent care.'};
     if(!RBAC.has(user,'pharmacy.manage')) return {ok:false,msg:'Your role may not receive stock.'};
     const it=FORMULARY_BY_ID[itemId];
     if(!it) return {ok:false,msg:'Choose a medicine from the formulary.'};
@@ -333,6 +337,7 @@ const RX = {
   },
 
   adjust(user, {lotId, delta, reason}){
+    return {ok:false,msg:'Pharmacy actions are paused pending clinical and stock review. Use the authorised process; do not delay urgent care.'};
     if(!RBAC.has(user,'pharmacy.manage')) return {ok:false,msg:'Your role may not adjust stock.'};
     const lot=(DB.db.stockLots||[]).find(l=>l.id===lotId);
     if(!lot) return {ok:false,msg:'Batch not found.'};
@@ -428,13 +433,19 @@ function prescriptionDoc(rx){
       ${rx.overrideReason?`<div class="doc-row"><span class="dl">Reason for proceeding</span><span class="dv">${esc(rx.overrideReason)}</span></div>`:''}</div>`:''}
     ${rx.dispensed?.length?`<div class="doc-section"><h4>Dispensed</h4>${rx.dispensed.map(d=>`<div class="doc-row"><span class="dl">${esc(FORMULARY_BY_ID[d.itemId]?.name||d.itemId)}</span><span class="dv">Batch ${esc(d.batch)} · expires ${esc(d.expiry)} · ${d.qty}</span></div>`).join('')}</div>`:''}
     <div class="doc-note">Prescribed by ${esc(userName(rx.prescribedBy))} on ${esc((rx.prescribedAt||'').slice(0,16).replace('T',' '))}. ${rx.dispensedAt?`Dispensed by ${esc(userName(rx.dispensedBy))} on ${esc((rx.dispensedAt||'').slice(0,10))}.`:''}
-      This prescription is valid only for the named patient and is recorded in the audit trail.</div>
+      This is a legacy system record, not independent verification of a prescription, prescribing authority, dispensing or audit completeness. Verify with an authorised clinician and the original prescription.</div>
   </div>`;
 }
 
 /* ---------------- views ---------------- */
 function renderPharmacy(user){
   if(!RBAC.has(user,'pharmacy.view') && !RBAC.has(user,'clinical.prescribe')) return deniedPanel('pharmacy.view');
+  if(typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE)return DEV_SUPPLY.render(user);
+  // The shared supply records are part of the ordinary pharmacy screen, not a
+  // separate sign-in or workspace. Legacy prescriptions and stock remain
+  // paused and are not silently merged with these server-owned records.
+  if(typeof SHARED_SUPPLY!=='undefined' && SHARED_SUPPLY.allowed(user))return SHARED_SUPPLY.render(user);
+  return pageHead('Pharmacy & prescriptions','Workflow unavailable') + card('Clinical and stock workflow requires review','Prescribing, dispensing and stock changes are paused. Existing records are retained but must not be relied on as verified. Use the authorised prescription and physical stock records; do not delay urgent care.');
   const a=RX.alerts(user), rows=RX.stockRows(user), rxs=RX.prescriptions(user).slice(0,25);
   const usage=RX.usage(user,{});
   const mayManage=RBAC.has(user,'pharmacy.manage');
@@ -443,6 +454,7 @@ function renderPharmacy(user){
      <button class="btn btn-sm btn-ghost" data-act="download-stock-xlsx">${ic('download',15)} Excel workbook</button>
      ${mayManage?`<button class="btn btn-sm btn-primary" data-act="receive-stock">${ic('plus',15)} Receive stock</button>`:''}
      ${RBAC.has(user,'clinical.prescribe')?`<button class="btn btn-sm btn-primary" data-act="new-prescription">${ic('plus',15)} Prescribe</button>`:''}`)
+  + `<div class="alert warn" style="margin-bottom:16px">${ic('alert',16)}<div><b>Clinical and stock workflow requires review</b><span class="small">System records do not establish prescriber authority, a valid prescription, medicines supplied or verified stock. Verify against the authorised prescription and physical records. Report shortages through the authorised process; do not delay urgent care for this system.</span></div></div>`
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Batches in stock', num(rows.length),'Not expired, quantity above zero','','package')}
       ${kpi('Expired', num(a.expired.length),'Remove from the shelf','crit','alert')}

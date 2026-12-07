@@ -1,26 +1,19 @@
 /* ============================================================
-   files.js - Document storage on the central database host.
+   files.js - Legacy document-file client.
 
-   A document record without its file is a promise, not a record. This module
-   puts the bytes where the database lives: on the host computer, inside the
-   same SQLite file, with a SHA-256 digest, a retention class and the person
-   who uploaded it. A tablet with no host connection is refused rather than
-   told a file was kept when it was not.
-
-   What is deliberately not done here:
-   - no file is ever put in the JSON database document, because that document
-     is mirrored to every device;
-   - no file is readable without a live host session;
-   - a file is never deleted by this interface. Retention classes and a
-     legal hold are recorded so that disposal is a deliberate, audited act.
+   The hosted API does not implement these file routes. The legacy standalone
+   server implements them without document-level authorization or malware
+   scanning; a session alone is not proof of appropriate access. Do not treat
+   these routes as secure sharing or as an approved clinical document vault.
+   Existing files and document metadata are not migrated or deleted here.
    ============================================================ */
 
 const RETENTION = [
-  { id:'clinical',   label:'Clinical record',       years:7,  note:'Kept for seven years after the last episode of care.' },
-  { id:'employment', label:'Employment record',     years:7,  note:'Kept for seven years after the end of employment.' },
-  { id:'finance',    label:'Finance record',        years:7,  note:'Kept for seven years for audit.' },
-  { id:'permanent',  label:'Permanent record',      years:null, note:'Never destroyed without a recorded authority.' },
-  { id:'standard',   label:'General document',      years:3,  note:'Kept for three years, then reviewed.' }
+  { id:'clinical',   label:'Clinical record',       years:7,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'employment', label:'Employment record',     years:7,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'finance',    label:'Finance record',        years:7,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'permanent',  label:'Permanent record',      years:null, note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' },
+  { id:'standard',   label:'General document',      years:3,  note:'Legacy label only; retention is not verified or enforced. Consult an authorized records officer.' }
 ];
 const RETENTION_BY_ID = Object.fromEntries(RETENTION.map(r=>[r.id,r]));
 
@@ -46,10 +39,19 @@ const FILEVAULT = {
     const session=typeof SYNC!=='undefined' && SYNC.sessionToken;
     return hosted && !!session;
   },
+  unavailableMessage:'A live server session is required. Secure document sharing and malware scanning are not configured.',
 
-  headers(){
+  session(){
+    if(typeof SYNC==='undefined' || !SYNC.sessionToken || typeof AUTH==='undefined' || !AUTH.user) return null;
+    return {token:SYNC.sessionToken,user:AUTH.user,id:AUTH.user.id,username:AUTH.user.username};
+  },
+  sameSession(s){
+    return !!s && typeof SYNC!=='undefined' && SYNC.sessionToken===s.token && typeof AUTH!=='undefined' &&
+      AUTH.user===s.user && AUTH.user.id===s.id && AUTH.user.username===s.username;
+  },
+  headers(token){
     const h={'Content-Type':'application/json','Accept':'application/json'};
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken) h['X-CareLink-Session']=SYNC.sessionToken;
+    if(token) h['X-CareLink-Session']=token;
     return h;
   },
 
@@ -71,24 +73,38 @@ const FILEVAULT = {
   },
 
   async store(file, meta={}){
+    if(!this.available()) return {ok:false, msg:this.unavailableMessage};
     if(!/^https?:/.test(location.protocol||''))
       return {ok:false, msg:'The application is open as a file, so there is no host to store the document on. Open it from the address the host prints.'};
     if(typeof SYNC==='undefined' || !SYNC.sessionToken)
       return {ok:false, msg:'No live session with the host. Reconnect under Central database, then upload again.'};
-    const read=await this.read(file);
-    if(!read.ok) return read;
-    const sha=await this.digest(read.bytes);
-    const retention = meta.retention || RETENTION_FOR_CLASS[meta.classification] || 'standard';
+    const session=this.session();
+    if(!session) return {ok:false, msg:this.unavailableMessage};
+    let sent=false;
     try{
-      const r=await fetch('/api/files',{method:'POST',headers:this.headers(),
+      const read=await this.read(file);
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed before the file was sent. No upload was started.'};
+      if(!read.ok) return read;
+      const sha=await this.digest(read.bytes);
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed before the file was sent. No upload was started.'};
+      const retention = meta.retention || RETENTION_FOR_CLASS[meta.classification] || 'standard';
+      sent=true;
+      const r=await fetch('/api/files',{method:'POST',headers:this.headers(session.token),
         body:JSON.stringify({name:read.name, mime:read.mime, data:bytesToBase64(read.bytes),
           patient:meta.patientId||null, kind:meta.kind||'document', retention,
           note:meta.note||''})});
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed during the upload. Its storage outcome is unknown; do not assume it failed.'};
       const body=await r.json().catch(()=>({}));
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed during the upload. Its storage outcome is unknown; do not assume it failed.'};
       if(!r.ok) return {ok:false, msg:body.error||'The host refused the file.'};
-      return {ok:true, id:body.id, sha256:body.sha256||sha, bytes:body.bytes, retention, name:read.name, mime:read.mime};
+      if(body.ok!==true || !/^[A-Za-z0-9_-]{6,60}$/.test(String(body.id||'')) ||
+         !/^[a-f0-9]{64}$/i.test(String(body.sha256||'')) || body.bytes!==read.bytes.length ||
+         (sha && body.sha256.toLowerCase()!==sha.toLowerCase()))
+        return {ok:false, msg:'The host response did not confirm the file and its digest. Its storage outcome is unknown.'};
+      return {ok:true, id:body.id, sha256:body.sha256, bytes:body.bytes, retention, name:read.name, mime:read.mime};
     }catch(e){
-      return {ok:false, msg:'The host could not be reached while the file was being sent.'};
+      if(!this.sameSession(session)) return {ok:false, msg:sent?'The session changed during the upload. Its storage outcome is unknown; do not assume it failed.':'The session changed before the file was sent. No upload was started.'};
+      return {ok:false, msg:sent?'The upload could not be confirmed. Its storage outcome is unknown; do not assume it failed.':'The file could not be prepared; no upload was started.'};
     }
   },
 
@@ -96,11 +112,29 @@ const FILEVAULT = {
      link would not carry the header, so the bytes are fetched and shown from
      a local object URL. */
   async open(id){
-    if(!this.available()) return {ok:false, msg:'No live session with the host.'};
+    if(!this.available()) return {ok:false, msg:this.unavailableMessage};
+    const session=this.session();
+    if(!session) return {ok:false, msg:this.unavailableMessage};
+    if(typeof id!=='string' || !/^[A-Za-z0-9_-]{6,60}$/.test(id))return {ok:false, msg:'The file reference is invalid.'};
     try{
-      const r=await fetch('/api/files/'+encodeURIComponent(id),{headers:{'X-CareLink-Session':SYNC.sessionToken}});
+      const r=await fetch('/api/files/'+encodeURIComponent(id),{headers:{'X-CareLink-Session':session.token}});
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
       if(!r.ok) return {ok:false, msg:'The file could not be read. It may have been removed by an administrator.'};
+      // This only checks consistency with the same host's headers. It is not
+      // authentication, malware scanning, or document-level authorization.
+      const length=r.headers?.get('content-length'), expected=r.headers?.get('x-carelink-sha256');
+      if(typeof length!=='string' || !/^(0|[1-9][0-9]*)$/.test(length) ||
+         !Number.isSafeInteger(Number(length)) || Number(length)>40*1024*1024 ||
+         typeof expected!=='string' || !/^[a-f0-9]{64}$/.test(expected))
+        return {ok:false, msg:'The file response could not be checked. The file was not opened.'};
       const blob=await r.blob();
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
+      if(blob.size!==Number(length))return {ok:false, msg:'The file response could not be checked. The file was not opened.'};
+      const bytes=new Uint8Array(await blob.arrayBuffer());
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
+      const sha=await this.digest(bytes);
+      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
+      if(bytes.length!==Number(length) || sha!==expected)return {ok:false, msg:'The file response could not be checked. The file was not opened.'};
       const url=URL.createObjectURL(blob);
       const a=document.createElement('a');
       a.href=url; a.target='_blank'; a.rel='noopener'; a.download=id;
@@ -112,9 +146,13 @@ const FILEVAULT = {
 
   async list(){
     if(!this.available()) return [];
+    const session=this.session();
+    if(!session) return [];
     try{
-      const r=await fetch('/api/files',{headers:{'X-CareLink-Session':SYNC.sessionToken}});
+      const r=await fetch('/api/files',{headers:{'X-CareLink-Session':session.token}});
+      if(!this.sameSession(session)) return [];
       const body=await r.json();
+      if(!this.sameSession(session)) return [];
       return r.ok && Array.isArray(body.files)? body.files : [];
     }catch(e){ return []; }
   },

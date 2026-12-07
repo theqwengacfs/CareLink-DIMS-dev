@@ -1,0 +1,55 @@
+/* Synthetic UI checks for manual and in-page shared-request receipt recovery. */
+const assert=require('node:assert/strict');const {makeCtx}=require('./dom');
+(async()=>{
+ const {run,ctx}=makeCtx();
+ run(`DB.load();DB.seedDemo();AUTH.user=DB.db.users.find(u=>u.username==='kisumu.admin');AUTH.online=true;SYNC.sessionToken='synthetic-session';APPX.view='sharedreports';render=()=>{};
+ globalThis.responses=[];globalThis.calls=[];globalThis.loads=0;SHARED_REPORTS.load=async()=>{loads++};SYNC._json=async (url,opts)=>{calls.push({url,opts});const r=responses.shift();if(r==='lost')throw Error('lost');return r;};
+ SHARED_REPORTS.current().pending={requestId:'synthetic-request-0001',command:'report.save',payload:{body:'Synthetic retained content'}};`);
+ ctx.responses.push({ok:true,body:{ok:true,found:false}});
+ assert.match(await run("SHARED_REPORTS.checkReceipt('synthetic-request-0001')"),/does not prove/i);
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0001');
+ for(const body of [{ok:true,found:true,requestId:'different-request-001',command:'report.save',matches:true}, {ok:true,found:true,requestId:'synthetic-request-0001',command:'welfare.record',matches:true}, {ok:true,found:true,requestId:'synthetic-request-0001',command:'report.save',matches:false}, {ok:true,found:true,requestId:'synthetic-request-0001',command:'report.save'}, {ok:true,found:'yes'}]){
+  ctx.responses.push({ok:true,body});await run("SHARED_REPORTS.checkReceipt('synthetic-request-0001')");
+  assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0001','incomplete or mismatched receipts retain the action');
+ }
+ ctx.responses.push('lost');assert.match(await run("SHARED_REPORTS.checkReceipt('synthetic-request-0001')"),/unconfirmed/i);
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0001');
+ ctx.responses.push({ok:true,body:{ok:true,found:true,requestId:'another-request-001',command:'report.save'}});
+ assert.match(await run("SHARED_REPORTS.checkReceipt('another-request-001')"),/server confirmed/i);
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0001','a different receipt cannot clear the pending action');
+ ctx.responses.push({ok:true,body:{ok:true,found:true,requestId:'synthetic-request-0001',command:'report.save',matches:true}});
+ assert.match(await run("SHARED_REPORTS.checkReceipt('synthetic-request-0001')"),/server confirmed/i);
+ assert.equal(run('SHARED_REPORTS.current().pending'),null);assert.equal(run('loads'),1);
+ assert.equal(ctx.calls[0].url,'api/workspace-flows/team-receipt');assert.equal(ctx.calls[0].opts.method,'POST');
+ assert.deepEqual(JSON.parse(ctx.calls[0].opts.body),{requestId:'synthetic-request-0001',command:'report.save',payload:{body:'Synthetic retained content'}});
+ assert.ok(ctx.calls.some(c=>c.url.includes('team-receipt?requestId=another-request-001')));
+ assert.match(await run("SHARED_REPORTS.checkReceipt('bad')"),/complete request ID/i);
+ run(`SHARED_REPORTS.current().pending={requestId:'synthetic-request-0002',command:'report.save',payload:{body:'Synthetic <detail>'}};globalThis.modal=null;openModal=o=>modal=o;ACTIONS['shared-reports-review']();`);
+ assert.match(run('modal.body'),/synthetic-request-0002/);assert.match(run('modal.body'),/Synthetic &lt;detail&gt;/);
+ assert.match(run('modal.footer'),/shared-reports-receipt-open/);
+ run(`SYNC._json=async()=>{SYNC.sessionToken='changed-session';return {ok:true,body:{ok:true,found:true,requestId:'synthetic-request-0002',command:'report.save'}};};`);
+ await run("SHARED_REPORTS.checkReceipt('synthetic-request-0002')");
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0002','an earlier session cannot clear the pending action');
+ run(`SYNC._json=async()=>{SHARED_REPORTS.current().pending.payload.body='Changed while checking';return {ok:true,body:{ok:true,found:true,requestId:'synthetic-request-0002',command:'report.save',matches:true}};};`);
+ await run("SHARED_REPORTS.checkReceipt('synthetic-request-0002')");
+ assert.equal(run('SHARED_REPORTS.current().pending.payload.body'),'Changed while checking','a changed in-flight payload is retained');
+ run(`SYNC._json=async()=>{throw Error('lost cancellation response')};`);
+ assert.match(await run("SHARED_REPORTS.cancelRequest('synthetic-request-0002')"),/unconfirmed/i);
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0002');
+ run(`SYNC._json=async()=>({ok:true,body:{ok:true,found:true,requestId:'synthetic-request-0002',command:'team.cancelled',matches:false}});`);
+ assert.match(await run("SHARED_REPORTS.checkReceipt('synthetic-request-0002')"),/confirmed cancellation/i);
+ assert.equal(run('SHARED_REPORTS.current().pending'),null,'a cancellation tombstone resolves the exact pending ID');
+ run(`SHARED_REPORTS.current().pending={requestId:'synthetic-request-0003',command:'report.save',payload:{body:'Retain me'}};SYNC._json=async()=>({ok:true,body:{ok:true,requestId:'synthetic-request-0003',outcome:'completed',command:'welfare.record'}});`);
+ assert.match(await run("SHARED_REPORTS.cancelRequest('synthetic-request-0003')"),/unconfirmed/i);
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0003','mismatched completed action is retained');
+ run(`SYNC._json=async()=>({ok:true,body:{ok:true,requestId:'synthetic-request-0003',outcome:'completed',command:'report.save'}});`);
+ assert.match(await run("SHARED_REPORTS.cancelRequest('synthetic-request-0003')"),/already saved/i);
+ assert.equal(run('SHARED_REPORTS.current().pending'),null,'confirmed completed action is not described as undone');
+ run(`SHARED_REPORTS.current().pending={requestId:'synthetic-request-0004',command:'report.save',payload:{body:'Still held'}};SYNC._json=async()=>({ok:true,body:{ok:true,requestId:'another-request-004',outcome:'cancelled',command:'team.cancelled'}});`);
+ assert.match(await run("SHARED_REPORTS.cancelRequest('another-request-004')"),/confirmed cancellation/i);
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0004','cancelling another ID does not clear pending content');
+ run(`SYNC._json=async()=>{SYNC.sessionToken='later-session';return {ok:true,body:{ok:true,requestId:'synthetic-request-0004',outcome:'cancelled',command:'team.cancelled'}};};`);
+ await run("SHARED_REPORTS.cancelRequest('synthetic-request-0004')");
+ assert.equal(run('SHARED_REPORTS.current().pending.requestId'),'synthetic-request-0004','a prior session response cannot clear the new session');
+ console.log('Shared receipt UI: lost response, absent and mismatched receipts, account/session isolation and exact confirmation passed.');
+})().catch(e=>{console.error(e);process.exitCode=1;});
