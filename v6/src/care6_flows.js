@@ -555,14 +555,6 @@ const DUALCHECK = {
   ensureStore(dbOpt){
     const store = dbOpt || DB.db;
     if(!store) return null;
-    // Rendering an activated shared account must never manufacture example
-    // batches or an invented lease holder. Existing records are preserved.
-    const online=Boolean((typeof AUTH!=='undefined' && AUTH.online) || (typeof SYNC!=='undefined' && SYNC.sessionToken));
-    if(online){
-      if(!store.coWorkState)store.coWorkState={mode:'solo',holderSide:null,holderUserId:null,holderName:'',holderRole:'',claimedAt:null,concurrentUsers:[]};
-      if(store.coWorkBatches===undefined)store.coWorkBatches=[];
-      return store.coWorkState;
-    }
     store.coWorkState = store.coWorkState || {
       mode: 'solo', // 'solo' | 'concurrent'
       holderSide: 'admin',
@@ -1443,15 +1435,10 @@ const ROLE_CTX = {
   },
 
   heroQuickTabs(user){
-    // A passive render must not attempt unauthorized reads and create repeated
-    // denial events that look like unsaved work when a user switches accounts.
-    const canPatients=RBAC.has(user,'patient.list');
-    const canRequests=canPatients||['hosp.request.create','hosp.request.review','hosp.request.assign','hosp.visit.record','hosp.receipt.review','hosp.close'].some(c=>RBAC.has(user,c));
-    const ps = canPatients ? repo.patientList(user) : [];
-    const requests = canRequests ? repo.requests(user) : [];
+    const ps = repo.patientList(user);
     const openConcerns = (DB.db.concerns||[]).filter(c=>c.status==='open' && ps.some(p=>p.id===c.patientId)).length;
-    const activeReqs = requests.filter(r=>!['closed','rejected','declined'].includes(r.status)).length;
-    const followUpsDue = requests.filter(r=>['reconciled','completed','closed'].includes(r.status) && !r.postFollowUp).length;
+    const activeReqs = repo.requests(user).filter(r=>!['closed','rejected','declined'].includes(r.status)).length;
+    const followUpsDue = repo.requests(user).filter(r=>['reconciled','completed','closed'].includes(r.status) && !r.postFollowUp).length;
     const unread = _c6UnreadCount(user);
     const dqCount = RBAC.has(user,'patient.list') ? REPORTS.dataQuality(user).length : 0;
     const canQuality = RBAC.has(user,'dq.manage')||RBAC.has(user,'audit.view')||RBAC.has(user,'indicator.manage');

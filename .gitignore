@@ -53,6 +53,5 @@ native-android/.idea/
 
 # Local visual previews rendered by tools/preview-v6110.cjs (generated, not shipped).
 .preview/
-
-# IDE metadata
 .idea/
+android/.idea/

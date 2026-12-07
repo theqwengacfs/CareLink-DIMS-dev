@@ -262,7 +262,7 @@ test('8. LOMAMO official email domain and single confidential account document',
   const setupSource=fs.readFileSync(path.join(REPO,'v6/src/dev_console6.js'),'utf8');
   ok('Official work mail requires explicit server attestation; commissioning never invents a mailbox',
     apiSource.includes('MAILBOX CONFIRMED') && apiSource.includes('state.mailboxes') &&
-    setupSource.includes("username:chiefUser,email:''") && !setupSource.includes("actor.email = actor.email"));
+    setupSource.includes("admin.email = hosted ? ''") && !setupSource.includes("actor.email = actor.email"));
   return true;
 });
 

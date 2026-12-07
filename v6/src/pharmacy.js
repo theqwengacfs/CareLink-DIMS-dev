@@ -440,11 +440,6 @@ function prescriptionDoc(rx){
 /* ---------------- views ---------------- */
 function renderPharmacy(user){
   if(!RBAC.has(user,'pharmacy.view') && !RBAC.has(user,'clinical.prescribe')) return deniedPanel('pharmacy.view');
-  if(typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE)return DEV_SUPPLY.render(user);
-  // The shared supply records are part of the ordinary pharmacy screen, not a
-  // separate sign-in or workspace. Legacy prescriptions and stock remain
-  // paused and are not silently merged with these server-owned records.
-  if(typeof SHARED_SUPPLY!=='undefined' && SHARED_SUPPLY.allowed(user))return SHARED_SUPPLY.render(user);
   return pageHead('Pharmacy & prescriptions','Workflow unavailable') + card('Clinical and stock workflow requires review','Prescribing, dispensing and stock changes are paused. Existing records are retained but must not be relied on as verified. Use the authorised prescription and physical stock records; do not delay urgent care.');
   const a=RX.alerts(user), rows=RX.stockRows(user), rxs=RX.prescriptions(user).slice(0,25);
   const usage=RX.usage(user,{});

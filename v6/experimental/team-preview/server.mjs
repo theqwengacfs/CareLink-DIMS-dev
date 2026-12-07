@@ -5,7 +5,6 @@ import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {gzip,gunzipSync} from 'node:zlib';
-import {createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 const gzipAsync=promisify(gzip);
 import {pathToFileURL} from 'node:url';
@@ -22,20 +21,8 @@ export async function createTeamPreviewServer({stateFile=process.env.CARELINK_DE
  stateFile=stateFile instanceof URL?stateFile.pathname:path.resolve(stateFile);
  await mkdir(path.dirname(stateFile),{recursive:true});
  let state;
- try{
-  state=JSON.parse(await readFile(stateFile,'utf8'));
-  if(!Number.isSafeInteger(state.revision)||state.revision<0||!state.db?.meta)throw Error('Invalid development workspace');
-  if(state.receipts===undefined)state.receipts=[]; // older development files
-  if(!Array.isArray(state.receipts))throw Error('Invalid development save receipts');
-  const seen=new Set();
-  for(const r of state.receipts){
-   if(!r || typeof r!=='object' || !/^[A-Za-z0-9_-]{12,100}$/.test(r.id||'') || seen.has(r.id) ||
-      !/^[a-f0-9]{64}$/.test(r.digest||'') || !Number.isSafeInteger(r.revision) || r.revision<1 || r.revision>state.revision)
-    throw Error('Invalid development save receipts');
-   seen.add(r.id);
-  }
- }
- catch(e){if(e.code!=='ENOENT')throw e;state={revision:0,db:initialData(seedPatients),receipts:[]};await writeFile(stateFile,JSON.stringify(state),{flag:'wx',mode:0o600});}
+ try{state=JSON.parse(await readFile(stateFile,'utf8'));if(!Number.isSafeInteger(state.revision)||!state.db?.meta)throw Error('Invalid development workspace');}
+ catch(e){if(e.code!=='ENOENT')throw e;state={revision:0,db:initialData(seedPatients)};await writeFile(stateFile,JSON.stringify(state),{flag:'wx',mode:0o600});}
  let writes=Promise.resolve(), compressedRevision=-1, compressedState=null;
  const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
   'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'self'; worker-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"};
@@ -46,14 +33,10 @@ export async function createTeamPreviewServer({stateFile=process.env.CARELINK_DE
    if(url.searchParams.get('since')===String(state.revision))return json(res,200,{revision:state.revision,unchanged:true});
    if(/\bgzip\b/i.test(req.headers['accept-encoding']||'')){
     const revision=state.revision;
-    let compressed=compressedRevision===revision?compressedState:null;
-    if(!compressed){
-     const body=Buffer.from(JSON.stringify({revision,db:state.db}));compressed=await gzipAsync(body,{level:1});
-     if(state.revision===revision){compressedState=compressed;compressedRevision=revision;}
-    }
-    res.writeHead(200,{...headers,'Content-Type':'application/json; charset=utf-8','Content-Encoding':'gzip'});return res.end(compressed);
+    if(compressedRevision!==revision){const body=Buffer.from(JSON.stringify(state));compressedState=await gzipAsync(body,{level:1});compressedRevision=revision;}
+    res.writeHead(200,{...headers,'Content-Type':'application/json; charset=utf-8','Content-Encoding':'gzip'});return res.end(compressedState);
    }
-   return json(res,200,{revision:state.revision,db:state.db});
+   return json(res,200,state);
   }
   if(url.pathname==='/api/development/state'&&req.method==='PUT'){
    let chunks=[],size=0;
@@ -63,22 +46,12 @@ export async function createTeamPreviewServer({stateFile=process.env.CARELINK_DE
     if(req.headers['content-encoding']==='gzip')bytes=gunzipSync(bytes,{maxOutputLength:256*1024*1024});
     else if(req.headers['content-encoding'])return json(res,415,{error:'Unsupported encoding'});
     const incoming=JSON.parse(bytes.toString('utf8'));
-    if(!Number.isSafeInteger(incoming.revision)||incoming.revision<0||!incoming.db?.meta||!Array.isArray(incoming.db.patients) ||
-       typeof incoming.requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(incoming.requestId))return json(res,400,{error:'Invalid workspace or save identifier'});
-    const digest=createHash('sha256').update(JSON.stringify([incoming.revision,incoming.db])).digest('hex');
+    if(!Number.isSafeInteger(incoming.revision)||!incoming.db?.meta||!Array.isArray(incoming.db.patients))return json(res,400,{error:'Invalid workspace'});
     const operation=writes.then(async()=>{
-     const receipt=state.receipts.find(r=>r.id===incoming.requestId);
-     if(receipt){
-      if(receipt.digest!==digest)return {status:409,body:{code:'request_id_conflict',error:'Save identifier was used for different work.'}};
-      return {status:200,body:{revision:receipt.revision,requestId:receipt.id,duplicate:true}};
-     }
-     if(incoming.revision!==state.revision)return {status:409,body:{code:'revision_conflict',error:'Another browser saved a newer version.',revision:state.revision}};
-     if(state.receipts.length>=10000 || state.revision>=Number.MAX_SAFE_INTEGER)
-      return {status:503,body:{code:'receipt_capacity',error:'Development save receipts need review; no changes saved.'}};
-     const receiptEntry={id:incoming.requestId,digest,revision:state.revision+1};
-     const next={revision:receiptEntry.revision,db:incoming.db,receipts:[...state.receipts,receiptEntry]};const temp=stateFile+'.tmp';
+     if(incoming.revision!==state.revision)return {status:409,body:{error:'Another browser saved a newer version.',revision:state.revision}};
+     const next={revision:state.revision+1,db:incoming.db};const temp=stateFile+'.tmp';
      await writeFile(temp,JSON.stringify(next),{mode:0o600});await rename(temp,stateFile);state=next;compressedRevision=-1;compressedState=null;
-     return {status:200,body:{revision:state.revision,requestId:incoming.requestId,duplicate:false}};
+     return {status:200,body:{revision:state.revision}};
     });
     writes=operation.catch(()=>{});const result=await operation;return json(res,result.status,result.body);
    }catch(e){return json(res,500,{error:'Could not save development workspace.'});}

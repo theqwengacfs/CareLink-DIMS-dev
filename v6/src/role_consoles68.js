@@ -104,8 +104,7 @@ const ROLE_CONSOLES_68 = {
     const db = (typeof DB !== 'undefined' && DB.db) ? DB.db : {};
     const ps = (typeof repo !== 'undefined' && repo.patientList && RBAC.has(user, 'patient.list')) ? repo.patientList(user, {}) : [];
     const activePs = ps.filter(p => ['active', 'extension'].includes(p.status));
-    const canRequests=RBAC.has(user,'patient.list')||['hosp.request.create','hosp.request.review','hosp.request.assign','hosp.visit.record','hosp.receipt.review','hosp.close'].some(c=>RBAC.has(user,c));
-    const reqs = (typeof repo !== 'undefined' && repo.requests && canRequests) ? repo.requests(user) : [];
+    const reqs = (typeof repo !== 'undefined' && repo.requests) ? repo.requests(user) : [];
     const openReqs = reqs.filter(r => !['closed', 'rejected'].includes(r.status));
     const isKsm = user.countyId === 'kisumu';
     const cname = user.countyId ? countyName(user.countyId) : 'Kisumu & Homa Bay';

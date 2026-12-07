@@ -22,7 +22,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
-import {readWorkspaceFlows,searchWorkspacePatients,searchSupplyPatients,searchWorkflowPeople,workspaceFlowCommand,workspaceFlowReceipt,workspaceFlowRecentReceipts,cancelWorkspaceFlow} from './workspace-flows.mjs';
+import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,cancelWorkspaceFlow} from './workspace-flows.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -30,10 +30,6 @@ import devotionRules from '../v6/src/devotion_rules.js';
 import {readEquipmentLoans,equipmentLoanCommand,isEquipmentStaff} from './equipment-loans.mjs';
 import {createSoapNote} from './clinical-soap.mjs';
 import {correctSoapNote,soapCorrectionDigest} from './clinical-soap-correction.mjs';
-import {clinicalSourceReview} from './clinical-source-review.mjs';
-import {validSourceFlags,projectSourceFlags,prepareSourceFlag} from './clinical-source-flags.mjs';
-import {patchResultComparator} from './sync-processing.mjs';
-import {prepareSyncWriteReceipt,lookupSyncWriteReceipt,cancelSyncWriteReceipt} from './sync-write-receipts.mjs';
 import {runTrialReceipt} from './sync-receipt-trial.mjs';
 import {runTrialBatch,runDeviceTrialBatch} from './sync-batch-trial.mjs';
 
@@ -1098,7 +1094,6 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   state.devicePolicyInstalled = Boolean(head.devicePolicyInstalled);
   if (head.creds && typeof head.creds === 'object' && !Array.isArray(head.creds)) state.creds = head.creds;
   if (head.sessions && typeof head.sessions === 'object' && !Array.isArray(head.sessions)) state.sessions = head.sessions;
-  if (head.selfSignedOutSessions && typeof head.selfSignedOutSessions === 'object' && !Array.isArray(head.selfSignedOutSessions)) state.selfSignedOutSessions = head.selfSignedOutSessions;
   if (head.revokedSessions && typeof head.revokedSessions === 'object' && !Array.isArray(head.revokedSessions)) state.revokedSessions = head.revokedSessions;
   if (head.loginFailures && typeof head.loginFailures === 'object' && !Array.isArray(head.loginFailures)) state.loginFailures = head.loginFailures;
   const baseRev = Number(state.rev) || 0;
@@ -1155,21 +1150,6 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
 
 function soapRecoveryDigest(state) {
   return sha256Hex(JSON.stringify([state.db?.mcmNotes,state.soapCommandReceipts]));
-}
-function sourceReviewAccessDigest(state) {
-  return sha256Hex(JSON.stringify(state.sourceReviewAccess));
-}
-function sourceReviewFlagsDigest(state) {
-  return sha256Hex(JSON.stringify([state.sourceReviewAccess,state.sourceReviewFlags]));
-}
-function syncWriteReceiptsDigest(state) {
-  return sha256Hex(JSON.stringify(state.syncWriteReceipts));
-}
-function stateWriteReceiptsDigest(state) {
-  return sha256Hex(JSON.stringify([state.db?.stateWriteReceipts]));
-}
-function stateDeleteTombstonesDigest(state) {
-  return sha256Hex(JSON.stringify([state.db?.stateDeleteTombstones]));
 }
 function equipmentLoanRecoveryDigest(state) {
   return sha256Hex(JSON.stringify(state.equipmentLoanLedger));
@@ -1237,11 +1217,6 @@ function recoverySnapshotMatchesHead(state, head) {
   // already-committed SOAP note. Refuse reconstruction unless the note and
   // receipt pair agrees with the authoritative current manifest.
   if(head.soapRecoveryDigest && soapRecoveryDigest(state)!==head.soapRecoveryDigest)return false;
-  if(head.sourceReviewAccessDigest && sourceReviewAccessDigest(state)!==head.sourceReviewAccessDigest)return false;
-  if(head.sourceReviewFlagsDigest && sourceReviewFlagsDigest(state)!==head.sourceReviewFlagsDigest)return false;
-  if(head.syncWriteReceiptsDigest && syncWriteReceiptsDigest(state)!==head.syncWriteReceiptsDigest)return false;
-  if(head.stateWriteReceiptsDigest && stateWriteReceiptsDigest(state)!==head.stateWriteReceiptsDigest)return false;
-  if(head.stateDeleteTombstonesDigest && stateDeleteTombstonesDigest(state)!==head.stateDeleteTombstonesDigest)return false;
   // A prior loan snapshot may lack the operation receipt even when the
   // manifest's revision is current. Do not reconstruct it as current.
   if(head.equipmentLoanRecoveryDigest && equipmentLoanRecoveryDigest(state)!==head.equipmentLoanRecoveryDigest)return false;
@@ -1437,11 +1412,6 @@ function buildStateHead(state) {
     },
     referenceMasterDigest: state.db && state.db.meta && state.db.meta.referenceMaster && state.db.meta.referenceMaster.digest || null,
     ...(state.soapCommandReceipts!==undefined ? {soapRecoveryDigest:soapRecoveryDigest(state)} : {}),
-    ...(state.sourceReviewAccess!==undefined ? {sourceReviewAccessDigest:sourceReviewAccessDigest(state)} : {}),
-    ...(state.sourceReviewFlags!==undefined ? {sourceReviewFlagsDigest:sourceReviewFlagsDigest(state)} : {}),
-    ...(state.syncWriteReceipts!==undefined ? {syncWriteReceiptsDigest:syncWriteReceiptsDigest(state)} : {}),
-    ...(state.db?.stateWriteReceipts!==undefined ? {stateWriteReceiptsDigest:stateWriteReceiptsDigest(state)} : {}),
-    ...(state.db?.stateDeleteTombstones!==undefined ? {stateDeleteTombstonesDigest:stateDeleteTombstonesDigest(state)} : {}),
     ...(state.equipmentLoanLedger!==undefined ? {equipmentLoanRecoveryDigest:equipmentLoanRecoveryDigest(state)} : {}),
     ...(state.workspaceFlowLedger!==undefined ? {workspaceFlowRecoveryDigest:workspaceFlowRecoveryDigest(state)} : {}),
     ...(state.referralSeatPacks!==undefined ? {referralSeatRecoveryDigest:referralSeatRecoveryDigest(state)} : {}),
@@ -1453,7 +1423,6 @@ function buildStateHead(state) {
     loginFailures: state.loginFailures || {},
     sessions: state.sessions || {},
     revokedSessions: state.revokedSessions || {},
-    selfSignedOutSessions: state.selfSignedOutSessions || {},
     audit: (Array.isArray(state.audit) ? state.audit : []).slice(-100),
     users: compactUsers,
     ...(() => {
@@ -1470,11 +1439,27 @@ function buildStateHead(state) {
 
 function getClientFastPack(state, targetRev = 0, sess = null) {
   const currentRev = Number(state.rev) || 0;
-  // Revision alone is not authority for cached content. Scope and visible
-  // values can change without a revision bump (including head-only changes).
-  // Fingerprint the *entire current scoped response*, not a hand-picked subset.
-  // This costs a projection/serialization per part but avoids serving an old
-  // pack when any projected collection changes at the same revision.
+  const principal = sess ? principalScope(state, sess) : null;
+  // A previous-revision fast-pack must not survive a change to the account's
+  // restrictions, patient scope, or current notes/conditions (including
+  // redactions). The cache is not authority for stale clinical data.
+  const account = principal && (Array.isArray(state.db?.users)?state.db.users:[]).find(u => String(u?.username || '').toLowerCase() === principal.username);
+  const patientScope = principal && Array.isArray(state.db?.patients) ? state.db.patients.map(p => [p?.id,p?.countyId,p?.areaId]) : [];
+  const notes = principal ? state.db?.mcmNotes : null;
+  const conditions = principal ? state.db?.patientConditions : null;
+  // Ownership, patient linkage or deletion can revoke draft access without a
+  // change to the account or patient list. Never serve an earlier pack then.
+  const workspaceDrafts = principal ? state.db?.workspaceDrafts : null;
+  const scopeVersion = principal ? sha256Hex(JSON.stringify([Boolean(account),account?.permOverrides || null,patientScope,notes,conditions,workspaceDrafts])) : '';
+  const scopeKey = principal
+    ? `referral-report-welfare-recognition-pharmacy-containment-v5|${String(sess.username || 'anonymous').toLowerCase()}|${sess.sessionEpoch || ''}|${principal.roleId}|${principal.countyId}|${principal.areaIds.slice().sort().join(',')}|${scopeVersion}`
+    : 'anonymous';
+  if (targetRev > 0 && (!state.rebuildRevision || targetRev >= state.rebuildRevision)) {
+    const hit = _clientFastPackRing.find((e) => e.rev === targetRev && e.scopeKey === scopeKey);
+    if (hit) return hit;
+  }
+  const existing = _clientFastPackRing.find((e) => e.rev === currentRev && e.saved === state.saved && e.scopeKey === scopeKey);
+  if (existing) return existing;
   const cleanClientDb = sess ? scopedDbForSession(state.db || {}, state, sess) : sanitizeDbForClient(state.db || {});
   if (state.setup && cleanClientDb && typeof cleanClientDb === 'object') {
     cleanClientDb.settings = {
@@ -1487,20 +1472,13 @@ function getClientFastPack(state, targetRev = 0, sess = null) {
     saved: state.saved,
     db: cleanClientDb,
   });
-  // This hash covers only the response already authorized to this session; it
-  // is a consistency token, not encryption, an independent integrity proof, or
-  // a safe fingerprint for logs. It can be guessable for low-entropy content.
-  const packVersion = sha256Hex(payloadJson);
-  const scopeKey = `${String(sess?.username || 'anonymous').toLowerCase()}|${sess?.sessionEpoch || ''}|${packVersion}`;
-  const existing = _clientFastPackRing.find((e) => e.rev === currentRev && e.saved === state.saved && e.scopeKey === scopeKey);
-  if (existing) return existing;
   const gzB64 = zlib.gzipSync(Buffer.from(payloadJson, 'utf8'), { level: 1 }).toString('base64');
   const parts = [];
   for (let offset = 0; offset < gzB64.length; offset += FAST_PACK_PART_CHARS) {
     parts.push(gzB64.slice(offset, offset + FAST_PACK_PART_CHARS));
   }
   if (!parts.length) parts.push('');
-  const entry = { rev: currentRev, saved: state.saved, parts, scopeKey, packVersion };
+  const entry = { rev: currentRev, saved: state.saved, parts, scopeKey };
   _clientFastPackRing = [entry, ..._clientFastPackRing.filter((e) => e.rev !== currentRev)].slice(0, 2);
   return entry;
 }
@@ -1545,7 +1523,6 @@ async function loadCloudHead() {
         loginFailures: h.loginFailures || {},
         sessions: h.sessions || {},
         revokedSessions: h.revokedSessions || {},
-        selfSignedOutSessions: h.selfSignedOutSessions || {},
         audit: Array.isArray(h.audit) ? h.audit.slice() : [],
         db: {
           users: Array.isArray(h.users) ? h.users : [],
@@ -1592,7 +1569,6 @@ async function loadCloudHead() {
         loginFailures: h.loginFailures || {},
         sessions: h.sessions || {},
         revokedSessions: h.revokedSessions || {},
-        selfSignedOutSessions: h.selfSignedOutSessions || {},
         audit: Array.isArray(h.audit) ? h.audit.slice() : [],
         db: {
           users: Array.isArray(h.users) ? h.users : [],
@@ -1903,7 +1879,6 @@ async function saveCloudAuthMetadata(state) {
       loginFailures: state.loginFailures || {},
       sessions: state.sessions || {},
       revokedSessions: state.revokedSessions || {},
-      selfSignedOutSessions: state.selfSignedOutSessions || {},
       // A head-only login can append events not yet present in any shard.
       // Keeping only the last 100 would silently erase earlier head events.
       audit: state.audit,
@@ -1924,7 +1899,6 @@ async function saveCloudAuthMetadata(state) {
       _decodedCache.state.loginFailures = updatedHead.loginFailures;
       _decodedCache.state.sessions = updatedHead.sessions;
       _decodedCache.state.revokedSessions = updatedHead.revokedSessions;
-      _decodedCache.state.selfSignedOutSessions = updatedHead.selfSignedOutSessions;
       _decodedCache.state.audit = Array.isArray(_decodedCache.state.audit) ? _decodedCache.state.audit : [];
       for (const entry of updatedHead.audit) {
         if (entry && !_decodedCache.state.audit.some((a) => a && a.hash === entry.hash)) _decodedCache.state.audit.push(entry);
@@ -2013,11 +1987,13 @@ function capabilityAccount(state, sess) {
   const scope = principalScope(state, sess);
   // Match the equipment-ledger contract: an unresolved identity is not staff.
   if (!scope.userId || !scope.username) return null;
-  const user=uniqueScopeAccount(state,scope);
+  const user = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find(u => u && String(u.username || '').toLowerCase() === scope.username);
   if (!user) return null;
   const overrides = user.permOverrides;
-  if(!validClinicalOverrides(overrides))return null;
+  if (overrides != null && (typeof overrides !== 'object' || Array.isArray(overrides))) return null;
   const deny = overrides?.deny, grant = overrides?.grant;
+  if ((deny != null && !Array.isArray(deny)) || (grant != null && !Array.isArray(grant))) return null;
   return { scope, deny: deny || [], grant: grant || [] };
 }
 /* An explicit denial always wins, including a wildcard; a grant cannot by
@@ -2036,12 +2012,10 @@ function inventoryWriteAllowed(state, sess) {
 }
 function inventoryView(state, sess) {
   const account = capabilityAccount(state, sess);
-  // Preserve the established read path for a genuinely legacy chief who has
-  // no user row, but not for malformed or ambiguous retained identities.
-  const legacyChief = !account && chiefCollectionAllowed(state,sess,'inventory.manage');
-  const manage = legacyChief || capabilityAllowed(account, 'inventory.manage', INVENTORY_WRITE_ROLES, { delegable: true });
-  const view = legacyChief || (Boolean(account) && !account.deny.some(p=>p==='*' || p==='inventory.*' || p==='inventory.view') &&
-    (manage || capabilityAllowed(account,'inventory.view',INVENTORY_VIEW_ROLES,{delegable:true})));
+  const scope = principalScope(state, sess);
+  const manage = capabilityAllowed(account, 'inventory.manage', INVENTORY_WRITE_ROLES, { delegable: true });
+  const view = manage || INVENTORY_VIEW_ROLES.has(scope.roleId)
+    || Boolean(account && account.grant.some(p => p === 'inventory.view' || p === 'inventory.*' || p === '*'));
   return { view, manage, account };
 }
 
@@ -2146,8 +2120,9 @@ const COLLECTION_CAPABILITY_ROLES = (() => {
 })();
 /* The Chief System Administrator holds the system-administration superset
    (user/role/org/system config) rather than every departmental capability in
-   the client catalogue. The fallback below still respects account denials and
-   refuses malformed or ambiguous retained identities. */
+   the client catalogue, so a departmental gate must not lock the founding
+   administrator out of the installation they are responsible for. An explicit
+   account denial still wins, because capabilityAccount returns null then. */
 const SYSTEM_ADMIN_ROLES = new Set(['chief']);
 /* Paper-form authority, derived from the client catalogue's own grants.
    `form.create` is who may enter a paper form; `form.verify` is who may attest
@@ -2196,9 +2171,12 @@ function formAuthorityRefusal(state, sess, patch) {
     }
     return denies('form.create') || !FORM_CREATE_ROLES.has(scope.roleId) ? 'form_create_denied' : '';
   }
-  if (wasVerified || becomesVerified || writesAttestation) {
-    // Editing content under an existing attestation is also a verification
-    // decision, even when status and signature fields are left unchanged.
+  if ((becomesVerified && !wasVerified) || writesAttestation) {
+    if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
+    return '';
+  }
+  if (wasVerified && !becomesVerified) {
+    /* Re-opening a verified form is a verification decision in reverse. */
     if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
     return '';
   }
@@ -2209,8 +2187,66 @@ function formAuthorityRefusal(state, sess, patch) {
   return '';
 }
 
-/* Generic hosted approvals are paused below: retained client-authored rows
-   cannot establish historical authorship or independent consent. */
+/* Who may countersign a dual-control operation, mirroring the client's
+   approverCaps in core.js. `system.restore`/`system.export` belong to the admin
+   and IT role groups, `policy.manage` to media/admin/exec/audit, and
+   `patient.export` to the clinical and audit roles. */
+const APPROVER_CAPS = {
+  'database restore': ['system.restore', 'policy.manage'],
+  'full database export': ['system.export', 'policy.manage'],
+  'patient data export': ['patient.export', 'policy.manage'],
+};
+const APPROVER_ROLES = {
+  'system.restore': ['chief', 'countyadmin', 'it'],
+  'system.export': ['chief', 'countyadmin', 'it'],
+  'policy.manage': ['mediahead', 'countyadmin', 'director', 'program.admin', 'auditor'],
+  'patient.export': ['mcm', 'nurse', 'intl.medical', 'countyadmin', 'director', 'auditor', 'finance'],
+};
+
+/* The client refuses a self-countersignature, a duplicate signer and an
+   unauthorised approver. None of that was enforced on the server, so a
+   two-element `approvals` array could be written straight into a request and
+   read back as an approved dual-control decision. These are the same three
+   rules, applied to the stored row rather than to a button. */
+function approvalRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'approvals' || !patch.set) return '';
+  const scope = principalScope(state, sess);
+  const next = patch.set;
+  const signatures = Array.isArray(next.approvals) ? next.approvals : [];
+  const signerIds = signatures.map((x) => x && String(x.userId || '')).filter(Boolean);
+  if (new Set(signerIds).size !== signerIds.length) return 'approval_duplicate_signer';
+  /* The requester may appear once, as the initiator. The forgery this guards
+     against is the requester also appearing as the countersigner - or the same
+     person counted twice towards `required` - not the ordinary case where the
+     initiator's own entry stays in the array while somebody else signs. */
+  const requester = String(next.requestedBy || '');
+  if (requester && signatures.filter((x) => String(x && x.userId) === requester).length > 1) {
+    return 'approval_self_countersign';
+  }
+  /* A status of approved needs the required signatures from distinct people,
+     none of them the requester, each holding an approver capability. */
+  if (String(next.status) === 'approved') {
+    const required = Number(next.required) || 2;
+    const distinct = [...new Set(signerIds)].filter(Boolean);
+    const requester = String(next.requestedBy || '');
+    if (distinct.length < required) return 'approval_signatures_missing';
+    /* The requester's initiator entry is expected to be present; what must not
+       be present is a second entry for the requester acting as the approver.
+       Counting the initiator as one of the required distinct people would also
+       let a lone requester "approve" on their own, so the countersigners are
+       counted separately from the initiator. */
+    const countersigners = [...new Set(signatures
+      .filter((x) => x && String(x.userId || '') !== requester)
+      .map((x) => String(x.userId || '')).filter(Boolean))];
+    if (countersigners.length < required - 1) return 'approval_signatures_missing';
+    /* A countersignature must come from somebody other than the requester. */
+    if (countersigners.length === 0) return 'approval_self_countersign';
+    const caps = APPROVER_CAPS[String(next.type)] || [];
+    const permitted = caps.some((cap) => (APPROVER_ROLES[cap] || []).includes(scope.roleId));
+    if (!permitted) return 'approval_authority_required';
+  }
+  return '';
+}
 
 /* ------------------------------------------------------------------ *
  * Durable idempotency receipts for the generic patch path
@@ -2231,137 +2267,162 @@ function formAuthorityRefusal(state, sess, patch) {
  * The table is server-owned (clients cannot patch it) and bounded, so it
  * cannot be used to grow the state without limit.
  * ------------------------------------------------------------------ */
-/* Capacity fails closed: no receipt is silently evicted. Operators need a
-   reviewed retention/recovery procedure before the limit is reached. */
+/* Bounded, and the bound is a real limit rather than an implementation detail:
+   once a receipt is evicted by 5,000 later writes, a replay of that old id is
+   applied again. The window is deliberately far wider than any plausible retry
+   (a retry is seconds, not thousands of writes), but a client must not treat
+   the identifier as an eternal one-shot receipt, and the docs say so.
+   Eviction is not equally bad for every kind of write, and the difference is
+   what the deletion tombstones below are for. Replaying an evicted create or
+   edit re-asserts values the client believed it had written: the record keeps
+   existing and the replay is the same last-write-wins the endpoint already
+   documents for concurrent edits. Replaying an evicted *delete* is not that.
+   It carries no content, only a record name, so it cannot tell "finish
+   deleting the row I deleted a moment ago" from "delete the row that has been
+   written since my first attempt". The second destroys work that was never in
+   the replaying client's history, so each delete leaves behind the identifier
+   that performed it, per record rather than per write. That is the same
+   actor/digest-bound receipt idea narrowed to the one operation where a
+   duplicate is destructive, and it is bounded by how many records have ever
+   been deleted rather than by how much is written. */
 const STATE_WRITE_RECEIPT_MAX = 5000;
 const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
+/* One tombstone per deleted (collection, record), not per write, so the table
+   is bounded by how many records have ever been deleted rather than by how
+   much is written. */
+const STATE_DELETE_TOMBSTONE_MAX = 5000;
 
-function validStateWriteReceipts(db,revision) {
-  const rows=db.stateWriteReceipts;
-  if(rows===undefined)return true;
-  if(!Array.isArray(rows) || rows.length>STATE_WRITE_RECEIPT_MAX ||
-     !Number.isSafeInteger(revision) || revision<0)return false;
-  const ids=new Set();
-  for(const r of rows){
-    if(!r || typeof r!=='object' || Array.isArray(r) || typeof r.id!=='string' || !STATE_WRITE_ID.test(r.id) ||
-       ids.has(r.id) || typeof r.actor!=='string' || !r.actor ||
-       typeof r.digest!=='string' || !/^[a-f0-9]{64}$/.test(r.digest) ||
-       !Number.isSafeInteger(r.commitRev) || r.commitRev<0 || r.commitRev>revision || typeof r.at!=='string' ||
-       (Object.hasOwn(r,'baseRev') && r.baseRev!==null &&
-        (!Number.isSafeInteger(r.baseRev) || r.baseRev<0 || r.baseRev>=r.commitRev)))return false;
-    if(Object.hasOwn(r,'results')) {
-      // Corruption in any retained receipt must pause new writes too, not only
-      // a retry of the damaged ID. Validate without rewriting the stored row.
-      if(!Array.isArray(r.results) || r.results.length>MAX_PATCHES_PER_WRITE ||
-         !stateWriteReceiptResponse(r,r.results.length))return false;
-    } else if(!Number.isSafeInteger(r.applied) || r.applied<0 ||
-              !Number.isSafeInteger(r.rejected) || r.rejected<0 ||
-              r.applied+r.rejected>MAX_PATCHES_PER_WRITE || Object.hasOwn(r,'transformed'))return false;
-    ids.add(r.id);
-  }
-  return true;
+function stateWriteReceipts(db) {
+  if (!Array.isArray(db.stateWriteReceipts)) db.stateWriteReceipts = [];
+  return db.stateWriteReceipts;
 }
 
-/* Retain only indexed outcomes, never patch contents. Older receipts contain
-   counts only, which cannot safely prove per-row results. */
-function stateWriteReceiptResponse(receipt,count) {
-  if(!Array.isArray(receipt.results) || receipt.results.length!==count ||
-     !Array.isArray(receipt.rejected) || !Array.isArray(receipt.transformed))return null;
-  const refused=new Map(),changed=new Map(),seen=new Set();
-  for(const row of receipt.rejected){
-    if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count ||
-       typeof row.reason!=='string' || !row.reason || refused.has(row.index))return null;
-    refused.set(row.index,row.reason);
-  }
-  for(const row of receipt.transformed){
-    if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count ||
-       row.reason!=='server_changed_value' || refused.has(row.index) || changed.has(row.index))return null;
-    changed.set(row.index,row.reason);
-  }
-  for(const row of receipt.results){
-    if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count || seen.has(row.index))return null;
-    seen.add(row.index);
-    if(refused.has(row.index) ? row.status!=='rejected' || row.reason!==refused.get(row.index) :
-       changed.has(row.index) ? row.status!=='transformed' || row.reason!==changed.get(row.index) :
-       row.status!=='processed' || Object.hasOwn(row,'reason'))return null;
-  }
-  // Whitelist output fields even if retained storage has unexpected fields.
-  return {ok:true,duplicate:true,refreshRequired:true,rev:receipt.commitRev,saved:receipt.at,
-    results:receipt.results.map(({index,status,reason})=>reason?{index,status,reason}:{index,status}),
-    rejected:receipt.rejected.map(({index,reason})=>({index,reason})),
-    transformed:receipt.transformed.map(({index,reason})=>({index,reason})),patches:[]};
+function stateDeleteTombstones(db) {
+  if (!Array.isArray(db.stateDeleteTombstones)) db.stateDeleteTombstones = [];
+  return db.stateDeleteTombstones;
 }
 
-// Chief fallback supports legacy installations with no chief user row, but
-// never overrides an explicit/malformed denial or an ambiguous retained ID.
-function chiefCollectionAllowed(state,sess,cap) {
-  const scope=principalScope(state,sess);
-  if(!SYSTEM_ADMIN_ROLES.has(scope.roleId) || !scope.userId || !scope.username)return false;
-  const users=state.db?.users;
-  if(users!==undefined && !Array.isArray(users))return false;
-  const rows=users||[],names=rows.filter(u=>u && String(u.username||'').toLowerCase()===scope.username),
-    ids=rows.filter(u=>u && u.id!=null && String(u.id)===scope.userId);
-  if(!names.length && !ids.length)return true; // legacy chief predating user rows
-  const user=uniqueScopeAccount(state,scope);
-  if(!user || !validClinicalOverrides(user.permOverrides))return false;
-  return !(user.permOverrides?.deny||[]).some(p=>p==='*' || p==='system.*' || p===cap || p===`${cap.split('.')[0]}.*`);
+function deleteTombstoneKey(collection, id) {
+  return `${String(collection)}\u0000${String(id)}`;
 }
 
-/* Audience rules follow the stored nested client model; unknown and legacy
-   absent rules fail closed until an authorized migration classifies them. */
+/* The newest destructive operation for a record, or null if it has never been
+   deleted. Oldest entries are the ones dropped when the table is full: a later
+   delete of the same record replaces the older entry in place, so a live
+   tombstone is never the one evicted. */
+function deleteTombstoneFor(db, collection, id) {
+  const key = deleteTombstoneKey(collection, id);
+  const tombstones = stateDeleteTombstones(db);
+  for (let i = tombstones.length - 1; i >= 0; i -= 1) {
+    const entry = tombstones[i];
+    if (entry && deleteTombstoneKey(entry.c, entry.id) === key) return entry;
+  }
+  return null;
+}
+
+function recordDeleteTombstone(db, collection, id, opId, actor, at) {
+  const key = deleteTombstoneKey(collection, id);
+  const tombstones = stateDeleteTombstones(db);
+  const existing = tombstones.findIndex((entry) => entry && deleteTombstoneKey(entry.c, entry.id) === key);
+  const entry = { c: String(collection), id: String(id), op: opId || '', actor: actor || '', at: at || '' };
+  if (existing >= 0) tombstones.splice(existing, 1);
+  tombstones.push(entry);
+  if (tombstones.length > STATE_DELETE_TOMBSTONE_MAX) {
+    tombstones.splice(0, tombstones.length - STATE_DELETE_TOMBSTONE_MAX);
+  }
+  return entry;
+}
+
+/* What is stored for a duplicate is deliberately the *outcome*, not the batch:
+   a replay must be told what happened, not handed back the private contents of
+   a write that may since have fallen outside the account's scope. */
+function stateWriteReceiptResponse(receipt) {
+  return {
+    ok: true, duplicate: true, refreshRequired: true,
+    rev: receipt.commitRev, saved: receipt.at,
+    applied: receipt.applied, rejected: receipt.rejected, patches: [],
+  };
+}
+
+/* A notice is addressed *to* people, so its read rule is its audience, not the
+   capability that governs publishing it. Following the write capability meant
+   only the media head could see any notice at all - including one addressed to
+   a caregiver's own county - which makes the feature unusable for everyone it
+   exists to inform. The shapes here mirror the client's AUDIENCES; an unknown
+   shape reaches nobody rather than everybody.
+   A notice with no audience field predates the rule and is treated as reaching
+   everyone, because that was the only behaviour it could have had. */
+const NOTICE_AUDIENCES = new Set(['everyone', 'county', 'department', 'area', 'role', 'people']);
 function noticeReaches(state, notice, scope, account) {
-  if (!notice || typeof notice !== 'object' || Array.isArray(notice) || !account ||
-      account.status !== 'active' || account.active === false || account.unconfirmed) return false;
-  const a = notice.audience && typeof notice.audience === 'object' && !Array.isArray(notice.audience)
-    ? notice.audience : typeof notice.audience === 'string' ? notice : null;
-  if (!a) return false;
-  const valid = x => typeof x === 'string' && x.length > 0;
-  switch (a.audience) {
-    case 'everyone': return true;
-    case 'county': return valid(a.countyId) && a.countyId === scope.countyId;
-    case 'department': return valid(a.departmentId || a.dept) && (a.departmentId || a.dept) === (account.departmentId || account.dept);
-    case 'role': return valid(a.roleId) && a.roleId === scope.roleId;
-    case 'people': return Array.isArray(a.userIds) && a.userIds.every(valid) && (a.userIds.includes(scope.userId) || a.userIds.includes(scope.username));
-    case 'area': {
-      if (!valid(a.areaId) || !Array.isArray(state.db?.patients)) return false;
-      const patients=state.db.patients;
-      return patients.some(p => p && p.areaId === a.areaId && p.caregiverId === scope.userId) ||
-        (scope.roleId === 'coordinator' && Array.isArray(account.areaIds) && account.areaIds.includes(a.areaId)) ||
-        (scope.roleId === 'mcm' && patients.some(p => p && p.areaId === a.areaId && p.countyId === scope.countyId));
+  if (!notice || typeof notice !== 'object') return false;
+  const shape = notice.audience == null ? 'everyone' : String(notice.audience);
+  const deptOf = (u) => String((u && (u.departmentId || u.dept)) || '');
+  switch (shape) {
+    case 'everyone':
+      return true;
+    case 'county':
+      return String(notice.countyId || '') !== '' && String(notice.countyId) === scope.countyId;
+    case 'department':
+      return deptOf(notice) !== '' && deptOf(notice) === deptOf(account);
+    case 'area':
+      return String(notice.areaId || '') !== '' && scope.areaIds.includes(String(notice.areaId));
+    case 'role':
+      return String(notice.roleId || '') !== '' && String(notice.roleId) === scope.roleId;
+    case 'people': {
+      const named = Array.isArray(notice.userIds) ? notice.userIds.map(String) : [];
+      return named.includes(scope.userId) || named.includes(scope.username);
     }
-    default: return false;
+    default:
+      return false;
   }
 }
 
-// These names are server metadata, never client database collections. Preserve
-// any legacy values at rest but do not acknowledge or disclose browser patches.
-const SERVER_STATE_ONLY = new Set(['sessions','revokedSessions','loginFailures','deltas','mergeJournal',
-  'presence','weatherCache','activations','emergencies','masterImports','selfSignedOutSessions']);
-const SERVER_OWNED_CLIENT_BLOCK = new Set(['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','workspaceFlowLedger','soapCommandReceipts','sourceReviewAccess','sourceReviewFlags','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','syncWriteReceipts','stateWriteReceipts','stateDeleteTombstones']);
+/* Names that exist twice: once as top-level server state (`state.sessions`,
+   `state.revokedSessions`, `state.deltas`, ...) and - for some of them - once
+   inside the client database, where the generic patch path can reach. A patch
+   naming one of these used to fall through to the ordinary array upsert, be
+   acknowledged `processed`, and change nothing, because nothing reads
+   `db.sessions`: the service answers from the top-level value. The client was
+   therefore told its write had been applied when it had not, which is the one
+   thing an acknowledgement may never be wrong about. Worse, a patch could
+   replace such a key with an array of its choosing; load normalises it back,
+   but the stored value was still damaged in between.
+   These are refused by name. Nothing legitimate writes them through a browser
+   patch: the session, revocation, delta and journal tables are maintained by
+   the server's own code paths. */
+const SERVER_STATE_ONLY = new Set([
+  'sessions', 'revokedSessions', 'loginFailures', 'deltas', 'mergeJournal',
+  'presence', 'weatherCache', 'activations', 'emergencies', 'masterImports',
+]);
+/* The queues and credentials an administrator *does* write through the generic
+   patch path - accountRequests, recoveryRequests, credentialExports,
+   devices, mailboxes - are already refused by collectionWriteRefusal or the
+   server-owned list, with their own reasons. They are deliberately not named
+   here, because a blanket refusal would break the admin screens that use them. */
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
-  if(SERVER_STATE_ONLY.has(collection))return 'server_state_not_client_owned';
+  if (SERVER_STATE_ONLY.has(collection)) return 'server_state_not_client_owned';
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
   if (cap === OWNER_ONLY) {
-    // scheduleDrafts uses userId as its owner. Never authorize from the
-    // client-provided before image, and require both existing and proposed
-    // owners to match. A hidden collision or malformed collection fails closed.
-    const scope=principalScope(state,sess),rows=state.db?.[collection];
-    if(!scope.userId || !patch || typeof patch.id!=='string' || !patch.id ||
-       (rows!==undefined && !Array.isArray(rows)))return 'collection_authority_required';
-    const matches=(rows||[]).filter(r=>r && r.id!=null && String(r.id)===patch.id);
-    if(matches.length>1 || (matches.length===1 && matches[0].id!==patch.id))return 'collection_authority_required';
-    const current=matches[0],proposed={...(current||{}),...safeObject(patch.set)};
-    if((current && current.userId!==scope.userId) || proposed.userId!==scope.userId ||
-       (Object.hasOwn(patch.set||{},'id') && patch.set.id!==patch.id))return 'collection_authority_required';
-    return '';
+    /* Writable only by the person the row belongs to. There is no role that may
+       write another person's draft, so this cannot be expressed as a grant. */
+    const scope = principalScope(state, sess);
+    const row = (patch && (patch.set || patch.before)) || {};
+    const mine = [row.userId, row.employeeId, row.ownerId, row.requestedBy]
+      .some(v => v != null && String(v) === scope.userId)
+      || String(row.username || '').toLowerCase() === scope.username;
+    return mine ? '' : 'collection_authority_required';
   }
   /* Recognise the system administrator from the resolved session role, so a
      legacy installation whose chief predates the users collection is still
      administered by its own chief. An explicit denial still wins below. */
   const scope = principalScope(state, sess);
-  if (SYSTEM_ADMIN_ROLES.has(scope.roleId))
-    return chiefCollectionAllowed(state,sess,cap) ? '' : 'collection_authority_required';
+  if (SYSTEM_ADMIN_ROLES.has(scope.roleId)) {
+    const denied = (Array.isArray(state.db?.users) ? state.db.users : [])
+      .find(u => u && String(u.username || '').toLowerCase() === scope.username)?.permOverrides?.deny;
+    if (!Array.isArray(denied) || !denied.some(p => p === '*' || p === 'system.*' || p === cap)) return '';
+  }
   const account = capabilityAccount(state, sess);
   const roles = COLLECTION_CAPABILITY_ROLES.get(cap) || new Set();
   if (capabilityAllowed(account, cap, roles)) return '';
@@ -2379,15 +2440,6 @@ function collectionWriteRefusal(state, sess, collection, patch = null) {
 function clinicalPatchPolicy(patch, db, sess) {
   const current=(Array.isArray(db[patch.c])?db[patch.c]:[]).find(r=>r?.id===patch.id);
   const set=safeObject(patch.set), next={...(current||{}),...set};
-  // An ordinary field patch is not a patient-identity correction workflow.
-  // Even two patients in the same user's scope must not have their clinical
-  // history silently reassigned. Preserve existing rows for a reviewed repair.
-  if(['visits','formRecords','encounters','omahaPlans'].includes(patch.c)) {
-    if(patch.del)return 'clinical_history_retained';
-    if ((Object.hasOwn(set,'id') && set.id!==patch.id) ||
-        (current && Object.hasOwn(set,'patientId') && set.patientId!==current.patientId))
-      return 'clinical_identity_review_required';
-  }
   if(devotionRules.OWNED.includes(patch.c)) return 'devotion_command_required';
   // Legacy quality waivers contain arbitrary source descriptions and reasons.
   // They cannot be accepted as unscoped client patches or trusted decisions.
@@ -2395,15 +2447,12 @@ function clinicalPatchPolicy(patch, db, sess) {
   if(careWorkflow.OWNED.includes(patch.c)||patch.c==='pdcas') return 'clinical_command_required';
   if(patch.c==='calendarEvents' && (current?.careReviewId || next.careReviewId || /pdca/i.test(String(current?.kind||'')+String(next.kind||'')) || next.source==='care-review')) return 'clinical_command_required';
   if(patch.c!=='patients') return '';
-  // An un-enrolled or malformed patient can still have drafts, evidence or
-  // history. Generic sync cannot establish that deletion is safe; retain all
-  // patient rows until an authorized correction/retention workflow exists.
-  if(patch.del)return 'clinical_history_retained';
-  if(Object.hasOwn(set,'id') && set.id!==patch.id) return 'immutable_patient_identity';
+  if(set.id && set.id!==patch.id) return 'immutable_patient_identity';
   const locked=['careCycleId','cycleStartedAt','enrolledAt','enrolDate','enrolledBy','enrolledDecisionAt','enrolmentOfficeConfirmed',
     'discharge','dischargedAt','dischargedBy','dischargeEvidence','dischargeSummary','carePlan','assessmentKind'];
   if(locked.some(k=>Object.hasOwn(set,k)&&!(k==='assessmentKind'&&!current&&set[k]==='new')&&(current||set[k]!=null&&set[k]!=='')&&JSON.stringify(set[k])!==JSON.stringify(current?.[k]))) return 'clinical_command_required';
   if(current && careRules.supported(current)) {
+    if(patch.del) return 'clinical_history_retained';
     if(['intake','countyId','areaId','nationalId'].some(k=>Object.hasOwn(set,k)&&JSON.stringify(set[k])!==JSON.stringify(current[k])))return 'clinical_history_retained';
     if(Object.hasOwn(set,'status')&&set.status!==current.status) {
       const transition=current.status==='active'||current.status==='extension'
@@ -2425,7 +2474,7 @@ function clinicalPatchPolicy(patch, db, sess) {
 function sanitizeDbForClient(db) {
   if (!db || typeof db !== 'object') return db;
   const copy = { ...db };
-  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes','stateDeleteTombstones','sessions','revokedSessions','loginFailures','deltas','presence','weatherCache','activations','emergencies','masterImports','selfSignedOutSessions']) delete copy[key];
+  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes','stateDeleteTombstones']) delete copy[key];
   if (Array.isArray(db.users)) {
     copy.users = db.users.map((u) => {
       const clean = { ...u };
@@ -2493,38 +2542,16 @@ function patientInPrincipalScope(patient, scope) {
   return CLINICAL_READ_ROLES.has(scope.roleId);
 }
 
-// A permission override is meaningful only when the account identity maps to
-// one retained user by both username and ID. Never pick the first colliding
-// user: the other identity may be outside the caller's visible scope.
-function uniqueScopeAccount(state,scope) {
-  if(!scope.username || !scope.userId)return null;
-  const users=Array.isArray(state.db?.users)?state.db.users:[];
-  const names=users.filter(u=>u && String(u.username||'').toLowerCase()===scope.username);
-  const ids=users.filter(u=>u && u.id!=null && String(u.id)===scope.userId);
-  if(names.length!==1 || ids.length!==1 || names[0]!==ids[0] || names[0].id!==scope.userId ||
-     (names[0].active!=null && names[0].active!==true) ||
-     (names[0].unconfirmed!=null && names[0].unconfirmed!==false) ||
-     (names[0].status!=null && names[0].status!=='active'))return null;
-  return names[0];
-}
-
-// A malformed entry must not silently turn an intended restriction into a
-// grant. Preserve the account for authorized review rather than guessing.
-function validClinicalOverrides(overrides) {
-  if(overrides==null)return true;
-  if(typeof overrides!=='object' || Array.isArray(overrides))return false;
-  return ['deny','grant'].every(k=>overrides[k]==null ||
-    (Array.isArray(overrides[k]) && overrides[k].every(p=>typeof p==='string' && p.length>0)));
-}
-
 // SOAP entries are accessible only to scoped MCM/nurse accounts. A mutable
 // client role or an unlinked/forged county on a note cannot grant access.
 function mcmNoteVisibility(state, sess) {
   const scope=principalScope(state,sess);
-  const user=uniqueScopeAccount(state,scope);
+  const users=Array.isArray(state.db?.users)?state.db.users:[];
+  const user=users.find(u=>u && String(u.username||'').toLowerCase()===scope.username);
   const overrides=user?.permOverrides, denied=overrides?.deny;
-  if(!user || !['mcm','nurse'].includes(scope.roleId) || !validClinicalOverrides(overrides) ||
-     (denied && (denied.includes('*') || denied.includes('clinical.mcm') || denied.includes('clinical.*'))))return ()=>false;
+  if(!user || !['mcm','nurse'].includes(scope.roleId) ||
+     (overrides!=null && (typeof overrides!=='object' || Array.isArray(overrides))) ||
+     (denied!=null && (!Array.isArray(denied) || denied.includes('clinical.mcm') || denied.includes('clinical.*'))))return ()=>false;
   const inScope=unambiguousPatientScope(state,scope);
   return note=>Boolean(note && note.patientId!=null && inScope(note.patientId));
 }
@@ -2538,31 +2565,6 @@ function unambiguousPatientScope(state,scope) {
     visibility.set(id,visibility.has(id)?false:patientInPrincipalScope(patient,scope));
   }
   return id=>id!=null && visibility.get(String(id))===true;
-}
-
-// Resident-linked care entries do not carry a direct patientId. Never infer
-// visibility from a colliding resident or entry ID, and never treat a browser
-// permission grant as authority for a safeguarding record.
-function careRecordVisibility(state,sess,name){
-  const scope=principalScope(state,sess);
-  const user=uniqueScopeAccount(state,scope);
-  const incident=name==='careIncidents';
-  const roles=incident ? ['mcm','nurse','homestay'] : ['countyadmin','assistant','caregiver','coordinator','mcm','nurse','liaison','homestay'];
-  if(!user || !roles.includes(scope.roleId))return ()=>false;
-  const overrides=user.permOverrides,denied=overrides?.deny;
-  if(!validClinicalOverrides(overrides) ||
-     (denied && (denied.includes('*') || denied.includes('care.*') || denied.includes('care.view') || (incident && denied.includes('care.incident')))))return ()=>false;
-  const visiblePatient=unambiguousPatientScope(state,scope),residents=new Map(),counts=new Map();
-  for(const resident of Array.isArray(state.db?.careResidents)?state.db.careResidents:[]){
-    if(!resident || resident.id==null)continue;
-    const id=String(resident.id);
-    residents.set(id,residents.has(id)?false:visiblePatient(resident.patientId));
-  }
-  for(const record of Array.isArray(state.db?.[name])?state.db[name]:[]){
-    if(!record || record.id==null)continue;
-    const id=String(record.id);counts.set(id,(counts.get(id)||0)+1);
-  }
-  return record=>Boolean(record && record.id!=null && counts.get(String(record.id))===1 && record.residentId!=null && residents.get(String(record.residentId))===true);
 }
 
 // Structured condition access is deliberately narrower than generic patient
@@ -2580,12 +2582,13 @@ const CONDITION_ROLE_CAPS = Object.freeze({
 });
 function conditionCapability(state,sess,cap) {
   const scope=principalScope(state,sess);
-  const user=uniqueScopeAccount(state,scope);
+  const user=(Array.isArray(state.db?.users)?state.db.users:[]).find(u=>u && String(u.username||'').toLowerCase()===scope.username);
   if(!user || !CLINICAL_READ_ROLES.has(scope.roleId) || !CONDITION_ROLE_CAPS[cap])return false;
   const overrides=user.permOverrides;
-  if(!validClinicalOverrides(overrides))return false;
+  if(overrides!=null && (typeof overrides!=='object' || Array.isArray(overrides)))return false;
   const deny=overrides?.deny, grant=overrides?.grant;
-  if((deny||[]).some(p=>p===cap||p==='condition.*'||p==='*'))return false;
+  if((deny!=null && !Array.isArray(deny)) || (grant!=null && !Array.isArray(grant)))return false;
+  if((deny||[]).some(p=>p===cap||p==='condition.*'))return false;
   return CONDITION_ROLE_CAPS[cap].has(scope.roleId) || (grant||[]).some(p=>p===cap||p==='condition.*');
 }
 function mayReadSensitiveConditions(state,sess) {
@@ -2613,7 +2616,9 @@ function countyAreaRecordInScope(record, scope, collection) {
 }
 
 function patchPatientInScope(patientId, state, scope) {
-  return unambiguousPatientScope(state,scope)(patientId);
+  const patients = state.db && Array.isArray(state.db.patients) ? state.db.patients : [];
+  const patient = patients.find((p) => p && String(p.id) === String(patientId));
+  return Boolean(patient && patientInPrincipalScope(patient, scope));
 }
 
 function financialRecordInScope(record, scope) {
@@ -2645,14 +2650,6 @@ function financialPatchInScope(patch, state, sess) {
 function activeServerUser(state, id) {
   return (state.db && Array.isArray(state.db.users) ? state.db.users : [])
     .find((u) => u && String(u.id) === String(id) && u.status === 'active' && u.active !== false) || null;
-}
-
-function syncReceiptAccountValid(state,sess){
-  const users=Array.isArray(state.db?.users)?state.db.users:[];
-  const byId=users.filter(u=>u && u.id!=null && String(u.id)===String(sess.userId));
-  const byName=users.filter(u=>u && String(u.username||'').toLowerCase()===sess.username);
-  return byId.length===1 && byName.length===1 && byId[0]===byName[0] && byId[0].id===sess.userId &&
-    byId[0].active!==false && byId[0].status==='active';
 }
 
 function serverMessageKind(thread) {
@@ -2912,15 +2909,8 @@ function scopedDbForSession(db, state, sess) {
   // clinical fields and other counties), and have no trustworthy audience.
   // Withhold them without altering the durable copies.
   copy.backups=[];
-  copy.meta={...(copy.meta && typeof copy.meta==='object' && !Array.isArray(copy.meta)?copy.meta:{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true,careRecordWritesPaused:true};
+  copy.meta={...(copy.meta && typeof copy.meta==='object' && !Array.isArray(copy.meta)?copy.meta:{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true};
   const scope = principalScope(state, sess);
-  // These private collections must not escape their row filters as malformed
-  // legacy objects. Keep those objects at rest for later authorized repair.
-  for(const name of ['inventoryItems','accountRequests','recoveryRequests','pendingActivations','emergencyCodes',
-    'messages','notifications','teamCalls','devotionRosters','devotionMeetings','mondaySittingMinutes',
-    'execIssues','execMeetings',...COLLECTION_CAPABILITY.keys()]) {
-    if(Object.hasOwn(copy,name) && !Array.isArray(copy[name]))copy[name]=[];
-  }
   for(const name of ['devotionRosters','devotionMeetings','mondaySittingMinutes'])if(Array.isArray(copy[name]))
     copy[name]=copy[name].filter(r=>devotionRules.visible({...scope,id:scope.userId},r,name));
   if(Array.isArray(copy.devotionCommandReceipts))copy.devotionCommandReceipts=[];
@@ -2950,16 +2940,10 @@ function scopedDbForSession(db, state, sess) {
   const patients = Array.isArray(copy.patients) ? copy.patients : [];
   const syntheticOnly = patients.length > 0 && patients.every((p) => p && (p.demo === true || p.synthetic === true));
   const demoPreview = !TRIAL_MODE && syntheticOnly && !isGloballyActivated(state) && isDemoDatabase(state);
-  // A repeated patient ID cannot establish which patient owns a linked row,
-  // even when only one of the two patient records is in the current scope.
-  // Withhold both identities and their linked records without changing storage.
-  const patientCounts=new Map();
-  for(const patient of patients)if(patient?.id!=null){const id=String(patient.id);patientCounts.set(id,(patientCounts.get(id)||0)+1);}
-  const uniquePatient=p=>p && p.id!=null && patientCounts.get(String(p.id))===1;
   const visiblePatients = demoPreview
-    ? patients.filter(uniquePatient)
+    ? patients
     : (CLINICAL_READ_ROLES.has(scope.roleId)
-      ? patients.filter((p) => uniquePatient(p) && patientInPrincipalScope(p, scope)) : []);
+      ? patients.filter((p) => patientInPrincipalScope(p, scope)) : []);
   /* Only the roles that actually review provisioning see the whole queue; the
      wider account-administration set is about changing existing accounts, not
      reading applicants' details. */
@@ -2985,6 +2969,8 @@ function scopedDbForSession(db, state, sess) {
     }
   }
   const patientIds = new Set(visiblePatients.map((p) => String(p.id)));
+  const scopedResidentIds = new Set((Array.isArray(db.careResidents) ? db.careResidents : [])
+    .filter((r) => r && patientIds.has(String(r.patientId))).map((r) => String(r.id)));
   for (const name of PATIENT_LINKED_COLLECTIONS) {
     // Drafts may be non-patient records; scope them separately by owner below.
     if (name === 'workspaceDrafts') continue;
@@ -3000,11 +2986,7 @@ function scopedDbForSession(db, state, sess) {
         ? copy[name].filter(r=>r && inScope(r.patientId)).map(r=>conditionForClient(r,canSensitive)).filter(Boolean) : [];
       continue;
     }
-    if (!Array.isArray(copy[name])) {
-      // Keep malformed legacy values at rest; never return them unscoped.
-      if (Object.hasOwn(copy,name)) copy[name]=[];
-      continue;
-    }
+    if (!Array.isArray(copy[name])) continue;
     if (name === 'patients') { copy[name] = visiblePatients; continue; }
     if (name === 'intlPdcaDossiers') {
       copy[name] = copy[name].filter(r=>authorizedDossier(r,db) &&
@@ -3017,7 +2999,8 @@ function scopedDbForSession(db, state, sess) {
       : [];
   }
   for (const name of ['careLogs', 'careIncidents']) {
-    if(Object.hasOwn(copy,name))copy[name]=Array.isArray(copy[name]) ? copy[name].filter(careRecordVisibility(state,sess,name)) : [];
+    if (Array.isArray(copy[name])) copy[name] = (CLINICAL_READ_ROLES.has(scope.roleId) || demoPreview)
+      ? copy[name].filter((r) => r && scopedResidentIds.has(String(r.residentId))) : [];
   }
   for (const name of COUNTY_AREA_SCOPED_COLLECTIONS) {
     if (Array.isArray(copy[name])) copy[name] = copy[name].filter((r) => countyAreaRecordInScope(r, scope, name));
@@ -3038,7 +3021,6 @@ function scopedDbForSession(db, state, sess) {
       })
       : [];
   }
-  if (Object.hasOwn(copy,'workspaceDrafts') && !Array.isArray(copy.workspaceDrafts)) copy.workspaceDrafts=[];
   if (Array.isArray(copy.workspaceDrafts)) {
     const counts=new Map();
     for(const draft of copy.workspaceDrafts)if(draft?.id!=null){const id=String(draft.id);counts.set(id,(counts.get(id)||0)+1);}
@@ -3056,14 +3038,11 @@ function scopedDbForSession(db, state, sess) {
   if (Array.isArray(copy.teamCalls)) {
     copy.teamCalls = copy.teamCalls.filter((call) => callVisibleToScope(call, state, scope));
   }
-  if (Object.hasOwn(copy,'drafts')) {
-    copy.drafts = scope.userId && copy.drafts && typeof copy.drafts === 'object' && !Array.isArray(copy.drafts)
-      ? Object.fromEntries(Object.entries(copy.drafts).filter(([key]) => key.startsWith(`${scope.userId}:`))) : {};
+  if (copy.drafts && typeof copy.drafts === 'object' && !Array.isArray(copy.drafts)) {
+    copy.drafts = Object.fromEntries(Object.entries(copy.drafts).filter(([key]) => key.startsWith(`${scope.userId}:`)));
   }
-  if (Object.hasOwn(copy,'personalPrefs')) {
-    const prefs=copy.personalPrefs, own=scope.userId && prefs && typeof prefs==='object' && !Array.isArray(prefs) &&
-      Object.hasOwn(prefs,scope.userId) ? prefs[scope.userId] : null;
-    copy.personalPrefs = own && typeof own==='object' && !Array.isArray(own) ? { [scope.userId]: own } : {};
+  if (copy.personalPrefs && typeof copy.personalPrefs === 'object' && !Array.isArray(copy.personalPrefs)) {
+    copy.personalPrefs = Object.hasOwn(copy.personalPrefs, scope.userId) ? { [scope.userId]: copy.personalPrefs[scope.userId] } : {};
   }
   if (Array.isArray(copy.calendarEvents)) {
     copy.calendarEvents = copy.calendarEvents.filter((e) => {
@@ -3082,7 +3061,7 @@ function scopedDbForSession(db, state, sess) {
   if (Array.isArray(copy.inventoryItems)) {
     const inv = inventoryView(state, sess);
     if (!inv.view) copy.inventoryItems = [];
-      else if (!inv.manage) {
+    else if (!inv.manage && !SYSTEM_ADMIN_ROLES.has(scope.roleId)) {
       copy.inventoryItems = copy.inventoryItems.map(row => {
         if (!row || typeof row !== 'object') return null;
         const safe = { ...row };
@@ -3093,17 +3072,17 @@ function scopedDbForSession(db, state, sess) {
   }
   for (const [name, cap] of COLLECTION_CAPABILITY) {
     if (!Array.isArray(copy[name])) continue;
-    // Documents were already patient-scoped above. Upload authority is a
-    // write gate, not a second read gate on clinical readers.
-    if (name === 'documents') continue;
+    /* A notice is read by the people it addresses, whatever role they hold.
+       Publishing stays gated by the write capability. */
     if (name === 'announcements') {
-      const account=uniqueScopeAccount(state,scope);
-      copy[name] = copy[name].filter(row => noticeReaches(state,row,scope,account));
+      copy[name] = copy[name].filter((row) => noticeReaches(state, row, scope,
+        (Array.isArray(state.db && state.db.users) ? state.db.users : [])
+          .find((u) => u && String(u.username || '').toLowerCase() === scope.username)));
       continue;
     }
-    if (cap !== OWNER_ONLY && (SYSTEM_ADMIN_ROLES.has(scope.roleId)
-      ? chiefCollectionAllowed(state,sess,cap)
-      : capabilityAllowed(capabilityAccount(state, sess), cap,COLLECTION_CAPABILITY_ROLES.get(cap) || new Set()))) continue;
+    if (cap !== OWNER_ONLY && (capabilityAllowed(capabilityAccount(state, sess), cap,
+      COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())
+      || SYSTEM_ADMIN_ROLES.has(scope.roleId))) continue;
     copy[name] = copy[name].filter(row => row && (
       String(row.userId || '') === scope.userId ||
       String(row.employeeId || '') === scope.userId ||
@@ -3114,30 +3093,10 @@ function scopedDbForSession(db, state, sess) {
   return copy;
 }
 
-function visibleSourceRecord(state,sess,patientId,collection,recordId){
-  const source=state.db?.[collection];
-  if(source!==undefined && !Array.isArray(source))return {ok:false,status:503,code:'review_storage_invalid'};
-  const originals=(source||[]).filter(r=>r && r.id!=null && String(r.id)===recordId);
-  if(originals.length!==1 || originals[0].id!==recordId ||
-     (collection==='patients' ? recordId!==patientId : originals[0].patientId!==patientId))
-    return {ok:false,status:404,code:'review_unavailable'};
-  const visible=scopedDbForSession(state.db||{},state,sess);
-  const matches=(Array.isArray(visible[collection])?visible[collection]:[]).filter(r=>r && r.id===recordId &&
-    (collection==='patients' ? r.id===patientId : r.patientId===patientId));
-  if(matches.length!==1)return {ok:false,status:404,code:'review_unavailable'};
-  const record=matches[0],json=JSON.stringify(record);
-  if(Buffer.byteLength(json)>128*1024)return {ok:false,status:503,code:'review_record_too_large'};
-  return {ok:true,record,recordDigest:sha256Hex(json)};
-}
-
-function patchInPrincipalScope(patch, state, sess, readIndex=null) {
-  const scope = readIndex?.scope || principalScope(state, sess);
-  const rows = state.db && Array.isArray(state.db[patch.c]) ? state.db[patch.c] : [];
-  const matches = patch.id==null ? [] : readIndex
-    ? readIndex.matches(patch.c,patch.id)
-    : rows.filter(r => r && r.id!=null && String(r.id) === String(patch.id));
-  if (patch.id==null || matches.length>1 || (matches.length===1 && matches[0].id!==patch.id)) return false;
-  const current = matches[0];
+function patchInPrincipalScope(patch, state, sess) {
+  const scope = principalScope(state, sess);
+  const current = (state.db && Array.isArray(state.db[patch.c]) ? state.db[patch.c] : [])
+    .find((r) => r && String(r.id) === String(patch.id));
   /* `before` is client-provided merge metadata, never an authorization source. */
   const candidate = { ...(current || {}), ...(patch.set || {}) };
   if (patch.c === 'waitingList') {
@@ -3159,114 +3118,93 @@ function patchInPrincipalScope(patch, state, sess, readIndex=null) {
   if (patch.c === 'patients') {
     return (!current || patientInPrincipalScope(current, scope)) && patientInPrincipalScope(candidate, scope);
   }
-  const patientVisible = readIndex?.patientVisible || unambiguousPatientScope(state,scope);
-  return (!current || patientVisible(current.patientId)) && patientVisible(candidate.patientId);
+  const patients = state.db && Array.isArray(state.db.patients) ? state.db.patients : [];
+  const patientFor = (record) => patients.find((p) => p && String(p.id) === String(record && record.patientId));
+  const currentPatient = current && patientFor(current);
+  const candidatePatient = patientFor(candidate);
+  return (!current || Boolean(currentPatient && patientInPrincipalScope(currentPatient, scope))) &&
+    Boolean(candidatePatient && patientInPrincipalScope(candidatePatient, scope));
 }
 
-function scopedPatchesForSession(patches, state, sess, historicalDeltas=false) {
+function scopedPatchesForSession(patches, state, sess) {
   const scope = principalScope(state, sess);
-  const conditionPatientVisible=unambiguousPatientScope(state,scope);
-  // Delta projection observes one fixed snapshot; index each touched collection
-  // once instead of rescanning a large register for every patch. Writes do not
-  // use this index because earlier operations in a batch can change the state.
-  const indexes=new Map();
-  const readIndex={scope,patientVisible:conditionPatientVisible,matches(name,id){
-    if(!indexes.has(name)){
-      const byId=new Map();
-      for(const row of Array.isArray(state.db?.[name])?state.db[name]:[]){
-        if(!row || row.id==null)continue;
-        const key=String(row.id),found=byId.get(key)||[];found.push(row);byId.set(key,found);
-      }
-      indexes.set(name,byId);
-    }
-    return indexes.get(name).get(String(id))||[];
-  }};
-  const careVisibility=new Map();
-  let scopedSnapshot=null;
-  const scopedIndexes=new Map();
-  function currentVisibleRow(name,id){
-    // Use the same projection as a full snapshot, but reject colliding raw or
-    // visible IDs instead of inferring which record a historic patch meant.
-    const raw=readIndex.matches(name,id);
-    if(raw.length!==1 || raw[0].id!==id)return null;
-    if(!scopedSnapshot)scopedSnapshot=scopedDbForSession(state.db||{},state,sess);
-    if(!scopedIndexes.has(name)){
-      const byId=new Map();
-      for(const row of Array.isArray(scopedSnapshot[name])?scopedSnapshot[name]:[]){
-        if(!row || row.id==null)continue;
-        const key=String(row.id),matches=byId.get(key)||[];matches.push(row);byId.set(key,matches);
-      }
-      scopedIndexes.set(name,byId);
-    }
-    const rows=scopedIndexes.get(name).get(String(id))||[];
-    return rows.length===1 && rows[0].id===id ? rows[0] : null;
-  }
+  const noteVisible = mcmNoteVisibility(state,sess);
+  const noteRows = new Map((Array.isArray(state.db?.mcmNotes)?state.db.mcmNotes:[]).filter(r=>r?.id!=null).map(r=>[String(r.id),r]));
+  const conditionRows = new Map((Array.isArray(state.db?.patientConditions)?state.db.patientConditions:[]).filter(r=>r?.id!=null).map(r=>[String(r.id),r]));
+  const conditionPatientVisible=unambiguousPatientScope(state,scope), canViewCondition=conditionCapability(state,sess,'condition.view'), canSensitive=mayReadSensitiveConditions(state,sess);
   const draftRows=new Map();
   for(const row of Array.isArray(state.db?.workspaceDrafts)?state.db.workspaceDrafts:[]){
     if(row?.id==null)continue;const id=String(row.id);draftRows.set(id,draftRows.has(id)?null:row);
   }
   const events = state.db && Array.isArray(state.db.calendarEvents) ? state.db.calendarEvents : [];
+  /* The delta path is the second way a client learns a row exists, and it did
+     not carry the collection containment the state read applies: a caregiver
+     asking for changes since a revision received the very budget, leave or
+     supplier patch that the full read now withholds. Same rule, same owner
+     exceptions, so the two paths cannot disagree again. */
+  const collectionCaps = (() => {
+    const allowed = new Set();
+    for (const cap of new Set(COLLECTION_CAPABILITY.values())) {
+      if (capabilityAllowed(capabilityAccount(state, sess), cap,
+        COLLECTION_CAPABILITY_ROLES.get(cap) || new Set())) allowed.add(cap);
+    }
+    return { allowed, admin: SYSTEM_ADMIN_ROLES.has(scope.roleId) };
+  })();
+  const deltaRowOwned = (patch) => {
+    const row = patch.set || patch.before || {};
+    return [row.userId, row.employeeId, row.requestedBy, row.ownerId].some(v =>
+        v != null && String(v) === scope.userId)
+      || String(row.username || '').toLowerCase() === scope.username;
+  };
   return (patches || []).flatMap((patch) => {
     if (!patch) return [patch];
-    // Capability collections are projected from the unique current visible row
-    // below. Historical patch.set/before is not trustworthy ownership evidence.
-    if(SERVER_STATE_ONLY.has(patch.c) || SERVER_OWNED_CLIENT_BLOCK.has(patch.c))return [];
+    const deltaCap = COLLECTION_CAPABILITY.get(patch.c);
+    if (deltaCap === OWNER_ONLY) { if (!deltaRowOwned(patch)) return []; }
+    else if (deltaCap && !collectionCaps.allowed.has(deltaCap) && !deltaRowOwned(patch)) return [];
     if(['audit','mergeJournal','backups','cccReferrals','reports','welfareActs','contributions','credits','rewardEvents','stockLots','stockMoves','tbStockCounts','tbFindings'].includes(patch.c))return [];
-    if(patch.c==='personalPrefs'){
-      // Full snapshots only expose the current account-ID key. Historical
-      // deltas must not leak another person's preferences or old field values,
-      // including to administrators or through a username-keyed legacy row.
-      const prefs=state.db?.personalPrefs;
-      if(!scope.userId || patch.id!==scope.userId || !prefs || typeof prefs!=='object' || Array.isArray(prefs) ||
-         !Object.hasOwn(prefs,scope.userId))return [];
-      const current=prefs[scope.userId];
-      if(!current || typeof current!=='object' || Array.isArray(current))return [];
-      return [{c:'personalPrefs',id:scope.userId,set:current}];
-    }
-    if(BOARD_ROLES.has(sess.roleId))return [];
-    if(['inventoryItems','accountRequests','recoveryRequests','pendingActivations','emergencyCodes',
-      'messages','notifications','teamCalls','execIssues','execMeetings','users'].includes(patch.c) || COLLECTION_CAPABILITY.has(patch.c)){
-      // A former owner or old `before` may contain private staff, financial or
-      // inventory details. Project the unique currently visible row instead.
-      const current=currentVisibleRow(patch.c,patch.id);
-      return current ? [{c:patch.c,id:current.id,set:current}] : [];
+    if(BOARD_ROLES.has(sess.roleId)&&!['personalPrefs'].includes(patch.c))return [];
+    if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
+      if (['pendingActivations','emergencyCodes'].includes(patch.c)) return [];
+      if (['accountRequests','recoveryRequests'].includes(patch.c)) {
+        const safe = { ...patch };
+        for (const part of ['set','before']) if (safe[part]) { safe[part] = { ...safe[part] }; delete safe[part].code; delete safe[part].activationCode; }
+        return [safe];
+      }
     }
     if (['transactions', 'adminOpsPayg'].includes(patch.c) && FINANCIAL_DATA_ROLES.has(scope.roleId) && !CLINICAL_READ_ROLES.has(scope.roleId)) {
-      if(historicalDeltas){
-        const rows=readIndex.matches(patch.c,patch.id);
-        const current=rows.length===1 && rows[0].id===patch.id ? rows[0] : null;
-        if(!financialRecordInScope(current,scope) || patch.del || !patch.set || typeof patch.set!=='object' || Array.isArray(patch.set))return [];
-        const safe=redactFinancialLink(current),set=Object.create(null);
-        for(const key of Object.keys(patch.set))if(!FORBIDDEN_KEYS.has(key) && Object.hasOwn(redactFinancialLink({[key]:true}),key))
-          set[key]=Object.hasOwn(safe,key)?safe[key]:null;
-        return [{c:patch.c,id:current.id,set}];
-      }
       if (!financialPatchInScope(patch, state, sess)) return [];
       const safePatch = { ...patch };
       if (patch.set) safePatch.set = redactFinancialLink(patch.set);
       if (patch.before) safePatch.before = redactFinancialLink(patch.before);
       return [safePatch];
     }
+    if (patch.c === 'messages') {
+      const current = (state.db.messages || []).find((m) => m && String(m.id) === String(patch.id));
+      const candidate = current || patch.set || {};
+      return messageVisibleToScope(candidate, state, scope) ? [patch] : [];
+    }
+    if (patch.c === 'notifications') {
+      const current = (state.db.notifications || []).find((n) => n && String(n.id) === String(patch.id));
+      const candidate = current || patch.set || {};
+      return candidate && String(candidate.userId || '') === scope.userId ? [patch] : [];
+    }
+    if (patch.c === 'teamCalls') {
+      const current = (state.db.teamCalls || []).find((call) => call && String(call.id) === String(patch.id));
+      const candidate = current || patch.set || {};
+      return callVisibleToScope(candidate, state, scope) ? [patch] : [];
+    }
+    if(['execIssues','execMeetings'].includes(patch.c)&&!executiveMember(state.db,sess,officialStructure.exec))return [];
     // Do not replay historical waiver text through incremental state either.
     if (patch.c==='dqIssues'||patch.c==='careCommandReceipts'||patch.c==='devotionCommandReceipts') return [];
     if (['devotionRosters','devotionMeetings','mondaySittingMinutes'].includes(patch.c)) {
-      // A deleted or colliding record cannot establish the audience for its
-      // older draft. Use the current snapshot's visibility, never patch.set.
-      const record=currentVisibleRow(patch.c,patch.id);
-      return record ? [{c:patch.c,id:record.id,set:record}] : [];
-    }
-    if(['careLogs','careIncidents'].includes(patch.c)){
-      if(!careVisibility.has(patch.c))careVisibility.set(patch.c,careRecordVisibility(state,sess,patch.c));
-      const rows=readIndex.matches(patch.c,patch.id);
-      const current=rows.length===1 && rows[0].id===patch.id ? rows[0] : null;
-      return current && careVisibility.get(patch.c)(current) ? [{c:patch.c,id:current.id,set:current}] : [];
+      const record=(state.db[patch.c]||[]).find(r=>r.id===patch.id)||patch.set;
+      // Deltas may include earlier private drafts. Never replay historical draft
+      // payloads to someone who can see only the now-shared current record.
+      return devotionRules.visible({...scope,id:scope.userId},record,patch.c)?[{c:patch.c,id:patch.id,set:record}]:[];
     }
     if (patch.c==='intlPdcaDossiers') {
-      const matches=readIndex.matches(patch.c,patch.id);
-      const dossier=matches.length===1 && matches[0].id===patch.id ? matches[0] : null;
-      if(!authorizedDossier(dossier,state.db) || !(scope.roleId==='intl.medical'||patchPatientInScope(dossier.patientId,state,scope)))return [];
-      // A newly authorized version does not authorize an older draft's fields.
-      return historicalDeltas ? [{c:patch.c,id:dossier.id,set:dossier}] : [patch];
+      const dossier=(state.db.intlPdcaDossiers||[]).find(r=>r.id===patch.id);
+      return authorizedDossier(dossier,state.db) && (scope.roleId==='intl.medical'||patchPatientInScope(dossier.patientId,state,scope)) ? [patch] : [];
     }
     if (patch.c==='workspaceDrafts') {
       // Historical deltas can contain an earlier owner's private content in
@@ -3276,48 +3214,25 @@ function scopedPatchesForSession(patches, state, sess, historicalDeltas=false) {
         (current.patientId==null || current.patientId==='' || (CLINICAL_READ_ROLES.has(scope.roleId) && conditionPatientVisible(current.patientId)))
         ? [{c:'workspaceDrafts',id:current.id,set:current}] : [];
     }
-    if (patch.c==='mcmNotes' || patch.c==='patientConditions') {
-      // Reject ambiguous raw IDs before applying full-snapshot patient scope
-      // and sensitive-field projection; old content is not an authority.
-      const current=currentVisibleRow(patch.c,patch.id);
-      return current ? [{c:patch.c,id:current.id,set:current}] : [];
+    if (patch.c==='mcmNotes') {
+      const current=noteRows.get(String(patch.id));
+      // Do not replay historical `before` or old patient-linked content.
+      return current && noteVisible(current) ? [{c:'mcmNotes',id:current.id,set:current}] : [];
+    }
+    if (patch.c==='patientConditions') {
+      const current=conditionRows.get(String(patch.id));
+      if(!current || !canViewCondition || !conditionPatientVisible(current.patientId))return [];
+      const visible=conditionForClient(current,canSensitive);
+      return visible ? [{c:'patientConditions',id:visible.id,set:visible}] : [];
     }
     if (PATIENT_LINKED_COLLECTIONS.has(patch.c) || COUNTY_AREA_SCOPED_COLLECTIONS.has(patch.c)) {
       if(scope.roleId==='coordinator'&&!COORDINATOR_CLINICAL_READ.has(patch.c))return [];
-      if(!patchInPrincipalScope(patch, state, sess, readIndex))return [];
-      if(historicalDeltas) {
-        // Any patient- or area-linked record can have been transferred,
-        // corrected or redacted since this delta. Do not disclose its old
-        // values just because the present row is in scope. Send only current
-        // values for changed keys. A missing row cannot be authenticated.
-        const current=readIndex.matches(patch.c,patch.id)[0];
-        if(!current || patch.del || !patch.set || typeof patch.set!=='object' || Array.isArray(patch.set))return [];
-        const set=Object.create(null);
-        for(const key of Object.keys(patch.set))if(!FORBIDDEN_KEYS.has(key))
-          set[key]=Object.hasOwn(current,key)?current[key]:null;
-        return [{c:patch.c,id:patch.id,set}];
-      }
-      return [patch];
+      return patchInPrincipalScope(patch, state, sess) ? [patch] : [];
     }
     if (patch.c !== 'calendarEvents') return [patch];
     const current = events.find((event) => event && String(event.id) === String(patch.id));
-    if(historicalDeltas){
-      const rows=readIndex.matches('calendarEvents',patch.id);
-      const event=rows.length===1 && rows[0].id===patch.id ? rows[0] : null;
-      if(!event || (event.patientId!=null && !patchInPrincipalScope({c:patch.c,id:event.id,set:event},state,sess,readIndex)))return [];
-      if(event.kind==='meeting' && !canManageServerMeetings(scope.roleId) &&
-         !(Array.isArray(event.visibleTo) && event.visibleTo.map(String).includes(scope.userId))){
-        return Array.isArray(patch.before?.visibleTo) && patch.before.visibleTo.map(String).includes(scope.userId)
-          ? [{c:'calendarEvents',id:event.id,del:true}] : [];
-      }
-      if(patch.del || !patch.set || typeof patch.set!=='object' || Array.isArray(patch.set))return [];
-      const set=Object.create(null);
-      for(const key of Object.keys(patch.set))if(!FORBIDDEN_KEYS.has(key))
-        set[key]=Object.hasOwn(event,key)?event[key]:null;
-      return [{c:'calendarEvents',id:event.id,set}];
-    }
     const candidate = { ...(current || {}), ...(patch.set || {}) };
-    if (candidate.patientId != null && !patchInPrincipalScope({ ...patch, set: candidate }, state, sess, readIndex)) return [];
+    if (candidate.patientId != null && !patchInPrincipalScope({ ...patch, set: candidate }, state, sess)) return [];
     const isMeeting = (current && current.kind === 'meeting') || (patch.set && patch.set.kind === 'meeting');
     if (!isMeeting || canManageServerMeetings(scope.roleId)) return [patch];
     if (patch.del) return [{ c: 'calendarEvents', id: patch.id, del: true }];
@@ -3455,10 +3370,9 @@ function rememberActingSession(sess) {
    releasing the lease, a provider that lost the write), a session that is no
    longer the account's owner could still commit. Checking the lease on the
    writable primary closes that gap for every write that goes through the state
-   save, at the cost of one lease read per writing request.
-   `sessionLeaseState` is cached for a few seconds and treats an unreadable store
-   as unknown; unknown fails closed here because the alternative is committing a
-   change on behalf of a session whose ownership could not be established. */
+   save, at the cost of one cached lease read per writing request. Unknown
+   ownership fails closed: the alternative is committing a change on behalf of a
+   session whose ownership could not be established. */
 async function assertActingSessionOwnsLease() {
   const ctx = requestSnapshot.getStore();
   const acting = ctx && ctx.acting;
@@ -3774,9 +3688,6 @@ function pruneSessions(state) {
   for (const [tok, ts] of Object.entries(state.revokedSessions || {})) {
     if (!Number.isFinite(Number(ts)) || (now - Number(ts)) / 1000 > IDLE_SECONDS) delete state.revokedSessions[tok];
   }
-  if (state.selfSignedOutSessions && typeof state.selfSignedOutSessions === 'object' && !Array.isArray(state.selfSignedOutSessions))
-    for (const key of Object.keys(state.selfSignedOutSessions))
-      if (!Object.hasOwn(state.revokedSessions || {},key)) delete state.selfSignedOutSessions[key];
 }
 
 function loginLockRemainingMs(state, username) {
@@ -4233,19 +4144,6 @@ async function handleRequest(req, res) {
   }
   if ((route === '' || route === 'index') && method === 'GET') route = 'health';
 
-  // A Vercel preview must never fall back to ordinary KV credentials. This
-  // guard precedes diagnostics and every provider read, including session and
-  // setup routes. Explicit isolated trials use their own existing safeguards.
-  if (process.env.VERCEL_ENV === 'preview' && !TRIAL_MODE) {
-    if (['admin/referral-seat/confirm','admin/referral-seat/recover',
-      'workspace-flows','workspace-flows/patients','workspace-flows/receipt','workspace-flows/cancel',
-      'workspace-flows/team','workspace-flows/team-patients','workspace-flows/team-people',
-      'workspace-flows/team-receipt','workspace-flows/team-recent','workspace-flows/team-cancel'].includes(route))
-      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-    return sendJson(res,503,{ok:false,code:'preview_isolation_required',
-      error:'This preview requires an isolated trial configuration. No data was accessed.'});
-  }
-
   if (!TRIAL_MODE && (process.env.CARELINK_TRIAL_MODE || process.env.CARELINK_TRIAL_HOST || process.env.CARELINK_TRIAL_SETUP_SECRET ||
       process.env.CARELINK_TRIAL_KV_REST_API_URL || process.env.CARELINK_TRIAL_KV_REST_API_TOKEN)) {
     return sendJson(res, 503, {ok:false,code:'trial_mode_invalid',error:'Incomplete or invalid isolated-trial configuration. No data was accessed.'});
@@ -4338,11 +4236,6 @@ async function handleRequest(req, res) {
   if(['admin/referral-seat/confirm','admin/referral-seat/recover'].includes(route)&&
      (TRIAL_MODE||process.env.VERCEL_ENV!=='production'||process.env.CARELINK_HOSTED_REFERRALS==='disabled-v1'))
     return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-  if(['workspace-flows/team','workspace-flows/team-patients','workspace-flows/team-people','workspace-flows/team-receipt','workspace-flows/team-recent','workspace-flows/team-cancel'].includes(route)){
-    const trialEnabled=TRIAL_MODE&&process.env.CARELINK_WORKSPACE_FLOWS_TRIAL==='experimental-v1';
-    const hostedEnabled=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&process.env.CARELINK_SHARED_WORKFLOWS!=='disabled-v1';
-    if(!trialEnabled&&!hostedEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-  }
   if(['workspace-flows','workspace-flows/patients','workspace-flows/receipt','workspace-flows/cancel'].includes(route)){
     const trialEnabled=TRIAL_MODE&&process.env.CARELINK_WORKSPACE_FLOWS_TRIAL==='experimental-v1';
     const hostedEnabled=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&process.env.CARELINK_HOSTED_REFERRALS!=='disabled-v1';
@@ -5275,8 +5168,11 @@ async function handleRequest(req, res) {
       state.revokedSessions[`sid:${sess.sessionId}`] = Date.now();
       state.selfSignedOutSessions = state.selfSignedOutSessions || {};
       state.selfSignedOutSessions[`sid:${sess.sessionId}`] = Date.now();
-      for (const key of Object.keys(state.selfSignedOutSessions)) {
-        if (!Object.hasOwn(state.revokedSessions, key)) delete state.selfSignedOutSessions[key];
+      if (Object.keys(state.selfSignedOutSessions).length > 500) {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        for (const [key, at] of Object.entries(state.selfSignedOutSessions)) {
+          if (!(Number(at) >= cutoff)) delete state.selfSignedOutSessions[key];
+        }
       }
     }
     if (!state._shardedManifest) {
@@ -5810,122 +5706,6 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true, rev: state.rev, saved: state.saved, counts: verified.counts, quality: verified.quality, importId });
   }
 
-  /* Content-free source inventory for an active, scoped MCM/nurse. The
-     original records are not modified and missing provenance is not inferred. */
-  if(route==='care/source-review' && method==='POST'){
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
-    const scope=principalScope(state,sess),user=activeServerUser(state,scope.userId);
-    const body=await readJsonBody(req),patientId=body?.patientId;
-    if(!user || String(user.username||'').toLowerCase()!==scope.username || typeof patientId!=='string' ||
-       !mcmNoteVisibility(state,sess)({patientId}))
-      return sendJson(res,404,{ok:false,code:'review_unavailable',error:'Source review unavailable.'});
-    // Additional sources such as meetings and drafts have narrower audiences
-    // than the patient's care team. Inventory only the current scoped view.
-    const raw=state.db?.[body?.collection];
-    if(raw!==undefined && !Array.isArray(raw))return sendJson(res,503,{ok:false,code:'review_storage_invalid',error:'Source review is unavailable.'});
-    const visible=scopedDbForSession(state.db||{},state,sess);
-    const result=clinicalSourceReview(visible,patientId,body?.collection,body?.offset,body?.expectedRev,state.rev??0,body?.expectedVersion,extractRequestToken(req));
-    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.code==='review_changed'?'Records changed; reopen the first page.':'Source review is unavailable.'});
-    if((state.sourceReviewAccess!==undefined && !Array.isArray(state.sourceReviewAccess)) ||
-       !Array.isArray(state.audit) || state.audit.length>=5000 ||
-       (state.db.audit!==undefined && (!Array.isArray(state.db.audit)||state.db.audit.length>=5000)) ||
-       (state.sourceReviewAccess||[]).length>=5000)
-      return sendJson(res,503,{ok:false,code:'review_audit_unavailable',error:'Access history requires review; no source inventory was opened.'});
-    state.sourceReviewAccess=[...(state.sourceReviewAccess||[]),{id:crypto.randomUUID(),patientId,actorId:scope.userId,collection:body.collection,at:nowISO()}];
-    appendServerAudit(state,scope.userId,'clinical.source_review_opened','clinical-source','scoped','Source metadata inventory opened; patient identifiers and clinical text omitted.');
-    await saveCloudState(state);
-    return sendJson(res,200,result);
-  }
-
-  /* Open one currently scoped source record for an authorized private review.
-     This is not an attestation, correction or historical snapshot. */
-  if(route==='care/source-record' && method==='POST'){
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
-    const scope=principalScope(state,sess),user=activeServerUser(state,scope.userId);
-    const body=await readJsonBody(req),patientId=body?.patientId,collection=body?.collection,recordId=body?.recordId;
-    const unavailable=()=>sendJson(res,404,{ok:false,code:'review_unavailable',error:'Source record unavailable.'});
-    if(!user || String(user.username||'').toLowerCase()!==scope.username || typeof patientId!=='string' ||
-       !mcmNoteVisibility(state,sess)({patientId}))return unavailable();
-    const allowed=new Set(['patients','mcmNotes','visits','formRecords','pdcas','patientConditions','careCycles','calendarEvents','workspaceDrafts']);
-    if(!allowed.has(collection) || typeof recordId!=='string' || !/^[A-Za-z0-9_-]{1,160}$/.test(recordId) ||
-       !Number.isSafeInteger(body.expectedRev) || body.expectedRev<0)
-      return sendJson(res,400,{ok:false,code:'review_invalid',error:'Source record request is invalid.'});
-    if(!Number.isSafeInteger(state.rev) || state.rev!==body.expectedRev)
-      return sendJson(res,409,{ok:false,code:'review_changed',error:'Records changed; reopen the source inventory.'});
-    // Opt-in session-bound inventory version. Legacy callers remain revision-
-    // only; newer callers require the echo to detect an older host ignoring it.
-    const versioned=body.expectedVersion!==undefined || body.reviewCollection!==undefined;
-    if(versioned){
-      if(typeof body.expectedVersion!=='string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion) ||
-         typeof body.reviewCollection!=='string' || (collection!=='patients' && body.reviewCollection!==collection))
-        return sendJson(res,400,{ok:false,code:'review_invalid',error:'Source record request is invalid.'});
-      const raw=state.db?.[body.reviewCollection];
-      if(raw!==undefined && !Array.isArray(raw))return sendJson(res,503,{ok:false,code:'review_storage_invalid',error:'Source record unavailable.'});
-      const visible=scopedDbForSession(state.db||{},state,sess);
-      const inventory=clinicalSourceReview(visible,patientId,body.reviewCollection,0,null,state.rev,null,extractRequestToken(req));
-      if(!inventory.ok)return sendJson(res,inventory.status,{ok:false,code:inventory.code,error:'Source record unavailable.'});
-      if(inventory.reviewVersion!==body.expectedVersion)
-        return sendJson(res,409,{ok:false,code:'review_changed',error:'Records changed; reopen the source inventory.'});
-    }
-    // Duplicate identifiers anywhere in the original collection make the
-    // record ambiguous even if the other row is hidden from this principal.
-    const result=visibleSourceRecord(state,sess,patientId,collection,recordId);
-    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'Source record unavailable.'});
-    const {record,recordDigest}=result;
-    if((state.sourceReviewAccess!==undefined && !Array.isArray(state.sourceReviewAccess)) ||
-       !Array.isArray(state.audit) || state.audit.length>=5000 ||
-       (state.db.audit!==undefined && (!Array.isArray(state.db.audit)||state.db.audit.length>=5000)) ||
-       (state.sourceReviewAccess||[]).length>=5000)
-      return sendJson(res,503,{ok:false,code:'review_audit_unavailable',error:'Access history requires review; no source record was opened.'});
-    if(!validSourceFlags(state.sourceReviewFlags,state.sourceReviewAccess||[]))
-      return sendJson(res,503,{ok:false,code:'review_flags_invalid',error:'Follow-up history requires review; no source record was opened.'});
-    const accessId=crypto.randomUUID();
-    state.sourceReviewAccess=[...(state.sourceReviewAccess||[]),{id:accessId,patientId,actorId:scope.userId,collection,recordId,kind:'content',
-      recordDigest,sessionDigest:sha256Hex('source-review-session-v1:'+extractRequestToken(req)),at:nowISO()}];
-    const flags=projectSourceFlags(state.sourceReviewFlags,{patientId,collection,recordId,recordDigest});
-    appendServerAudit(state,scope.userId,'clinical.source_record_opened','clinical-source','scoped','Scoped source record opened; identifiers and clinical text omitted.');
-    await saveCloudState(state);
-    return sendJson(res,200,{ok:true,rev:state.rev,collection,record,accessId,flags,...(versioned?{reviewVersion:body.expectedVersion}:{})});
-  }
-
-  /* Explicit, structured follow-up flags. These record the reviewer's concern
-     about one previously opened version, not a clinical diagnosis, verified
-     provenance, correction, or completed review. */
-  if(route==='care/source-flag' && method==='POST'){
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
-    const scope=principalScope(state,sess),user=activeServerUser(state,scope.userId),body=await readJsonBody(req);
-    const unavailable=()=>sendJson(res,404,{ok:false,code:'review_unavailable',error:'Source review unavailable.'});
-    if(!user || String(user.username||'').toLowerCase()!==scope.username || !['mcm','nurse'].includes(scope.roleId))return unavailable();
-    if(!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).sort().join(',')!=='accessId,issue,requestId' ||
-       typeof body.accessId!=='string' || !/^[a-f0-9-]{36}$/.test(body.accessId))
-      return sendJson(res,400,{ok:false,code:'review_flag_invalid',error:'Follow-up request is invalid.'});
-    if((state.sourceReviewAccess!==undefined && !Array.isArray(state.sourceReviewAccess)) ||
-       !validSourceFlags(state.sourceReviewFlags,state.sourceReviewAccess||[]))
-      return sendJson(res,503,{ok:false,code:'review_flags_invalid',error:'Follow-up history requires review.'});
-    const accesses=(state.sourceReviewAccess||[]).filter(a=>a && a.id===body.accessId);
-    const access=accesses[0],sessionDigest=sha256Hex('source-review-session-v1:'+extractRequestToken(req));
-    if(accesses.length!==1 || access.kind!=='content' || access.actorId!==scope.userId || access.sessionDigest!==sessionDigest ||
-       !mcmNoteVisibility(state,sess)({patientId:access.patientId}))return unavailable();
-    const allowed=new Set(['patients','mcmNotes','visits','formRecords','pdcas','patientConditions','careCycles','calendarEvents','workspaceDrafts']);
-    if(!allowed.has(access.collection) || typeof access.recordId!=='string' || !/^[A-Za-z0-9_-]{1,160}$/.test(access.recordId))return unavailable();
-    const current=visibleSourceRecord(state,sess,access.patientId,access.collection,access.recordId);
-    if(!current.ok)return sendJson(res,current.status,{ok:false,code:current.code,error:'Source review unavailable.'});
-    const result=prepareSourceFlag(state.sourceReviewFlags,access,{requestId:body.requestId,actorId:scope.userId,issue:body.issue,recordDigest:current.recordDigest,at:nowISO()});
-    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.code==='review_changed'?'The source changed; reopen it before flagging.':'Follow-up could not be recorded.'});
-    if(!result.duplicate){
-      if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
-         (state.db.audit!==undefined && (!Array.isArray(state.db.audit)||state.db.audit.length>=5000)))
-        return sendJson(res,503,{ok:false,code:'review_audit_unavailable',error:'Access history requires review; no flag was recorded.'});
-      state.sourceReviewFlags=[...(state.sourceReviewFlags||[]),result.flag];
-      appendServerAudit(state,scope.userId,'clinical.source_followup_flagged','clinical-source','scoped','Reviewer raised a structured follow-up flag; patient identifiers and clinical text omitted.');
-      await saveCloudState(state);
-    }
-    return sendJson(res,200,{ok:true,requestId:result.flag.id,duplicate:result.duplicate,issue:result.flag.issue,recordedAt:result.flag.at,matchesCurrent:result.flag.recordDigest===current.recordDigest});
-  }
-
   /* A scoped, reconstructed source manifest, not a public or immutable export.
      Record an access event before returning; do not put patient identifiers
      in the broadly shared generic audit feed. */
@@ -5966,35 +5746,6 @@ async function handleRequest(req, res) {
   }
 
   /* 6. Shared Online Database State & Field-Level Patch Merge */
-  if (route === 'state/receipt/cancel' && method === 'POST') {
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
-    if(!syncReceiptAccountValid(state,sess))return sendJson(res,403,{ok:false,code:'sync_receipt_scope_denied',error:'The account cannot use this receipt.'});
-    const result=cancelSyncWriteReceipt(state.syncWriteReceipts,sess.userId,sess.deviceId,await readJsonBody(req),state.rev||0);
-    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The receipt cannot be cancelled; no change was saved.'});
-    if(!result.changed)return sendJson(res,200,{ok:true,duplicate:true,cancelled:result.cancelled,receipt:result.receipt});
-    state.syncWriteReceipts=result.ledger;
-    state.rev=result.receipt.commitRev;
-    state.deltas=state.deltas||[];
-    state.deltas.push({rev:state.rev,at:nowISO(),actor:sess.username,patches:[]});
-    if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
-    appendServerAudit(state,sess.userId,'sync.receipt_cancelled','sync_receipt','fence',
-      'Account-bound batch ID fenced; no retained local work was deleted.');
-    // Both an in-flight PUT and this fence use the same primary CAS. Only one
-    // may commit against a given root; the loser must re-read before retrying.
-    await saveCloudState(state);
-    return sendJson(res,200,{ok:true,duplicate:false,cancelled:true,receipt:result.receipt});
-  }
-
-  if (route === 'state/receipt' && method === 'POST') {
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
-    if(!syncReceiptAccountValid(state,sess))return sendJson(res,403,{ok:false,code:'sync_receipt_scope_denied',error:'The account cannot use this receipt.'});
-    const result=lookupSyncWriteReceipt(state.syncWriteReceipts,sess.userId,sess.deviceId,await readJsonBody(req),state.rev||0);
-    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:'The receipt is unavailable.'});
-    return sendJson(res,200,{ok:true,receipt:result.receipt});
-  }
-
   if (route === 'state/verify-held' && method === 'POST') {
     const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, {ok:false,error:'Sign in required to review held work.'});
@@ -6007,35 +5758,15 @@ async function handleRequest(req, res) {
     // returned: missing, out-of-scope, different and unsupported all look alike.
     const allowed = new Set(['patients','visits','patientConditions','support','supportIssues','requests','concerns','encounters','referrals','clinicalRx','omahaPlans']);
     const visible = scopedDbForSession(state.db || {}, state, sess);
-    // A scoped projection alone can hide an ID collision in another patient's
-    // row. Equality with the first visible row must not imply a unique target.
-    // Build each index once without exposing its contents or existence status.
-    const indexes=new Map();
-    function uniqueById(db,collection,id){
-      const source=db?.[collection];
-      if(!Array.isArray(source))return null;
-      let byId=indexes.get(source);
-      if(!byId){
-        byId=new Map();
-        for(const row of source){
-          if(!row || typeof row!=='object' || Array.isArray(row) || row.id==null)continue;
-          const key=String(row.id),previous=byId.get(key);
-          byId.set(key,previous===undefined?row:null);
-        }
-        indexes.set(source,byId);
-      }
-      const row=byId.get(id);
-      return row && row.id===id ? row : null;
-    }
     const results = patches.map((p) => {
-      if (!p || typeof p!=='object' || Array.isArray(p) || !allowed.has(p.c) || typeof p.id !== 'string' || !p.id || p.del || !p.set || typeof p.set !== 'object' || Array.isArray(p.set)) return 'needs_review';
+      if (!p || !allowed.has(p.c) || typeof p.id !== 'string' || p.del || !p.set || typeof p.set !== 'object' || Array.isArray(p.set)) return 'needs_review';
       const keys = Object.keys(p.set);
       // A top-level null can mean field deletion on an update, but a null
       // value on creation. Equality cannot establish which operation happened,
       // so retain the entire held item for manual review in either case.
       if (!keys.length || keys.some(k=>FORBIDDEN_KEYS.has(k) || p.set[k] === null)) return 'needs_review';
-      const original=uniqueById(state.db,p.c,p.id),current=uniqueById(visible,p.c,p.id);
-      if (!original || !current) return 'needs_review';
+      const current = (Array.isArray(visible[p.c]) ? visible[p.c] : []).find(r=>r && String(r.id) === p.id);
+      if (!current) return 'needs_review';
       const matches = keys.every(k => Object.hasOwn(current,k) && JSON.stringify(current[k]) === JSON.stringify(p.set[k]));
       return matches ? 'matches_shared' : 'needs_review';
     });
@@ -6070,8 +5801,6 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, {
       ok: true, name, offset, nextOffset, done: nextOffset >= source.length,
       total: source.length, records, bytes, rev: state.rev || 0, saved: state.saved,
-      ...(urlObj.searchParams.get('projectionVersion') === '1'
-        ? {projectionVersion: sha256Hex(JSON.stringify({rev:state.rev || 0,saved:state.saved,db:scopedDb}))} : {}),
     });
   }
 
@@ -6079,20 +5808,12 @@ async function handleRequest(req, res) {
     let sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to read the online database.' });
     const since = Number(urlObj.searchParams.get('since') || '0');
-    if (!Number.isSafeInteger(since) || since < 0)
-      return sendJson(res,400,{ok:false,code:'invalid_revision',error:'The requested revision is invalid.'});
-    // A client ahead of the current primary may reflect rollback or another
-    // installation. Never call that unchanged or overwrite its pending work.
-    if (since > (state.rev || 0))
-      return sendJson(res,409,{ok:false,code:'revision_ahead',error:'The shared revision is behind this device. Keep its work and contact an authorized administrator before syncing.'});
     if (since > 0 && since < (state.rev || 0) && state._headOnly) {
       state = (await loadCloudState({ readOnly: true })).state;
       sess = await getSession(state, req);
       if (!sess) return sendJson(res, 401, { ok:false, error:'Session changed while loading the online database. Sign in again.' });
-      if (since > (state.rev || 0))
-        return sendJson(res,409,{ok:false,code:'revision_ahead',error:'The shared revision is behind this device. Keep its work and contact an authorized administrator before syncing.'});
     }
-    if (since > 0 && since === (state.rev || 0)) {
+    if (since > 0 && since >= (state.rev || 0)) {
       return sendJson(res, 200, {
         ok: true,
         unchanged: true,
@@ -6115,7 +5836,7 @@ async function handleRequest(req, res) {
           ok: true,
           rev: state.rev,
           saved: state.saved,
-          patches: scopedPatchesForSession(deltas.flatMap((d) => d.patches || []), state, sess, true),
+          patches: scopedPatchesForSession(deltas.flatMap((d) => d.patches || []), state, sess),
         });
       }
       if (urlObj.searchParams.get('deltaOnly') === '1') {
@@ -6147,7 +5868,6 @@ async function handleRequest(req, res) {
           fastPack: true,
           rev: pack.rev,
           saved: pack.saved,
-          packVersion: pack.packVersion,
           part: partIdx,
           totalParts: pack.parts.length,
           data: pack.parts[partIdx],
@@ -6158,24 +5878,17 @@ async function handleRequest(req, res) {
         fastPack: true,
         rev: pack.rev,
         saved: pack.saved,
-        packVersion: pack.packVersion,
         totalParts: pack.parts.length,
         part0: pack.parts[0],
       });
     }
-    const scopedDb = scopedDbForSession(state.db || {}, state, sess);
-    const split = splitLargeStateCollections(scopedDb);
+    const split = splitLargeStateCollections(scopedDbForSession(state.db || {}, state, sess));
     return sendJson(res, 200, {
       ok: true,
       rev: state.rev || 0,
       saved: state.saved,
       db: split.db,
-      // This token describes only already-authorized content. It is not an
-      // independent integrity proof and can be guessable or linkable.
-      ...(split.pagedCollections.length ? {
-        pagedCollections: split.pagedCollections, pageMaxBytes: STATE_PAGE_MAX_BYTES,
-        projectionVersion: sha256Hex(JSON.stringify({rev:state.rev || 0,saved:state.saved,db:scopedDb})),
-      } : {}),
+      ...(split.pagedCollections.length ? { pagedCollections: split.pagedCollections, pageMaxBytes: STATE_PAGE_MAX_BYTES } : {}),
     });
   }
 
@@ -6240,40 +5953,6 @@ async function handleRequest(req, res) {
   const hostedReferrals=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&
     process.env.CARELINK_HOSTED_REFERRALS!=='disabled-v1'&&state.setup&&isGloballyActivated(state);
   const workspaceFlowsEnabled=trialWorkspaceFlows||hostedReferrals;
-  const teamFlowsEnabled=trialWorkspaceFlows||(!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&process.env.CARELINK_SHARED_WORKFLOWS!=='disabled-v1'&&state.setup&&isGloballyActivated(state));
-  const teamWorkflowCommands=new Set(['report.save','report.publish','welfare.record','supply.order','supply.record']);
-  const teamReceiptCommands=new Set([...teamWorkflowCommands,'team.cancelled']);
-  const referralWorkflowCommands=new Set(['desk.permit','desk.authorize','desk.revoke','referral.submit','referral.approve','referral.feedback','referral.legacy_link','referral.legacy_unlink']);
-  const referralReceiptCommands=new Set([...referralWorkflowCommands,'referral.cancelled']);
-
-  // Discover only this account's recent committed team IDs; never return the
-  // payload, digest or other accounts' receipts. Unsent actions are absent.
-  if(route==='workspace-flows/team-recent' && method==='GET'){
-    if(!teamFlowsEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
-    const result=workspaceFlowRecentReceipts(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},{allowedCommands:teamReceiptCommands});
-    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
-  }
-
-  // GET checks a separately saved ID. POST additionally compares the exact
-  // in-page command and payload on the server, without exposing the digest.
-  // An absent receipt does not establish that an in-flight request failed.
-  if(route==='workspace-flows/team-receipt' && (method==='GET'||method==='POST')){
-    if(!teamFlowsEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
-    let requestId=urlObj.searchParams.get('requestId'),match=null;
-    if(method==='POST'){
-      const body=await readJsonBody(req);
-      if(!body || typeof body.command!=='string' || !teamWorkflowCommands.has(body.command) || !body.payload || typeof body.payload!=='object' || Array.isArray(body.payload))
-        return sendJson(res,400,{ok:false,code:'receipt_match_invalid',error:'A valid command and payload are required.'});
-      requestId=body.requestId;
-      match={command:body.command,digest:sha256Hex(JSON.stringify(safeObject(body.payload)))};
-    }
-    const result=workspaceFlowReceipt(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},requestId,{allowedCommands:teamReceiptCommands,match});
-    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
-  }
 
   /* The caller can check only their own request; no payload, patient details
      or receipt digest is returned. */
@@ -6282,59 +5961,30 @@ async function handleRequest(req, res) {
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
-    const result=workspaceFlowReceipt(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},urlObj.searchParams.get('requestId'),hostedReferrals?{allowedCommands:referralReceiptCommands}:{});
+    const result=workspaceFlowReceipt(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},urlObj.searchParams.get('requestId'));
     return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
   }
 
   /* Reserve a pending request ID as cancelled using the same root CAS as
      command commits. A concurrent commit wins or conflicts; it is never undone. */
-  if((route==='workspace-flows/cancel'||route==='workspace-flows/team-cancel') && method==='POST'){
-    const isTeam=route==='workspace-flows/team-cancel';
-    if(!(isTeam?teamFlowsEnabled:workspaceFlowsEnabled))
+  if(route==='workspace-flows/cancel' && method==='POST'){
+    if(!workspaceFlowsEnabled)
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
     const scope=principalScope(state,sess),body=await readJsonBody(req),requestId=String(body.requestId||'');
-    let match=null;
-    if(isTeam&&(body.command!==undefined||body.payload!==undefined)){
-      if(typeof body.command!=='string'||!teamWorkflowCommands.has(body.command)||!body.payload||typeof body.payload!=='object'||Array.isArray(body.payload))
-        return sendJson(res,400,{ok:false,code:'receipt_match_invalid',error:'A valid command and payload are required.'});
-      match={command:body.command,digest:sha256Hex(JSON.stringify(safeObject(body.payload)))};
-    }
-    const result=cancelWorkspaceFlow(state.workspaceFlowLedger,scope,state.db||{},requestId,nowISO(),isTeam?{allowedCommands:teamWorkflowCommands,cancelCommand:'team.cancelled',match}:hostedReferrals?{allowedCommands:referralWorkflowCommands}:{});
+    const result=cancelWorkspaceFlow(state.workspaceFlowLedger,scope,state.db||{},requestId,nowISO());
     if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
     if(result.changed){
       if(!Array.isArray(state.audit)||state.audit.length>=5000||
          (state.db.audit!==undefined&&(!Array.isArray(state.db.audit)||state.db.audit.length>=5000)))
         return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; no changes were saved.'});
-      const currentRev=state.rev===undefined?0:state.rev;
-      if(!Number.isSafeInteger(currentRev)||currentRev<0||currentRev>=Number.MAX_SAFE_INTEGER)
-        return sendJson(res,503,{ok:false,code:'workflow_revision_invalid',error:'Workflow storage requires review; no changes were saved.'});
-      state.workspaceFlowLedger=result.ledger;state.rev=currentRev+1;state.deltas=state.deltas||[];
+      state.workspaceFlowLedger=result.ledger;state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
       state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
       appendServerAudit(state,scope.userId,'workspace_flow.cancel','workspace_flow','request','Pending request cancelled.');
       await saveCloudState(state);
     }
     return sendJson(res,200,{ok:true,requestId,outcome:result.outcome,command:result.command});
-  }
-
-  /* Paged, server-scoped lookup for synthetic pharmacy examples. */
-  if(route==='workspace-flows/team-patients' && method==='GET'){
-    if(!teamFlowsEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
-    const scope=principalScope(state,sess),rawOffset=urlObj.searchParams.get('offset')||'0';
-    const result=searchSupplyPatients(scope,state.db||{},urlObj.searchParams.get('q'),/^\d+$/.test(rawOffset)?Number(rawOffset):NaN,{visiblePatient:unambiguousPatientScope(state,scope)});
-    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
-  }
-
-  if(route==='workspace-flows/team-people' && method==='GET'){
-    if(!teamFlowsEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
-    const scope=principalScope(state,sess),rawOffset=urlObj.searchParams.get('offset')||'0';
-    const result=searchWorkflowPeople(scope,state.db||{},urlObj.searchParams.get('q'),/^\d+$/.test(rawOffset)?Number(rawOffset):NaN,urlObj.searchParams.get('purpose'));
-    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
   }
 
   /* Authenticated, scoped paged patient lookup for referral forms. */
@@ -6351,43 +6001,33 @@ async function handleRequest(req, res) {
 
   /* Server-owned workflow ledger. The hosted switch exposes only referral and
      desk commands; report workflows stay unavailable on the hosted path. */
-  if((route==='workspace-flows'||route==='workspace-flows/team') && (method==='GET'||method==='POST')){
-    if(!(route==='workspace-flows/team'?teamFlowsEnabled:workspaceFlowsEnabled))
+  if(route==='workspace-flows' && (method==='GET'||method==='POST')){
+    if(!workspaceFlowsEnabled)
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
     const scope=principalScope(state,sess);
     if(method==='GET'){
-      const result=readWorkspaceFlows(state.workspaceFlowLedger,scope,state.db||{},{visiblePatient:unambiguousPatientScope(state,scope)});
-      if(result.ok){
-        if(route==='workspace-flows/team')return sendJson(res,200,{ok:true,reports:result.reports,welfare:result.welfare,supply:result.supply});
-        if(hostedReferrals)result.reports=[];
-        delete result.welfare;delete result.supply;
-      }
+      const result=readWorkspaceFlows(state.workspaceFlowLedger,scope,state.db||{});
+      if(hostedReferrals&&result.ok)result.reports=[];
       return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
     }
     const body=await readJsonBody(req),payload=safeObject(body.payload),command=clipString(body.command||'',80),requestId=String(body.requestId||'');
-    if(route==='workspace-flows/team'&&!teamWorkflowCommands.has(command))
-      return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-    if(route==='workspace-flows'&&hostedReferrals&&!['desk.permit','desk.authorize','desk.revoke','referral.submit','referral.approve','referral.feedback','referral.legacy_link','referral.legacy_unlink'].includes(command))
+    if(hostedReferrals&&!['desk.permit','desk.authorize','desk.revoke','referral.submit','referral.approve','referral.feedback','referral.legacy_link','referral.legacy_unlink'].includes(command))
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const result=workspaceFlowCommand(state.workspaceFlowLedger,scope,state.db||{},command,payload,{
-      requestId,digest:sha256Hex(JSON.stringify(payload)),now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),
-      visiblePatient:unambiguousPatientScope(state,scope)
+      requestId,digest:sha256Hex(JSON.stringify(payload)),now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID()
     });
     if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
-    if(result.duplicate)return sendJson(res,200,{ok:true,requestId,duplicate:true,refreshRequired:true});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
     if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
        (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
       return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; no changes were saved.'});
-    const currentRev=state.rev===undefined?0:state.rev;
-    if(!Number.isSafeInteger(currentRev) || currentRev<0 || currentRev>=Number.MAX_SAFE_INTEGER)
-      return sendJson(res,503,{ok:false,code:'workflow_revision_invalid',error:'Workflow storage requires review; no changes were saved.'});
-    state.workspaceFlowLedger=result.ledger;state.rev=currentRev+1;state.deltas=state.deltas||[];
+    state.workspaceFlowLedger=result.ledger;state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
     state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,'workspace_flow.'+command,'workspace_flow',result.id,'Workflow action recorded.');
     await saveCloudState(state);
-    return sendJson(res,200,{ok:true,requestId,duplicate:false,id:result.id,rev:state.rev});
+    return sendJson(res,200,{ok:true,id:result.id,rev:state.rev});
   }
 
   /* The equipment-loan ledger is server-owned and not part of generic sync or
@@ -6395,10 +6035,9 @@ async function handleRequest(req, res) {
   if(route==='equipment-loans' && (method==='GET'||method==='POST')){
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to use equipment loans.'});
-    // This application is used for synthetic development. Retain an explicit
-    // off switch for an installation that needs to pause the separate ledger;
-    // disabling it does not delete its existing records.
-    if(process.env.CARELINK_EQUIPMENT_LOANS_MODE==='off')return sendJson(res,503,{ok:false,code:'equipment_loans_not_ready',error:'Office equipment examples are paused on this installation.'});
+    // Disabled by default: no production use until backup/recovery, account
+    // appointments, legacy inventory integrity and end-to-end UI are reviewed.
+    if(process.env.CARELINK_EQUIPMENT_LOANS_MODE!=='experimental-v1')return sendJson(res,503,{ok:false,code:'equipment_loans_not_ready',error:'Office equipment loans are not yet available.'});
     const scope=principalScope(state,sess);
     if(method==='GET'){
       const result=readEquipmentLoans(state.equipmentLoanLedger,scope);
@@ -6417,23 +6056,20 @@ async function handleRequest(req, res) {
       }
     });
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
-    if(result.duplicate)return sendJson(res,200,{ok:true,requestId,duplicate:true,refreshRequired:true});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
     // The legacy audit append truncates history at capacity. Preserve the
     // existing entries and refuse a new pilot command instead of discarding
     // history to manufacture room; duplicate acknowledgements remain readable.
     if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
        (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
       return sendJson(res,503,{ok:false,code:'equipment_audit_capacity',error:'Equipment action paused because audit history needs a retention service; no changes were saved.'});
-    const currentRev=state.rev===undefined?0:state.rev;
-    if(!Number.isSafeInteger(currentRev) || currentRev<0 || currentRev>=Number.MAX_SAFE_INTEGER)
-      return sendJson(res,503,{ok:false,code:'equipment_revision_invalid',error:'Equipment storage requires review; no changes were saved.'});
     state.equipmentLoanLedger=result.ledger;
-    state.rev=currentRev+1;state.deltas=state.deltas||[];
+    state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
     state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});
     if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,'equipment_loan.'+command,'equipment_loan',String(result.record.id||'office-equipment'),'Office equipment loan action; details remain in the separate ledger.');
     await saveCloudState(state);
-    return sendJson(res,200,{ok:true,requestId,duplicate:false,record:result.record,rev:state.rev,saved:state.saved});
+    return sendJson(res,200,{ok:true,record:result.record,rev:state.rev,saved:state.saved});
   }
 
   /* Isolated development command: the legacy browser SOAP editor stays paused.
@@ -6525,30 +6161,23 @@ async function handleRequest(req, res) {
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
     const body=await readJsonBody(req), command=clipString(body.command||'',80);
     const payload=safeObject(body.payload), scope=principalScope(state,sess);
-    const account=uniqueScopeAccount(state,scope),overrides=account?.permOverrides,denied=overrides?.deny;
-    // At minimum, a wildcard clinical/global denial and an ambiguous account
-    // must prevent both new clinical actions and old receipt confirmation.
-    // Individual command capability mapping remains a separate policy gap.
-    if(!account || !validClinicalOverrides(overrides) ||
-       (denied && denied.some(p=>p==='*' || p==='clinical.*')))
-      return sendJson(res,403,{ok:false,code:'clinical_authority_denied',error:'Clinical action unavailable for this account.'});
-    const visiblePatient=unambiguousPatientScope(state,scope);
     const requestId=clipString(body.requestId||'',100);
     if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return sendJson(res,400,{ok:false,code:'request_id_required',error:'Reopen this form to obtain a command request identifier.'});
     if(!validClinicalReceipts(state.db))return sendJson(res,503,{ok:false,code:'clinical_receipts_invalid',error:'Clinical receipts require authorized storage review. No action was saved.'});
     const receipt=(state.db.careCommandReceipts||[]).find(r=>r.id===requestId);
     if(receipt){
       if(receipt.actor!==scope.userId || receipt.command!==command || receipt.payloadDigest!==sha256Hex(JSON.stringify(payload)))return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used.'});
+      const patient=(state.db.patients||[]).find(p=>p.id===receipt.patientId);
       const internationalCommand=['international_review','dossier_comment','dossier_reply'].includes(command) && scope.roleId==='intl.medical';
       const dossier=internationalCommand&&(state.db.intlPdcaDossiers||[]).find(d=>d.id===payload.id);
-      if(!(internationalCommand?authorizedDossier(dossier,state.db):visiblePatient(receipt.patientId)))
+      if(!(internationalCommand?authorizedDossier(dossier,state.db):patientInPrincipalScope(patient,scope)))
         return sendJson(res,403,{ok:false,code:'clinical_scope_denied',error:'The saved command is no longer in this account’s clinical scope.'});
       // A receipt acknowledges the operation, not a snapshot. The client must
       // read from its previous revision to reconcile a lost response safely.
       return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,rev:state.rev,saved:state.saved,patches:[]});
     }
     const result=careWorkflow.run(state.db,{...scope,id:scope.userId},command,payload,{
-      visible:p=>Boolean(p && visiblePatient(p.id)), now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)
+      visible:p=>patientInPrincipalScope(p,scope), now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)
     });
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
     // The legacy audit ring truncates at 5,000. Do not apply a new clinical
@@ -6571,47 +6200,39 @@ async function handleRequest(req, res) {
       patches:scopedPatchesForSession(result.patches,state,sess)});
   }
 
-  // Read-only actor-bound generic receipt lookup. A receipt is not evidence
-  // that a whole held outbox was applied; never clear or replay it here.
+  /* A client that lost a response must be able to ask whether its write landed,
+     instead of guessing. Without this the only options are "replay and risk a
+     duplicate" or "stop and ask a person", and the legacy outbox chose the
+     second because nothing else was safe.
+     Lookup is bound to the actor: an identifier that belongs to someone else is
+     answered as unknown, never as "not found" versus "exists", so this cannot be
+     used to probe for another account's write identifiers. It is deliberately
+     read-only - it never writes, never replays and never returns patch contents,
+     because the answer a caller needs is "did it apply", not "what did I send". */
   if (route === 'state/receipt' && method === 'GET') {
-    const sess=await getSession(state,req);
-    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required'});
-    const requested=String(urlObj.searchParams.get('opId')||'');
-    if(!STATE_WRITE_ID.test(requested))return sendJson(res,400,{ok:false,code:'request_id_invalid'});
-    const scope=principalScope(state,sess);
-    if(!uniqueScopeAccount(state,scope))return sendJson(res,403,{ok:false,code:'state_write_receipt_scope_denied'});
-    if(!validStateWriteReceipts(state.db,state.rev))return sendJson(res,503,{ok:false,code:'state_write_receipts_invalid'});
-    const receipt=(state.db.stateWriteReceipts||[]).find(r=>r.id===requested && r.actor===scope.userId);
-    if(!receipt)return sendJson(res,200,{ok:true,known:false});
-    if(!Array.isArray(receipt.results))return sendJson(res,200,{ok:true,known:true,reviewRequired:true});
-    const outcome=stateWriteReceiptResponse(receipt,receipt.results.length);
-    return sendJson(res,200,{ok:true,known:true,reviewRequired:true,rev:receipt.commitRev,
-      results:outcome.results,rejected:outcome.rejected,transformed:outcome.transformed});
+    const sess = await getSession(state, req);
+    if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to check a write receipt.' });
+    const requested = String(urlObj.searchParams.get('opId') || '');
+    if (!STATE_WRITE_ID.test(requested)) {
+      return sendJson(res, 400, { ok:false, code:'request_id_invalid',
+        error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore.' });
+    }
+    const scopeForLookup = principalScope(state, sess);
+    const receipt = stateWriteReceipts(state.db)
+      .find((r) => r && r.id === requested && r.actor === (scopeForLookup.userId || scopeForLookup.username));
+    /* Unknown covers "never arrived", "evicted from the bounded table" and
+       "belongs to another account" alike. A caller must treat unknown as "do not
+       assume it applied", which is exactly the honest answer in all three. */
+    if (!receipt) return sendJson(res, 200, { ok:true, known:false, opId:requested,
+      note:'No receipt for this identifier under the current account. It may never have been applied, or the receipt may have aged out of the bounded table.' });
+    return sendJson(res, 200, { ok:true, known:true, opId:requested,
+      rev: receipt.commitRev, saved: receipt.at, applied: receipt.applied, rejected: receipt.rejected });
   }
 
   if (route === 'state' && method === 'PUT') {
     const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to write to the online database.' });
     const body = await readJsonBody(req);
-    if(Object.hasOwn(body,'receipt') && body.opId!=null)
-      return sendJson(res,400,{ok:false,code:'receipt_protocol_conflict',error:'Use one receipt protocol per batch; no changes were saved.'});
-    let receiptAttempt=null;
-    if(Object.hasOwn(body,'receipt')){
-      // Opt-in batches bind a unique ID to the server-authenticated account,
-      // approved device, exact patches and base revision. The generic legacy
-      // client does not yet use this protocol or have a confidential outbox.
-      if(!syncReceiptAccountValid(state,sess))
-        return sendJson(res,403,{ok:false,code:'sync_receipt_scope_denied',error:'The account cannot use this receipt.'});
-      receiptAttempt=prepareSyncWriteReceipt(state.syncWriteReceipts,sess.userId,sess.deviceId,body,state.rev||0);
-      if(!receiptAttempt.ok)return sendJson(res,receiptAttempt.status,{ok:false,code:receiptAttempt.code,error:'The batch receipt cannot be used; no change was saved.'});
-      // Retry an already committed request without reapplying it, even after a
-      // hierarchy rebuild. Only bounded outcomes are returned, never row data.
-      if(receiptAttempt.duplicate)return sendJson(res,200,{ok:true,duplicate:true,receipt:receiptAttempt.receipt});
-    }
-    // An explicitly future base cannot safely be merged into this primary.
-    // Older requests without a base remain a documented legacy limitation.
-    if(Number.isSafeInteger(body.baseRev) && body.baseRev > (state.rev || 0))
-      return sendJson(res,409,{ok:false,code:'revision_ahead',error:'The shared revision is behind this device. Keep its work and contact an authorized administrator before syncing.'});
     if (state.rebuildRevision && (!Number.isSafeInteger(body.baseRev) || body.baseRev < state.rebuildRevision)) {
       return sendJson(res, 409, { ok:false, code:'rebuild_refresh_required', error:'The account hierarchy was rebuilt. Refresh the shared state before saving pending changes.' });
     }
@@ -6633,33 +6254,17 @@ async function handleRequest(req, res) {
         error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore; no changes were applied.' });
     }
     const writeId = suppliedId ? body.opId : '';
-    if(writeId && body.baseRev!=null && (!Number.isSafeInteger(body.baseRev) || body.baseRev<0))
-      return sendJson(res,400,{ok:false,code:'revision_invalid',error:'The base revision is invalid; no changes were applied.'});
-    const writeBase=Number.isSafeInteger(body.baseRev)?body.baseRev:null;
     const writeDigest = writeId ? sha256Hex(JSON.stringify(patches)) : '';
     if (writeId) {
-      if(!uniqueScopeAccount(state,scopeForReceipt))
-        return sendJson(res,403,{ok:false,code:'state_write_receipt_scope_denied',error:'This account cannot use write receipts; no changes were applied.'});
-      if(!validStateWriteReceipts(state.db,state.rev))
-        return sendJson(res,503,{ok:false,code:'state_write_receipts_invalid',error:'Write receipts require authorized review; no changes were applied.'});
-      const receipts=state.db.stateWriteReceipts||[];
-      const prior=receipts.find(r=>r.id===writeId);
+      const receipts = stateWriteReceipts(state.db);
+      const prior = receipts.find((r) => r && r.id === writeId);
       if (prior) {
-        if (prior.actor !== scopeForReceipt.userId || prior.digest !== writeDigest ||
-            (Object.hasOwn(prior,'baseRev') && prior.baseRev!==writeBase)) {
+        if (prior.actor !== scopeForReceipt.userId || prior.digest !== writeDigest) {
           return sendJson(res, 409, { ok:false, code:'request_id_conflict',
-            error:'This write identifier was already used for different content or base revision; no changes were applied.' });
+            error:'This write identifier was already used for different content; no changes were applied.' });
         }
-        if(!Number.isSafeInteger(state.rev) || prior.commitRev>state.rev)
-          return sendJson(res,503,{ok:false,code:'state_write_receipts_invalid',error:'Write receipts require authorized review; no changes were applied.'});
-        const response=stateWriteReceiptResponse(prior,patches.length);
-        if(!response)return sendJson(res,409,{ok:false,code:'legacy_receipt_review_required',
-          error:'The saved receipt lacks per-item outcomes. Keep the work and arrange review; nothing was reapplied.'});
-        return sendJson(res,200,response);
+        return sendJson(res, 200, stateWriteReceiptResponse(prior));
       }
-      // Never silently evict a receipt that might still be needed for recovery.
-      if(receipts.length>=STATE_WRITE_RECEIPT_MAX)
-        return sendJson(res,503,{ok:false,code:'state_write_receipts_full',error:'Write receipts are full; no changes were applied. Arrange authorized storage review.'});
     }
 
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
@@ -6673,26 +6278,11 @@ async function handleRequest(req, res) {
         rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (SERVER_OWNED_CLIENT_BLOCK.has(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts','stateDeleteTombstones'].includes(p.c)) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
-      // Historical approval rows were client-authored and cannot establish a
-      // trustworthy initiator or countersigner. Preserve them unchanged until
-      // an authenticated server-owned decision workflow and migration exist.
-      if(p.c==='approvals'){rejected.push({index,c:p.c,id:p.id,reason:'approval_workflow_paused'});continue;}
-      // The upstream bounded tombstone ledger cannot prove complete delete
-      // history and can itself have evicted or replaced old operations. Do not
-      // interpret or mutate it, nor permit deletes that might destroy a later
-      // row, until a reviewed recovery/migration protocol exists.
-      if(p.del && Object.hasOwn(state.db,'stateDeleteTombstones')){
-        rejected.push({index,c:p.c,id:p.id,reason:'delete_history_review_required'});continue;
-      }
       if(p.c==='mcmNotes'){rejected.push({index, c:p.c,id:p.id,reason:'clinical_command_required'});continue;}
-      // Legacy resident records accept client-authored identity, attribution and
-      // restricted safeguarding details without a server permission model.
-      // Preserve them until reviewed commands and recovery exist.
-      if(['careLogs','careIncidents'].includes(p.c)){rejected.push({index,c:p.c,id:null,reason:'care_record_command_required'});continue;}
       if(p.c==='execIssues'){rejected.push({index, c:p.c,id:p.id,reason:'coordination_command_required'});continue;}
       if(p.c==='execMeetings'&&(!executiveMember(state.db,sess,officialStructure.exec)||!['chief','director','program.admin'].includes(sess.roleId))){rejected.push({index, c:p.c,id:p.id,reason:'executive_scope_denied'});continue;}
       if(['cccReferrals','reports','welfareActs','contributions','credits','rewardEvents'].includes(p.c)){
@@ -6704,11 +6294,6 @@ async function handleRequest(req, res) {
       if(['clinicalRx','stockLots','stockMoves','tbRequests','tbDispenses','tbStockCounts','tbFindings'].includes(p.c)){
         rejected.push({index,c:p.c,id:p.id,reason:'pharmacy_tb_workflow_paused'});continue;
       }
-      // A malformed retained clinical collection is not an empty collection.
-      // Refuse before any policy lookup or write can replace its contents.
-      if (PATIENT_LINKED_COLLECTIONS.has(p.c) && state.db[p.c]!==undefined && !Array.isArray(state.db[p.c])) {
-        rejected.push({index,c:p.c,id:p.id,reason:p.c==='patientConditions'?'condition_write_restricted':'clinical_storage_invalid'});continue;
-      }
       // The legacy asset register is still a client-owned collection. Keep the
       // rows, but require the current account's inventory.manage permission.
       if(p.c==='inventoryItems' && !inventoryWriteAllowed(state,sess)){
@@ -6716,26 +6301,12 @@ async function handleRequest(req, res) {
       }
       // Staff, budget, leave, publication and public-request collections are
       // not patient data and were previously writable by any signed-in role.
-      const collectionRefusal=collectionWriteRefusal(state,sess,p.c,p);
+      const collectionRefusal=collectionWriteRefusal(state,sess,p.c,p)
+        || approvalRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
-      // Upload authority is not publication authority. Until a server-owned
-      // decision workflow exists, do not accept client-authored publication
-      // attestations (including a forged approval on a new upload).
-      if(p.c==='documents') {
-        const set=safeObject(p.set), rows=state.db.documents || [];
-        const found=rows.filter(r=>r && r.id!=null && String(r.id)===String(p.id));
-        if(found.length>1 || Object.hasOwn(set,'publishedBy') || Object.hasOwn(set,'publishedAt') ||
-           (Object.hasOwn(set,'publication') && (found.length ? set.publication!==found[0].publication :
-             !['pending_review','not_eligible'].includes(set.publication)))) {
-          rejected.push({index,c:p.c,id:p.id,reason:'document_publication_workflow_paused'});continue;
-        }
-      }
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
       if (p.c === 'personalPrefs') {
-        if (state.db.personalPrefs!==undefined && (!state.db.personalPrefs || typeof state.db.personalPrefs!=='object' || Array.isArray(state.db.personalPrefs))) {
-          rejected.push({index,c:p.c,id:null,reason:'stored_collection_invalid'});continue;
-        }
         const prefKey = clipString(p.id || '', 160).trim();
         if (!prefKey || FORBIDDEN_KEYS.has(prefKey)) { rejected.push({index, c:'personalPrefs', id:prefKey, reason:'invalid_preference_key'}); continue; }
         const isOwnPref = prefKey === sess.userId || prefKey.toLowerCase() === sess.username || canAdminAccounts;
@@ -6754,9 +6325,6 @@ async function handleRequest(req, res) {
       }
       if (p.c === 'settings') {
         if (sess.roleId !== 'chief') { rejected.push({index, c:p.c,id:p.id,reason:'chief_configuration_required'}); continue; }
-        if (state.db.settings!==undefined && (!state.db.settings || typeof state.db.settings!=='object' || Array.isArray(state.db.settings))) {
-          rejected.push({index,c:p.c,id:null,reason:'stored_collection_invalid'});continue;
-        }
         let appliedPatch = p;
         if (p.set && p.set.value) {
           const incoming = safeObject(p.set.value);
@@ -6783,9 +6351,6 @@ async function handleRequest(req, res) {
         continue;
       }
       if (p.c === 'audit') {
-        if (state.db.audit!==undefined && !Array.isArray(state.db.audit)) {
-          rejected.push({index,c:p.c,id:null,reason:'stored_collection_invalid'});continue;
-        }
         state.db.audit = state.db.audit || [];
         if (p.set && !state.db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
           state.db.audit.push(safeObject(p.set));
@@ -6831,8 +6396,8 @@ async function handleRequest(req, res) {
         rejected.push({index,  c: p.c, id: p.id, reason: 'notification_scope_denied' });
         continue;
       }
-      if (state.db[p.c]!==undefined && !Array.isArray(state.db[p.c])) {
-        rejected.push({index,c:p.c,id:null,reason:'stored_collection_invalid'});continue;
+      if (p.c==='patientConditions' && state.db[p.c]!=null && !Array.isArray(state.db[p.c])) {
+        rejected.push({index,c:p.c,id:p.id,reason:'condition_write_restricted'});continue;
       }
       if (!Array.isArray(state.db[p.c])) state.db[p.c] = [];
       const col = state.db[p.c];
@@ -6932,21 +6497,20 @@ async function handleRequest(req, res) {
       }
 
       if (p.del) {
+        /* A retry of a delete whose receipt has aged out must not take a row
+           that has been written since. The delete carries no content, so the
+           only thing that can tell the two apart is our own record of which
+           operation last removed this record: if it is this operation, this is
+           the same delete arriving twice, not a new instruction. */
+        const tombstone = deleteTombstoneFor(state.db, p.c, p.id);
+        if (writeId && tombstone && tombstone.op === writeId) {
+          rejected.push({index, c:p.c, id:p.id, reason:'stale_operation_replayed'});
+          continue;
+        }
         if (idx >= 0) col.splice(idx, 1);
+        if (writeId) recordDeleteTombstone(state.db, p.c, p.id, writeId, scopeForReceipt.userId || scopeForReceipt.username, nowISO());
         applied.push(p);
         continue;
-      }
-      // Do not overwrite a concurrently changed clinical field when this
-      // client supplied a stale base value. Refuse the whole row without
-      // exposing either value. Missing preconditions remain a legacy gap.
-      if (idx>=0 && ['patients','visits','formRecords','encounters','omahaPlans','patientConditions'].includes(p.c)) {
-        const base=safeObject(p.before),current=col[idx];
-        const stale=Object.entries(set).some(([key,value])=>{
-          if(!Object.hasOwn(base,key))return false;
-          const observed=Object.hasOwn(current,key)?current[key]:null;
-          return JSON.stringify(observed)!==JSON.stringify(base[key]) && JSON.stringify(observed)!==JSON.stringify(value);
-        });
-        if(stale){rejected.push({index,c:p.c,id:p.id,reason:'clinical_stale_conflict'});continue;}
       }
       if (idx < 0) {
         const rec = { ...set, id: p.id };
@@ -7008,38 +6572,32 @@ async function handleRequest(req, res) {
       appendServerAudit(state, sess.userId || sess.username, 'sync.patch_rejected', 'collection', collections.join(','),
         `${rejected.length} patch(es) refused for role ${sess.roleId}; reason(s): ${reasons.join(', ')}.`);
     }
-    // Compare against the final batch state before the atomic save. Results
-    // remain response-local unless the caller explicitly opted into receipts.
-    // A processed row can still have been filtered or transformed.
+    // These indexed processing outcomes describe this response only; they let
+    // clients account for each input even when several patches share the same
+    // collection and record ID.
     const refusedByIndex = new Map(rejected.map(item => [item.index, item.reason]));
-    const matches=patchResultComparator(state.db), transformed=[];
-    const results = patches.map((patch, index) => {
-      if(refusedByIndex.has(index))return {index,status:'rejected',reason:refusedByIndex.get(index)};
-      if(!matches(patch)){
-        const row={index,reason:'server_changed_value'};transformed.push(row);
-        return {index,status:'transformed',reason:row.reason};
+    const results = patches.map((_, index) => refusedByIndex.has(index)
+      ? {index, status:'rejected', reason:refusedByIndex.get(index)}
+      : {index, status:'processed'});
+    /* Record the receipt in the SAME save as the write it acknowledges. If the
+       two were separate saves, a crash between them would leave the write
+       applied with no receipt - exactly the unknown outcome a receipt exists
+       to remove. */
+    if (writeId) {
+      const receipts = stateWriteReceipts(state.db);
+      receipts.push({
+        id: writeId, actor: scopeForReceipt.userId || scopeForReceipt.username,
+        digest: writeDigest, commitRev: state.rev, at: state.saved || nowISO(),
+        applied: results.filter((r) => r.status === 'processed').length,
+        rejected: rejected.length,
+      });
+      if (receipts.length > STATE_WRITE_RECEIPT_MAX) {
+        receipts.splice(0, receipts.length - STATE_WRITE_RECEIPT_MAX);
       }
-      return {index,status:'processed'};
-    });
-    let receipt=null;
-    if(receiptAttempt){
-      const completed=receiptAttempt.finish(results,merged,state.rev);
-      state.syncWriteReceipts=completed.ledger;
-      receipt=completed.receipt;
     }
-    // Generic opId receipts and opt-in receipts are separate protocols. The
-    // generic receipt holds bounded content-free indexed outcomes atomically.
-    if(writeId){
-      if(state.db.stateWriteReceipts===undefined)state.db.stateWriteReceipts=[];
-      state.db.stateWriteReceipts.push({id:writeId,actor:scopeForReceipt.userId,
-        digest:writeDigest,baseRev:writeBase,commitRev:state.rev,at:state.saved || nowISO(),
-        results,rejected:rejected.map(({index,reason})=>({index,reason})),transformed});
-    }
-    // Receipt and mutations share one CAS-protected snapshot. A failure or
-    // lost response remains uncertain until the exact ID and body are retried.
     await saveCloudState(state);
-    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, transformed, saved: state.saved,
-      ...(receipt ? {duplicate:false,receipt} : {}), ...(writeId ? {opId:writeId} : {}) });
+    return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved,
+      ...(writeId ? { opId: writeId } : {}) });
   }
 
   /* 7. Chief System Administrator Audited Silent Override */

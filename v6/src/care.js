@@ -163,22 +163,7 @@ const COND = {
     if(!user || user.roleId!=='mcm' || !RBAC.can(user,'clinical.mcm',{}).ok ||
        !RBAC.can(user,'condition.aggregate',{}).ok || !RBAC.can(user,'condition.view',{}).ok)
       return {allowed:false, rows:[]};
-    // The available local projection is not a validated registry. A missing or
-    // malformed source is not an empty register, and duplicate identifiers
-    // cannot safely be counted as one person. Do not expose their identities.
-    const patients=DB.db?.patients,conditions=DB.db?.patientConditions,support=DB.db?.supportIssues;
-    const patientIds=new Set();let patientSourceOk=Array.isArray(patients);
-    if(patientSourceOk)for(const p of patients){
-      if(!p || typeof p!=='object' || Array.isArray(p) || typeof p.id!=='string' || !p.id.trim() || p.id!==p.id.trim() || patientIds.has(p.id)){
-        patientSourceOk=false;break;
-      }
-      patientIds.add(p.id);
-    }
-    const validRecord=(r,key)=>r && typeof r==='object' && !Array.isArray(r) &&
-      typeof r.patientId==='string' && !!r.patientId.trim() && r.patientId===r.patientId.trim() && typeof r[key]==='string' && !!r[key].trim();
-    const conditionsOk=patientSourceOk && Array.isArray(conditions) && conditions.every(r=>validRecord(r,'key'));
-    const supportOk=patientSourceOk && Array.isArray(support) && support.every(r=>validRecord(r,'item'));
-    const ids = new Set((patientSourceOk?patients:[]).filter(p=>RBAC.patientVisible(user,p) &&
+    const ids = new Set((DB.db.patients||[]).filter(p=>p && RBAC.patientVisible(user,p) &&
       RBAC.can(user,'condition.view',{countyId:p.countyId,areaId:p.areaId}).ok).map(p=>p.id));
     const maySeeTb=RBAC.can(user,'condition.sensitive',{}).ok;
     const groups=[
@@ -188,9 +173,8 @@ const COND = {
     ];
     const rows=groups.map(group=>{
       if(group.sensitive && !maySeeTb) return {key:group.key,label:group.label,display:'Restricted'};
-      if(!conditionsOk)return {key:group.key,label:group.label,display:'Unavailable — source needs review'};
       const found=new Set();
-      conditions.forEach(record=>{
+      (DB.db.patientConditions||[]).forEach(record=>{
         if(record && ids.has(record.patientId) && group.keys.includes(record.key) &&
            (!this.isSensitive(record) || maySeeTb)) found.add(record.patientId);
       });
@@ -201,11 +185,11 @@ const COND = {
     // A labelled support record is not evidence that the household currently
     // has or uses a net. Count people rather than rows and preserve suppression.
     const netIds=new Set();
-    (supportOk?support:[]).forEach(record=>{
-      if(ids.has(record.patientId) && record.item.trim().toLowerCase()==='mosquito net') netIds.add(record.patientId);
+    (DB.db.supportIssues||[]).forEach(record=>{
+      if(record && ids.has(record.patientId) && String(record.item||'').trim().toLowerCase()==='mosquito net') netIds.add(record.patientId);
     });
     const netCount=netIds.size;
-    return {allowed:true, rows, nets:{display:!supportOk?'Unavailable — source needs review':netCount===0?'No recorded entries':netCount<5?'Fewer than 5':String(netCount)}};
+    return {allowed:true, rows, nets:{display:netCount===0?'No recorded entries':netCount<5?'Fewer than 5':String(netCount)}};
   }
 };
 
@@ -216,7 +200,6 @@ function renderPublicHealthReview(user){
     'Recorded conditions in your authorized patient scope. Review with a qualified public-health professional.')
     + `<div class="alert warn"><div><b>Not a statutory report or outbreak detection system</b>
       <span class="small">These are distinct patients with a recorded condition of any status or date, not new or confirmed cases. Missing entries are not a zero report. Review individual records, case definitions and local reporting requirements; this screen does not notify any authority.</span></div></div>`
-    + `<p class="small">If the available patient, condition or support source is malformed or patient identifiers repeat, affected counts are unavailable rather than treated as zero. An apparently valid source can still omit records outside this account’s scope.</p>`
     + card('Conditions recorded in the available register', table([
       {label:'Recorded category',render:r=>esc(r.label)},
       {label:'Distinct patients',render:r=>esc(r.display)}
@@ -349,9 +332,6 @@ const PDCAX = {
    Care centre (homestay) domain layer
    ------------------------------------------------------------------ */
 const CARE = {
-  recordsPaused(){
-    return !!(DB.db?.meta?.careRecordWritesPaused || (typeof SYNC!=='undefined' && (SYNC.sessionToken || (SYNC.available && SYNC.available()))));
-  },
   beds(user){
     if(!RBAC.has(user,'care.view')) return [];
     return DB.db.careBeds||[];
@@ -398,7 +378,6 @@ const CARE = {
   },
 
   addLog(user, { residentId, shift, eaten, fluids, hygiene, mood, note }){
-    if(this.recordsPaused())return {ok:false,msg:'Online daily care recording is paused pending an authorized server workflow. No entry was saved.'};
     const r = this.resident(user, residentId);
     if(!r) return { ok:false, msg:'Resident not found in your scope.' };
     if(!RBAC.can(user,'care.log',{},false).ok && !RBAC.has(user,'care.log'))
@@ -414,7 +393,6 @@ const CARE = {
   },
 
   addIncident(user, { residentId, type, severity, actions }){
-    if(this.recordsPaused())return {ok:false,msg:'Online safeguarding recording is paused pending an authorized server workflow. No incident was saved.'};
     const r = this.resident(user, residentId);
     if(!r) return { ok:false, msg:'Resident not found in your scope.' };
     if(!RBAC.has(user,'care.incident'))
@@ -432,7 +410,6 @@ const CARE = {
   },
 
   closeIncident(user, id, resolution){
-    if(this.recordsPaused())return {ok:false,msg:'Online safeguarding changes are paused pending an authorized server workflow. No incident was closed.'};
     const inc = (DB.db.careIncidents||[]).find(x=>x.id===id);
     if(!inc) return { ok:false, msg:'Incident not found.' };
     if(!RBAC.has(user,'care.manage') && !RBAC.has(user,'care.incident'))

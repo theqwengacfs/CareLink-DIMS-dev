@@ -60,42 +60,23 @@ function currentDesk(l,scope,db){
   activeGrantor(db,desk.permittedBy,'mcm',desk.countyId)&&
   activeGrantor(db,desk.authorizedBy,'countyadmin',desk.countyId)?desk:null;
 }
-const welfareOfficer=(scope,actor)=>scope.roleId==='welfare' && actor?.roleId==='welfare' &&
- permits(actor,'welfare.manage');
-// A development record is not a prescription or evidence of actual supply.
-// Only currently scoped MCM/nurse accounts may use this narrow example ledger.
-const supplyRole=(scope,actor,cap)=>{
- if(!['mcm','nurse'].includes(scope.roleId)||actor?.roleId!==scope.roleId||actor.countyId!==scope.countyId)return false;
- return permits(actor,cap,'pharmacy.view');
-};
-const nonempty=(v,n)=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=n;
 function fresh(ledger){
- if(ledger==null)return {desks:[],referrals:[],reports:[],welfare:[],supply:[],receipts:[],legacyLinks:[]};
- if(!ledger || typeof ledger!=='object'||['desks','referrals','reports','receipts'].some(k=>!Array.isArray(ledger[k])) || ['welfare','supply','legacyLinks'].some(k=>ledger[k]!==undefined&&!Array.isArray(ledger[k])))return null;
- const copy=structuredClone(ledger);
- for(const key of ['welfare','supply','legacyLinks'])if(copy[key]===undefined)copy[key]=[];
- for(const key of ['desks','referrals','reports','welfare','supply','receipts','legacyLinks']){
+ if(ledger==null)return {desks:[],referrals:[],reports:[],receipts:[],legacyLinks:[]};
+ if(!ledger || typeof ledger!=='object'||['desks','referrals','reports','receipts'].some(k=>!Array.isArray(ledger[k]))||(ledger.legacyLinks!==undefined&&!Array.isArray(ledger.legacyLinks)))return null;
+ const normalized={...ledger,legacyLinks:ledger.legacyLinks||[]};
+ for(const key of ['desks','referrals','reports','receipts','legacyLinks']){
   const ids=new Set();
-  for(const row of copy[key]){
+  for(const row of normalized[key]){
    if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id||ids.has(row.id))return null;
    ids.add(row.id);
    if(key==='reports' && (!Array.isArray(row.publications)||row.publications.some(p=>!p||typeof p!=='object'||typeof p.id!=='string')))return null;
-   if(key==='welfare' && (typeof row.ownerId!=='string'||!row.ownerId||!Number.isSafeInteger(row.amountMinor)||row.amountMinor<1||!/^[A-Z]{3}$/.test(row.currency||'')||typeof row.type!=='string'||!row.type||typeof row.reference!=='string'||!row.reference||typeof row.recordedBy!=='string'||!row.recordedBy||typeof row.recordedAt!=='string'||!row.recordedAt))return null;
-   if(key==='supply'){
-    if(!nonempty(row.patientId,160)||!nonempty(row.item,200)||!nonempty(row.reference,200)||!nonempty(row.unit,60)||!nonempty(row.createdBy,160)||!nonempty(row.createdAt,64)||!Number.isSafeInteger(row.quantity)||row.quantity<1||row.quantity>1000000||!Array.isArray(row.events)||row.version!==row.events.length+1)return null;
-    const events=new Set();let total=0;
-    for(const e of row.events){
-     if(!e||!nonempty(e.id,160)||events.has(e.id)||!Number.isSafeInteger(e.quantity)||e.quantity<1||!nonempty(e.by,160)||!nonempty(e.at,64)||typeof e.note!=='string'||e.note.length>500)return null;
-     events.add(e.id);total+=e.quantity;if(!Number.isSafeInteger(total)||total>row.quantity)return null;
-    }
-   }
    if(key==='referrals' && row.feedback!==undefined && (!Array.isArray(row.feedback)||row.feedback.length>200||row.feedback.some(f=>!f||typeof f!=='object'||typeof f.id!=='string'||!f.id||typeof f.by!=='string'||typeof f.at!=='string'||typeof f.text!=='string')))return null;
    if(key==='legacyLinks'&&(!Array.isArray(row.history)||!['active','revoked'].includes(row.status)))return null;
   }
  }
- return copy;
+ return structuredClone(normalized);
 }
-export function readWorkspaceFlows(ledger,scope,db,{visiblePatient=()=>false}={}){
+export function readWorkspaceFlows(ledger,scope,db){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
  const u=actorFor(scope,db);if(!u)return deny(403,'account_inactive','Active current account required.');
  const allUsers=Array.isArray(db.users)?db.users:[],staff=allUsers.filter(active);
@@ -161,97 +142,36 @@ export function readWorkspaceFlows(ledger,scope,db,{visiblePatient=()=>false}={}
   ? l.legacyLinks.filter(x=>x.status==='active'&&local(scope,x.countyId)&&!visibleReviewed.has(x.id)).map(x=>({id:x.id})) : [];
  const reports=l.reports.flatMap(r=>{
   const publications=(r.publications||[]).filter(p=>p.ownerId===scope.userId||p.recipientId===scope.userId);
-  if(r.ownerId===scope.userId)return [{...r,publications}];
+  if(r.ownerId===scope.userId||r.recipientId===scope.userId)return [{...r,publications}];
   return publications.length?[{id:r.id,publications}]:[];
  });
- const welfare=l.welfare.filter(entry=>entry.ownerId===scope.userId||welfareOfficer(scope,u));
- const supply=(supplyRole(scope,u,'clinical.prescribe')||supplyRole(scope,u,'clinical.dispense'))?l.supply.filter(row=>visiblePatient(row.patientId)):[];
- return {ok:true,desks,awaitingClinicians,referrals,reports,welfare,supply,facilities,legacyReferrals,legacyCandidates,legacyStaleLinks,legacyNeedsReview};
-}
-// Search the caller's current patient scope, rather than using a truncated
-// client snapshot or accepting a typed patient identifier from the form.
-export function searchSupplyPatients(scope,db,query,offset=0,{visiblePatient=()=>false}={}){
- const actor=actorFor(scope,db);
- if(!actor||!supplyRole(scope,actor,'clinical.prescribe'))return deny(403,'supply_scope','A scoped clinical account is required.');
- const term=clean(query,100).toLocaleLowerCase();
- if(term.length<3)return deny(400,'query_short','Enter at least three characters.');
- if(!Number.isSafeInteger(offset)||offset<0||offset>100000)return deny(400,'offset_invalid','Invalid search position.');
- const patients=Array.isArray(db.patients)?db.patients:[];
- const rows=patients.filter(p=>p&&typeof p.id==='string'&&visiblePatient(p.id)&&[p.id,p.code,p.name].some(v=>typeof v==='string'&&v.toLocaleLowerCase().includes(term)))
-  .sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''))||a.id.localeCompare(b.id));
- const page=rows.slice(offset,offset+50).map(p=>({id:p.id,name:p.name,code:p.code}));
- return {ok:true,patients:page,nextOffset:offset+page.length<rows.length?offset+page.length:null};
+ // Do not expose a global staff directory to every workflow caller.
+ return {ok:true,desks,awaitingClinicians,referrals,reports,facilities,legacyReferrals,legacyCandidates,legacyStaleLinks,legacyNeedsReview};
 }
 // Receipt lookup exposes only the caller's own committed request and command.
 // It never returns the stored digest or patient/referral data.
-export function workspaceFlowReceipt(ledger,scope,db,requestId,{allowedCommands=null,match=null}={}){
+export function workspaceFlowReceipt(ledger,scope,db,requestId){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
  if(!actorFor(scope,db))return deny(403,'account_inactive','Active current account required.');
  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return deny(400,'request_id_required','A request identifier is required.');
- const receipt=l.receipts.find(r=>r.id===requestId&&r.actor===scope.userId&&(!allowedCommands||allowedCommands.has(r.command)));
- return {ok:true,found:Boolean(receipt),...(receipt?{requestId,command:receipt.command,...(match?{matches:receipt.command===match.command&&receipt.digest===match.digest}:{})}:{})};
-}
-// A bounded account-owned recovery list reveals no payload or digest. It is
-// not an outbox: requests that never committed cannot appear in this list.
-export function workspaceFlowRecentReceipts(ledger,scope,db,{allowedCommands,limit=25}={}){
- const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
- if(!actorFor(scope,db))return deny(403,'account_inactive','Active current account required.');
- if(!(allowedCommands instanceof Set)||!Number.isSafeInteger(limit)||limit<1||limit>25)return deny(400,'receipt_query_invalid','Invalid receipt query.');
- const requests=[];
- for(let i=l.receipts.length-1;i>=0&&requests.length<limit;i--){
-  const r=l.receipts[i];
-  if(r.actor!==scope.userId||!allowedCommands.has(r.command)||typeof r.id!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(r.id))continue;
-  requests.push({requestId:r.id,command:r.command,at:typeof r.at==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(r.at)?r.at:''});
- }
- return {ok:true,requests};
+ const receipt=l.receipts.find(r=>r.id===requestId&&r.actor===scope.userId);
+ return {ok:true,found:Boolean(receipt),...(receipt?{requestId,command:receipt.command}:{})};
 }
 // Atomically reserve an unresolved ID as cancelled. Once committed, an
 // in-flight or later command using that ID cannot be applied. A previously
 // committed command is reported, never undone. The caller owns this ID.
-export function cancelWorkspaceFlow(ledger,scope,db,requestId,now,{allowedCommands=null,cancelCommand='referral.cancelled',match=null}={}){
+export function cancelWorkspaceFlow(ledger,scope,db,requestId,now){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
  if(!actorFor(scope,db))return deny(403,'account_inactive','Active current account required.');
  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return deny(400,'request_id_required','A request identifier is required.');
  const old=l.receipts.find(r=>r.id===requestId);
  if(old){
-  if(old.actor!==scope.userId||(allowedCommands&&!allowedCommands.has(old.command)&&old.command!==cancelCommand))return deny(409,'request_id_reused','Request identifier already used.');
-  if(old.command!==cancelCommand&&match&&(old.command!==match.command||old.digest!==match.digest))return deny(409,'request_id_reused','Request identifier already used by a different action.');
-  return {ok:true,changed:false,outcome:old.command===cancelCommand?'cancelled':'completed',command:old.command};
+  if(old.actor!==scope.userId)return deny(409,'request_id_reused','Request identifier already used.');
+  return {ok:true,changed:false,outcome:old.command==='referral.cancelled'?'cancelled':'completed',command:old.command};
  }
  if(l.receipts.length>=10000)return deny(503,'workflow_capacity','Workflow receipt storage is full.');
- l.receipts.push({id:requestId,actor:scope.userId,command:cancelCommand,digest:'',at:now});
- return {ok:true,changed:true,outcome:'cancelled',command:cancelCommand,ledger:l};
-}
-// Explicit, scoped staff lookup for reporting and welfare. A normal referral
-// read never exposes a directory. Ambiguous identities are never selectable.
-function workflowTarget(scope,db,purpose,id){
- const actor=actorFor(scope,db),users=Array.isArray(db?.users)?db.users:[];
- if(!actor||!['recipient','contributor'].includes(purpose))return null;
- if(purpose==='contributor'&&!welfareOfficer(scope,actor))return null;
- if(purpose==='recipient'&&!permits(actor,'report.departmental'))return null;
- const matches=users.filter(u=>u&&u.id===id);
- if(matches.length!==1)return null;
- const u=matches[0];
- if(!active(u)||!nonempty(u.id,150)||!nonempty(u.username,150)||!nonempty(u.name,200)||
-    users.filter(x=>x&&x.username===u.username).length!==1)return null;
- const across=purpose==='contributor'||['chief','director'].includes(scope.roleId);
- if(!across&&u.countyId!==scope.countyId)return null;
- if(purpose==='recipient'&&u.id===scope.userId)return null;
- return u;
-}
-export function searchWorkflowPeople(scope,db,query,offset=0,purpose){
- const actor=actorFor(scope,db);
- if(!actor)return deny(403,'account_inactive','Active current account required.');
- if(!['recipient','contributor'].includes(purpose)||(purpose==='contributor'&&!welfareOfficer(scope,actor))||(purpose==='recipient'&&!permits(actor,'report.departmental')))
-  return deny(403,'directory_scope','This account cannot use this lookup.');
- const term=clean(query,100).toLocaleLowerCase();
- if(term.length<3)return deny(400,'query_short','Enter at least three characters.');
- if(!Number.isSafeInteger(offset)||offset<0||offset>100000)return deny(400,'offset_invalid','Invalid search position.');
- const users=Array.isArray(db?.users)?db.users:[];
- const rows=users.filter(u=>u&&workflowTarget(scope,db,purpose,u.id)===u&&[u.name,u.username].some(v=>typeof v==='string'&&v.toLocaleLowerCase().includes(term)))
-  .sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
- const page=rows.slice(offset,offset+25).map(u=>({id:u.id,name:u.name,username:u.username,countyId:u.countyId}));
- return {ok:true,people:page,nextOffset:offset+page.length<rows.length?offset+page.length:null};
+ l.receipts.push({id:requestId,actor:scope.userId,command:'referral.cancelled',digest:'',at:now});
+ return {ok:true,changed:true,outcome:'cancelled',command:'referral.cancelled',ledger:l};
 }
 /* Server-side, bounded search instead of returning the first 200 patients.
    The trial desk must be currently authorized; ambiguous patient IDs are
@@ -274,7 +194,7 @@ export function searchWorkspacePatients(ledger,scope,db,query,offset=0){
  const page=results.slice(offset,offset+50).map(p=>({id:p.id,name:p.name,code:p.code,countyId:p.countyId,areaId:p.areaId}));
  return {ok:true,patients:page,nextOffset:offset+page.length<results.length?offset+page.length:null};
 }
-export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,digest,now,id,visiblePatient=()=>false}){
+export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,digest,now,id}){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
  const actor=actorFor(scope,db);if(!actor)return deny(403,'account_inactive','Active current account required.');
  if(typeof command!=='string')return deny(400,'command_unknown','Unknown workflow command.');
@@ -282,13 +202,6 @@ export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,
     !permits(actor,'ccc.desk',...(scope.roleId==='mcm'?['clinical.mcm']:[]),...(command.startsWith('referral.')?['patient.view.basic']:[])))
   return deny(403,'permission_denied','Account permission does not allow this workflow.');
  if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return deny(400,'request_id_required','A request identifier is required.');
- // Recheck current role and patient scope before acknowledging a retry.
- if(command==='supply.order'||command==='supply.record'){
-  const order=command==='supply.record'?l.supply.find(r=>r.id===payload.id):null;
-  const patientId=command==='supply.order'?payload.patientId:order?.patientId;
-  if(!supplyRole(scope,actor,command==='supply.order'?'clinical.prescribe':'clinical.dispense')||!visiblePatient(patientId))
-   return deny(403,'supply_scope','A scoped clinical account is required for this example record.');
- }
  const old=l.receipts.find(r=>r.id===requestId);
  if(old)return old.actor===scope.userId&&old.command===command&&old.digest===digest?{ok:true,duplicate:true}:{...deny(409,'request_id_reused','Request identifier already used.')};
  if(l.receipts.length>=10000)return deny(503,'workflow_capacity','Workflow receipt storage is full.');
@@ -339,38 +252,6 @@ export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,
   if(patients.length!==1||patients[0].countyId!==entity.countyId||patients[0].areaId!==entity.areaId)return deny(409,'patient_scope_changed','The patient link or scope requires review.');
   if(entity.status!=='submitted')return deny(409,'referral_status','Only a submitted referral can be approved.');entity.status='approved';entity.approvedBy=scope.userId;entity.approvedAt=now;break;
  }
- case 'welfare.record': {
-  if(!welfareOfficer(scope,actor))return deny(403,'welfare_role','Welfare officer required.');
-  const owner=workflowTarget(scope,db,'contributor',payload.ownerId);
-  const type=String(payload.type??'').trim(),reference=String(payload.reference??'').trim(),currency=String(payload.currency??'').trim().toUpperCase();
-  const amount=String(payload.amount??'').trim();
-  if(!owner||!type||type.length>120||!reference||reference.length>200||!/^[A-Z]{3}$/.test(currency)||!/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/.test(amount))return deny(400,'welfare_fields','Choose an active contributor and enter a valid type, positive amount, currency and reference.');
-  const [whole,fraction='']=amount.split('.'),minor=Number(whole)*100+Number((fraction+'00').slice(0,2));
-  if(!Number.isSafeInteger(minor)||minor<1)return deny(400,'welfare_fields','Enter a positive amount with at most two decimal places.');
-  entity={id:id('welfare'),ownerId:owner.id,type,amountMinor:minor,currency,reference,recordedBy:scope.userId,recordedAt:now};
-  if(typeof entity.id!=='string'||!entity.id||l.welfare.some(row=>row.id===entity.id))return deny(503,'workflow_invalid','Workflow records require recovery.');
-  l.welfare.unshift(entity);break;
- }
- case 'supply.order': {
-  const patientId=payload.patientId,item=payload.item,reference=payload.reference,unit=payload.unit,quantity=payload.quantity;
-  if(payload.confirmSynthetic!==true||!nonempty(patientId,160)||!nonempty(item,200)||!nonempty(reference,200)||!nonempty(unit,60)||!Number.isSafeInteger(quantity)||quantity<1||quantity>1000000)
-   return deny(400,'supply_fields','Enter an example item, source reference, unit and positive whole quantity.');
-  entity={id:id('supply'),patientId,item,reference,unit,quantity,createdBy:scope.userId,createdAt:now,version:1,events:[]};
-  if(!nonempty(entity.id,160)||l.supply.some(r=>r.id===entity.id))return deny(503,'workflow_invalid','Workflow records require recovery.');
-  l.supply.unshift(entity);break;
- }
- case 'supply.record': {
-  entity=l.supply.find(r=>r.id===payload.id);
-  if(!entity)return deny(403,'supply_scope','A scoped clinical account is required for this example record.');
-  if(payload.version!==entity.version)return deny(409,'supply_version','The example order changed; refresh before recording another portion.');
-  const quantity=payload.quantity,note=payload.note;
-  const remaining=entity.quantity-entity.events.reduce((sum,e)=>sum+e.quantity,0);
-  if(payload.confirmSynthetic!==true||!Number.isSafeInteger(quantity)||quantity<1||quantity>remaining||typeof note!=='string'||note.length>500)
-   return deny(400,'supply_quantity','Enter a positive whole quantity no greater than the remaining example quantity.');
-  const event={id:id('supplyevent'),quantity,note,by:scope.userId,at:now};
-  if(!nonempty(event.id,160)||entity.events.some(e=>e.id===event.id))return deny(503,'workflow_invalid','Workflow records require recovery.');
-  entity.events.push(event);entity.version++;break;
- }
  case 'referral.legacy_link': {
   if(scope.roleId!=='mcm'||payload.confirm!==true)return deny(403,'referral_scope','A scoped case manager must confirm the patient link.');
   const rows=Array.isArray(db.cccReferrals)?db.cccReferrals:[],matches=rows.filter(r=>r&&typeof payload.id==='string'&&r.id===payload.id);
@@ -410,7 +291,7 @@ export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,
  case 'report.save': {
   const title=clean(payload.title,200),body=clean(payload.body,10000),recipientId=clean(payload.recipientId,150);
   if(!title||!body)return deny(400,'fields_required','Title and report content are required.');
-  if(recipientId && !workflowTarget(scope,db,'recipient',recipientId))return deny(400,'recipient_invalid','Select an active recipient.');
+  if(recipientId && !(db.users||[]).some(x=>active(x)&&x.id===recipientId&&x.id!==scope.userId))return deny(400,'recipient_invalid','Select an active recipient.');
   entity=payload.id?l.reports.find(r=>r.id===payload.id&&r.ownerId===scope.userId):null;
   if(payload.id&&!entity)return deny(404,'report_missing','Report unavailable.');
   if(entity && entity.version!==payload.version)return deny(409,'report_version','The draft changed; refresh before editing.');
@@ -420,7 +301,7 @@ export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,
  case 'report.publish': {
   entity=l.reports.find(r=>r.id===payload.id&&r.ownerId===scope.userId);if(!entity)return deny(404,'report_missing','Report unavailable.');
   if(entity.version!==payload.version)return deny(409,'report_version','The draft changed; refresh before publishing.');
-  if(!entity.recipientId || !workflowTarget(scope,db,'recipient',entity.recipientId))return deny(400,'recipient_invalid','Select an active recipient.');
+  if(!entity.recipientId || !(db.users||[]).some(x=>active(x)&&x.id===entity.recipientId))return deny(400,'recipient_invalid','Select an active recipient.');
   entity.publications.unshift({id:id('publication'),ownerId:scope.userId,recipientId:entity.recipientId,title:entity.title,body:entity.body,version:entity.version,publishedAt:now});break;
  }
  default:return deny(400,'command_unknown','Unknown workflow command.');

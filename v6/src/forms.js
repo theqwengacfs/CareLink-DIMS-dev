@@ -901,8 +901,11 @@ function formDoc(rec){
 
 function printDoc(title, html){
   html=reportProvenanceHTML()+html;
-  /* Keep the preview in the modal. The print controller creates a temporary
-     body-level copy only when printing actually starts, then clears it. */
+  /* The document is written once, into a body-level container that only
+     printing reveals. The modal shows the same markup for reading. */
+  let host=document.getElementById('printRoot');
+  if(!host){ host=document.createElement('div'); host.id='printRoot'; host.className='print-root'; document.body.appendChild(host); }
+  host.innerHTML=html;
   openModal({title, sub:'Printable document. Print or save as PDF; the console and its controls are excluded from the page.', wide:true, documentPreview:true,
     body:`<div class="print-area" id="printArea">${html}</div>`,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>

@@ -14,9 +14,14 @@ const OFFLINE_SIGNIN = (() => {
       const raw = localStorage.getItem(STORE_KEY);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
     } catch (_e) { return {}; }
   }
+  function writeAll(all) {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(all)); return true; }
+    catch (_e) { return false; }
+  }
+
   function policy(db) {
     const sec = (db && db.settings && db.settings.security) || {};
     const allow = sec.offlineSignIn !== false;
@@ -66,23 +71,28 @@ const OFFLINE_SIGNIN = (() => {
     return { ok:false, msg:'Secure offline sign-in is unavailable; connect to the shared service.' };
   }
 
-  /* Paused credentials must not have their lifetime silently extended. */
-  function touch(_username) { return false; }
-
-  // The legacy store is one shared localStorage document. A read/modify/write
-  // cannot be made atomic against older tabs, and parsing may discard unknown
-  // or duplicate data. Preserve it until an authorized removal/recovery
-  // workflow is designed; these methods do not claim a credential was erased.
-  function forget(_username) { return false; }
-  function forgetAll() { return false; }
-
-  function recordFor(username) {
+  /* Extend the shelf life after a successful online sign-in. */
+  function touch(username) {
     const all = readAll();
     const key = String(username || '').toLowerCase();
-    if (!Object.prototype.hasOwnProperty.call(all, key)) return null;
     const rec = all[key];
-    return rec && typeof rec === 'object' && typeof rec.digest === 'string' && rec.digest &&
-      typeof rec.salt === 'string' && rec.salt ? rec : null;
+    if (!rec) return false;
+    rec.lastOnlineAt = new Date().toISOString();
+    return writeAll(all);
+  }
+
+  function forget(username) {
+    const all = readAll();
+    const key = String(username || '').toLowerCase();
+    if (!all[key]) return false;
+    delete all[key];
+    return writeAll(all);
+  }
+  function forgetAll() { return writeAll({}); }
+
+  function recordFor(username) {
+    const rec = readAll()[String(username || '').toLowerCase()];
+    return rec && rec.digest && rec.salt ? rec : null;
   }
 
   function availability(username, db, now = Date.now()) {

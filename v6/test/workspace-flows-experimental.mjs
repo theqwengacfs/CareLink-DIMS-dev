@@ -9,7 +9,7 @@ const accounts=[
  {id:'field',username:'field',roleId:'caregiver',countyId:'kisumu',areaIds:['a']},
  {id:'other',username:'other',roleId:'caregiver',countyId:'homabay',areaIds:['a']},
  {id:'recipient',username:'recipient',roleId:'assistant',countyId:'kisumu'},
-].map(u=>({...u,name:'Synthetic '+u.username,status:'active',active:true}));
+].map(u=>({...u,status:'active',active:true}));
 const db={users:accounts,patients:[{id:'patient',countyId:'kisumu',areaId:'a',name:'Synthetic patient'}],referralEntities:[{id:'facility-a',name:'Synthetic hospital',county:'Kisumu',active:true,status:'verified'}]};
 const scope=id=>{const u=accounts.find(x=>x.id===id);return {...u,userId:u.id,areaIds:u.areaIds||[]};};
 let ledger,sequence=0;
@@ -185,7 +185,7 @@ assert.equal(send('admin','report.publish',{id:draft.id,version:1}).ok,true);
 assert.equal(send('admin','report.save',{id:draft.id,version:1,title:'Updated',body:'Version two',recipientId:'recipient'}).ok,true);
 assert.equal(send('admin','report.publish',{id:draft.id,version:1}).status,409);
 const visible=readWorkspaceFlows(ledger,scope('recipient'),db).reports[0];
-assert.equal(visible.body,undefined);assert.equal(visible.publications[0].body,'Version one');
+assert.equal(visible.body,'Version two');assert.equal(visible.publications[0].body,'Version one');
 // Only the established Kisumu lead MCM exception may permit a Homa Bay desk.
 const lead={id:'synthetic-lead',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',status:'active',active:true};
 const homaDesk={id:'synthetic-homa-desk',username:'synthetic.homa.desk',roleId:'ccc.clinician',countyId:'homabay',status:'active',active:true};

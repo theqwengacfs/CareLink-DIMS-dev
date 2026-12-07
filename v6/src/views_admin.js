@@ -257,7 +257,7 @@ function renderWorkPlans(user){
 function renderWelfare(user){
   if(!RBAC.has(user,'welfare.view')) return deniedPanel('welfare.view');
   // Do not show locally cached rows or imply that withheld data is zero.
-  return pageHead('Staff welfare','The legacy welfare register is unavailable pending privacy and policy review.','<button class="btn btn-sm btn-primary" data-act="shared-welfare-open">Open shared welfare records</button>')
+  return pageHead('Staff welfare','The legacy welfare register is unavailable pending privacy and policy review.')
     + `<div class="card"><div class="card-b"><div class="alert warn">${ic('lock',16)}<div><b>Welfare records unavailable</b><span class="small">Existing records are retained; this screen cannot establish contributions, balances or disbursements. Use the authorised welfare process. This pause does not remove earlier copies or provide contributor self-access.</span></div></div></div></div>`;
 }
 
@@ -557,7 +557,7 @@ function renderHealth(user){
 }
 
 function renderBackup(user){
-  if((typeof SYNC!=='undefined' && SYNC.sessionToken) || DB.db.meta?.backupHistoryUnavailable) return pageHead('Backup, validation and restore',
+  if(DB.db.meta?.backupHistoryUnavailable) return pageHead('Backup, validation and restore',
     'Shared browser backup copies are withheld because they may contain unscoped historical data. Stored copies have not been deleted. Creating, downloading, validating and restoring hosted copies is paused pending a server-controlled backup service.', '')
     + card('Shared backup history unavailable', '<p class="small">No conclusion can be drawn here about whether recoverable backups exist. Previously downloaded copies and cached data are not revoked.</p>');
   const b = DB.db.settings.backup;

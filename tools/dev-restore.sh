@@ -1,32 +1,49 @@
 #!/usr/bin/env bash
-# Read-only sandbox recovery diagnostic. This script deliberately does not
-# reset, switch branches, fetch, install, stash, clean, or alter the checkout.
+# Restore this checkout after a sandbox reset.
+#
+# The sandbox re-clones the repository to the branch's BASE commit and drops
+# node_modules. The working tree still holds the newest files, but HEAD points
+# at the base, so every file looks modified against a stale index and every npm
+# script fails.
+#
+# The repair is a *mixed* reset to the pushed branch tip: that moves HEAD and
+# the index and leaves the working tree exactly as it is, so nothing uncommitted
+# can be lost. This is why the script does not need to refuse on a dirty tree -
+# it never writes to it.
+#
+#   bash tools/dev-restore.sh
 set -euo pipefail
 
-if [ "$#" -ne 0 ]; then
-  echo "This diagnostic accepts no branch or reset target; it never changes HEAD." >&2
-  exit 2
-fi
+BRANCH="${1:-arena/64bdf6d9-carelink-dims-dev}"
 cd "$(dirname "$0")/.."
-export GIT_OPTIONAL_LOCKS=0
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "Not inside a Git working tree; no changes were made." >&2
-  exit 1
-fi
-branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || printf '(detached)')
-head=$(git rev-parse --verify --short HEAD 2>/dev/null || printf '(unborn)')
-main=$(git rev-parse --verify --short refs/remotes/origin/main 2>/dev/null || printf '(not locally available)')
-status=$(git status --porcelain=v1 --untracked-files=all)
-printf 'Read-only checkout diagnostic\nbranch: %s\nHEAD: %s\nlocally known origin/main: %s\n' "$branch" "$head" "$main"
-if [ -n "$status" ]; then
-  echo "Workspace: tracked or untracked changes exist. Preserve them before any reconciliation."
+
+echo "== fetching $BRANCH and main =="
+git fetch origin "$BRANCH" main
+
+TIP="$(git rev-parse "origin/$BRANCH")"
+BEFORE_REAL="$(git diff --stat "$TIP" -- . | tail -1 || true)"
+
+# A mixed reset moves HEAD and the index only. The working tree is untouched,
+# so any genuinely uncommitted file is still there afterwards and shows up in
+# the final report for the operator to deal with.
+echo "== moving HEAD and index to $(git rev-parse --short "$TIP") (--mixed, working tree untouched) =="
+git reset --mixed "$TIP" >/dev/null
+
+if [ ! -d node_modules ] || [ ! -d node_modules/.package-lock.json ] || [ ! -d node_modules/fake-indexeddb ]; then
+  echo "== installing dependencies (node_modules missing or incomplete) =="
+  npm ci
 else
-  echo "Workspace: no tracked or untracked changes reported."
+  echo "== node_modules present =="
 fi
-if [ -d node_modules ]; then
-  echo "Dependencies: node_modules exists; completeness was not checked."
-else
-  echo "Dependencies: node_modules is absent; installation was not attempted."
+
+echo
+echo "branch   $(git branch --show-current)"
+echo "HEAD     $(git rev-parse --short HEAD)"
+echo "main     $(git rev-parse --short origin/main)"
+echo "modified $(git status --porcelain | grep -v '^??' | wc -l) tracked file(s) vs HEAD"
+echo "untracked $(git status --porcelain | grep -c '^??' || true) path(s)"
+if [ -n "$BEFORE_REAL" ]; then
+  echo "note: $BEFORE_REAL"
 fi
-echo "Ignored files and credentials are not inventoried; no fetch, reset, install, stash, clean, or merge was performed."
-echo "Consult the preservation and reconciliation documentation before taking further action."
+echo
+echo "If 'modified' is non-zero, those are real uncommitted edits - review them before committing."

@@ -68,11 +68,7 @@ async function hostProbe(){
 /* Entry-point state comes from the same health document on every client.  A
    hosted browser with no health answer is pending/fail-closed, never a new
    demo installation. */
-function setupOutcomeUnconfirmed(){
-  return typeof PROD_SETUP !== 'undefined' && PROD_SETUP._setupUnconfirmed === true;
-}
 function hostedEntryPending(){
-  if(setupOutcomeUnconfirmed()) return true;
   if(typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const isNative = typeof location !== 'undefined' && (
     location.protocol === 'capacitor:' ||
@@ -154,13 +150,66 @@ function downloadText(name, text, mime='text/plain'){
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
 }
 
-/* Shared demo bootstrap is paused. Never seed, overwrite or restore a local
-   document around a network request: either side could contain unsaved work.
-   Isolated synthetic preview is a separate in-memory mechanism. */
+/* Activate the synthetic evaluation set only before the host is commissioned.
+   A globally activated host is a hard boundary, not merely a hidden button:
+   never seed the browser first and then discover that the server refused the
+   bootstrap, because that would leave a convincing local demo beside live data. */
 async function activateFullDemoDataset(){
-  if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())
-    throw new Error('Demonstration data is locked after global activation.');
-  throw new Error('Demonstration data is locked; no local or shared bootstrap was started.');
+  if(!DB.db) DB.load();
+  const globallyActivated = () => typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
+  if(globallyActivated()) throw new Error('Demonstration data is locked after global activation.');
+  if(commissionedEntryActive()) throw new Error('Demonstration data is locked on this commissioned online installation.');
+
+  let host = (typeof APPX !== 'undefined' && APPX.host) || null;
+  if(typeof SYNC !== 'undefined' && SYNC.available()){
+    /* Probe before touching the local document.  A commissioned host is not an
+       evaluation target, even if it has not completed global activation yet. */
+    const probed = await hostProbe();
+    if(!probed) throw new Error('The shared online source could not be verified; demonstration data was not loaded locally.');
+    host = probed; APPX.host = probed; SYNC.server = probed;
+    if(host.globallyActivated || host.demoDisabled){
+      throw new Error('Demonstration data is locked after global activation.');
+    }
+    if(host.setup){
+      throw new Error('Demonstration bootstrap is locked on this commissioned online installation.');
+    }
+  }
+
+  const previousRaw = JSON.stringify(DB.db);
+  const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
+  try{
+    const count = DB.seedSynthetic({ patients:DEMO_REGISTER.patients, mustChange:false });
+    if(typeof SYNC !== 'undefined' && SYNC.available()){
+      let r;
+      try{
+        r = await SYNC._json('api/public/demo-bootstrap', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ db: DB.db })
+        });
+      }catch(e){
+        throw new Error('The shared online source could not be reached; demonstration data was not loaded locally.');
+      }
+      if(!r || !r.ok || (r.body && r.body.skipped)){
+        if(r && r.body && r.body.globallyActivated){
+          APPX.host = Object.assign({}, host || {}, { globallyActivated:true, demoDisabled:true });
+        }
+        throw new Error((r && r.body && r.body.error) || 'The online source refused demonstration bootstrap.');
+      }
+      const refreshed = await hostProbe();
+      if(!refreshed || refreshed.demoMode !== true){
+        throw new Error('The online demonstration state could not be verified; no local demo success is being claimed.');
+      }
+      APPX.host = refreshed; SYNC.server = refreshed; SYNC.rev = refreshed.rev || 0;
+    }
+    return count;
+  }catch(e){
+    /* Roll back the local seed on a server-side lock/refusal.  The previous
+       document may contain real unsynchronised work and must not be lost. */
+    try{ DB.db = JSON.parse(previousRaw); Store.set(DB.KEY, previousRaw); }catch(_e){}
+    if(typeof APPX !== 'undefined') APPX.dirty = previousDirty;
+    throw e;
+  }
 }
 
 /* Foundation-confirmed organisation display; does not grant RBAC capabilities. */
@@ -486,7 +535,7 @@ function renderLogin6(){
       <button class="linkbtn" data-act="login-tab" data-tab="request" type="button">Request county account</button>
       <button class="linkbtn" data-act="login-tab" data-tab="forgot" type="button">Forgotten password?</button>
       <button class="linkbtn" data-act="open-dpa-statement" type="button">Kenya DPA (2019) Notice</button>
-      ${!trialEntryActive() && !isActivated && !commissionedEntryActive() && !hostedEntryPending() ? `<button class="linkbtn" data-act="goto-onboard" type="button">First-run online setup</button>` : ''}
+      ${!trialEntryActive() && !isActivated && !commissionedEntryActive() ? `<button class="linkbtn" data-act="goto-onboard" type="button">First-run online setup</button>` : ''}
     </div>`;
 
   const allUsers = (DB.db && DB.db.users && DB.db.users.length) ? DB.db.users : [];
@@ -623,7 +672,7 @@ function renderLogin6(){
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
         ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
           <b>This account is open on another browser</b>
-          <div class="xs">Only one browser may hold an account at a time. Taking over revokes the earlier session; that window may not notice until it reconnects. Unsaved work there may be lost or may not be retained. If possible, return to that window and preserve or save its work before continuing.</div>
+          <div class="xs">Only one browser may hold an account at a time. If that window is yours, take the account over here now — the other window is signed out immediately and anything it had typed but not yet saved is held for it.</div>
           <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
             <button class="btn btn-xs btn-primary" type="button" data-act="login-takeover">${ic('logout',12)} Sign out the other browser and continue</button>
             <button class="btn btn-xs btn-ghost" type="button" data-act="login-conflict-dismiss">Not me — cancel</button>
@@ -680,9 +729,6 @@ function renderMustChange(){
 /* ------------------------------------------------------------ first run */
 function renderOnboarding6(){
   const isActivated = typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
-  if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP._setupUnconfirmed){
-    return `<div class="lg6 one"><main class="lg6-panel"><div class="lg6-card"><h2>Setup outcome unconfirmed</h2><p class="lg-note">Keep this device's data intact. The shared installation may already have accepted setup. Arrange authorized review of the shared state before retrying.</p><button class="btn btn-ghost" data-act="goto-landing" type="button">Front page</button></div></main></div>`;
-  }
   const demoBlocked = demoEntryBlocked();
   const hostedSetup = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
   /* Deep links and stale rendered actions must not bypass the same lock used by
@@ -826,7 +872,6 @@ Object.assign(ACTIONS, {
   'goto-landing': () => { APPX.screen='landing'; LOGIN6.error=''; render(); window.scrollTo({top:0}); },
   'goto-architecture': () => { APPX.screen='architecture'; LOGIN6.error=''; render(); window.scrollTo({top:0}); },
   'goto-onboard': () => {
-    if(setupOutcomeUnconfirmed()) { APPX.screen='onboard'; return render(); }
     if ((typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) || commissionedEntryActive()) {
       APPX.screen='login'; LOGIN6.tab='signin';
       LOGIN6.notice = 'This shared online installation is already commissioned. Sign in with your issued account; first-run setup is not available on this client.';
@@ -837,9 +882,12 @@ Object.assign(ACTIONS, {
     render(); window.scrollTo({top:0});
   },
 
-  /* A stale demo action must not reset an in-flight setup or sign-in. */
+  /* Works everywhere (PC, Tablet, Onboarding, Sign-In, Settings) in one tap */
   'load-demo': () => {
-    return toast('Demonstration accounts unavailable', 'The Chief System Administrator must commission this installation before any role accounts are issued. No setup or session was changed.', 'info');
+    LOGIN6.busy = false; ONB.busy = false; LOGIN6.tab = 'signin';
+    APPX.screen = 'login';
+    toast('Demonstration accounts unavailable', 'The Chief System Administrator must commission this installation before any role accounts are issued.', 'info');
+    render();
   },
 
   'ob-seed': d => {
@@ -953,11 +1001,67 @@ Object.assign(ACTIONS, {
   'forget-offline-device': () => {
     const u = String(LOGIN6.usernameDraft || '').trim();
     if(!u) return toast('Nothing to forget','Type the account name first.','warn');
-    return toast('Removal paused', 'No stored credential was removed by this action. Secure offline sign-in remains unavailable; arrange authorized device review for removal.', 'warn');
+    OFFLINE_SIGNIN.forget(u);
+    toast('Credential removed','This device will no longer offer an offline sign-in for that account.','ok');
+    render();
   },
   'login-offline-device-mode': async () => {
-    // No local credentials, account provisioning, demo seed or sync transition.
-    return toast('Offline Evaluation Locked', 'Secure offline sign-in is unavailable. No device data or session was changed.', 'warn');
+    if (demoEntryBlocked()) {
+      return toast('Offline Evaluation Locked', 'This installation is globally activated and requires the shared online KV store.', 'err');
+    }
+    const typedUser = String((($('#lg-u') || {}).value) || LOGIN6.usernameDraft || 'director').trim().toLowerCase();
+    if (typeof SYNC !== 'undefined') {
+      clearTimeout(SYNC._timer);
+      if (SYNC.stopPolling) SYNC.stopPolling();
+      if (SYNC.storeToken) SYNC.storeToken(null);
+      SYNC.deviceOnlyOverride = true;
+      SYNC.state = 'device';
+      SYNC.message = 'Offline/static mode — local records only';
+      SYNC.bump();
+    }
+    if (!(DB.db && Array.isArray(DB.db.patients) && DB.db.patients.length >= 100)) {
+      DB.seedSynthetic({ patients: DEMO_REGISTER.patients, mustChange: false });
+    } else if (DB.db && Array.isArray(DB.db.users)) {
+      DB.db.users.forEach(u => {
+        if (u && !u.hash) {
+          u.salt = u.salt || newSalt();
+          u.hash = strongHash('LOMAMO2026', u.salt);
+          u.status = 'active';
+          u.active = true;
+          u.mustChange = false;
+        }
+      });
+    }
+    const users = (DB.db && Array.isArray(DB.db.users)) ? DB.db.users : [];
+    const target = users.find(u =>
+      String(u.username || '').toLowerCase() === typedUser ||
+      String(u.email || '').toLowerCase() === typedUser ||
+      String(u.roleId || '').toLowerCase() === typedUser
+    ) || users.find(u => u.username === 'director') || users[0];
+    if (!target) {
+      return toast('No Local Account Found', 'Could not provision local evaluation accounts.', 'err');
+    }
+    if (!target.hash || !target.salt) {
+      target.salt = newSalt();
+      target.hash = strongHash('LOMAMO2026', target.salt);
+    }
+    target.mustChange = false;
+    target.mustChangePassword = false;
+    target.status = 'active';
+    target.active = true;
+    const localRes = AUTH.login(target.username, 'LOMAMO2026');
+    if (!localRes.ok) {
+      LOGIN6.error = '';
+      LOGIN6.notice = `Switched this tab to Offline Device Mode (${num(DEMO_REGISTER.patients)} patients). Sign in with demonstration password LOMAMO2026 (e.g. ${target.username}).`;
+      return render();
+    }
+    LOGIN6.error = '';
+    LOGIN6.busy = false;
+    APPX.screen = 'app';
+    SESSION.start();
+    NAVH.reset(); NAVH.push('home', {}); APPX.view = 'home'; APPX.params = {};
+    render();
+    toast('Offline Device Console Opened', `Signed in as ${target.jobTitle || target.name} on this device only while Cloud KV is offline.`, 'warn');
   },
   'ob-retry-host': async () => {
     ONB.busy = true; ONB.error = ''; render();
@@ -1147,16 +1251,16 @@ Object.assign(FORMS, {
         render();
         if(typeof SYNC!=='undefined' && SYNC.sessionToken) SYNC.startPolling();
         // Legacy device credentials are preserved, but are not created or renewed.
-        /* The earlier token is retired on the server. Its browser may still
-           display the old workspace until it notices, and unsaved work is not
-           guaranteed to be retained. */
+        /* One live client per account: if this sign-in retired an earlier window,
+           the person who just signed in should know the other window is closed,
+           rather than discovering it there later. */
         if(res.offline && LOGIN6.offlineNotice && typeof toast==='function'){
           toast(LOGIN6.offlineNotice.title, LOGIN6.offlineNotice.body, 'warn');
         }
         if(!res.offline) LOGIN6.offlineNotice = null;
         if(res.supersededClient && typeof toast==='function'){
-          toast('Earlier session revoked',
-            'The other window may not notice until it reconnects. Its unsaved work may not be retained.', 'warn');
+          toast('Earlier window signed out',
+            'This account is only open here now. The previous browser window was signed out.', 'info');
         }
       } else if(res.code === 'session_conflict' && res.canTakeover){
         /* The account is open on another browser. Say so once, plainly, and offer

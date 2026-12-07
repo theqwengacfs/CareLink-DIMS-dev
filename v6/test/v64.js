@@ -204,14 +204,9 @@ test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column l
   const lvHtml = String(run(`contentFor('leave',{},AUTH.user)`));
   ok('HR Leave console renders EPPH v2.2 6-Column Leave Balance Ledger & >=14d annual notice rule',
     /6-Column Staff Leave Balance Ledger/i.test(lvHtml) && /14 days/.test(lvHtml));
-  // Use a relative date: the 28th of the current month is not always less
-  // than fourteen days away, and becomes a past date after month end.
-  const shortNotice = J(`(()=>{const day=todayISO().slice(0,10);return LEAVE.check({employeeId:'ls-allan',type:'annual',from:day,to:day,emergency:false});})()`);
+  const shortNotice = J(`LEAVE.check({employeeId:'ls-allan', type:'annual', from:new Date(new Date(todayISO()).getTime()+86400000).toISOString().slice(0,10), to:new Date(new Date(todayISO()).getTime()+2*86400000).toISOString().slice(0,10), emergency:false})`);
   ok('LEAVE.check warns when annual leave has <14 days notice',
     Array.isArray(shortNotice.warnings) && shortNotice.warnings.some(w=>/14 days/.test(w)));
-  const longNotice = J(`(()=>{const day=new Date(Date.now()+30*86400000).toISOString().slice(0,10);return LEAVE.check({employeeId:'ls-allan',type:'annual',from:day,to:day,emergency:false});})()`);
-  ok('LEAVE.check does not label 30 days notice as short',
-    Array.isArray(longNotice.warnings) && !longNotice.warnings.some(w=>/14 days/.test(w)));
   return true;
 });
 

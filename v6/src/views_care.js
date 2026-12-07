@@ -24,13 +24,12 @@ function renderCare(user){
   });
 
   return `${pageHead('Care centre', 'Homestay and respite care, separated from the hospital workflow and from clinical records.',
-      RBAC.has(user,'care.log') && !CARE.recordsPaused()?`<button class="btn btn-primary btn-sm" data-act="care-log">${ic('plus',15)} Record daily care</button>`:'')}
-    ${CARE.recordsPaused()?`<div class="alert warn"><b>Online care entries are paused.</b> Existing records may be incomplete or withheld; do not use these counts as proof of care or safeguarding status. Use established safeguarding escalation channels.</div>`:''}
+      RBAC.has(user,'care.log')?`<button class="btn btn-primary btn-sm" data-act="care-log">${ic('plus',15)} Record daily care</button>`:'')}
     <div class="grid g4" style="margin-bottom:16px">
       ${kpi('Beds occupied', `${occ.occupied}<span class="small muted"> of ${occ.beds}</span>`, `${occ.rate}% occupancy`, '', 'bed')}
       ${kpi('Residents', residents.length, 'Receiving residential or respite care', '', 'users')}
       ${kpi('Daily records today', todayLogs.length, `Across ${shifts.filter(s=>s.done).length} of 3 shifts`, todayLogs.length?'':'warn', 'clipboard')}
-      ${kpi('Visible open incidents', RBAC.has(user,'care.incident')?openIncidents.length:'—', 'Scoped records only; not a complete register', openIncidents.length?'crit':'warn', 'shield')}
+      ${kpi('Open incidents', openIncidents.length, openIncidents.length?'Requires safeguarding follow-up':'None open', openIncidents.length?'crit':'ok', 'shield')}
     </div>
 
     <div class="grid g2" style="margin-bottom:16px">
@@ -80,9 +79,9 @@ function renderCare(user){
         {label:'Type', render:i=>esc(i.type)},
         {label:'Severity', render:i=>badge(titleCase(i.severity), i.severity==='high'||i.severity==='serious'?'b-crit':i.severity==='moderate'?'b-warn':'b-neutral')},
         {label:'Status', render:i=>badge(titleCase(i.status), i.status==='open'?'b-warn':'b-ok')},
-        {label:'', cls:'right', render:i=>i.status==='open' && !CARE.recordsPaused()?`<button class="btn btn-ghost btn-sm" data-act="care-incident-close" data-id="${i.id}">Close</button>`:''}
-      ], incidents) : emptyState('No visible incidents','This scoped view does not establish that no incidents exist.','shield'),
-      {sub:'Restricted scoped view; historical records may be withheld.', actions:CARE.recordsPaused()?'':`<button class="btn btn-ghost btn-sm" data-act="care-incident">${ic('plus',14)} Report incident</button>`})}</div>`:''}
+        {label:'', cls:'right', render:i=>i.status==='open'?`<button class="btn btn-ghost btn-sm" data-act="care-incident-close" data-id="${i.id}">Close</button>`:''}
+      ], incidents) : emptyState('No incidents recorded','Safeguarding entries are restricted to roles with care incident authority.','shield'),
+      {sub:'Restricted register. Reading or writing an entry is auditable.', actions:`<button class="btn btn-ghost btn-sm" data-act="care-incident">${ic('plus',14)} Report incident</button>`})}</div>`:''}
   `;
 }
 
@@ -97,8 +96,7 @@ function renderCareResident(user, params){
 
   return `${pageHead('Care centre · '+r.patient.code, `Bed ${r.bedId.replace('bed-','B')} · admitted ${r.admittedAt.slice(0,10)} · key worker ${userName(r.keyWorker)}`,
       `<button class="btn btn-ghost btn-sm" data-act="go" data-v="patient" data-id="${r.patientId}">Patient record</button>
-       ${RBAC.has(user,'care.log') && !CARE.recordsPaused()?`<button class="btn btn-primary btn-sm" data-act="care-log" data-id="${r.id}">${ic('plus',14)} Daily entry</button>`:''}`)}
-    ${CARE.recordsPaused()?`<div class="alert warn"><b>Online care entries are paused.</b> Existing records may be incomplete or withheld; use established safeguarding escalation channels.</div>`:''}
+       ${RBAC.has(user,'care.log')?`<button class="btn btn-primary btn-sm" data-act="care-log" data-id="${r.id}">${ic('plus',14)} Daily entry</button>`:''}`)}
     <div class="grid g4" style="margin-bottom:16px">
       ${kpi('Mobility', esc(r.mobility), 'Recorded at admission', '', 'activity')}
       ${kpi('Diet', esc(r.diet), 'Current support', '', 'heart')}
@@ -138,13 +136,13 @@ function renderCareResident(user, params){
         {label:'Ate', render:l=>esc(l.eaten)},
         {label:'Mood', render:l=>esc(l.mood)},
         {label:'By', render:l=>esc(userName(l.by))}
-      ], logs) : emptyState('No visible entries','Records may be withheld or incomplete.','clipboard'))}
+      ], logs) : emptyState('No entries','Record the first daily entry.','clipboard'))}
       ${RBAC.has(user,'care.incident')? card('Incidents for this resident', incs.length? incs.map(i=>
         `<div style="padding:10px 0;border-bottom:1px solid var(--line-2)">
           <div class="spread"><b class="small">${esc(i.type)}</b>${badge(titleCase(i.status), i.status==='open'?'b-warn':'b-ok')}</div>
           <div class="xs muted" style="margin-top:3px">${esc(i.at.slice(0,10))} · ${esc(i.severity)} · reported by ${esc(userName(i.reportedBy))}</div>
           <div class="small" style="margin-top:4px">${esc(i.actions)}</div>
-        </div>`).join('') : emptyState('No visible incidents','Records may be withheld or incomplete.','shield')) : ''}
+        </div>`).join('') : emptyState('No incidents','Nothing recorded for this resident.','shield')) : ''}
     </div>
     ${!plan? `<div class="alert warn" style="margin-top:14px">${ic('alert',16)}<div><b>Care plan missing</b>
       <span class="small">A patient in the care centre must have an initial care plan. This appears in the data-quality report until it is recorded.</span></div></div>`:''}
@@ -156,8 +154,7 @@ function renderCareIncidents(user){
   const incs = CARE.incidents(user);
   const residents = CARE.residents(user);
   return `${pageHead('Safeguarding register','Incidents in the care centre, restricted to roles with safeguarding authority.',
-      CARE.recordsPaused()?'':`<button class="btn btn-primary btn-sm" data-act="care-incident">${ic('plus',15)} Report incident</button>`)}
-    ${CARE.recordsPaused()?`<div class="alert warn"><b>Online safeguarding entries are paused.</b> This scoped register may be incomplete; use established safeguarding escalation channels.</div>`:''}
+      `<button class="btn btn-primary btn-sm" data-act="care-incident">${ic('plus',15)} Report incident</button>`)}
     ${card('Register', table([
       {label:'When', render:i=>esc(i.at.slice(0,10))},
       {label:'Resident', render:i=>esc((residents.find(r=>r.id===i.residentId)||{}).patient?.code||'-')},
@@ -165,8 +162,8 @@ function renderCareIncidents(user){
       {label:'Severity', render:i=>badge(titleCase(i.severity), ['high','serious'].includes(i.severity)?'b-crit':i.severity==='moderate'?'b-warn':'b-neutral')},
       {label:'Action taken', render:i=>`<span class="small">${esc(i.actions)}</span>`},
       {label:'Status', render:i=>badge(titleCase(i.status), i.status==='open'?'b-warn':'b-ok')},
-      {label:'', cls:'right', render:i=>i.status==='open' && !CARE.recordsPaused()?`<button class="btn btn-ghost btn-sm" data-act="care-incident-close" data-id="${i.id}">Close</button>`:''}
-    ], incs), {sub:'Scoped records only; access to this view is not individually audited.'})}
+      {label:'', cls:'right', render:i=>i.status==='open'?`<button class="btn btn-ghost btn-sm" data-act="care-incident-close" data-id="${i.id}">Close</button>`:''}
+    ], incs), {sub:'Reading this register is recorded. Entries cannot be deleted, only closed with a resolution.'})}
     <div class="note" style="margin-top:14px">${ic('info',14)}<span>This register supports safeguarding practice. It is not a substitute for the organisation's approved safeguarding policy, which must be adopted before production use.</span></div>`;
 }
 

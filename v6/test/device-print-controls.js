@@ -46,7 +46,7 @@ const {run:docRun,ctx:docCtx}=makeCtx();let printRoot=null;
 docCtx.document.getElementById=id=>id==='printRoot'?printRoot:null;
 docCtx.document.body.appendChild=node=>{if(node.id==='printRoot')printRoot=node;};
 docRun(`openModal=opts=>globalThis.printOptions=opts;modalStack=[{querySelector:s=>s==='.print-area'?{innerHTML:'<p>Synthetic selected document</p>'}:null}];PRINT_CONTROL.open('document')`);
-assert.equal(docRun('PRINT_CONTROL.source'),'document');assert.equal(printRoot,null,'opening print settings does not retain a hidden document copy');
+assert.equal(docRun('PRINT_CONTROL.source'),'document');assert.match(printRoot.innerHTML,/Synthetic selected document/);
 assert.equal(docRun('printOptions.sub'),'Selected document');
 run('PRINT_CONTROL.open("workspace")');
 assert.ok(ctx.document.querySelector('#root'));

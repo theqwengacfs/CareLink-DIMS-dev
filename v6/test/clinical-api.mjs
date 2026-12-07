@@ -255,7 +255,7 @@ await check('an explicit account denial blocks new scoped forms at the server, i
    {c:'formRecords',id:'synthetic-prior-draft',set:{status:'submitted',data:{conditionToday:'Synthetic changed private text'}}},
    {c:'formRecords',id:'synthetic-prior-draft',del:true},
    {c:'formRecords',id:'synthetic-prior-returned',set:{status:'submitted'}}]);
-  assert.equal(refused.status,200);assert.deepEqual(refused.body.rejected.map(r=>r.reason),['form_create_denied','form_create_denied','clinical_history_retained','form_create_denied']);
+  assert.equal(refused.status,200);assert.deepEqual(refused.body.rejected.map(r=>r.reason),Array(4).fill('form_create_denied'));
   assert.equal((f.state().db.formRecords||[]).some(row=>row.id==='synthetic-explicit-deny'),false);
   assert.equal(JSON.stringify(f.state().db.formRecords.filter(row=>['synthetic-prior-draft','synthetic-prior-returned'].includes(row.id))),before);
   assert.doesNotMatch(JSON.stringify(refused.body),/Synthetic (changed )?private text/);

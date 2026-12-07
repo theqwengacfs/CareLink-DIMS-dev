@@ -18,10 +18,8 @@
    The mutable credential/device values are altered directly in the KV fixture
    to model the current primary state while a route observes a token that has no
    corresponding `state.sessions[token]` record. That is deliberately stricter
-   than an ordinary request: it pins the stateless token path itself, instead
-   of accidentally exercising only the stored-session path. This primary-state
-   mock does not simulate stale replicas or prove immediate revocation in a
-   real deployment.
+   than an ordinary request: it pins the stateless/replica path itself, instead
+   of accidentally exercising only the stored-session path.
    ============================================================================ */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

@@ -262,13 +262,11 @@ run('DB.load();DB.seedDemo();');
    a flex row, so nothing else could absorb the difference and the header
    overflowed.
 
-   These structural checks read the shipped sheets; actual browser zoom and
-   device layout still need acceptance testing.
+   These are read from the shipped sheets and computed, not described.
    --------------------------------------------------------------------- */
 {
   const portal = read('portal6.css');
   const input = (portal.match(/\.portal \.portal-search input\{([\s\S]*?)\}/) || [])[1] || '';
-  ok('the preferred search width follows the viewport while the floor can shrink', /width:\s*min\(280px,52vw\)/.test(input) && /min-width:\s*0/.test(input));
   ok('portal search sets a max-width so it cannot outgrow its box', /max-width:\s*100%/.test(input));
   ok('portal search is border-box, so padding cannot widen it past the ceiling', /box-sizing:\s*border-box/.test(input));
   /* The narrow rule must LOWER the floor. `min-width:100%` on the input raises

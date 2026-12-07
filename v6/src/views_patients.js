@@ -91,20 +91,18 @@ function renderHome(user, options = {}){
 }
 
 function cccClinicianHome(user, st){
-  const canPatients=RBAC.has(user,'patient.list');
-  const canRequests=canPatients||['hosp.request.create','hosp.request.review','hosp.request.assign','hosp.visit.record','hosp.receipt.review','hosp.close'].some(c=>RBAC.has(user,c));
-  const ps = canPatients ? repo.patientList(user) : [];
-  const reqs = canRequests ? repo.requests(user) : [];
+  const ps = repo.patientList(user);
+  const reqs = repo.requests(user);
   const openReqs = reqs.filter(r => !['closed','rejected'].includes(r.status));
   return [
-    kpi('Facility-linked patients', canPatients?num(ps.length):'Unavailable', user.facility || countyName(user.countyId), 'info', 'users'),
-    kpi('Open hospital requests', canRequests?num(openReqs.length):'Unavailable', 'Hospital request register', canRequests&&openReqs.length ? 'warn' : 'info', 'hospital'),
-    kpi('Active on home follow-up', canPatients?num(st.active || ps.filter(p=>p.status==='active').length):'Unavailable', 'Joint adherence continuum', 'info', 'heart'),
+    kpi('Facility-linked patients', num(ps.length), user.facility || countyName(user.countyId), 'info', 'users'),
+    kpi('Open CCC / referral cases', num(openReqs.length), 'Bidirectional feedback queue', openReqs.length ? 'warn' : 'ok', 'hospital'),
+    kpi('Active on home follow-up', num(st.active || ps.filter(p=>p.status==='active').length), 'Joint adherence continuum', 'ok', 'heart'),
     kpi('Clinical privacy', 'Review needed', 'Hosted sensitive-field isolation unverified', 'warn', 'shield'),
-    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">The shared workflow records referrals and MCM review. Earlier referral history and external feedback remain separate and unavailable.</p>
+    card('Bidirectional CCC / PSC Referral Desk', `<p class="small">Referral submission, feedback and history are paused pending clinical and privacy review. Use the authorised alternative process.</p>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
-        <button class="btn btn-sm btn-primary" data-act="shared-referrals-open">${ic('hospital',14)} Open referral workflow</button>
-        <button class="btn btn-sm btn-ghost" data-act="go" data-v="cccdesk">${ic('clipboard',14)} CCC / PSC desk</button>
+        <button class="btn btn-sm btn-primary" data-act="go" data-v="cccdesk">${ic('hospital',14)} Open CCC / PSC Referral Desk</button>
+        <button class="btn btn-sm btn-ghost" data-act="go" data-v="requests">${ic('clipboard',14)} Referral Requests (${num(openReqs.length)})</button>
       </div>`)
   ];
 }
@@ -626,9 +624,7 @@ function leadershipHome(user,st){
       const critQ = ex.quality.filter(i=>i.level==='crit');
       if(critQ.length) items.push({l:'critical',t:`${critQ.length} critical data-integrity findings`,d:'Route to the responsible department for correction; audit retains the trail.'});
       const approvals = DB.db.approvals.filter(a=>a.status==='pending');
-      if(approvals.length) items.push(typeof SYNC!=='undefined' && SYNC.sessionToken
-        ? {l:'warn',t:`${approvals.length} legacy approval request(s) require review`,d:'Hosted approvals are paused. Retained signatures have not been independently verified and cannot authorize an operation.'}
-        : {l:'warn',t:`${approvals.length} dual-approval request(s) awaiting a second signature`,d:'Full-database export and restoration require two independent approvals.'});
+      if(approvals.length) items.push({l:'warn',t:`${approvals.length} dual-approval request(s) awaiting a second signature`,d:'Full-database export and restoration require two independent approvals.'});
       const unverified = DB.db.referralEntities.filter(e=>e.status!=='verified').length;
       if(unverified) items.push({l:'info',t:`${unverified} referral entities not yet verified`,d:'Unrecognised referral sources are flagged, never auto-approved.'});
       if(!items.length) items.push({l:'ok',t:'No matters escalated',d:'Counties are operating within the current control threshold.'});

@@ -493,8 +493,11 @@ const PRINT_CONTROL = {
     }
     if(source==='workspace'&&typeof APPX!=='undefined'&&APPX.view==='report'&&!report)
       return toast('Report not available','Open an authorized report before printing.','warn');
-    // Keep the selected document in its modal until the device print dialog
-    // is actually requested. Cancelling print settings leaves no hidden copy.
+    if(visible&&visible.innerHTML){
+      let host=document.getElementById('printRoot');
+      if(!host){host=document.createElement('div');host.id='printRoot';host.className='print-root';document.body.appendChild(host);}
+      host.innerHTML=visible.innerHTML;
+    }
     this.source=documentReady?'document':'workspace';
     this.printDocument=visible||report||null;
     openModal({title:'Print centre',sub:report?'Report only':documentReady?'Selected document':'Current workspace',narrow:true,stack:true,

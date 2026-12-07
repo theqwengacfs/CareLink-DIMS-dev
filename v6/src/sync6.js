@@ -163,21 +163,6 @@ const SYNC = {
     this.message='Sync is paused because earlier work is unconfirmed or cannot be checked. Some changes may already be on the shared source. Keep this page and browser data; newer changes may be lost if this page closes. Contact an authorized administrator.';
     this.bump();
   },
-  pauseRevisionAhead(){
-    // Best-effort tab warning only. It is not a backup or rollback proof.
-    this.markTransitionReview();
-    this.pendingRemote=true;
-    this.state='error';
-    this.message='The shared revision is behind this device. Sync is paused; keep this page and browser data and contact an authorized administrator. Closing the page may lose unconfirmed work.';
-    this.bump();
-  },
-  pauseRevisionUnverified(){
-    this.markTransitionReview();
-    this.pendingRemote=true;
-    this.state='error';
-    this.message='The shared revision response could not be verified. Sync is paused; keep this page and browser data and contact an authorized administrator. Closing the page may lose unconfirmed work.';
-    this.bump();
-  },
 
   /* A provider quota cannot recover through a fast-pack/page/write retry.
      Keep failures (never data or authorization) during a short retry window.
@@ -493,13 +478,6 @@ const SYNC = {
     try{
       const d = await this._json(`api/state?since=${fromRev}`, { timeoutMs: 12000, preserveTokenOn401: true });
       if(this.sessionToken!==readToken)return;
-      if(d && d.status===409 && d.body?.code==='revision_ahead'){ this.pauseRevisionAhead(); return false; }
-      if(d && d.ok && d.body){
-        if(!Number.isSafeInteger(d.body.rev) || d.body.rev<0 || (d.body.unchanged && d.body.rev>fromRev)){
-          this.pauseRevisionUnverified(); return false;
-        }
-        if(d.body.rev<fromRev){ this.pauseRevisionAhead(); return false; }
-      }
       if(this.unconfirmedOutbox() || this.hasPendingLocal()){
         this.pendingRemote=true;
         return;
@@ -548,14 +526,6 @@ const SYNC = {
     }
     const totalParts = Number(first.body.totalParts) || 1;
     const packRev = Number(first.body.rev) || 0;
-    // Newer hosts bind every compressed part to the entire current scoped
-    // projection. Same-revision scope changes must not mix two snapshots.
-    // Old hosts omit the token; their legacy behaviour is not made safe here.
-    const packVersion = first.body.packVersion;
-    if(packVersion !== undefined && (typeof packVersion !== 'string' || !/^[a-f0-9]{64}$/.test(packVersion))){
-      this.state='error'; this.message='The shared snapshot could not be verified; retry the refresh.'; this.bump(); return false;
-    }
-    let packChanged = false;
     const chunks = new Array(totalParts);
     chunks[0] = first.body.part0;
 
@@ -569,13 +539,8 @@ const SYNC = {
             timeoutMs: 35000
           });
           if(this.sessionToken!==readToken || this.kvBlocked()) return false;
-          if(packVersion !== undefined && pr && pr.ok && pr.body && pr.body.packVersion !== packVersion){
-            packChanged = true;
-            return false;
-          }
           if(pr && pr.ok && pr.body && typeof pr.body.data === 'string' &&
-             Number(pr.body.rev) === packRev && Number(pr.body.part) === partIdx && Number(pr.body.totalParts) === totalParts &&
-             (packVersion === undefined || pr.body.packVersion === packVersion)){
+             Number(pr.body.rev) === packRev && Number(pr.body.part) === partIdx && Number(pr.body.totalParts) === totalParts){
             chunks[partIdx] = pr.body.data;
             return true;
           }
@@ -590,11 +555,6 @@ const SYNC = {
       this.message = `Loading compressed workspace (${Math.min(p + batch.length, totalParts)} / ${totalParts})...`;
       const results = await Promise.all(batch.map(idx => fetchPart(idx)));
       if(this.sessionToken!==readToken)return false;
-      if(packChanged){
-        // Do not fall back to revision-only paging after detecting a change at
-        // the same revision; the old workspace and any local work stay intact.
-        this.state='error'; this.message='The shared snapshot changed during refresh; retry the refresh.'; this.bump(); return false;
-      }
       if(results.some(ok => !ok)) return null;
     }
 
@@ -604,7 +564,7 @@ const SYNC = {
       if(!unpacked || !unpacked.db || typeof unpacked.db !== 'object' || Number(unpacked.rev) !== packRev) return null;
       if(requireReferenceMaster && !(unpacked.db.meta && unpacked.db.meta.referenceMaster)) return null;
       if(!this.adoptRemote(unpacked.db, unpacked.rev || packRev, unpacked.saved || first.body.saved)) return false;
-      if(await this._catchUpDeltasSince(unpacked.rev || packRev) === false) return false;
+      await this._catchUpDeltasSince(unpacked.rev || packRev);
       if(this.sessionToken!==readToken || this.kvBlocked()) return false;
       this.state = 'connected';
       this.message = 'Reading the shared online source';
@@ -684,15 +644,10 @@ const SYNC = {
         let maxSeenRev = baseRev;
         const remoteDb = Object.assign({}, r.body.db);
         const paged = Array.isArray(r.body.pagedCollections) ? r.body.pagedCollections : [];
-        const projectionVersion = r.body.projectionVersion;
-        if(paged.length && projectionVersion !== undefined &&
-           (typeof projectionVersion !== 'string' || !/^[a-f0-9]{64}$/.test(projectionVersion))){
-          this.state='error'; this.message='The shared snapshot could not be verified; retry the refresh.'; this.bump(); return false;
-        }
         let revMovedIncompatible = false;
 
         const fetchPage = async (name, offset, limit, minCount) => {
-          const qs = `api/state/collection?name=${encodeURIComponent(name)}&offset=${offset}${limit ? `&limit=${limit}` : ''}${projectionVersion !== undefined ? '&projectionVersion=1' : ''}`;
+          const qs = `api/state/collection?name=${encodeURIComponent(name)}&offset=${offset}${limit ? `&limit=${limit}` : ''}`;
           let page = null;
           for(let pTry=0; pTry<pageDelays.length; pTry++){
             if(pageDelays[pTry] > 0) await this._sleep(pageDelays[pTry]);
@@ -708,19 +663,6 @@ const SYNC = {
             if(this.sessionToken!==readToken)return null;
             if(this.kvBlocked()) return page;
             if(page && page.ok && page.body && page.body.name === name && Array.isArray(page.body.records)){
-              if(projectionVersion !== undefined){
-                if(page.body.projectionVersion !== projectionVersion){
-                  revMovedIncompatible = true;
-                  throw new Error('The shared snapshot changed during refresh; retry the sync.');
-                }
-                const total = page.body.total, next = page.body.nextOffset;
-                if(!Number.isSafeInteger(total) || total !== minCount ||
-                   page.body.offset !== offset || !Number.isSafeInteger(next) ||
-                   next !== offset + page.body.records.length || next > total ||
-                   typeof page.body.done !== 'boolean' || page.body.done !== (next === total) ||
-                   (!page.body.done && next === offset))
-                  throw new Error('The shared collection page was incomplete or inconsistent; retry the sync.');
-              }
               const pgRev = Number(page.body.rev) || 0;
               const pgTotal = Number(page.body.total);
               if(pgRev === baseRev) break;
@@ -741,14 +683,10 @@ const SYNC = {
           return page;
         };
 
-        const seenPaged = new Set();
         const pullCollection = async (meta) => {
-          if(!meta || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(String(meta.name||'')) ||
-             (projectionVersion !== undefined && (!Number.isSafeInteger(meta.count) || meta.count < 0 ||
-               seenPaged.has(meta.name) || Object.prototype.hasOwnProperty.call(remoteDb,meta.name)))){
+          if(!meta || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(String(meta.name||''))){
             throw new Error('The shared online state returned an invalid collection manifest');
           }
-          seenPaged.add(meta.name);
           let targetCount = Number(meta.count) || 0;
           const first = await fetchPage(meta.name, 0, 0, targetCount);
           if(!first) throw new Error(`The shared online collection ${meta.name} could not be read`);
@@ -813,7 +751,7 @@ const SYNC = {
           if(this.sessionToken!==readToken)return false;
           if(!this.adoptRemote(remoteDb, baseRev, r.body.saved)) return false;
           if(maxSeenRev > baseRev){
-            if(await this._catchUpDeltasSince(baseRev) === false) return false;
+            await this._catchUpDeltasSince(baseRev);
           }
           if(this.sessionToken!==readToken || this.kvBlocked()) return false;
           this.state='connected'; this.message='Reading the shared online source'; this.bump();
@@ -1042,12 +980,29 @@ const SYNC = {
         return patches.length;
       }
     }
+    /* Record the identifiers this work was sent under, so a lost response can
+       later be *confirmed* rather than resent. Recomputed here from the same
+       synchronous fingerprint the push used, which is why a retry of identical
+       content produces the identical identifier and a receipt can match it. */
+    const opIds = [];
+    try{
+      const chunk = 1200;
+      for(let i = 0; i < patches.length; i += chunk)
+        opIds.push(this._writeIdFor(patches.slice(i, i + chunk), i / chunk));
+    }catch(e){ /* an identifier is optional; a box without them is simply unconfirmable */ }
+    /* Only an *unknown* outcome is worth confirming later. Work held after a
+       definite refusal (401, 403, quota, validation) is known not to have
+       landed; asking the server about it would spend the very quota or link the
+       refusal was caused by, and could never return a receipt anyway. */
+    const unknownOutcome = Boolean(this._unknownPushOutcome);
     this.outbox = Object.assign({}, this.outbox, {
       patches,
       rev: this.rev,
       savedAt: new Date().toISOString(),
       authFailed: false,
-      username
+      username,
+      opIds: opIds.filter(id => typeof id === 'string' && id),
+      unknownOutcome
     });
     this._outboxStorageFailed = !this.writeOutbox();
     if(this._outboxStorageFailed){
@@ -1058,37 +1013,88 @@ const SYNC = {
     return patches.length;
   },
 
-  /* The generic endpoint has no durable per-operation receipts. Even an HTTP
-     success with no refusals cannot prove that every held patch was applied,
-     and replay after an unknown outcome can duplicate earlier writes. Keep
-     legacy boxes unchanged and do not send them until a reviewed recovery
-     protocol exists. This does not prevent normal pushes from resending a diff. */
+  /* Replay is still paused: sending held work that may already have landed can
+     duplicate a clinical row, and nothing here can undo that.
+     What is now safe is the opposite operation - *confirming* rather than
+     sending. Each held chunk carries the identifier it was sent under, and the
+     server can be asked whether that identifier has a receipt. Only when every
+     chunk is positively confirmed is the box cleared; any unconfirmed chunk
+     leaves the box untouched and says so.
+     So this reduces "unknown, ask a person" to "confirmed, nothing to ask" in
+     the cases that can actually be proven, and never converts unknown into a
+     write. A box written before identifiers existed has nothing to confirm and
+     is left exactly as it was. */
   async attemptOutbox(){
     const box = this.loadOutbox();
     if(!box || !this.sessionToken) return false;
+    const ids = Array.isArray(box.opIds) ? box.opIds.filter(id => typeof id === 'string' && id) : [];
+    /* Confirmation is bound to the person who typed the work, for the same
+       reason replay is: this browser may now be signed in as someone else, and
+       another account has no business asking the server about this one's
+       writes. Their session would get nothing back - the lookup is actor-bound -
+       but it should not be sent at all. */
+    let currentUser = null;
+    try{ currentUser = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
+    const ownedByCurrentUser = Boolean(currentUser && box.username && box.username === currentUser);
+    /* Confirm only work whose fate is genuinely unknown. A box held from a
+       definite refusal - or one written before identifiers existed - has
+       nothing a server could confirm, and asking would waste a request. */
+    if(!ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
+      this.state='error';
+      this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
+      this.bump();
+      return false;
+    }
+    /* A box that predates receipt identifiers cannot be confirmed either, and
+       guessing would be worse than saying so. */
+    let confirmed = 0, unconfirmed = 0, unknown = 0;
+    for(const opId of ids){
+      let answer = null;
+      try{
+        const r = await this._json(`api/state/receipt?opId=${encodeURIComponent(opId)}`, { method:'GET' });
+        if(r && r.ok && r.body && typeof r.body.known === 'boolean') answer = r.body;
+      }catch(e){ answer = null; }
+      if(!answer){ unknown += 1; continue; }
+      if(answer.known) confirmed += 1; else unconfirmed += 1;
+    }
+    if(unknown){
+      this.state='error';
+      this.message='Automatic recovery is paused. Browser-held work could not be checked right now; some changes may already be on the shared source. Nothing has been resent or cleared. Keep this browser data; checking will be retried when the server is reachable.';
+      this.bump();
+      return false;
+    }
+    if(confirmed === ids.length){
+      /* Every chunk has a server receipt, so the held copy is a duplicate of
+         work already on the shared source. Clearing it removes the block that
+         was stopping later edits from being retained, which is the real cost of
+         leaving it. Nothing is sent. */
+      try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
+      this.outbox = null;
+      this._unknownPushOutcome = false;
+      this._outboxBlocked = false;
+      this._outboxStorageFailed = false;
+      this.state='ok';
+      this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the duplicate copy has been cleared. Nothing was resent.`;
+      this.bump();
+      return true;
+    }
     this.state='error';
-    this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
+    this.message=`Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and ask an authorized administrator to review it.`;
     this.bump();
     return false;
   },
 
-  /* Indexed outcomes are response-local accounting, not durable receipts.
-     Some newer hosts report processed rows whose resulting fields differ from
-     the input. Older hosts do not supply that evidence. */
+  /* Newer hosts return one indexed processing result for every patch. This is
+     response accounting, not an idempotent receipt or a guarantee that legacy
+     field transformations were exact. Older hosts do not include results. */
   validPatchAccounting(body,count){
-    if(!Object.hasOwn(body,'results')) return !Object.hasOwn(body,'transformed') || (Array.isArray(body.transformed) && body.transformed.length===0);
-    if(!Array.isArray(body.results) || body.results.length!==count || !Array.isArray(body.rejected) ||
-       (Object.hasOwn(body,'transformed') && !Array.isArray(body.transformed))) return false;
-    const refused=new Map(),changed=new Map();
+    if(!Object.hasOwn(body,'results')) return true;
+    if(!Array.isArray(body.results) || body.results.length!==count || !Array.isArray(body.rejected)) return false;
+    const refused=new Map();
     for(const row of body.rejected){
       if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count ||
          typeof row.reason!=='string' || !row.reason || refused.has(row.index)) return false;
       refused.set(row.index,row.reason);
-    }
-    for(const row of body.transformed||[]){
-      if(!row || !Number.isSafeInteger(row.index) || row.index<0 || row.index>=count ||
-         row.reason!=='server_changed_value' || refused.has(row.index) || changed.has(row.index))return false;
-      changed.set(row.index,row.reason);
     }
     const seen=new Set();
     for(const row of body.results){
@@ -1096,31 +1102,40 @@ const SYNC = {
       seen.add(row.index);
       if(refused.has(row.index)){
         if(row.status!=='rejected' || row.reason!==refused.get(row.index)) return false;
-      }else if(changed.has(row.index)){
-        if(row.status!=='transformed' || row.reason!==changed.get(row.index))return false;
       }else if(row.status!=='processed' || Object.hasOwn(row,'reason')) return false;
     }
     return seen.size===count;
   },
 
-  /* Random, content-free identifiers avoid treating two distinct but identical
-     edits as one operation. They are not stored durably and cannot resolve a
-     lost response after reload: the existing unknown-outcome pause still wins.
-     Never substitute Math.random or a weak content fingerprint. */
-  _writeIdFor(){
-    try{
-      const c=typeof globalThis!=='undefined' && globalThis.crypto;
-      if(!c || typeof c.getRandomValues!=='function')return '';
-      const bytes=new Uint8Array(16);c.getRandomValues(bytes);
-      return 'op-'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-    }catch(e){return '';}
+  /* A content fingerprint: identical for an identical retry, different for
+     different content. Computed synchronously because an await here would yield
+     a turn before the first request of every push, and that turn is the gap the
+     clinical preflight lock exists to close.
+     This is a 64-bit non-cryptographic hash, not a digest, and it is safe
+     precisely because the server binds a receipt to the actor as well as the
+     identifier: another account presenting a colliding id is refused as a
+     conflict rather than being served this account's outcome. A collision can
+     therefore only affect the same account's own retry, which is the one case
+     where it is harmless. */
+  _writeIdFor(slice, index){
+    const text = `${this.rev || 0}:${index}:${JSON.stringify(slice)}`;
+    let a = 0x811c9dc5, b = 0x01000193;
+    for (let i = 0; i < text.length; i += 1){
+      const c = text.charCodeAt(i);
+      a = ((a ^ c) * 0x01000193) >>> 0;
+      b = ((b + c) * 0x85ebca6b ^ (b >>> 13)) >>> 0;
+    }
+    const hex = a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+    return `op-${this.rev || 0}-${index}-${hex}`.slice(0, 100);
   },
 
   async _runPush(){
     if(this._inflight || this._pulling || !this.sessionToken) return;
     if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return;
     const pushToken=this.sessionToken;
+    const previousShadow = this._shadow;
     const sentShadow = this.captureShadow();
+    const rejected = [];
     const patches = this.patches();
     if(this.unconfirmedOutbox()){
       // A fresh opId cannot safely retry an earlier unknown outcome. Do not
@@ -1137,19 +1152,37 @@ const SYNC = {
     if(this.state !== 'merge') { this.state='saving'; this.bump(); }
     /* A very large first patch is sent whole; the host caps nothing below 64 MB. */
     const chunk = 1200;
-    let rev = this.rev, seenWriteRev = this.rev, merged = 0;
-    // Generated synchronously before sending so the clinical preflight lock
-    // cannot yield. When secure randomness is unavailable, omit opId entirely;
-    // the legacy write has no receipt and uncertain work remains paused.
+    let rev = this.rev, merged = 0;
+    /* One identifier per chunk, derived from the chunk's own content, so a
+       deliberate retry of the same chunk reuses the identifier the server
+       already has a receipt for and is answered as a duplicate. A fresh random
+       id per attempt could never match, which is why an unknown outcome used to
+       be unresolvable.
+       Hashes are computed up front and synchronously consumed: awaiting inside
+       the send loop would open a gap between two chunks and let a clinical
+       command slip between them, which is exactly what the preflight lock
+       exists to prevent. */
+    /* Computed before the send loop and awaited once, so the loop itself never
+       yields between chunks. When the platform has no SubtleCrypto the id is
+       the empty string and no write identifier is sent: the write keeps the
+       older at-least-once behaviour rather than inventing a weak key that could
+       collide across chunks. That path must stay synchronous - awaiting an
+       already-empty list still yields a turn, and a turn here is the gap the
+       clinical preflight lock exists to close. */
+    /* The identifier for each chunk is computed from a *synchronous* digest of
+       the chunk, so the send loop never yields a turn before its first request.
+       A platform without SubtleCrypto sends no identifier and keeps the older
+       at-least-once behaviour, which is the honest state rather than a weak key
+       that could collide across chunks. */
     const chunkIds = Array.from(
-      { length: Math.ceil(patches.length / chunk) }, () => this._writeIdFor());
+      { length: Math.ceil(patches.length / chunk) || 1 },
+      (_, index) => this._writeIdFor(patches.slice(index * chunk, (index + 1) * chunk), index));
     try{
       for(let i=0;i<patches.length;i+=chunk){
         const slice = patches.slice(i, i+chunk);
         const r = await this._json('api/state', {
           method:'PUT', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({patches: slice, baseRev: this.rev,
-                                ...(chunkIds[i / chunk] ? {opId:chunkIds[i / chunk]} : {}),
+          body: JSON.stringify({patches: slice, baseRev: this.rev, opId: chunkIds[i / chunk] || '',
                                 ts: new Date().toISOString()})
         });
         if(this.sessionToken!==pushToken){
@@ -1180,8 +1213,7 @@ const SYNC = {
         }
         // A success status without the expected response is an unknown
         // outcome, not proof the server accepted the submitted changes.
-        if(!r.body || !Number.isSafeInteger(r.body.rev) || r.body.rev <= seenWriteRev ||
-           !Array.isArray(r.body.rejected) || !this.validPatchAccounting(r.body,slice.length)){
+        if(!r.body || !Number.isSafeInteger(r.body.rev) || !Array.isArray(r.body.rejected) || !this.validPatchAccounting(r.body,slice.length)){
           this._unknownPushOutcome=true; this.markTransitionReview();
           const held=this.holdWork();
           this.state='error';
@@ -1192,30 +1224,32 @@ const SYNC = {
           this._queuedWhileInflight=false;
           this.bump(); this._inflight=false; return;
         }
-        // A mixed response is not a durable receipt for the other rows. A
-        // transformed row was processed but is not equal to the input, so it
-        // must not be mistaken for a refusal or blindly replayed either.
-        if(r.body.rejected.length || (r.body.transformed||[]).length){
-          this._unknownPushOutcome=true; this.markTransitionReview();
-          this._queuedWhileInflight=false;
-          const held=this.holdWork();
-          APPX.dirty=true;
-          this.state='error';
-          this.message=(r.body.rejected.length?'Some changes were refused. ':'')+
-            (r.body.rejected.some(row=>row.reason==='delete_history_review_required')?'A deletion was not saved; the shared deletion history needs authorized review. ':'')+
-            ((r.body.transformed||[]).length?'Some processed values differ from what was sent. ':'')+
-            (i+slice.length<patches.length?'Later batches were not sent. ':'')+
-            'Earlier changes may already be on the shared source; sync is paused for review. '+
-            (this._outboxBlocked ? 'Existing browser work was not replaced; current changes may be lost if this page closes.'
-              : held && !this._outboxStorageFailed ? 'Current changes were put in browser storage for review, not confirmed.'
-              : 'Browser retention is not confirmed; current changes may be lost if this page closes.');
-          this.bump(); return;
-        }
         // A PUT acknowledges our edits, not intervening remote revisions.
-        seenWriteRev = r.body.rev;
         if(r.body.rev === rev+1) rev = r.body.rev;
         else if(r.body.rev > rev) this.pendingRemote = true;
         merged += (r.body.merged||0);
+        // Malformed collection names are redacted by the server. Its index is
+        // relative to this chunk; use our original patch to retain the local
+        // shadow instead of treating that rejected row as confirmed.
+        rejected.push(...r.body.rejected.map(p=>{
+          if(p && Number.isSafeInteger(p.index) && p.index>=0 && p.index<slice.length &&
+             (Array.isArray(r.body.results) || p.reason==='invalid_patch')){
+            const original=slice[p.index];
+            if(original && typeof original.c==='string') return {...p,c:original.c,id:original.id};
+          }
+          return p;
+        }));
+      }
+      // HTTP 200 may include per-row refusals. They remain visibly unsaved;
+      // never bless them into the confirmed shadow or preflight a decision.
+      if(rejected.length){ this._unknownPushOutcome=true; this.markTransitionReview(); }
+      for(const p of rejected){
+        if(p.c==='settings'){sentShadow.__settings=previousShadow.__settings;continue;}
+        if(p.c==='audit'){sentShadow.__auditLen=previousShadow.__auditLen;continue;}
+        const collection=p.c==='personalPrefs'?'__personalPrefs':p.c;
+        const map=sentShadow[collection]=sentShadow[collection]||{};
+        if(Object.hasOwn(previousShadow[collection]||{},p.id))map[p.id]=previousShadow[collection][p.id];
+        else delete map[p.id];
       }
       this.rev = rev;
       this.saved = new Date().toISOString();
@@ -1231,9 +1265,23 @@ const SYNC = {
       this._retry = 0;
       this.lastMerged = merged;
       // A normal push cannot acknowledge an unrelated stored legacy box.
+      // Preserve newly refused work only if there is no readable existing box;
+      // holdWork itself also refuses to replace unreadable/unowned boxes.
+      const existingHeld=this.heldOutbox();
+      if(rejected.length && remaining.length && !existingHeld) this.holdWork();
       const held = this.heldOutbox();
-      this.state = held ? 'error' : merged ? 'merge' : 'connected';
-      this.message = held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
+      this.state = rejected.length || held ? 'error' : merged ? 'merge' : 'connected';
+      /* Reasons reach the operator as codes. One of them means the opposite of
+         loss and must not be left to read like a failure: a delete that arrived
+         twice is refused so that a record written afterwards survives. Saying
+         "refused, remain unsaved" about a duplicate delete would send someone
+         to retry work that is already correct. */
+      const reasonText = ([...new Set(rejected.map(p=>p.reason))]).map((reason) => reason === 'stale_operation_replayed'
+        ? 'a delete was already applied and has not been repeated, so nothing written since was removed'
+        : reason).join(', ');
+      this.message = rejected.length
+        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${reasonText}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
+        : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';
       this.bump();
@@ -1307,15 +1355,6 @@ const SYNC = {
       const r = await this._json(`api/state?since=${this.rev}`);
       if(this.sessionToken!==readToken)return;
       if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
-      // Recognize rollback/installation mismatch even if the user typed while
-      // this poll was in flight. Do not refresh or send those new edits.
-      if(r && r.status===409 && r.body?.code==='revision_ahead'){ this.pauseRevisionAhead(); return; }
-      if(r && r.ok && r.body){
-        if(!Number.isSafeInteger(r.body.rev) || r.body.rev<0 || (r.body.unchanged && r.body.rev>this.rev)){
-          this.pauseRevisionUnverified(); return;
-        }
-        if(r.body.rev<this.rev){ this.pauseRevisionAhead(); return; }
-      }
       if(this.hasPendingLocal()){ this.pendingRemote=true; return; }
       if(!r || !r.ok || !r.body){
         this.pollFailed();

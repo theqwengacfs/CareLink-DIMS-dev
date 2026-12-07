@@ -190,14 +190,7 @@ global.fetch = async (input, init = {}) => {
   })}))`);
   assert.equal(pcAdmin.run('AUTH.mustChange'), false);
   assert.equal(pcAdmin.run('DB.db.patients.length'), 4000, 'Chief auto-feed must load all 4,000 patients');
-  // A smaller pre-existing snapshot is now retained for recovery review,
-  // rather than deleted; the large hosted workspace must not replace it.
-  const retainedSnapshot = pcAdmin.run('Store.get(DB.KEY)');
-  if (retainedSnapshot) {
-    const retained = JSON.parse(retainedSnapshot);
-    assert.ok(Array.isArray(retained.patients) && retained.patients.length <= 500,
-      'Hosted >500-patient client must not serialize the large workspace into localStorage');
-  }
+  assert.equal(pcAdmin.run('Boolean(Store.get(DB.KEY))'), false, 'Hosted >500-patient client must NOT serialize 72.8 MB DB into localStorage');
   assert.equal(pcAdmin.run('Boolean(Store.get(DB.PREFS_KEY))'), true, 'Lightweight preferences snapshot must be stored locally');
 
   /* Demo login must be strictly refused once commissioned */

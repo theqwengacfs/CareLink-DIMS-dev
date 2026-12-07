@@ -41,17 +41,9 @@ const FILEVAULT = {
   },
   unavailableMessage:'A live server session is required. Secure document sharing and malware scanning are not configured.',
 
-  session(){
-    if(typeof SYNC==='undefined' || !SYNC.sessionToken || typeof AUTH==='undefined' || !AUTH.user) return null;
-    return {token:SYNC.sessionToken,user:AUTH.user,id:AUTH.user.id,username:AUTH.user.username};
-  },
-  sameSession(s){
-    return !!s && typeof SYNC!=='undefined' && SYNC.sessionToken===s.token && typeof AUTH!=='undefined' &&
-      AUTH.user===s.user && AUTH.user.id===s.id && AUTH.user.username===s.username;
-  },
-  headers(token){
+  headers(){
     const h={'Content-Type':'application/json','Accept':'application/json'};
-    if(token) h['X-CareLink-Session']=token;
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken) h['X-CareLink-Session']=SYNC.sessionToken;
     return h;
   },
 
@@ -78,24 +70,16 @@ const FILEVAULT = {
       return {ok:false, msg:'The application is open as a file, so there is no host to store the document on. Open it from the address the host prints.'};
     if(typeof SYNC==='undefined' || !SYNC.sessionToken)
       return {ok:false, msg:'No live session with the host. Reconnect under Central database, then upload again.'};
-    const session=this.session();
-    if(!session) return {ok:false, msg:this.unavailableMessage};
-    let sent=false;
+    const read=await this.read(file);
+    if(!read.ok) return read;
+    const sha=await this.digest(read.bytes);
+    const retention = meta.retention || RETENTION_FOR_CLASS[meta.classification] || 'standard';
     try{
-      const read=await this.read(file);
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed before the file was sent. No upload was started.'};
-      if(!read.ok) return read;
-      const sha=await this.digest(read.bytes);
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed before the file was sent. No upload was started.'};
-      const retention = meta.retention || RETENTION_FOR_CLASS[meta.classification] || 'standard';
-      sent=true;
-      const r=await fetch('/api/files',{method:'POST',headers:this.headers(session.token),
+      const r=await fetch('/api/files',{method:'POST',headers:this.headers(),
         body:JSON.stringify({name:read.name, mime:read.mime, data:bytesToBase64(read.bytes),
           patient:meta.patientId||null, kind:meta.kind||'document', retention,
           note:meta.note||''})});
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed during the upload. Its storage outcome is unknown; do not assume it failed.'};
       const body=await r.json().catch(()=>({}));
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed during the upload. Its storage outcome is unknown; do not assume it failed.'};
       if(!r.ok) return {ok:false, msg:body.error||'The host refused the file.'};
       if(body.ok!==true || !/^[A-Za-z0-9_-]{6,60}$/.test(String(body.id||'')) ||
          !/^[a-f0-9]{64}$/i.test(String(body.sha256||'')) || body.bytes!==read.bytes.length ||
@@ -103,8 +87,7 @@ const FILEVAULT = {
         return {ok:false, msg:'The host response did not confirm the file and its digest. Its storage outcome is unknown.'};
       return {ok:true, id:body.id, sha256:body.sha256, bytes:body.bytes, retention, name:read.name, mime:read.mime};
     }catch(e){
-      if(!this.sameSession(session)) return {ok:false, msg:sent?'The session changed during the upload. Its storage outcome is unknown; do not assume it failed.':'The session changed before the file was sent. No upload was started.'};
-      return {ok:false, msg:sent?'The upload could not be confirmed. Its storage outcome is unknown; do not assume it failed.':'The file could not be prepared; no upload was started.'};
+      return {ok:false, msg:'The host could not be reached while the file was being sent.'};
     }
   },
 
@@ -113,28 +96,10 @@ const FILEVAULT = {
      a local object URL. */
   async open(id){
     if(!this.available()) return {ok:false, msg:this.unavailableMessage};
-    const session=this.session();
-    if(!session) return {ok:false, msg:this.unavailableMessage};
-    if(typeof id!=='string' || !/^[A-Za-z0-9_-]{6,60}$/.test(id))return {ok:false, msg:'The file reference is invalid.'};
     try{
-      const r=await fetch('/api/files/'+encodeURIComponent(id),{headers:{'X-CareLink-Session':session.token}});
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
+      const r=await fetch('/api/files/'+encodeURIComponent(id),{headers:{'X-CareLink-Session':SYNC.sessionToken}});
       if(!r.ok) return {ok:false, msg:'The file could not be read. It may have been removed by an administrator.'};
-      // This only checks consistency with the same host's headers. It is not
-      // authentication, malware scanning, or document-level authorization.
-      const length=r.headers?.get('content-length'), expected=r.headers?.get('x-carelink-sha256');
-      if(typeof length!=='string' || !/^(0|[1-9][0-9]*)$/.test(length) ||
-         !Number.isSafeInteger(Number(length)) || Number(length)>40*1024*1024 ||
-         typeof expected!=='string' || !/^[a-f0-9]{64}$/.test(expected))
-        return {ok:false, msg:'The file response could not be checked. The file was not opened.'};
       const blob=await r.blob();
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
-      if(blob.size!==Number(length))return {ok:false, msg:'The file response could not be checked. The file was not opened.'};
-      const bytes=new Uint8Array(await blob.arrayBuffer());
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
-      const sha=await this.digest(bytes);
-      if(!this.sameSession(session)) return {ok:false, msg:'The session changed; the file was not opened.'};
-      if(bytes.length!==Number(length) || sha!==expected)return {ok:false, msg:'The file response could not be checked. The file was not opened.'};
       const url=URL.createObjectURL(blob);
       const a=document.createElement('a');
       a.href=url; a.target='_blank'; a.rel='noopener'; a.download=id;
@@ -146,13 +111,9 @@ const FILEVAULT = {
 
   async list(){
     if(!this.available()) return [];
-    const session=this.session();
-    if(!session) return [];
     try{
-      const r=await fetch('/api/files',{headers:{'X-CareLink-Session':session.token}});
-      if(!this.sameSession(session)) return [];
+      const r=await fetch('/api/files',{headers:{'X-CareLink-Session':SYNC.sessionToken}});
       const body=await r.json();
-      if(!this.sameSession(session)) return [];
       return r.ok && Array.isArray(body.files)? body.files : [];
     }catch(e){ return []; }
   },

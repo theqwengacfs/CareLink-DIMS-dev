@@ -5,20 +5,16 @@ const require=createRequire(import.meta.url);
 const browserModules=process.env.RULES_LAB_BROWSER_MODULES;
 const load=browserModules?createRequire(`${browserModules}/package.json`):require;
 const {chromium}=load('playwright-core');
-const bundledModule=!process.env.CHROMIUM_PATH&&browserModules?load('@sparticuz/chromium'):null;
-const bundled=bundledModule&&(bundledModule.default||bundledModule);
+const bundled=browserModules?load('@sparticuz/chromium'):null;
 const executablePath=process.env.CHROMIUM_PATH || (bundled?await bundled.executablePath():undefined);
 if(!executablePath)throw Error('Set CHROMIUM_PATH or RULES_LAB_BROWSER_MODULES.');
-const port=Number(process.env.RULES_LAB_BROWSER_PORT||4174);
-if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid synthetic lab port');
-const origin=`http://127.0.0.1:${port}`;
 for(const width of [1280,390]){
  const browser=await chromium.launch({executablePath,headless:true,args:bundled?bundled.args.filter(a=>!['--disable-web-security','--allow-running-insecure-content'].includes(a)):['--no-sandbox']});
  try{
   const page=await browser.newPage({viewport:{width,height:850}});const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.route('**/*',route=>{const u=new URL(route.request().url());return u.origin===origin?route.continue():route.abort();});
-  const response=await page.goto(origin+'/',{waitUntil:'load'});assert.equal(response.status(),200);
+  await page.route('**/*',route=>{const u=new URL(route.request().url());return u.origin==='http://127.0.0.1:4174'?route.continue():route.abort();});
+  const response=await page.goto('http://127.0.0.1:4174/',{waitUntil:'load'});assert.equal(response.status(),200);
   assert.match(await page.locator('h1').innerText(),/Synthetic rules lab/);
   await page.selectOption('#actor','caregiver');assert.match(await page.locator('#referral').innerText(),/not visible/);
   await page.selectOption('#actor','county');await page.click('[data-action="account.authorize"]');assert.match(await page.locator('#feedback').innerText(),/prior MCM permission/);

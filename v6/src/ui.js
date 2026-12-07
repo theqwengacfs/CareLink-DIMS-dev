@@ -182,8 +182,6 @@ function navModel(user){
       { id:'care-incidents', label:'Safeguarding register', icon:'shield', show:has('care.incident') }
     ]},
     { label:'Reporting', items:[
-      { id:'sharedreports', label:'Department reports', icon:'file' },
-      { id:'sharedwelfare', label:'My welfare records', icon:'heart' },
       { id:'reports', label:'Report centre', icon:'file', show:has('report.patient_days')||has('report.patient_figures')||has('report.expenditure')||has('report.executive')||has('report.departmental') },
       { id:'referral', label:'Master Referral Document', icon:'link', show:has('report.referral') },
       { id:'archive', label:'Report archive', icon:'archive', show:has('report.patient_days')||has('report.patient_figures')||has('report.expenditure')||has('report.referral')||has('report.executive') },
@@ -338,9 +336,7 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
-    // Board accounts retain their limited oversight navigation, but can open
-    // reports specifically shared with them and their own welfare records.
-    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings','sharedreports','sharedwelfare'].includes(itemId);
+    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];
     return unlockCaps.some(c => explicitCaps.has(c) && has(c));
@@ -459,7 +455,7 @@ function alertBox(kind, title, body){
 
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
-function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false, transient=false}){
+function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false}){
   /* A dismissed sheet plays a closing frame before it leaves the DOM, so a
      caller that closes one sheet and immediately opens another can briefly have
      two dialogs on screen. Remove any closing frame first: only one sheet may
@@ -470,8 +466,6 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
   back.className='modal-back';
   back.__initial = '';
   back.__allowDraft = allowDraft;
-  // A lookup-only sheet has no editable work to save or submit.
-  back.__transient = transient;
   const formMatch = String(body||'').match(/data-form="([^"]+)"/);
   const autoFormId = formMatch ? formMatch[1] : '';
   let resolvedFooter = footer || '';
@@ -504,7 +498,7 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
 /* True when the open form differs from the state it was opened in. */
 function modalDirty(){
   const back = modalStack[modalStack.length-1];
-  if(!back || back.__transient) return false;
+  if(!back) return false;
   const b = back.querySelector('.modal-b') || back;
   if(!b) return false;
   if(back.__initial && b.innerHTML !== back.__initial) return true;

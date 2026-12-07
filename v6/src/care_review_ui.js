@@ -187,7 +187,7 @@ const CARE_REVIEW = (()=>{
     return card('Support-cycle history & reassessment reports',`${html||'<p class="muted">No previous supported cycle recorded.</p>'}
       ${referrals.map(r=>`<div class="care-referral-row">${flag({...p,status:'active',assessmentKind:r.kind})}<span>${esc(fmtDateTime(r.evaluatedAt))} · ${esc(statusText(r.status))}</span>${button('care-referral-open','Open assessment report',`data-id="${esc(r.id)}"`)}</div>`).join('')}`,
       {sub:'Visible history only; records may be unassigned or unavailable in your scope.',
-       actions:SYNC.sessionToken?button('care-cycle-manifest','Open scoped source manifest',`data-patient="${esc(p.id)}"`)+(['mcm','nurse'].includes(user.roleId)?button('care-source-review','Review source metadata',`data-patient="${esc(p.id)}" data-collection="mcmNotes"`):''):''});
+       actions:SYNC.sessionToken?button('care-cycle-manifest','Open scoped source manifest',`data-patient="${esc(p.id)}"`):''});
   }
   function panel(user,p){
     if(!W.canSee(user,p))return note('The care-review history is restricted to the authorized clinical team.');
@@ -460,112 +460,7 @@ const CARE_REVIEW = (()=>{
     token,hidden,button,sourceFields,sourcePayload,planFields,isoInput,toInstant,submitForm,assessmentHint,statusText,internationalPanel,internationalReview,dossierData,discussion,register};
 })();
 
-// Follow-up actions retain only an exact in-page retry marker. This is not a
-// durable queue: closing/reloading can lose the request ID and its outcome.
-const SOURCE_REVIEW_FLAGS=(()=>{
-  let pending=null;
-  const issues=['provenance_unclear','content_unclear','identity_link_unclear','other_followup'];
-  const scope=u=>JSON.stringify([u?.id,u?.username,u?.roleId,u?.countyId,u?.areaIds,u?.permOverrides]);
-  function newId(){
-    try{const bytes=new Uint8Array(16);globalThis.crypto.getRandomValues(bytes);return Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');}catch(_e){return '';}
-  }
-  async function submit(d={}){
-    const user=AUTH.user,session=AUTH.session,token=SYNC.sessionToken,identity=scope(user);
-    if(!user || !['mcm','nurse'].includes(user.roleId) || !token || !SYNC.available() ||
-       typeof d.access!=='string' || !/^[a-f0-9-]{36}$/.test(d.access) || !issues.includes(d.issue))
-      return toast('Follow-up unavailable','A live authorized review session is required.','warn');
-    if(pending && (pending.user!==user || pending.session!==session || pending.token!==token || pending.scope!==identity || pending.accessId!==d.access || pending.issue!==d.issue))
-      return toast('Follow-up unconfirmed','An earlier flag may have been recorded. Keep this page open and retry the same flag, or arrange authorized review.','warn');
-    if(!pending){const requestId=newId();if(!requestId)return toast('Follow-up unavailable','A secure request identifier could not be created. Nothing was sent.','warn');
-      pending={user,session,token,scope:identity,accessId:d.access,issue:d.issue,requestId,uncertain:false,busy:false};}
-    const item=pending;if(item.busy)return;item.busy=true;
-    let r;
-    try{r=await SYNC._json('api/care/source-flag',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({accessId:item.accessId,issue:item.issue,requestId:item.requestId})});}
-    catch(_e){item.busy=false;item.uncertain=true;if(AUTH.user===user && AUTH.session===session && SYNC.sessionToken===token)
-      toast('Follow-up unconfirmed','The flag may have been recorded. Keep this page open and retry the same flag; reloading loses this retry.','warn');return;}
-    item.busy=false;
-    if(AUTH.user!==user || AUTH.session!==session || SYNC.sessionToken!==token || scope(user)!==identity){item.uncertain=true;return;}
-    if(!r?.ok || !r.body?.ok){
-      if(!item.uncertain && Number.isInteger(r?.status) && r.status>=400 && r.status<500 && ![408,429].includes(r.status))pending=null;
-      else item.uncertain=true;
-      return toast('Follow-up not confirmed',r?.body?.code==='review_changed'?'The source changed; reopen it before flagging.':'The action may require review. Keep this page open and retry the same flag if unconfirmed.','warn');
-    }
-    const b=r.body;
-    if(b.requestId!==item.requestId || b.issue!==item.issue || typeof b.duplicate!=='boolean' || typeof b.matchesCurrent!=='boolean' || typeof b.recordedAt!=='string'){
-      item.uncertain=true;return toast('Follow-up unconfirmed','The response was incomplete. Keep this page open and retry the same flag.','warn');
-    }
-    pending=null;
-    return toast(b.duplicate?'Earlier follow-up recognized':'Follow-up flag recorded',b.matchesCurrent?'This is a reviewer concern, not a clinical finding or correction. Reopen the source to see its history.':'The visible source or access changed since this flag. Reopen it for review.','warn');
-  }
-  return {submit};
-})();
-
 Object.assign(ACTIONS,{
-  'care-source-flag':d=>SOURCE_REVIEW_FLAGS.submit(d),
-  'care-source-review':async d=>{
-    const labels={mcmNotes:'SOAP notes',visits:'Visits',formRecords:'Forms',pdcas:'Legacy PDCAs',patientConditions:'Recorded conditions',careCycles:'Care cycles',calendarEvents:'Meetings / calendar',workspaceDrafts:'My patient-linked drafts'};
-    const collection=d.collection,offset=d.offset===undefined?0:Number(d.offset),expectedRev=d.rev===undefined?null:Number(d.rev),expectedVersion=d.version??null;
-    const user=AUTH.user,token=SYNC.sessionToken,session=AUTH.session;
-    const scope=user?JSON.stringify([user.id,user.username,user.roleId,user.countyId,user.areaIds,user.permOverrides]):'';
-    const p=user?CARE_REVIEW.scoped(user,d.patient):null;
-    if(!user || !['mcm','nurse'].includes(user.roleId) || !p || !token || !SYNC.available() ||
-       !Object.hasOwn(labels,collection) || !Number.isSafeInteger(offset) || offset<0 ||
-       (offset>0 && (!Number.isSafeInteger(expectedRev)||expectedRev<0 || typeof expectedVersion!=='string' || !/^[a-f0-9]{64}$/.test(expectedVersion))))return toast('Review unavailable','A live authorized clinical session and current inventory are required.','warn');
-    let r;
-    try{r=await SYNC._json('api/care/source-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({patientId:p.id,collection,offset,expectedRev,expectedVersion})});}
-    catch(e){if(AUTH.user===user&&SYNC.sessionToken===token)toast('Review unavailable','The source inventory could not be opened.','err');return;}
-    if(AUTH.user!==user || AUTH.session!==session || SYNC.sessionToken!==token ||
-       JSON.stringify([user.id,user.username,user.roleId,user.countyId,user.areaIds,user.permOverrides])!==scope || !CARE_REVIEW.scoped(user,p.id))return;
-    if(!r?.ok || !r.body?.ok)return toast('Review unavailable',r?.body?.code==='review_changed'?'Records changed; reopen the first page.':'The source inventory could not be opened.','warn');
-    const b=r.body;
-    if(b.collection!==collection || b.offset!==offset || !Number.isSafeInteger(b.rev) || b.rev<0 ||
-       typeof b.reviewVersion!=='string' || !/^[a-f0-9]{64}$/.test(b.reviewVersion) ||
-       (offset>0 && (b.rev!==expectedRev || b.reviewVersion!==expectedVersion)) || !Number.isSafeInteger(b.total) || b.total<0 ||
-       !Number.isSafeInteger(b.nextOffset) || b.nextOffset<offset || b.nextOffset>b.total || typeof b.done!=='boolean' || b.done!==(b.nextOffset===b.total) ||
-       !Array.isArray(b.records) || b.records.length!==Math.min(50,b.total-offset) || b.records.length!==b.nextOffset-offset ||
-       b.records.some(x=>!x || (x.id!==null && (typeof x.id!=='string'||! /^[A-Za-z0-9_-]{1,160}$/.test(x.id))) ||
-         ['duplicateId','authorFieldPresent','dateFieldPresent','sourceFieldPresent'].some(k=>typeof x[k]!=='boolean')))
-      return toast('Review unavailable','The source inventory response was incomplete.','err');
-    const tabs=Object.entries(labels).map(([key,label])=>CARE_REVIEW.button('care-source-review',label,`data-patient="${esc(p.id)}" data-collection="${esc(key)}"`)).join(' ');
-    const rows=b.records.map(x=>`<tr><td>${esc(x.id||'Identifier missing or invalid')}${x.duplicateId?' · duplicate identifier':''}</td><td>${x.authorFieldPresent?'Present':'Not recorded'}</td><td>${x.dateFieldPresent?'Present':'Not recorded'}</td><td>${x.sourceFieldPresent?'Present':'Not recorded'}</td><td>${x.id&&!x.duplicateId?CARE_REVIEW.button('care-source-record','Open current record',`data-patient="${esc(p.id)}" data-collection="${esc(collection)}" data-record="${esc(x.id)}" data-rev="${b.rev}" data-version="${b.reviewVersion}" data-review-collection="${esc(collection)}"`):'Unavailable'}</td></tr>`).join('');
-    const next=b.done?'':CARE_REVIEW.button('care-source-review','Next page',`data-patient="${esc(p.id)}" data-collection="${esc(collection)}" data-offset="${b.nextOffset}" data-rev="${b.rev}" data-version="${b.reviewVersion}"`);
-    openModal({title:'Source metadata review',sub:esc(p.code||''),wide:true,transient:true,
-      body:`<p class="small">This inventory shows field presence only, not verified authorship, valid dates, clinical accuracy or a complete archive. Records without an exact patient link are not shown. Open a current record for private review; no historical version or verification is implied.</p><div class="row">${tabs}</div><div class="row">${CARE_REVIEW.button('care-source-record','Open current patient measurements',`data-patient="${esc(p.id)}" data-collection="patients" data-record="${esc(p.id)}" data-rev="${b.rev}" data-version="${b.reviewVersion}" data-review-collection="${esc(collection)}"`)}</div><h4>${esc(labels[collection])}</h4><p class="small">${num(b.offset)}–${num(b.nextOffset)} of ${num(b.total)} linked records. This view is recorded by the server; paging restarts if the revision or visible inventory changes. Drafts are limited to your own current drafts.</p><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Record identifier</th><th>Author field</th><th>Date field</th><th>Source field</th><th>Review</th></tr></thead><tbody>${rows||'<tr><td colspan="5">No exactly linked records visible in this collection.</td></tr>'}</tbody></table></div>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${next}`});
-  },
-  'care-source-record':async d=>{
-    const allowed=['patients','mcmNotes','visits','formRecords','pdcas','patientConditions','careCycles','calendarEvents','workspaceDrafts'];
-    const user=AUTH.user,token=SYNC.sessionToken,session=AUTH.session,collection=d.collection,recordId=d.record,expectedRev=Number(d.rev),
-      expectedVersion=d.version,reviewCollection=d.reviewCollection;
-    const scope=user?JSON.stringify([user.id,user.username,user.roleId,user.countyId,user.areaIds,user.permOverrides]):'';
-    const p=user?CARE_REVIEW.scoped(user,d.patient):null;
-    if(!user || !['mcm','nurse'].includes(user.roleId) || !p || !token || !SYNC.available() ||
-       !allowed.includes(collection) || typeof recordId!=='string' || !/^[A-Za-z0-9_-]{1,160}$/.test(recordId) ||
-       !Number.isSafeInteger(expectedRev) || expectedRev<0 || (collection==='patients' && recordId!==p.id) ||
-       typeof expectedVersion!=='string' || !/^[a-f0-9]{64}$/.test(expectedVersion) ||
-       !allowed.includes(reviewCollection) || reviewCollection==='patients' || (collection!=='patients' && reviewCollection!==collection))
-      return toast('Review unavailable','A live authorized clinical session and current inventory are required.','warn');
-    let r;
-    try{r=await SYNC._json('api/care/source-record',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({patientId:p.id,collection,recordId,expectedRev,expectedVersion,reviewCollection})});}
-    catch(e){if(AUTH.user===user && AUTH.session===session && SYNC.sessionToken===token)toast('Review unavailable','The source record could not be opened.','err');return;}
-    if(AUTH.user!==user || AUTH.session!==session || SYNC.sessionToken!==token ||
-       JSON.stringify([user.id,user.username,user.roleId,user.countyId,user.areaIds,user.permOverrides])!==scope || !CARE_REVIEW.scoped(user,p.id))return;
-    if(!r?.ok || !r.body?.ok)return toast('Review unavailable',r?.body?.code==='review_changed'?'Records changed; reopen the source inventory.':'The source record could not be opened.','warn');
-    const b=r.body,record=b.record;
-    const issueLabels={provenance_unclear:'Provenance unclear',content_unclear:'Content unclear',identity_link_unclear:'Patient link unclear',other_followup:'Other follow-up needed'};
-    if(b.collection!==collection || b.rev!==expectedRev || b.reviewVersion!==expectedVersion || !record || typeof record!=='object' || Array.isArray(record) || record.id!==recordId ||
-       (collection!=='patients' && record.patientId!==p.id) || typeof b.accessId!=='string' || !/^[a-f0-9-]{36}$/.test(b.accessId) ||
-       !Array.isArray(b.flags) || b.flags.length>50 || b.flags.some(f=>!f || typeof f.actorId!=='string' || !Object.hasOwn(issueLabels,f.issue) || typeof f.at!=='string' || typeof f.matchesCurrent!=='boolean'))
-      return toast('Review unavailable','The source record response was incomplete.','err');
-    const text=JSON.stringify(record,null,2);
-    if(typeof text!=='string' || text.length>131072)return toast('Review unavailable','The source record is too large to display safely.','err');
-    const flags=b.flags.map(f=>`<li>${esc(issueLabels[f.issue])} · ${esc(f.actorId)} · ${esc(f.at)} · ${f.matchesCurrent?'same visible content':'different visible content'}</li>`).join('');
-    const actions=Object.entries(issueLabels).map(([issue,label])=>CARE_REVIEW.button('care-source-flag',label,`data-access="${esc(b.accessId)}" data-issue="${esc(issue)}"`)).join(' ');
-    openModal({title:'Current source record · private review',sub:esc(p.code||''),wide:true,transient:true,allowDraft:false,
-      body:`<p class="small">Current scoped content only; this is not an immutable historical version, verified authorship, clinical validation, or an approved correction. A server access event was recorded. Some records or drafts may be unavailable.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(text)}</pre><h4>Reviewer follow-up flags</h4><p class="small">Flag only a concern you observed. Flags do not validate, correct or complete a review; the original content is not retained here. Content comparisons depend on your current access. At most the latest 50 flags are shown.</p><ul>${flags||'<li>No visible follow-up flags.</li>'}</ul><div class="row">${actions}</div><p class="small">If a flag is unconfirmed, keep this page open and retry the same flag. Closing or reloading loses the in-page retry.</p>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
-  },
   'care-cycle-manifest':async d=>{
     const p=CARE_REVIEW.scoped(AUTH.user,d.patient);
     if(!p || !SYNC.sessionToken || !SYNC.available())return toast('File unavailable','A live authorized clinical session is required.','warn');

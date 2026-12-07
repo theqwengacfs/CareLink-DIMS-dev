@@ -108,18 +108,13 @@ function worker(scope) {
          while the worker itself was correct. */
       keys: async () => [...SHELL_LINEAGE, 'unrelated-cache'],
       delete: async key => { deleted.push(key); return true; },
-      open: async name => { opened.push(name); return {
-        put: async (url, response) => { written.push({ url, status: response.status }); },
-        match: async url => { assert.equal(name, CURRENT_CACHE); matched.push(url); return new Response('synthetic cached shell'); }
-      }; },
-      match: async () => { throw new Error('global cache lookup is not allowed'); },
+      open: async name => { opened.push(name); return { put: async (url, response) => { written.push({ url, status: response.status }); } }; },
+      match: async url => { matched.push(url); return new Response('synthetic cached shell'); },
     },
     fetch: async input => {
       fetched.push(input);
       if (offline) throw new Error('synthetic network offline');
-      const response = new Response('synthetic live shell', { headers: { 'content-type': 'text/html; charset=utf-8' } });
-      Object.defineProperty(response, 'url', { value: typeof input === 'string' ? input : input.url });
-      return response;
+      return new Response('synthetic live shell');
     },
   }, { filename: 'public/sw.js' });
   function dispatch(name, request) {

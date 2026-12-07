@@ -1,26 +1,111 @@
-# Session handoff — design and safety gate
+# Session handoff — current boundary and remaining safety gate
 
-Status: **partially implemented locally; not production security approval**. Explicit password-authenticated takeover and best-effort exit release exist in the current branch, but reliable browser-close detection, safe handoff of pending work and full request fencing are not established. This note is a remaining safety gate, not evidence of deployment.
+Status: **partially implemented, not a production security approval**. CareLink
+now has an explicit password-authenticated takeover for a single active account
+session. It does **not** make browser tab closure reliable, recover work from a
+previous browser, or close the remaining multi-device and real-device review.
 
-## Current behavior and risk
+## What production now does
 
-- Explicit online logout saves revocation before compare-and-release of the owner lease. A failed release can be retried by the same signed, device-bound owner. A second login is refused by default and offers an explicit takeover after password verification. This is not automatic recovery of work on the prior device; see [device and session release](DEVICE-PRINT-AND-SESSION-RELEASE.md).
-- The browser cannot reliably distinguish closing the last tab from reload, navigation, a crash, process termination, mobile suspension or a network outage. A `pagehide`, `beforeunload` or beacon is not a delivery guarantee. Logging out on such an event can also terminate a refreshed page or another tab and jeopardize unsaved work. Do not implement it as a definitive sign-out.
-- Takeover changes the lease and records a losing session ID as revoked; `getSession` checks current credentials, device and revocation state. Synthetic primary-KV tests cover selected stale-token and account/device changes, but this is not proof that every endpoint or request already in flight is fenced against a handoff, nor that provider failures cannot produce gaps.
-- A synthetic two-barrier test showed that a takeover which releases the earlier lease and then loses its own compare-and-set used to leave the account **unowned**: the earlier session stayed valid, the takeover was refused, and the next ordinary sign-in was then accepted beside it. The server now hands the exact released lease back (keeping its original age) whenever the replacement sign-in cannot be reserved or committed, and the error states that the earlier session could not be confirmed. Both commit orderings are asserted, and disabling the hand-back fails the test. The hand-back is best effort: a failed restore, a third client taking the lease in between, multiple server instances and in-flight requests are still not covered.
-- Active or queued work may exist on the previous device. Do not clear browser storage or silently discard outbox entries; a takeover cannot guarantee those drafts were preserved or transmitted.
+- **Explicit online logout** stores session revocation before attempting an
+  owner-checked compare-and-release of the account lease. If that release cannot
+  be confirmed, the signed, device-bound owner can retry it; no later owner can
+  release a newer lease.
+- A second device is **refused by default**. After it presents the current
+  password, it can explicitly choose *Sign out the other browser and continue*.
+  This is a deliberate `takeover` login request, not an automatic winner or a
+  wait room.
+- The server atomically replaces the account lease on the writable primary and
+  records the losing session ID in `revokedSessions` in the same state write.
+  Routes using `getSession()` reject that revoked ID, including the stateless
+  signed-token/replica-lag path. The older browser receives
+  `session_superseded`, rather than a misleading generic sign-out message.
+- A signed token is still bound to the password-verified browser's HttpOnly
+  same-origin device proof. Its role, device approval and account status are
+  refreshed from current server records; a token does not retain old Chief
+  authority after demotion or remain usable after account/device revocation.
+- A successful activity beat returns and the client installs a replacement
+  signed token, preserving the fifteen-minute active-session window without
+  rewriting the full cloud snapshot for every heartbeat.
 
-The session suite exercises a successful synthetic activity beat and use of the renewed token. A separate synthetic delayed-response test checks that an old beat does not replace a changed or signed-out session and that concurrent replies cannot replace a newer token. Neither proves a real device's timekeeping, network, session lifecycle or distributed security.
+A takeover releases the earlier client's lease before it can reserve its own
+(the lease is taken with `NX`). If the replacement then loses its compare-and-set,
+the earlier owner's exact lease value and age are handed back, so a refused
+takeover cannot leave the account unowned; the error says the earlier session was
+not confirmed. Writes are also fenced: `saveCloudState()` verifies on the
+writable primary that the acting session still owns the account lease before any
+shard, manifest or root write, refuses with `401 session_superseded` when another
+session owns it, re-takes a free or lapsed lease for the still-valid session, and
+fails closed when ownership cannot be read. That check costs one cached lease
+read per writing request.
 
-## Conditions before considering takeover complete
+The executable evidence is deliberately interaction-level, not source-text
+only: `v6/test/session-and-single-client.js` has **72 checks** for conflict,
+takeover, explanation, owner-safe release/retry and token renewal. Its
+real-handler revoked-token matrix now denies the retired browser at representative
+active reads, receipts, exports, administrative routes, heartbeat and mutations,
+and proves those denied commands leave the shared snapshot unchanged. It also
+proves that the explicitly idempotent stale-logout acknowledgement cannot release
+the newer browser's owner-bound lease. Disabled workspace-flow routes deliberately
+hide before a state read and return 404; the matrix asserts they cannot become
+successful through a retired token, but does not present that deployment gate as
+authenticated-route proof. `v6/test/signed-session-boundary.mjs`
+has **11 checks** for stateless signed-token HMAC, device binding, live role,
+account and device revocation. The same suite drives both takeover commit orderings behind one-shot primary
+barriers — an earlier window that commits first leaves the account held (and a
+third browser still refused), a takeover that commits first refuses the delayed
+write with `409` and leaves the stored configuration unchanged — and checks the
+write fence: a foreign lease refuses the save with the root unchanged, a read is
+still served, and a free lease is re-taken so the next write succeeds. Both
+suites run in `npm run test:all` against the real API handler and its KV contract.
 
-1. Define explicit user confirmation and disclose that the other session will be invalidated and unsaved work may be lost. Require current credentials and existing device/admission controls; do not bypass MFA, revocation, temporary-password rules or rate limiting if they apply. Distinguish a new device from a retry of the same login attempt.
-2. Atomically establish ownership on the writable primary with a unique fencing value. An old holder must not renew, release or resurrect the replacement. Login/lease/metadata failures and lost responses must have idempotent, owner-safe recovery.
-3. Enforce the current fence on every authenticated data read and write, including paged/delta, exports, commands, identity and file endpoints. Account for requests already in flight during replacement: a write authorized before takeover must not commit afterward as the former session. Coordinate with optimistic concurrency and multi-instance persistence; fail closed when primary verification is unavailable. Do not equate a cached snapshot or a heartbeat-only check with fencing.
-   *Partial progress, writes only:* `saveCloudState` now verifies on the writable primary that the acting session still owns the account lease before any shard, manifest or root write, and refuses with `401 session_superseded` when another session owns it. A free or lapsed lease may be taken by the still-valid session, so a window whose exit release fired is not locked out, and an unreadable store refuses the save (`503`) rather than guessing. The ownership answer is cached for about three seconds, so a superseded session could still commit inside that window. Reads are **not** fenced — rotation is still enforced through revocation records. Writes that do not go through `saveCloudState` (presence heartbeats, lease writes, per-record collection commits, isolated-trial operation batches) and the auth-metadata save used during login, beats and logout are not covered by this check, by design for the latter: the new session deliberately takes the lease as it signs in. Multi-instance behaviour, provider failover, and requests already in flight at replacement time remain unproven.
-4. Preserve correct logout behavior: revoke before release; an old owner's delayed logout or failed-release retry cannot revoke or release the new session. Handle simultaneous takeovers, parallel login, retries and password changes without multiple winners or stranded leases.
-5. Do not rely on tab unload as proof of closure. A best-effort close notification, if later approved, must not log out on refresh, navigation, back/forward cache, backgrounding or when another tab owns the same session. Clearly disclose that no notification can be guaranteed.
-6. Test synthetic multi-device, multi-tab, concurrent read/write and stale-token cases, including former-token reads and mutations after handoff, in-flight writes, delayed logout/heartbeat, provider outages, lost acknowledgements, cold starts, held work and safe retries. Verify on target browsers/devices. Assess primary-request cost and performance without weakening the fence.
-7. Obtain appropriate security and privacy review and an operational rollback plan before production. Do not characterize a synthetic test or preview as complete clinical/security acceptance.
+## Boundaries that remain open
 
-Until then, use the existing explicit logout/retry or disclosed takeover path; do not treat browser closure as proof of logout or assume unsent work was preserved.
+- The browser cannot reliably distinguish closing the last tab from reload,
+  navigation, a crash, process termination, mobile suspension or a network
+  outage. `pagehide` and an idle hidden page make a **best-effort** keepalive
+  release request only. Back/forward-cache navigation does not release. Do not
+  promise that closing a tab signs out immediately.
+- Takeover retires access; it cannot prove that drafts, held work or an
+  unencrypted legacy queue on the other browser were saved. Never clear browser
+  storage or silently discard that work as part of handoff.
+- The current checks cover the shared state/session path. A complete security
+  review still needs to inventory every authenticated command, export and future
+  file endpoint for the same revoked-session and scope boundary, and to analyse
+  in-flight work across concurrent instances.
+- The write fence does not cover reads, presence heartbeats, lease writes,
+  per-record collection commits, isolated-trial operation batches or the
+  auth-metadata save used during login, beats and logout (the new session
+  deliberately takes the lease as it signs in). The ownership answer is cached
+  for about three seconds, so a superseded session could still commit inside that
+  window, and a failed hand-back or a racing third client can still leave the
+  account unowned.
+- Synthetic success is not acceptance on a Samsung tablet, desktop browser or
+  real account. It also is not clinical/privacy approval.
+
+## Remaining conditions before treating handoff as finished
+
+1. Keep takeover an explicit current-password action with clear disclosure that
+   the other session will lose access and unsaved work may remain there. Do not
+   bypass device admission, temporary-password, revocation or rate-limit rules.
+2. Keep auditing current and future authenticated routes so no endpoint bypasses
+   `getSession()`/current revocation checks. A real-handler matrix now covers
+   representative active stale-token reads, mutations, exports, receipts and
+   commands, and confirms no denied probe changes the shared snapshot. Extend it
+   whenever a route is added; test enabled production referral flows and requests
+   already in flight under their approved deployment and device review.
+3. Preserve owner-safe behavior for simultaneous takeovers, duplicate logins,
+   retries, delayed logout/heartbeat, password changes, provider outages and
+   lost acknowledgements. Fail closed if primary ownership cannot be verified.
+   A failed takeover must hand the earlier lease back; a write must not commit
+   for a session that no longer owns the account. Both orderings and the write
+   fence are asserted, but multiple instances, provider failover and requests
+   already in flight at replacement time remain unproven.
+4. Do not promote a best-effort unload beacon into a definitive logout. It must
+   not log out on refresh, navigation, back/forward cache, backgrounding or when
+   another tab owns the account.
+5. Perform target-browser/device and security/privacy review, with rollback and
+   user-support procedures, before treating the mechanism as complete.
+
+Until then, use explicit **Sign out** or the disclosed **takeover** control;
+do not rely on browser closure as session release.

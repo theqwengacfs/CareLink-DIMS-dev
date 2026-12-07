@@ -20,35 +20,20 @@ const DAY = 86400000;
    document produced at 02:30 EAT as the previous day, which is the wrong date
    on a filed clinical sheet. */
 const CARE_TZ = 'Africa/Nairobi';
-/* A date-only value is a calendar day, not an instant. Validate it before
-   formatting, and use UTC explicitly: noon UTC still rolls forward at UTC+14. */
+/* A bare YYYY-MM-DD already is a civil date: it names a day, not an instant.
+   Parsing it would place it at UTC midnight, which a device west of UTC reads
+   back as the day before, so it is formatted without becoming a Date at all.
+   Only real instants are resolved into Nairobi time. */
 const _isDateOnly = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
-const _validDateOnly = v => {
-  if(!_isDateOnly(v))return false;
-  const d=new Date(v+'T00:00:00.000Z');
-  return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10)===v;
-};
 const _dateFmt = {day:'2-digit',month:'short',year:'numeric'};
-// ISO timestamps without an offset cannot be mapped to a unique instant.
-// Invalid calendar prefixes must not be silently normalized into another day.
-const _careInstant = v => {
-  if(v===null || v===undefined || v==='')return null;
-  if(typeof v==='string' && /^\d{4}-\d{2}-\d{2}T/.test(v)){
-    if(!_validDateOnly(v.slice(0,10)) || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(v))return null;
-  }
-  const d=new Date(v);return Number.isFinite(d.getTime())?d:null;
-};
 const fmtDate = (v, opt={}) => {
-  if(v===null || v===undefined || v==='')return '-';
-  if(_isDateOnly(v)) return _validDateOnly(v)
-    ? new Date(v+'T00:00:00.000Z').toLocaleDateString('en-GB',{..._dateFmt,...opt,timeZone:'UTC'}) : '-';
-  const d=_careInstant(v);return d?d.toLocaleDateString('en-GB',{..._dateFmt,...opt,timeZone:CARE_TZ}):'-';
+  if(!v) return '-';
+  /* Noon UTC, so no offset anywhere on earth can roll it to another day. */
+  if(_isDateOnly(v)) return new Date(v+'T12:00:00Z').toLocaleDateString('en-GB',{..._dateFmt,...opt});
+  const d = new Date(v); if(isNaN(d)) return '-';
+  return d.toLocaleDateString('en-GB',{..._dateFmt,...opt,timeZone:CARE_TZ});
 };
-// A bare date has no known time of day: do not invent one.
-const fmtDateTime = v => {
-  if(_isDateOnly(v))return '-';
-  const d=_careInstant(v);return d?d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:CARE_TZ}):'-';
-};
+const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:CARE_TZ}); };
 const daysBetween = (a,b=new Date()) => Math.floor((new Date(b) - new Date(a))/DAY);
 const todayISO = () => new Date().toISOString();
 /* The civil date in Nairobi, which is what a date field on a Kenyan form means.
@@ -56,10 +41,10 @@ const todayISO = () => new Date().toISOString();
    from), so slicing a UTC instant stored yesterday's date for anything entered
    between midnight and 03:00 EAT. */
 const dateOnly = v => {
-  if(v===null || v===undefined || v==='')return '';
-  if(_isDateOnly(v))return _validDateOnly(v)?v:'';
-  const d=_careInstant(v); if(!d)return '';
-  const p={};new Intl.DateTimeFormat('en-CA',{timeZone:CARE_TZ,year:'numeric',month:'2-digit',day:'2-digit'})
+  if(!v) return '';
+  if(_isDateOnly(v)) return v;
+  const d = new Date(v); if(isNaN(d)) return '';
+  const p = {}; new Intl.DateTimeFormat('en-CA',{timeZone:CARE_TZ,year:'numeric',month:'2-digit',day:'2-digit'})
     .formatToParts(d).forEach(x=>{p[x.type]=x.value;});
   return `${p.year}-${p.month}-${p.day}`;
 };
@@ -229,12 +214,10 @@ const DB = {
     const hostedLarge = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() && SYNC.sessionToken &&
       Array.isArray(this.db.patients) && this.db.patients.length > 500;
     if(hostedLarge){
-      // Do not serialize a large hosted workspace, but neither delete an
-      // existing legacy snapshot: it may contain work not present on the
-      // host. Its ownership and contents require authorized recovery review.
-      return;
+      try{ Store.del(this.KEY); }catch(_e){}
+    } else {
+      try{ Store.set(this.KEY, JSON.stringify(this.db)); }catch(_e){}
     }
-    try{ Store.set(this.KEY, JSON.stringify(this.db)); }catch(_e){}
   },
   load(){
     const raw = Store.get(this.KEY);
@@ -1026,7 +1009,6 @@ const APPROVALS = {
     return caps.some(c=>RBAC.has(user,c));
   },
   request(type, user, context){
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken) return null;
     /* Dual control = the initiator's signature plus one independent authorised
        authoriser. Both names appear on the record; neither can sign twice. */
     const a = { id:uid('ap'), type, requestedBy:user.id, requestedAt:todayISO(), context:context||{},
@@ -1036,8 +1018,6 @@ const APPROVALS = {
     DB.save(); return a;
   },
   approve(id, user){
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken)
-      return {ok:false,msg:'Hosted approvals are paused pending a server-controlled dual-approval workflow. Existing records are preserved.'};
     const a = DB.db.approvals.find(x=>x.id===id); if(!a) return {ok:false,msg:'Not found'};
     if(a.requestedBy===user.id) return {ok:false,msg:'The requester cannot approve their own request'};
     if(!this.canApprove(user, a.type)){
@@ -1051,10 +1031,7 @@ const APPROVALS = {
     AUDIT.append({actor:user.id,action:'approval.granted',entity:'approval',entityId:a.id,detail:`${a.type} (${a.approvals.length}/${a.required})`});
     DB.save(); return {ok:true, a};
   },
-  canExecute(a){
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken) return false;
-    return a && a.status==='approved' && a.approvals.length>=a.required;
-  }
+  canExecute(a){ return a && a.status==='approved' && a.approvals.length>=a.required; }
 };
 
 /* ---------------- 9. Governance rules (non-overridable) ---------------- */

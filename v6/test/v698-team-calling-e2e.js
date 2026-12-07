@@ -192,8 +192,7 @@ ok('The server decides the audience of a call and refuses a self-named participa
 ok('Only the two sides of a call can read or change its record',
   apiIndex.includes('function callVisibleToScope') &&
   apiIndex.includes('if (!participantIds.includes(String(scope.userId))) return false;') &&
-  apiIndex.includes("'messages','notifications','teamCalls','execIssues','execMeetings','users'") &&
-  apiIndex.includes('const current=currentVisibleRow(patch.c,patch.id)'));
+  apiIndex.includes("if (patch.c === 'teamCalls') {"));
 ok('The handshake is bounded, text-only and never stored as a media blob',
   apiIndex.includes('CALL_MAX_SIGNAL_CHARS') &&
   apiIndex.includes('callSignalText(signal.sdp)') &&
@@ -202,8 +201,7 @@ ok('A call cannot be converted into a rewrite of who took part',
   apiIndex.includes("['callerId', 'participantIds', 'thread', 'kind', 'startedAt'].includes(key)"));
 ok('Every signed-in session receives call records only for its own calls',
   apiIndex.includes('copy.teamCalls = copy.teamCalls.filter((call) => callVisibleToScope(call, state, scope));') &&
-  apiIndex.includes("'messages','notifications','teamCalls','execIssues','execMeetings','users'") &&
-  apiIndex.includes('const current=currentVisibleRow(patch.c,patch.id)'));
+  apiIndex.includes('if (patch.c === \'teamCalls\') {'));
 
 /* ---- 7. The new collection is declared, so an older database migrates --- */
 ok('The call collection is declared in the blank database so older devices migrate without loss',

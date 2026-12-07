@@ -1,13 +1,12 @@
 /* Referral retry journal. Only an account key, random request ID, command and
    salted payload fingerprint are persisted: never patient details or tokens.
-   A lost payload must be re-entered exactly after reload. The referral protocol
-   is not a general encrypted outbox. The independent team workflow uses only
-   the browserStore helper, with its own database and marker format. */
+   A lost payload must be re-entered exactly after reload. This is not a general
+   encrypted offline outbox and must not be used for other workflows. */
 const REFERRAL_RECOVERY = (()=>{
-  function browserStore(databaseName='carelink-referral-recovery-v1'){
+  function browserStore(){
     const open=()=>new Promise((resolve,reject)=>{
       if(!globalThis.indexedDB)return reject(Error('Persistent browser storage is unavailable.'));
-      const req=globalThis.indexedDB.open(databaseName,1);
+      const req=globalThis.indexedDB.open('carelink-referral-recovery-v1',1);
       req.onupgradeneeded=()=>req.result.createObjectStore('pending',{keyPath:'account'});
       req.onerror=()=>reject(req.error||Error('Unable to open recovery storage.'));
       req.onblocked=()=>reject(Error('Recovery storage is blocked by another page.'));

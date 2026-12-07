@@ -181,7 +181,7 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
 
 /* ---- 5. the worker keeps its existing guarantees ----------------------- */
 check('the worker bypasses API and authenticated requests', sw.includes("url.pathname.includes('/api/')") && sw.includes("request.headers.has('x-carelink-session')"));
-check('navigation still falls back to the cached shell', sw.includes("request.mode === 'navigate'") && sw.includes('cachedMatch(APP_URL)') && sw.includes('caches.open(CACHE)'));
+check('navigation still falls back to the cached shell', sw.includes("request.mode === 'navigate'") && sw.includes('caches.match(APP_URL)'));
 /* The point is that the cache is VERSIONED, and that bumping it is a
    deliberate act - not that it equals the number it happened to hold when
    this check was written. Pinning it here is what made a correct cache bump

@@ -5,7 +5,6 @@
    ============================================================ */
 
 function openCareLog(residentId){
-  if(CARE.recordsPaused())return toast('Online care entry paused','Use established care escalation channels; no entry was saved.','warn');
   const user = AUTH.user;
   const residents = CARE.residents(user);
   if(!residents.length) return toast('No residents in your scope','The care centre register is empty for your role.','warn');
@@ -49,11 +48,10 @@ function submitCareLog(d){
 }
 
 function openCareIncident(residentId){
-  if(CARE.recordsPaused())return toast('Online safeguarding entry paused','Use established safeguarding escalation channels; no incident was saved.','warn');
   const residents = CARE.residents(AUTH.user);
   if(!residents.length) return toast('No residents in your scope','','warn');
   openModal({ title:'Report a safeguarding incident', narrow:true,
-    sub:'This register is restricted. Do not assume individual access is audited.',
+    sub:'This register is restricted. Reading or writing an entry is recorded.',
     body:`<form id="careIncidentForm" data-form="care-incident">
       <div class="field"><label for="ciResident">Resident</label>
         <select class="input" id="ciResident" name="residentId" required>
@@ -83,7 +81,6 @@ function submitCareIncident(d){
 }
 
 function openCareIncidentClose(id){
-  if(CARE.recordsPaused())return toast('Online safeguarding change paused','Use established safeguarding escalation channels; no incident was closed.','warn');
   const inc = (DB.db.careIncidents||[]).find(x=>x.id===id);
   if(!inc) return;
   openModal({ title:'Close incident', narrow:true,

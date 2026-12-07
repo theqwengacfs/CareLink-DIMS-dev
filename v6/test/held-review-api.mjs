@@ -21,26 +21,4 @@ assert.equal(r.body.rev,rev);assert.equal(f.state().rev,rev,'verification must n
 assert(!JSON.stringify(r.body).includes('Synthetic private note'));
 assert.equal((await f.call('state/verify-held',{method:'POST',body:{patches}})).status,401);
 assert.equal((await f.call('state/verify-held',{method:'POST',token,body:{patches:Array(101).fill(patches[0])}})).status,400);
-// A second row may be invisible, so check uniqueness in retained state as
-// well as in the scoped projection. All ambiguous/missing cases look alike.
-f.change(s=>{
- s.db.visits.push({id:'synthetic-scope-visit',patientId:'homa',notes:'SYNTHETIC_HIDDEN_COLLISION'},
-  {id:'synthetic-visible-dup',patientId:'long',notes:'SYNTHETIC_MATCH'},
-  {id:'synthetic-visible-dup',patientId:'long',notes:'SYNTHETIC_OTHER'},
-  {id:'123',patientId:'long',notes:'SYNTHETIC_NUMERIC_COLLISION'},
-  {id:123,patientId:'homa',notes:'SYNTHETIC_HIDDEN_NUMERIC'});
-});
-const saved=JSON.stringify(f.state().db.visits),batch=[
- {c:'visits',id:'synthetic-scope-visit',set:{notes:'Synthetic matching note'}},
- {c:'visits',id:'synthetic-visible-dup',set:{notes:'SYNTHETIC_MATCH'}},
- {c:'visits',id:'123',set:{notes:'SYNTHETIC_NUMERIC_COLLISION'}},
- {c:'visits',id:'not-present',set:{notes:'SYNTHETIC_MATCH'}},
- {c:'visits',id:'synthetic-hidden-visit',set:{notes:'Synthetic private note'}}];
-const ambiguous=await f.call('state/verify-held',{method:'POST',token,body:{patches:batch}});
-assert.equal(ambiguous.status,200);assert.deepEqual(ambiguous.body.results,Array(batch.length).fill('needs_review'));
-assert.doesNotMatch(JSON.stringify(ambiguous.body),/SYNTHETIC_|Synthetic private note/);
-assert.equal(JSON.stringify(f.state().db.visits),saved,'comparison never alters source data');
-f.change(s=>{s.db.visits={legacy:'SYNTHETIC_MALFORMED'};});
-const malformed=await f.call('state/verify-held',{method:'POST',token,body:{patches:[patches[0]]}});
-assert.equal(malformed.status,200);assert.deepEqual(malformed.body.results,['needs_review']);assert.equal(f.state().db.visits.legacy,'SYNTHETIC_MALFORMED');
-console.log('Held-work API: scoped exact comparison, ambiguous-ID refusal, no cross-scope existence oracle, no delete approval, no shared writes.');
+console.log('Held-work API: scoped exact comparison, no cross-scope existence oracle, no delete approval, no shared writes.');

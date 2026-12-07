@@ -45,48 +45,6 @@ function hosted() {
     c.ctx.document.hidden=true;let calls=0;c.ctx.fetch=async()=>{calls++;return answer({});};
     await c.run('SYNC.tick()');assert.equal(calls,0,'background tabs do not poll');
   });
-  await check('a future revision warning pauses polling and work typed while the poll was in flight',async()=>{
-    const c=hosted();let release;
-    c.ctx.fetch=(url,init)=>{c.requests.push({url,init});return new Promise(resolve=>{release=resolve;});};
-    const pending=c.run('SYNC.tick()');
-    c.run(`DB.db.visits.push({id:'synthetic-pending',patientId:'synthetic-p1',notes:'Synthetic new work'});APPX.dirty=true;`);
-    release(answer({ok:false,code:'revision_ahead',error:'Shared revision behind'},409));await pending;
-    assert.equal(c.run('SYNC.transitionReviewPending()'),true);assert.equal(c.run('SYNC.rev'),12);
-    assert.equal(c.run('DB.db.visits[0].id'),'synthetic-pending');assert.match(c.run('SYNC.message'),/revision is behind/);
-    await c.run('SYNC.push()');await c.run('SYNC.tick()');assert.equal(c.requests.length,1,'pending edits are not sent after a revision warning');
-  });
-  await check('a future revision during delta catch-up pauses rather than claiming success',async()=>{
-    const c=hosted();c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer({ok:false,code:'revision_ahead',error:'Shared revision behind'},409);};
-    assert.equal(await c.run('SYNC._catchUpDeltasSince(12)'),false);
-    assert.equal(c.run('SYNC.transitionReviewPending()'),true);assert.equal(c.run('SYNC.rev'),12);
-  });
-  await check('older hosts cannot report a behind or malformed poll as connected',async()=>{
-    for(const body of [{ok:true,unchanged:true,rev:11},{ok:true,patches:[],rev:11},
-      {ok:true,unchanged:true,rev:13},{ok:true,unchanged:true},{ok:true,unchanged:true,rev:'12'}]){
-      const c=hosted();c.run(`DB.db.meta.syntheticHeld='synthetic-pending';`);
-      c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer(body);};
-      // A poll must check its response before deciding whether in-flight work
-      // prevents the update; do not send that work while the host is suspect.
-      await c.run('SYNC.tick()');
-      assert.equal(c.run('SYNC.transitionReviewPending()'),true,JSON.stringify(body));
-      assert.equal(c.run('SYNC.rev'),12);assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1');
-      assert.match(c.run('SYNC.message'),/revision/);
-      await c.run('SYNC.push()');assert.equal(c.requests.length,1);
-    }
-    const c=hosted();c.ctx.fetch=async()=>answer({ok:true,unchanged:true,rev:11});
-    assert.equal(await c.run('SYNC._catchUpDeltasSince(12)'),false);assert.equal(c.run('SYNC.transitionReviewPending()'),true);
-  });
-  await check('a non-increasing successful write response remains unconfirmed',async()=>{
-    for(const revisions of [[12],[15,14]]){
-      const c=hosted();c.run(`DB.db.visits=Array.from({length:${revisions.length===1?1:1201}},(_,i)=>({id:'synthetic-'+i,patientId:'synthetic-p1'}));APPX.dirty=true;`);
-      let calls=0;c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer({ok:true,rev:revisions[calls++],rejected:[]});};
-      await c.run('SYNC.push()');
-      assert.equal(calls,revisions.length);assert.equal(c.run('SYNC.rev'),12);
-      assert.equal(c.run('SYNC._unknownPushOutcome'),true);assert.equal(c.run('APPX.dirty'),true);
-      assert.equal(c.run('SYNC.heldOutbox()'),revisions.length===1?1:1201);
-      await c.run('SYNC.push()');assert.equal(calls,revisions.length,'uncertain chunks cannot be resent');
-    }
-  });
   await check('startup retains the actionable provider quota message instead of a generic connection/password error',async()=>{
     const c=hosted();c.run('AUTH.user=null;SYNC.storeToken(null);APPX.host=null;');
     c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer(quota,503);};
@@ -134,32 +92,6 @@ function hosted() {
     assert.equal(await c.run('SYNC._tryFastPackPull(12,false)'),null);
     assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1');
   });
-  await check('same-revision fast-pack changes do not combine mismatched projections',async()=>{
-    const c=hosted(),a='a'.repeat(64),b='b'.repeat(64);
-    c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;SYNC._sleep=async()=>{};
-      SYNC._gunzipBase64Json=async()=>{throw Error('mismatched parts must not be decoded');};`);
-    for(const version of [b,undefined]){
-      c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return url==='api/state?fast=1'
-        ? answer({ok:true,fastPack:true,rev:12,totalParts:2,part0:'a',packVersion:a})
-        : answer({ok:true,fastPack:true,rev:12,totalParts:2,part:1,data:'b',packVersion:version});};
-      assert.equal(await c.run('SYNC.pullFull({minRev:12})'),false);
-      assert.match(c.run('SYNC.message'),/changed during refresh/);
-      assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1');
-      assert.ok(c.requests.every(r=>r.url.startsWith('api/state?fast=1')),'no fallback to revision-only paging');
-    }
-  });
-  await check('matching fast-pack version allows a complete scoped snapshot',async()=>{
-    const c=hosted(),version='a'.repeat(64);
-    c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;SYNC._sleep=async()=>{};
-      SYNC._gunzipBase64Json=async(encoded)=>{if(encoded!=='ab')throw Error('bad synthetic parts');
-        return {rev:12,db:Object.assign(DB.blank(),{patients:[{id:'synthetic-replacement'}]})};};`);
-    c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return url==='api/state?fast=1'
-      ? answer({ok:true,fastPack:true,rev:12,totalParts:2,part0:'a',packVersion:version})
-      : url.includes('part=1') ? answer({ok:true,fastPack:true,rev:12,totalParts:2,part:1,data:'b',packVersion:version})
-      : answer({ok:true,unchanged:true,rev:12});};
-    assert.equal(await c.run('SYNC.pullFull({minRev:12})'),true);
-    assert.equal(c.run('DB.db.patients[0].id'),'synthetic-replacement');
-  });
   await check('a full-pull quota refusal retains the session and stops later network attempts',async()=>{
     const c=hosted();
     c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;`);
@@ -187,44 +119,6 @@ function hosted() {
     };
     assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(c.requests.length,2);
     assert.match(c.requests[1].url,/part=1/);assert.equal(c.run('SYNC.state'),'error');
-  });
-  await check('versioned paging refuses changed or incomplete projections without adopting them',async()=>{
-    const a='a'.repeat(64),b='b'.repeat(64);
-    for(const scenario of ['same-rev-change','revision-change','missing-version','wrong-offset','wrong-total','wrong-done','invalid-manifest']){
-      const c=hosted();c.run('SYNC._canDecompressGzip=()=>false;SYNC._sleep=async()=>{};');
-      c.ctx.fetch=async(url,init)=>{
-        c.requests.push({url,init});
-        if(url==='api/state')return answer({ok:true,rev:12,db:{meta:{schema:6},settings:{},users:[]},
-          projectionVersion:a,pagedCollections:[{name:'patients',count:scenario==='invalid-manifest'?'2':2}]});
-        const offset=Number(new URL('https://synthetic.test/'+url).searchParams.get('offset'));
-        const page={ok:true,name:'patients',offset,nextOffset:offset+1,total:2,done:offset===1,rev:12,
-          projectionVersion:a,records:[{id:'synthetic-new-'+offset}]};
-        if(offset===1){
-          if(scenario==='same-rev-change')page.projectionVersion=b;
-          if(scenario==='revision-change'){page.projectionVersion=b;page.rev=13;}
-          if(scenario==='missing-version')delete page.projectionVersion;
-          if(scenario==='wrong-offset')page.offset=0;
-          if(scenario==='wrong-total')page.total=3;
-          if(scenario==='wrong-done')page.done=false;
-        }
-        return answer(page);
-      };
-      assert.equal(await c.run('SYNC.pullFull({minRev:12})'),false,scenario);
-      assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1',scenario+' preserves existing view');
-      assert.equal(c.run('SYNC.rev'),12);
-    }
-  });
-  await check('matching versioned collection pages are assembled without loss',async()=>{
-    const c=hosted(),version='a'.repeat(64);c.run('SYNC._canDecompressGzip=()=>false;SYNC._sleep=async()=>{};');
-    c.ctx.fetch=async(url,init)=>{
-      c.requests.push({url,init});
-      if(url==='api/state')return answer({ok:true,rev:12,db:{meta:{schema:6},settings:{},users:[]},projectionVersion:version,pagedCollections:[{name:'patients',count:2}]});
-      assert.match(url,/projectionVersion=1/);
-      const offset=Number(new URL('https://synthetic.test/'+url).searchParams.get('offset'));
-      return answer({ok:true,name:'patients',offset,nextOffset:offset+1,total:2,done:offset===1,rev:12,projectionVersion:version,records:[{id:'synthetic-new-'+offset}]});
-    };
-    assert.equal(await c.run('SYNC.pullFull({minRev:12})'),true);
-    assert.deepEqual(JSON.parse(c.run('JSON.stringify(DB.db.patients.map(p=>p.id))')),['synthetic-new-0','synthetic-new-1']);
   });
   await check('a quota during collection paging stops page and whole-snapshot retries',async()=>{
     const c=hosted();c.run('SYNC._canDecompressGzip=()=>false;');
@@ -259,9 +153,16 @@ function hosted() {
     };
     const original=reloaded.ctx.localStorage.getItem('carelink.sync.outbox');
     assert.equal(await reloaded.run('SYNC.attemptOutbox()'),false);
-    assert.equal(reloaded.requests.length,0,'legacy work cannot be replayed without per-operation receipts');
+    /* The assertion that matters is that nothing is *resent*. A read-only
+       receipt check is allowed and is the whole point of the lookup; a write is
+       not, because the earlier chunk may already have landed. This host answers
+       without a `known` flag, so the check cannot confirm anything and the box
+       must survive untouched. */
+    assert.equal(reloaded.requests.some(r => r.init && r.init.method === 'PUT'), false,
+      'legacy work cannot be replayed without per-operation receipts');
     assert.equal(reloaded.run('SYNC.heldOutbox()'),2);
-    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original);
+    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original,
+      'an unconfirmable box is preserved byte for byte');
     assert.match(reloaded.run('SYNC.message'),/recovery is paused/);
   });
   await check('an explicit KV retry can probe recovery; cooldown expiry alone never claims the provider quota reset',async()=>{

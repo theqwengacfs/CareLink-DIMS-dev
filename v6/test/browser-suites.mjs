@@ -2,8 +2,7 @@
    and never contacts a hosted installation: set CHROMIUM_PATH (or provide
    @sparticuz/chromium) plus the playwright-core module path. Each suite below
    serves only local fixtures or the bundled HTML from this checkout. */
-import {spawn,spawnSync} from 'node:child_process';
-import {createRulesLabServer} from '../experimental/rules-lab/server.mjs';
+import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..','..');
@@ -22,8 +21,6 @@ const suites=[
   'v6/test/report-print-browser.mjs',
   'v6/test/referral-hosted-browser.mjs',
   'v6/test/referral-recovery-browser.mjs',
-  'v6/test/integration-team-browser.mjs',
-  'v6/test/shared-workflows-browser.mjs',
   'v6/test/team-preview-browser.mjs',
 ];
 const needsRulesLab='v6/test/synthetic-rules-lab-browser.mjs';
@@ -37,17 +34,12 @@ for(const suite of suites){
   if(result.status!==0){ failed++; console.error(`FAILED ${suite}`); }
 }
 if(process.env.RUN_RULES_LAB_BROWSER==='1'){
-  // An in-process server on an ephemeral loopback port avoids both a blocking
-  // spawnSync of the server and accidental contact with an existing service.
-  const lab=createRulesLabServer();
-  await new Promise((resolve,reject)=>{lab.once('error',reject);lab.listen(0,'127.0.0.1',resolve);});
+  const lab=spawnSync(process.execPath,['v6/experimental/rules-lab/server.mjs'],{cwd:root,detached:true,stdio:'ignore'});
+  await new Promise(resolve=>setTimeout(resolve,600));
   try{
-    const status=await new Promise((resolve,reject)=>{
-      const child=spawn(process.execPath,[needsRulesLab],{cwd:root,stdio:'inherit',env:{...process.env,RULES_LAB_BROWSER_PORT:String(lab.address().port)}});
-      child.once('error',reject);child.once('close',resolve);
-    });
-    if(status!==0){ failed++; console.error(`FAILED ${needsRulesLab}`); }
-  }finally{ await new Promise(resolve=>lab.close(resolve)); }
+    const result=spawnSync(process.execPath,[needsRulesLab],{cwd:root,stdio:'inherit',env:process.env});
+    if(result.status!==0){ failed++; console.error(`FAILED ${needsRulesLab}`); }
+  }finally{ try{ process.kill(-lab.pid); }catch(_e){} }
 }
 if(failed){ console.error(`${failed} browser suite(s) failed.`); process.exit(1); }
 console.log('Browser suites passed.');

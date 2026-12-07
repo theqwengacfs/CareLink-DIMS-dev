@@ -68,106 +68,161 @@ const PROD_SETUP = {
   async completeFourStepHostSetup({ orgNameVal, orgName, shortNameVal, shortName, emailDomain, loginUrl, portalUrl, primaryCounty, chiefName, chiefUsername, chiefPassword, chiefTempPassword, seedMode }) {
     if(this.isGloballyActivated()) throw new Error('First-run setup is locked after global activation.');
     const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
-    if(!hosted) throw new Error('Device-only setup is paused to preserve existing data. Arrange authorized recovery review.');
-    if(seedMode !== 'empty') throw new Error('Live Vercel setup must start with an empty patient register. After setup, use Master data import before global activation to upload the complete reference master in verified chunks; the full package exceeds Vercel\'s 4.5 MB Function request limit.');
-    if(this._setupBusy || this._setupUnconfirmed) throw new Error('Setup is already pending or its outcome is unconfirmed. Check the shared installation before retrying.');
-    if((typeof AUTH !== 'undefined' && (AUTH.user || AUTH.session || AUTH.online)) || SYNC.sessionToken ||
-       (typeof APPX !== 'undefined' && APPX.dirty) || SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy ||
-       (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()) || (SYNC.unconfirmedOutbox && SYNC.unconfirmedOutbox()) || (SYNC.hasPendingLocal && SYNC.hasPendingLocal()))
-      throw new Error('Setup is paused while a session or pending work exists. Keep device data intact and arrange authorized review.');
-
+    if(hosted && seedMode !== 'empty'){
+      throw new Error('Live Vercel setup must start with an empty patient register. After setup, use Master data import before global activation to upload the complete reference master in verified chunks; the full package exceeds Vercel\'s 4.5 MB Function request limit.');
+    }
     const domain = OFFICIAL_EMAIL_DOMAIN;
     const portal = String(loginUrl || portalUrl || this.defaultPortalUrl()).trim();
     const chiefUser = String(chiefUsername || 'chief.admin').trim().toLowerCase();
     const chiefFull = String(chiefName || 'Chief System Administrator').trim();
-    const effectivePw = chiefPassword || chiefTempPassword || '';
-    if(!effectivePw) throw new Error('An explicit Chief password is required; no default credential was used.');
+    const effectivePw = chiefPassword || chiefTempPassword || 'TempSetup#2026!';
     const effectiveOrg = orgNameVal || orgName || 'LOMAMO Foundation Kenya';
     const effectiveShort = shortNameVal || shortName || 'LOMAMO';
-    const liveDb = DB.db;
-    const initialDb = JSON.stringify(liveDb);
-    const initialHost = APPX.host, initialServer = SYNC.server, initialRev = SYNC.rev;
-    const initialUser = AUTH.user, initialSession = AUTH.session, initialToken = SYNC.sessionToken;
-    const initialOnline = AUTH.online, initialMustChange = AUTH.mustChange;
-    const initialDirty = APPX.dirty, initialScreen = APPX.screen;
-    const unchanged = () => {
-      try { return DB.db === liveDb && JSON.stringify(DB.db) === initialDb && APPX.dirty === initialDirty &&
-        APPX.host === initialHost && APPX.screen === initialScreen && SYNC.server === initialServer && SYNC.rev === initialRev &&
-        AUTH.user === initialUser && AUTH.session === initialSession && AUTH.online === initialOnline && AUTH.mustChange === initialMustChange && SYNC.sessionToken === initialToken &&
-        !SYNC._inflight && !SYNC._pulling && !SYNC._clinicalBusy && !SYNC._activationBusy &&
-        !(SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()) && !(SYNC.unconfirmedOutbox && SYNC.unconfirmedOutbox()) && !(SYNC.hasPendingLocal && SYNC.hasPendingLocal());
-      } catch (_e) { return false; }
+    const previousRaw = JSON.stringify(DB.db || DB.blank());
+    const previousHost = typeof APPX !== 'undefined' ? APPX.host : null;
+    const previousServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
+    const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
+    const rollback = () => {
+      try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
+      if(typeof APPX !== 'undefined'){ APPX.host = previousHost; APPX.dirty = previousDirty; }
+      if(typeof SYNC !== 'undefined') SYNC.server = previousServer;
     };
-    this._setupBusy = true;
-    try {
-      // Build a separate document synchronously. Never call DB.reset/save or
-      // install this candidate into the live workspace or device storage.
-      const staged = DB.blank();
-      seedOfficial(staged, new Date(), { patients:0, mustChange:true });
-      let admin = (staged.users || []).find(u => u.username === chiefUser || u.roleId === 'chief');
-      if (!admin) {
-        admin = { id:'u-chief', username:chiefUser, name:chiefFull, roleId:'chief',
-          departmentId:'exec', countyId:primaryCounty || 'kisumu', areaIds:[] };
-        staged.users.unshift(admin);
-      }
-      // Server-side credential derivation is authoritative; the staged user
-      // document must not contain a weak client-side password hash.
-      for(const user of staged.users || []) { if(user && typeof user === 'object') { delete user.hash; delete user.salt; } }
-      Object.assign(admin, {name:chiefFull,username:chiefUser,email:'',
-        status:'pending_activation',active:true,mustChange:true,mustChangePassword:true,dpaFirstLoginRequired:true,demo:false,execTeam:true});
-      staged.settings = staged.settings || {};
-      staged.settings.security = Object.assign({loginAttempts:6,passwordMinLength:12,sessionLock:true},staged.settings.security || {});
-      staged.settings.idleMinutes = staged.settings.idleMinutes || 30;
-      staged.settings.org = {name:effectiveOrg,shortName:effectiveShort,county:primaryCounty || 'kisumu',
-        primaryCounty:primaryCounty || 'kisumu',emailDomain:domain,loginUrl:portal};
-      staged.settings.onboarding = {complete:true,step:4};
-      staged.settings.hostSetupComplete = true;
-      staged.settings.awaitingGlobalActivation = true;
-      staged.settings.globallyActivated = false;
-      staged.meta = Object.assign({},staged.meta || {},{setupComplete:true,hostCommissionedAt:todayISO(),globallyActivated:false,
-        label:'Host Commissioned · Awaiting Global Activation'});
-      // The authoritative server writes its own setup audit. Do not append to
-      // the live workspace or pretend a client-generated audit is authoritative.
-      const setupBody = JSON.stringify({admin:{name:chiefFull,username:chiefUser,email:'',password:effectivePw,
-        countyId:primaryCounty || 'kisumu',mustChange:true},org:staged.settings.org,awaitingGlobalActivation:true,globallyActivated:false,db:staged});
-      const setupBytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(setupBody).length
+
+    DB.reset();
+    const now = new Date();
+    seedOfficial(DB.db, now, { patients: seedMode === 'empty' ? 0 : DEMO_REGISTER.patients, mustChange: true });
+
+    let admin = (DB.db.users || []).find(u => u.username === chiefUser || u.roleId === 'chief');
+    const cSalt = newSalt();
+    const cHash = strongHash(effectivePw, cSalt);
+    if (!admin) {
+      admin = {
+        id: 'u-chief', username: chiefUser, name: chiefFull, roleId: 'chief',
+        departmentId: 'exec', countyId: primaryCounty || 'kisumu', areaIds: []
+      };
+      DB.db.users.unshift(admin);
+    }
+    admin.name = chiefFull;
+    admin.username = chiefUser;
+    admin.email = hosted ? '' : `${chiefUser}@lomamo.example`; // no mailbox is inferred
+    admin.salt = cSalt;
+    admin.hash = cHash;
+    admin.status = 'pending_activation';
+    admin.active = true;
+    /* Chief System Administrator MUST change password right after signing in on Official Sign-In */
+    admin.mustChange = true;
+    admin.mustChangePassword = true;
+    admin.dpaFirstLoginRequired = true;
+    admin.demo = false;
+    admin.execTeam = true;
+
+    DB.db.settings = DB.db.settings || {};
+    DB.db.settings.security = Object.assign({ loginAttempts: 6, passwordMinLength: 12, sessionLock: true }, DB.db.settings.security || {});
+    DB.db.settings.idleMinutes = DB.db.settings.idleMinutes || 30;
+    DB.db.settings.org = {
+      name: effectiveOrg,
+      shortName: effectiveShort,
+      county: primaryCounty || 'kisumu',
+      primaryCounty: primaryCounty || 'kisumu',
+      emailDomain: domain,
+      loginUrl: portal
+    };
+    DB.db.settings.onboarding = { complete: true, step: 4 };
+    DB.db.settings.hostSetupComplete = true;
+    DB.db.settings.awaitingGlobalActivation = true;
+    DB.db.settings.globallyActivated = false;
+    DB.db.meta = Object.assign({}, DB.db.meta || {}, {
+      setupComplete: true,
+      hostCommissionedAt: todayISO(),
+      globallyActivated: false,
+      label: 'Host Commissioned · Awaiting Global Activation'
+    });
+    AUDIT.append({
+      actor: admin.id,
+      action: 'system.host_setup_completed',
+      entity: 'system',
+      entityId: 'four-step-host-setup',
+      detail: `4-Step Online Setup completed for ${DB.db.settings.org.name}. Returning to Official Sign-In for Chief Admin (${chiefUser}) password change & Global System Activation.`
+    });
+    if(!hosted) DB.save();
+
+    /* On a hosted PC this is a transaction from the user's perspective.  A
+       refused/offline request, or a health read that cannot confirm the new
+       commissioned state, must never produce a success screen. */
+    if(hosted){
+      const setupBody = JSON.stringify({
+        admin: { name: chiefFull, username: chiefUser, email: admin.email, password: effectivePw, countyId: primaryCounty || 'kisumu', mustChange: true },
+        org: DB.db.settings.org,
+        awaitingGlobalActivation: true,
+        globallyActivated: false,
+        db: DB.db
+      });
+      const setupBytes = typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(setupBody).length
         : (typeof Blob !== 'undefined' ? new Blob([setupBody]).size : setupBody.length);
-      if(setupBytes > 4 * 1024 * 1024) throw new Error('The setup package exceeds the safe Vercel request-size limit. Choose "Start with an empty patient register"; no setup request was sent.');
-      if(!unchanged()) throw new Error('Setup paused because the workspace changed before sending. No setup request was sent.');
+      /* Keep a margin below Vercel's 4.5 MB Function limit. This is a
+         fail-closed preflight, not permission to split a live installation
+         into an unverified series of public setup writes. */
+      if(setupBytes > 4 * 1024 * 1024){
+        rollback();
+        throw new Error('The setup package exceeds the safe Vercel request-size limit. Choose "Start with an empty patient register"; no setup request was sent and no completion is being claimed.');
+      }
       let response;
-      try {
-        response = await SYNC._json('api/setup', {method:'POST',headers:{'Content-Type':'application/json'},body:setupBody,skipAuthHeader:true,timeoutMs:25000});
-      } catch (_e) {
-        this._setupUnconfirmed = true;
-        throw new Error('The setup outcome is unconfirmed. Keep device data intact and check the shared installation before retrying.');
+      try{
+        response = await SYNC._json('api/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: setupBody,
+          skipAuthHeader: true,
+          timeoutMs: 25000
+        });
+      }catch(e){
+        rollback();
+        throw new Error('The shared online database could not be reached. Setup was not completed locally.');
       }
       if(!response || !response.ok || !response.body || response.body.ok !== true){
-        this._setupUnconfirmed = true;
-        throw new Error((response && response.body && response.body.error) || 'The setup outcome is unconfirmed. Check the shared installation before retrying.');
-      }
-      if(!unchanged()){
-        this._setupUnconfirmed = true;
-        throw new Error('The API accepted setup, but the workspace changed. Keep local work intact and verify the shared installation before continuing.');
+        const authoritative = typeof hostProbe === 'function' ? await hostProbe() : null;
+        rollback();
+        if(authoritative){ APPX.host = authoritative; SYNC.server = authoritative; }
+        throw new Error((response && response.body && response.body.error) || 'The shared online database refused setup. No completion is being claimed.');
       }
       let health = null;
-      if(typeof hostProbe === 'function'){
-        for(const ms of [0,200,450,900]){
-          if(ms > 0) await new Promise(r=>setTimeout(r,ms));
+      if (typeof hostProbe === 'function') {
+        for (const ms of [0, 200, 450, 900]) {
+          if (ms > 0) await new Promise(r => setTimeout(r, ms));
           health = await hostProbe();
-          if(health && health.setup === true && health.globallyActivated !== true) break;
+          if (health && health.setup === true && health.globallyActivated !== true) break;
         }
       }
-      if(!health || health.setup !== true || health.globallyActivated === true || !unchanged()){
-        this._setupUnconfirmed = true;
-        // Do not overwrite a new session, host or local document with an old
-        // snapshot, even if the remote request was already accepted.
-        throw new Error('The API accepted setup, but a fresh health read or unchanged workspace could not verify it. Keep local work intact and check the shared installation before retrying.');
+      if(!health || health.setup !== true || health.globallyActivated === true){
+        /* The API already acknowledged a KV write.  Keep a fail-closed
+           commissioned marker while verification is pending, rather than
+           rolling back to a fresh-looking page that could offer demo/setup
+           again.  This still does not return setup success. */
+        APPX.host = Object.assign({}, previousHost || {}, health || {}, {
+          setup:true, commissioned:true, demoMode:false,
+          globallyActivated:Boolean(health && health.globallyActivated)
+        });
+        SYNC.server = APPX.host;
+        try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
+        throw new Error('The API accepted setup, but a fresh health read did not verify it. No completion is being claimed; check the shared installation before retrying.');
       }
       APPX.host = health;
       SYNC.server = health;
       SYNC.rev = health.rev || response.body.rev || 0;
-      return {ok:true,chiefUsername:chiefUser,chiefEmail:'',loginUrl:portal,cloudVerified:true,rev:SYNC.rev};
-    } finally { this._setupBusy = false; }
+      try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
+      APPX.dirty = false;
+    }
+
+    if (typeof SYNC !== 'undefined') {
+      clearTimeout(SYNC._timer);
+      if (SYNC.stopPolling) SYNC.stopPolling();
+      if (SYNC.storeToken) SYNC.storeToken(null);
+    }
+    if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:!hosted});
+    if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
+    if (typeof APPX !== 'undefined') APPX.dirty = false;
+    return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: hosted, rev: hosted ? SYNC.rev : 0 };
   },
 
   /* Chief System Administrator clicks "Activate System Globally":
@@ -1127,8 +1182,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
-    { tag:'v6.11.5', date:'', channel:'Build reference', schema:6, author:'CareLink OS Core Engineering',
-      summary:'Version reference reconciled locally. Recovery, clinical review and release acceptance remain incomplete.'},
+    { tag:'v6.11.5', date:'2026-11-30', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Dates name the day they mean: a Kenyan civil date is no longer shifted by the device clock or by parsing a bare date as UTC, and a form filled after midnight no longer stores yesterday. A replayed delete says nothing was lost, long tables repeat their headings on every printed page, and the public header reflows at 400% zoom.'},
     { tag:'v6.11.4', date:'2026-11-28', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'The identity block is three bands, so a role name is never cut to "Ministry Area ..."; wide tables, registers and reports say when they slide and show how much is off-screen.'},
     { tag:'v6.11.3', date:'2026-11-27', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
@@ -1452,7 +1507,7 @@ const DEV_CONSOLE = {
       body = `<div class="grid g2" style="margin-bottom:16px">
         ${card('Active Release Build & Configuration Integrity', `
           <div class="dl">
-            <dt>Release Tag</dt><dd><b class="mono">CareLink C-DIMS v${esc(APP.version)}</b> ${badge('Loaded build','b-neutral',false)}</dd>
+            <dt>Release Tag</dt><dd><b class="mono">CareLink C-DIMS v${esc(APP.version)}</b> ${badge('Production Active','b-ok',false)}</dd>
             <dt>Database Schema</dt><dd class="mono">Schema v${esc(String(APP.schema))} (backward-compatible LWW merge)</dd>
             <dt>Build Timestamp</dt><dd class="mono">${esc(window.BUILD_STAMP || APP.build || todayISO())}</dd>
             <dt>Live Config Checksum</dt><dd class="mono bold">${esc(liveChecksum)}</dd>
@@ -1476,7 +1531,7 @@ const DEV_CONSOLE = {
         { label:'Release', cls:'mono', render:r=>`<b>${esc(r.tag)}</b><div class="xs muted">${esc(r.date)}</div>` },
         { label:'Channel', render:r=>badge(r.channel, r.tag==='v'+APP.version?'b-ok':'b-neutral', false) },
         { label:'Schema', cls:'mono', render:r=>`v${r.schema}` },
-        { label:'Engineering & Governance Deliverables', render:r=>`<span class="small">${esc(r.summary || r.notes || 'No summary recorded')}</span>` }
+        { label:'Engineering & Governance Deliverables', render:r=>`<span class="small">${esc(r.summary)}</span>` }
       ], VERSION_CONTROL.RELEASES));
     }
 

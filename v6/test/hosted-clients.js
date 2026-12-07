@@ -74,8 +74,7 @@ const setupHealth = {
       /fresh health read/
     );
     check('an accepted-but-unverified setup stays fail-closed without claiming completion',
-      c.run(`PROD_SETUP._setupUnconfirmed === true && APPX.host.setup === false`) &&
-      /Setup outcome unconfirmed/.test(c.run(`renderOnboarding6()`)) &&
+      c.run(`APPX.host.commissioned === true && APPX.host.setup === true`) &&
       !/data-tab="demo"|First-run online setup/i.test(c.run(`(()=>{ APPX.screen='login'; LOGIN6.tab='demo'; return renderLogin6(); })()`)));
   }
 

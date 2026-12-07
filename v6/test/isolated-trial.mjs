@@ -176,7 +176,7 @@ r=await other.call('auth/login',{method:'POST',body:{username:homaAccount.userna
 r=await other.call('auth/change-password',{method:'POST',token:otherToken,body:{current:homaAccount.password,password:'Trial#Second2028!'}});assert.equal(r.status,200);
 r=await other.call('state/collection?name=patients&limit=1',{token:otherToken});assert.equal(r.status,200);assert.ok(r.body.total>0&&r.body.total<4000,'caregiver must not read outside the assigned area');
 const patient=r.body.records[0];assert.equal(patient.countyId,'homabay');
-r=await other.call('state',{method:'PUT',token:otherToken,body:{patches:[{c:'patients',id:patient.id,set:{trialNote:'Synthetic shared-edit test'},before:{trialNote:patient.trialNote??null}}]}});
+r=await other.call('state',{method:'PUT',token:otherToken,body:{patches:[{c:'patients',id:patient.id,set:{trialNote:'Synthetic shared-edit test'},before:{trialNote:patient.trialNote}}]}});
 assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.rejected.length,0,JSON.stringify(r.body.rejected));
 r=await staff.call('state/collection?name=patients',{token:staffToken});assert.equal(r.status,200);
 assert.equal(r.body.records.find(p=>p.id===patient.id)?.trialNote,'Synthetic shared-edit test','second account sees the shared saved update');

@@ -13,59 +13,13 @@ const APPX = {
 /* Only the dedicated local development server injects this flag. The hosted
    application keeps its normal transport and policies. */
 const DEVELOPMENT_WORKSPACE = typeof window !== 'undefined' && window.CARELINK_DEVELOPMENT_WORKSPACE === true;
-/* Conservative three-way merge for local development snapshots. Concurrent
-   edits to the same record or to an unkeyed collection require review. */
-const DEV_MERGE = {
-  equal:(a,b)=>JSON.stringify(a)===JSON.stringify(b),
-  keyed(array){
-    if(!Array.isArray(array))return null;
-    const map=new Map();
-    for(const row of array){if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id||map.has(row.id))return null;map.set(row.id,row);}
-    return map;
-  },
-  merge(base,local,remote){
-    if(!base||!local||!remote||typeof base!=='object'||typeof local!=='object'||typeof remote!=='object'||
-      Array.isArray(base)||Array.isArray(local)||Array.isArray(remote))return {ok:false,conflicts:1};
-    const result=Object.create(null);let conflicts=0;
-    const absent=Symbol('absent'),same=(a,b)=>a===absent||b===absent?a===b:this.equal(a,b);
-    for(const key of new Set([...Object.keys(base),...Object.keys(local),...Object.keys(remote)])){
-      const b=Object.hasOwn(base,key)?base[key]:absent,l=Object.hasOwn(local,key)?local[key]:absent,r=Object.hasOwn(remote,key)?remote[key]:absent;
-      let value;
-      if(same(l,b))value=r;
-      else if(same(r,b)||same(l,r))value=l;
-      else{
-        const bm=this.keyed(b),lm=this.keyed(l),rm=this.keyed(r);
-        if(!bm||!lm||!rm){conflicts++;continue;}
-        // A changed order is not an independent record update; do not guess
-        // how to combine a reorder with another client's changes.
-        const orderCompatible=(map)=>{
-          const before=[...bm.keys()].filter(id=>map.has(id));
-          const after=[...map.keys()].filter(id=>bm.has(id));
-          return this.equal(before,after);
-        };
-        if(!orderCompatible(lm)||!orderCompatible(rm)){conflicts++;continue;}
-        value=[];const ids=new Set([...rm.keys(),...lm.keys()]);
-        for(const id of ids){
-          const x=bm.has(id)?bm.get(id):absent,y=lm.has(id)?lm.get(id):absent,z=rm.has(id)?rm.get(id):absent;
-          let chosen;
-          if(same(y,x))chosen=z;
-          else if(same(z,x)||same(y,z))chosen=y;
-          else{conflicts++;continue;}
-          if(chosen!==absent)value.push(chosen);
-        }
-      }
-      if(value!==absent)result[key]=value;
-    }
-    return conflicts?{ok:false,conflicts}:{ok:true,db:result};
-  }
-};
 const DEV_WORKSPACE = {
-  revision:0, generation:0, acknowledged:0, timer:null, busy:false, conflict:false, conflictCode:'', pending:null, baseJson:null, status:'Opening development workspace',
+  revision:0, generation:0, acknowledged:0, timer:null, busy:false, conflict:false, status:'Opening development workspace',
   paint(){ document.querySelectorAll('[data-dev-sync]').forEach(el=>{el.textContent=this.status;}); },
   async open(){
     const r=await fetch('/api/development/state',{cache:'no-store'});
     if(!r.ok) throw Error('Development workspace could not be loaded.');
-    const body=await r.json(); this.revision=body.revision; DB.db=body.db; this.baseJson=JSON.stringify(body.db); DB._vIdx=null; this.status='Development workspace ready';
+    const body=await r.json(); this.revision=body.revision; DB.db=body.db; DB._vIdx=null; this.status='Development workspace ready';
     SYNC.deviceOnlyOverride=true; DB.persistState=()=>{};
     DB.save=()=>{this.generation++;this.status='Saving development workspace…';this.paint();this.queue();};
     try{
@@ -78,20 +32,10 @@ const DEV_WORKSPACE = {
   },
   queue(){ if(this.conflict || this.busy) return;clearTimeout(this.timer);this.timer=setTimeout(()=>this.flush(),700); },
   async flush(){
-    if(this.busy||this.conflict||(!this.pending&&this.generation===this.acknowledged))return;
-    this.busy=true;
+    if(this.busy||this.conflict||this.generation===this.acknowledged)return;
+    this.busy=true;const generation=this.generation;
     try{
-      if(!this.pending){
-        // Capture a stable request before compression or network awaits.
-        // Pending work is kept only in this page, not durable browser storage.
-        const random=window.crypto;
-        const requestId=random?.randomUUID ? random.randomUUID() : random?.getRandomValues
-          ? Array.from(random.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('') : '';
-        if(!requestId)throw Error('Secure save identifiers unavailable');
-        this.pending={requestId,revision:this.revision,generation:this.generation,
-          payload:JSON.stringify({requestId,revision:this.revision,db:DB.db})};
-      }
-      const pending=this.pending,payload=pending.payload;
+      const payload=JSON.stringify({revision:this.revision,db:DB.db});
       let body=payload, headers={'Content-Type':'application/json'};
       if(typeof CompressionStream==='function'){
         body=await new Response(new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
@@ -99,38 +43,12 @@ const DEV_WORKSPACE = {
       }
       const r=await fetch('/api/development/state',{method:'PUT',headers,body});
       const result=await r.json();
-      if(r.status===409){this.conflict=true;this.conflictCode=String(result?.code||'');this.status='Save conflict — use Retry save to check for independent changes; do not refresh';}
-      else if(!r.ok || result?.requestId!==pending.requestId || result.revision!==pending.revision+1 ||
-              typeof result.duplicate!=='boolean')this.status='Save unconfirmed — retry; keep this tab open';
-      else{
-        this.revision=result.revision;this.acknowledged=pending.generation;this.baseJson=JSON.stringify(JSON.parse(pending.payload).db);this.pending=null;
-        this.status=this.generation===pending.generation?'Development workspace saved':'Saving development workspace…';
-      }
-    }catch(_e){this.status='Save unconfirmed — retry; keep this tab open';}
+      if(r.status===409){this.conflict=true;this.status='Save conflict — changes remain in this tab; do not refresh';}
+      else if(!r.ok) this.status='Save failed — changes remain in this tab';
+      else{this.revision=result.revision;this.acknowledged=generation;this.status=this.generation===generation?'Development workspace saved':'Saving development workspace…';}
+    }catch(_e){this.status='Save failed — changes remain in this tab';}
     this.busy=false;this.paint();
-    if(!this.conflict && !this.pending && this.generation!==this.acknowledged)this.queue();
-  },
-  async reconcile(){
-    if(this.busy||!this.conflict)return;
-    if(this.conflictCode!=='revision_conflict'||!this.baseJson||!this.pending){this.status='Save cannot be reconciled automatically; keep this tab open';this.paint();return;}
-    if(this.editing()){this.status='Close or save the open form, then retry reconciliation';this.paint();return;}
-    this.busy=true;const userId=AUTH.user?.id,session=AUTH.session;
-    try{
-      const response=await fetch('/api/development/state',{cache:'no-store'});const latest=await response.json();
-      if(!response.ok||!Number.isSafeInteger(latest?.revision)||latest.revision<=this.revision||!latest.db?.meta||
-         AUTH.user?.id!==userId||AUTH.session!==session||this.editing())throw Error('Unable to reconcile safely');
-      const merged=DEV_MERGE.merge(JSON.parse(this.baseJson),DB.db,latest.db);
-      if(!merged.ok){this.status=`${merged.conflicts} overlapping development changes require review; keep this tab open`;}
-      else{
-        const users=Array.isArray(merged.db.users)?merged.db.users.filter(u=>u.id===userId):[];
-        if(userId&&users.length!==1)throw Error('Development account changed');
-        this.baseJson=JSON.stringify(latest.db);this.revision=latest.revision;DB.db=merged.db;DB._vIdx=null;
-        if(userId)AUTH.user=users[0];
-        this.pending=null;this.conflict=false;this.conflictCode='';this.status='Independent changes combined; saving development workspace…';
-        render();
-      }
-    }catch(_e){this.status='Could not reconcile safely; changes remain in this tab';}
-    this.busy=false;this.paint();if(!this.conflict)this.queue();
+    if(!this.conflict && this.acknowledged===generation && this.generation!==generation)this.queue();
   },
   editing(){
     if(typeof modalStack!=='undefined' && modalStack.length)return true;
@@ -143,7 +61,7 @@ const DEV_WORKSPACE = {
       const startingRevision=this.revision;
       const r=await fetch('/api/development/state?since='+startingRevision,{cache:'no-store'});if(!r.ok)return;
       const body=await r.json();if(body.unchanged||this.revision!==startingRevision||body.revision<=startingRevision||this.busy||this.generation!==this.acknowledged||this.conflict||this.editing())return;
-      const id=AUTH.user?.id;DB.db=body.db;this.baseJson=JSON.stringify(body.db);DB._vIdx=null;this.revision=body.revision;if(id)AUTH.user=DB.db.users.find(u=>u.id===id)||null;
+      const id=AUTH.user?.id;DB.db=body.db;DB._vIdx=null;this.revision=body.revision;if(id)AUTH.user=DB.db.users.find(u=>u.id===id)||null;
       this.status='Development workspace updated';render();
     }catch(_e){}
   }
@@ -278,7 +196,6 @@ const SESSION = {
     // state. The session still ends; this memory-only guard prevents the next
     // sign-in from replacing the current in-memory work in this tab.
     const transitionRisk=typeof SYNC!=='undefined' && typeof SYNC.protectSessionTransition==='function' && SYNC.protectSessionTransition();
-    const sharedCommandRisk=typeof pendingSharedCommandsForCurrentAccount==='function' && pendingSharedCommandsForCurrentAccount();
     const who = AUTH.user.id;
     const hosted=Boolean(AUTH.online);
     try{
@@ -303,8 +220,6 @@ const SESSION = {
     toast(reason==='superseded' ? 'Signed in elsewhere' : 'Signed out',
       transitionRisk
         ? 'The session ended, but some work may be unconfirmed. Keep this page and browser data; closing or reloading may lose work. Contact an authorized administrator.'
-        : sharedCommandRisk
-          ? 'A shared action still needs retry or review. Keep this page open and sign back into the same account; closing or reloading can lose the action.'
         : reason==='superseded'
           ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
           : 'Your session ended. Sign in again to continue.', 'warn');
@@ -375,7 +290,7 @@ async function boot(){
      BEFORE the first render() or network probe so clicking Sign-In or
      submitting a form works immediately even while /api/health is loading. */
   AUTH.listeners.push(()=>render());
-  window.addEventListener('hashchange', ()=>{ parseHash(); render(); activateSharedView(APPX.view); const land=landingTarget(APPX.view); if(AUTH.user){ if(land) revealLanding(land); revealWorkspace(APPX.view, land); } });
+  window.addEventListener('hashchange', ()=>{ parseHash(); render(); const land=landingTarget(APPX.view); if(AUTH.user){ if(land) revealLanding(land); revealWorkspace(APPX.view, land); } });
   // pagehide also fires when the browser puts a page in the back/forward
   // cache. Do not revoke a session on a preserved page. Other exits are
   // best-effort only; browsers may never deliver a close callback.
@@ -475,7 +390,6 @@ async function boot(){
   await tryResumeSession();
   if(location.hash) parseHash();
   render();
-  activateSharedView(APPX.view);
   if(typeof SYNC!=='undefined') setTimeout(()=>SYNC.start(), 300);
   setInterval(()=>{
     if(AUTH.user && AUTH.locked()) render();
@@ -491,7 +405,7 @@ function parseHash(){
   const params = {};
   if(query) query.split('&').forEach(p=>{ const [k,v]=p.split('='); if(k) params[k]=decodeURIComponent(v||''); });
   if(id) params.id = id;
-  APPX.view = view==='sharedreferrals'?'cccdesk':view||'home'; APPX.params = params;
+  APPX.view = view||'home'; APPX.params = params;
 }
 /* A page change is painted by the browser's View Transition where it exists,
    so the crossing from one workspace to the next is a single coordinated
@@ -510,7 +424,6 @@ function viewTransitionAllowed(){
   }catch(e){ return false; }
 }
 function go(view, params={}){
-  if(view==='sharedreferrals')view='cccdesk';
   const sameView = APPX.view === view;
   // Capture this before an asynchronous view-transition callback runs. A
   // temporarily expanded rail stays open across routes until workspace scroll.
@@ -529,21 +442,6 @@ function go(view, params={}){
     }catch(e){ /* fall through to the ordinary render */ }
   }
   goRender(view, params, keepPaneOpen);
-}
-/* Load the current account's shared records on navigation, hash changes and
-   session resume. Do not overwrite an in-page unconfirmed command with an
-   automatic refresh, and never issue passive reads for denied destinations. */
-function activateSharedView(view){
-  if(DEVELOPMENT_WORKSPACE || !AUTH.user || !AUTH.online || AUTH.mustChange || AUTH.locked() ||
-     typeof SYNC==='undefined' || !SYNC.sessionToken || APPX.screen!=='app')return;
-  const shared = view==='sharedreports' || view==='sharedwelfare' ||
-    (view==='pharmacy' && typeof SHARED_SUPPLY!=='undefined' && SHARED_SUPPLY.allowed(AUTH.user));
-  if(shared && typeof SHARED_REPORTS!=='undefined'){
-    const s=SHARED_REPORTS.current();if(s && !s.busy && !s.pending)SHARED_REPORTS.load();
-  }
-  if(view==='equipmentloans' && typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(AUTH.user)){
-    const s=EQUIPMENT_LOANS_UI.current();if(s && !s.busy && !s.pending)EQUIPMENT_LOANS_UI.load();
-  }
 }
 function goRender(view, params={}, keepPaneOpen=false){
   APPX.view = view; APPX.params = params;
@@ -564,7 +462,6 @@ function goRender(view, params={}, keepPaneOpen=false){
     if(id) MESSAGING.markRead(AUTH.user, id);
   }
   render();
-  activateSharedView(view);
   const land = view==='patient' && params.tab ? 'patient-section-content' : landingTarget(view);
   if(land) revealLanding(land);
   revealWorkspace(view, land);
@@ -923,7 +820,7 @@ function viewCrumb(){
   const v = APPX.view;
   const labels = {home:'Console home',patients:'Patient register',patient:'Patient record',pipeline:'Assessment pipeline',
     attention:'Patients requiring attention',visits:'Visits & progress',pdca:'PDCA follow-up',requests:'Hospital requests',
-    liaison:'Focal person assignments',recon:'Receipt reconciliation',reports:'Report centre',sharedreports:'Department reports',sharedreferrals:'Referral workflow',sharedwelfare:'My welfare records',report:'Report',referral:'Master Referral Document',
+    liaison:'Focal person assignments',recon:'Receipt reconciliation',reports:'Report centre',report:'Report',referral:'Master Referral Document',
     archive:'Report archive',targets:'Targets & baselines',finance:'Expenditure',budget:'Budget lines',procurement:'Procurement',
     media:'Media library',consent:'Consent register',publish:'Publication queue',policy:'Policy & knowledge',staff:'Staff register',
     leave:'Leave & off-days',welfare:'Staff welfare',vehicles:'Vehicle register',trips:'Trips & fuel',audit:'Audit findings',
@@ -960,7 +857,7 @@ function workspaceHeroBanner(view, user, opts){
   const globalActBar = !trialActive && (typeof PROD_SETUP!=='undefined' && PROD_SETUP.globalActivationBannerHTML) ? PROD_SETUP.globalActivationBannerHTML(user) : '';
   const trialBar = trialActive ? `<div class="alert warn" role="status" style="margin:10px 16px"><span>${ic('shield',15)}</span><div><b>TEAM TRIAL · SYNTHETIC DATA ONLY</b><span class="small">Shared evaluation environment. Never enter real patient, staff or confidential information.</span></div></div>` : '';
   const demoBar = DEVELOPMENT_WORKSPACE
-    ? `<div class="alert info" role="status" style="margin:10px 16px"><span>${ic('info',15)}</span><div><b>CARELINK DEVELOPMENT WORKSPACE</b><span class="small">Shared development data · <span data-dev-sync>${esc(DEV_WORKSPACE.status)}</span> · Use provisional accounts to explore each role.</span></div><button class="btn btn-xs btn-ghost" data-act="dev-roadmap">Development roadmap</button><button class="btn btn-xs btn-ghost" data-act="dev-referrals">Referral workflow</button><button class="btn btn-xs btn-ghost" data-act="go" data-v="reports">Department reports</button><button class="btn btn-xs btn-ghost" data-act="go" data-v="welfare">My welfare records</button><button class="btn btn-xs btn-ghost" data-act="dev-retry-save">Retry save</button></div>`
+    ? `<div class="alert info" role="status" style="margin:10px 16px"><span>${ic('info',15)}</span><div><b>CARELINK DEVELOPMENT WORKSPACE</b><span class="small">Shared development data · <span data-dev-sync>${esc(DEV_WORKSPACE.status)}</span> · Use provisional accounts to explore each role.</span></div><button class="btn btn-xs btn-ghost" data-act="dev-roadmap">Development roadmap</button><button class="btn btn-xs btn-ghost" data-act="dev-referrals">Referral workflow</button><button class="btn btn-xs btn-ghost" data-act="go" data-v="reports">Department reports</button><button class="btn btn-xs btn-ghost" data-act="dev-retry-save">Retry save</button></div>`
     : DEMO_PREVIEW.active && SYNTHETIC_DRAFT
     ? `<div class="alert warn" role="status" style="margin:10px 16px"><span>${ic('shield',15)}</span><div style="flex:1"><b>DRAFT TEAM PREVIEW · FICTIONAL DATA ONLY</b><span class="small">Paper-form exercises use this tab's memory only. No login, shared storage or sync. Refresh or reset discards work. Never enter real information. Other workflows may be unavailable.</span></div><button class="btn btn-xs btn-ghost" data-act="go" data-v="forms">Paper forms</button><button class="btn btn-xs btn-ghost" data-act="demo-role-picker">Switch demo role</button><button class="btn btn-xs btn-ghost" data-act="demo-draft-reset">Reset</button></div>`
     : DEMO_PREVIEW.active
@@ -975,11 +872,7 @@ function workspaceHeroBanner(view, user, opts){
      same seven chips immediately underneath. */
   const ctxStrip = (view!=='home' && typeof ROLE_CTX!=='undefined' && ROLE_CTX.contextStrip)
     ? ROLE_CTX.contextStrip(user, view, { omitTabs: bannerOwnsTabs }) : '';
-  const reportsLink = !DEVELOPMENT_WORKSPACE && !DEMO_PREVIEW.active && AUTH.online
-    ? `<div class="no-print" style="margin:4px 16px"><button class="btn btn-xs btn-ghost" data-act="shared-reports-open">Department reports</button> <button class="btn btn-xs btn-ghost" data-act="shared-welfare-open">My welfare records</button>${['mcm','countyadmin','ccc.clinician','caregiver','coordinator','chw'].includes(user.roleId)?' <button class="btn btn-xs btn-ghost" data-act="shared-referrals-open">Referral workflow</button>':''}</div>` : '';
-  const loanPending = !DEVELOPMENT_WORKSPACE && !DEMO_PREVIEW.active && typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.pendingFor(user)
-    ? `<div class="alert warn no-print" role="status" style="margin:10px 16px"><div><b>Equipment action unconfirmed</b><span class="small">Keep this page open. Review or retry the same action; closing or refreshing may lose it.</span></div><button class="btn btn-xs btn-ghost" data-act="equipment-loans-review">Review pending action</button>${EQUIPMENT_LOANS_UI.eligible(user)?' <button class="btn btn-xs btn-ghost" data-act="go" data-v="equipmentloans">Open equipment loans</button>':''}</div>` : '';
-  return trialBar + overrideBar + globalActBar + demoBar + coeditBar + urgentCountyBar + dpaBar + ctxStrip + reportsLink + loanPending;
+  return trialBar + overrideBar + globalActBar + demoBar + coeditBar + urgentCountyBar + dpaBar + ctxStrip;
 }
 function contentFor(view, params, user, options = {}){
   const guard = (cap)=>{ if(!RBAC.assert(user,cap,{},false)) return deniedPanel(cap); return null; };
@@ -1004,8 +897,6 @@ function contentFor(view, params, user, options = {}){
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
       case 'recon': return guard('hosp.receipt.review')||renderRecon(user);
       case 'reports': return DEVELOPMENT_WORKSPACE ? DEV_REPORTS.render(user) : renderReports(user);
-      case 'sharedreports': return SHARED_REPORTS.render(user);
-      case 'sharedwelfare': return SHARED_WELFARE.render(user);
       case 'report': return renderReportView(user,params);
       case 'referral': return (guard('report.referral')||renderReportView(user,{type:'referral',countyId:params.countyId}));
       case 'archive': return renderArchive(user);
@@ -1026,7 +917,7 @@ function contentFor(view, params, user, options = {}){
       case 'careplans': return (RBAC.has(user,'careplan.view')||RBAC.has(user,'patient.view.clinical'))?renderCarePlans(user,params):deniedPanel('careplan.view');
       case 'careplan': return (RBAC.has(user,'careplan.view')||RBAC.has(user,'patient.view.clinical'))?renderCarePlan(user,params):deniedPanel('careplan.view');
       case 'schedule': return (RBAC.has(user,'visit.create')||RBAC.has(user,'pdca.create'))?renderSchedule(user,params):deniedPanel('visit.create');
-      case 'welfare': return DEVELOPMENT_WORKSPACE ? DEV_WELFARE.render(user) : (guard('welfare.view')||renderWelfare(user));
+      case 'welfare': return guard('welfare.view')||renderWelfare(user);
       case 'vehicles': return guard('vehicle.view')||renderVehicles(user);
       case 'trips': return guard('vehicle.view')||renderTrips(user);
       case 'audit': return guard('audit.view')||renderAudit(user);
@@ -1062,7 +953,7 @@ function contentFor(view, params, user, options = {}){
       case 'library': return renderLibrary(user);
       case 'execconsole': return renderExecConsole(user);
       case 'inventory': return renderInventory(user);
-      case 'equipmentloans': return DEVELOPMENT_WORKSPACE ? DEV_EQUIPMENT.render(user) : renderEquipmentLoans(user);
+      case 'equipmentloans': return renderEquipmentLoans(user);
       case 'interns': return renderInterns(user);
       case 'ohs': return renderOhs(user);
       case 'presence': return renderPresence(user);
@@ -1119,9 +1010,16 @@ function contentFor(view, params, user, options = {}){
   }
 }
 function deniedPanel(cap){
+  const globallyActivated = typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
+  const isDemoSession = !(typeof trialEntryActive==='function' && trialEntryActive()) && !globallyActivated && Boolean((AUTH.user && AUTH.user.demo) || DB.db?.meta?.demoSeeded || DB.db?.meta?.seeded==='official');
+  const candidate = (isDemoSession && typeof DEMO_SWITCH!=='undefined' && typeof cap==='string')
+    ? DEMO_SWITCH.findBestUserForCap(cap) : null;
+  const switchBtn = (candidate && AUTH.user && candidate.username !== AUTH.user.username)
+    ? ` <button class="btn btn-sm btn-primary" data-act="prompt-switch-account" data-u="${esc(candidate.username)}" data-v="${esc(APPX.view||'home')}" data-asset="${esc(viewCrumb().title)}">${ic('key',13)} View as ${esc(candidate.name)} (@${esc(candidate.username)})</button>`
+    : '';
   return `<div class="card"><div class="card-b">${emptyState('Access denied',
-    `Your role does not hold <b>${esc(capLabel(cap))}</b> (${esc(cap)}). Use an authorized account with its private credentials.`,
-    'lock', `<div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap"><button class="btn btn-sm btn-ghost" data-act="go" data-v="home">Return to console home</button></div>`)}</div></div>`;
+    `Your role does not hold <b>${esc(capLabel(cap))}</b> (${esc(cap)}). The attempt has been recorded in the audit trail.${switchBtn ? ' In demonstration mode, you may switch explicitly to the authorised account for this page, sheet or asset.' : ''}`,
+    'lock', `<div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap"><button class="btn btn-sm btn-ghost" data-act="go" data-v="home">Return to console home</button>${switchBtn}</div>`)}</div></div>`;
 }
 
 /* ---------------- Event routing ---------------- */
@@ -1212,10 +1110,7 @@ function onSubmit(e){
   if(!f) return;
   e.preventDefault();
   const formName = f.dataset.form;
-  // Distinct modal instances may use the same form type for different
-  // records/actions. Suppress repeated presses on one form, not a legitimate
-  // submission from a newly opened form of that type.
-  if(!['login6','mustchange6','unlock','activate6','emergency6'].includes(formName) && duplicatePress('form:'+formName+':'+(f.id||''))) return;
+  if(!['login6','mustchange6','unlock','activate6','emergency6'].includes(formName) && duplicatePress('form:'+formName)) return;
   const fn = FORMS[formName];
   if(fn) fn(new FormData(f), f);
 }
@@ -1825,8 +1720,6 @@ const ACTIONS = {
   },
   'toggle-user-menu':()=>{ userMenu(); },
   logout:async ()=>{
-    if(typeof pendingSharedCommandsForCurrentAccount==='function' && pendingSharedCommandsForCurrentAccount())
-      return toast('Sign-out paused','A shared action is still being sent, unconfirmed, or awaiting review. Return to that workflow and resolve it before signing out. Keep this page open.','warn');
     const hosted=Boolean(AUTH.online);
     if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout()) return toast('Sign-out not confirmed','The server could not release this session. Stay connected and retry before signing in on another client.','warn');
     SESSION.stop();
@@ -1904,15 +1797,41 @@ const ACTIONS = {
     if (typed) typed.value = '';
     updateMarks(id);
   },
-  'quick-login': async ()=>{
-    // Shared-password account entry is paused independently of UI predicates.
-    // Do not change sessions, data or pending work on a stale action.
-    return toast('Demonstration locked', 'Use an officially provisioned staff account.', 'warn');
+  'quick-login': async (d)=>{
+    if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
+      LOGIN6.tab = 'signin'; APPX.screen = 'login';
+      toast('Demonstration locked', 'Use an officially provisioned staff account after global activation.', 'warn');
+      render();
+      return;
+    }
+    const u = DB.db.users.find(x=>x.username===d.u);
+    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() && (!u || !u.hash || !u.salt)){
+      const res = await AUTH.loginOnline(d.u, 'LOMAMO2026');
+      if(!res.ok){ toast('Sign-in failed', res.error || 'Use the password LOMAMO2026 for demonstration accounts.','err'); return; }
+      APPX.screen = 'app';
+      try{ sessionStorage.setItem('carelink.lastUser', AUTH.user.username); }catch(_e){}
+      SESSION.start();
+      if(SYNC.sessionToken) SYNC.startPolling();
+      go('home');
+      const usr = AUTH.user || u || { jobTitle: d.u };
+      toast('Signed in', `${usr.jobTitle||usr.name} - ${countyName(usr.countyId)}`, 'ok');
+      return;
+    }
+    const r = AUTH.login(d.u,'LOMAMO2026');
+    if(!r.ok){ toast('Sign-in failed', r.msg||'Use the password LOMAMO2026 for demonstration accounts.','err'); return; }
+    SESSION.start();
+    go('home');
+    toast('Signed in', `${u.jobTitle} - ${countyName(u.countyId)}`, 'ok');
   },
   'load-reference':()=>{
-    // This legacy action seeds into the current document, which may contain
-    // real or unsynchronized records. Never mix or overwrite it in place.
-    return toast('Reference loading paused', 'No synthetic records were added. Use an isolated synthetic preview; keep existing work for authorized review.', 'warn');
+    if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) return toast('Reference data locked', 'Synthetic reference data cannot be loaded into the globally activated installation.', 'err');
+    if(!RBAC.has(AUTH.user,'system.import')) return toast('Not permitted','Only a system administrator may load the reference register.','err');
+    const n = DB.seedSynthetic({patients:DEMO_REGISTER.patients});
+    AUDIT.append({actor:AUTH.user.id,action:'register.reference_loaded',entity:'system',entityId:'register',
+      detail:`${n} synthetic patients loaded as the reference register`});
+    DB.save();
+    toast('Reference register loaded', `${n} synthetic patients. Every record is labelled synthetic and can be cleared from Settings.`, 'ok');
+    render();
   },
   'onboard-start':()=>{
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) return toast('Setup locked', 'This installation is already globally activated.', 'err');
@@ -1966,12 +1885,38 @@ const ACTIONS = {
     toast('2/2 Verified & Committed', 'Both Administration and International Data signatures recorded.', 'ok');
     render();
   },
-  'prompt-switch-account':()=>{
-    return toast('Demonstration locked', 'Use the private-password staff account switch.', 'warn');
+  'prompt-switch-account':(d)=>{
+    if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())) return;
+    DEMO_SWITCH.openPrompt(d.u, d.v||'home', d.asset||'Authorised Console');
   },
-  'confirm-switch-account':()=>{
-    // A stale confirmation must not authenticate or discard an open form.
-    return toast('Demonstration locked', 'Use the private-password staff account switch.', 'warn');
+  'confirm-switch-account':(d)=>{
+    if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
+      closeAllModals(true);
+      return toast('Demonstration locked', 'Demo account switching is disabled after global activation.', 'warn');
+    }
+    const prev = AUTH.user ? AUTH.user.username : '';
+    const target = (DB.db.users||[]).find(x=>x.username===d.u);
+    if(!target) return toast('Account not found','','err');
+    const r = AUTH.login(d.u, 'LOMAMO2026');
+    if(!r.ok){
+      AUTH.user = target;
+      AUTH.session = { started:todayISO(), last:Date.now(), token:'demo-switch' };
+    }
+    const role = roleObj(target.roleId);
+    const scope = (target.areaIds&&target.areaIds.length) ? `${countyName(target.countyId)} · ${target.areaIds.map(areaName).join(', ')}` : (target.countyId ? countyName(target.countyId) : 'All Counties');
+    DEMO_SWITCH.activeNotice = {
+      username: target.username,
+      name: target.name,
+      role: role ? role.name : target.roleId,
+      scope,
+      asset: d.asset || d.v || 'Authorised Workspace',
+      prevUsername: prev
+    };
+    closeAllModals(true);
+    SESSION.start();
+    applyTheme();
+    go(d.v || 'home');
+    toast('Switched to authorised account', `Now viewing "${DEMO_SWITCH.activeNotice.asset}" as ${target.name} (${DEMO_SWITCH.activeNotice.role}).`, 'info');
   },
   'dismiss-switch-banner':()=>{ DEMO_SWITCH.activeNotice = null; render(); },
   'role-pref-toggle':(d)=>{
@@ -2609,9 +2554,7 @@ function mediaActions(){ return {
   'open-stored-file':async (d)=>{
     const doc=repo.documents(AUTH.user).find(x=>x.fileId===d.id);
     if(!doc || (doc.restricted && !RBAC.has(AUTH.user,'patient.view.clinical'))) return toast('Not available','This document is not available in your current scope.','err');
-    const session=FILEVAULT.session();
     const result=await FILEVAULT.open(d.id);
-    if(!FILEVAULT.sameSession(session)) return;
     if(!result.ok) return toast('Not opened',result.msg,'err');
     AUDIT.append({actor:AUTH.user.id,action:'document.file_download_started',entity:'file',entityId:d.id,detail:'File download initiated in this browser'});
     DB.save();
@@ -2620,14 +2563,12 @@ function mediaActions(){ return {
     const p=DB.db.patients.find(x=>x.id===d.id);
     const purposes = GOV.purposesOf(p);
     const c = p.consent||{};
-    const unreadableDate=Boolean(c.date && !dateOnly(c.date));
     openModal({title:'Consent record', sub:p.name+' · '+p.code, wide:true, body:`<form data-form="consent" id="conForm">
       <input type="hidden" name="id" value="${d.id}">
       <div class="grid g2">
         ${field('Consent status','status','select',{value:c.status||'pending',options:['granted','pending','withdrawn','not_requested'].map(s=>({v:s,l:titleCase(s)}))})}
         ${field('Date recorded','date','date',{value:dateOnly(c.date||new Date())})}
       </div>
-      ${unreadableDate?'<div class="alert warn">The stored consent date could not be interpreted. It remains unchanged unless you enter a reviewed date.</div>':''}
       <div class="label" style="margin-top:6px">What the person has agreed to</div>
       <div class="consent-grid">
         ${GOV.PURPOSES.map(x=>`<label class="consent-item ${x.id==='care'?'locked':''}">
@@ -2644,8 +2585,6 @@ function mediaActions(){ return {
   'submit-consent':()=>{
     const d=new FormData($('#conForm')); const p=DB.db.patients.find(x=>x.id===d.get('id'));
     if(!p) return;
-    if(p.consent?.date && !dateOnly(p.consent.date) && !_validDateOnly(d.get('date')))
-      return toast('Date needs review','The stored consent date was not changed. Enter a reviewed calendar date before saving.','err');
     const before = GOV.purposesOf(p);
     const next = {};
     GOV.PURPOSES.forEach(x=>{ next[x.id] = x.id==='care' ? true : d.get('purpose_'+x.id)==='on'; });
@@ -3083,13 +3022,11 @@ function systemActions(){ return {
   },
   'request-restore':()=>{
     if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
-    if(SYNC.sessionToken){toast('Hosted approvals paused','A server-controlled dual-approval workflow is required. Existing requests are preserved.','warn');return;}
     const a=APPROVALS.request('database restore',AUTH.user,{note:'Restore request from backup console'});
     toast('Restore approval requested','A second approval from the Media & Information Governance Head is required.','warn');
     render();
   },
   'request-export':()=>{
-    if(SYNC.sessionToken){toast('Hosted approvals paused','A server-controlled dual-approval workflow is required. Existing requests are preserved.','warn');return;}
     const a=APPROVALS.request('full database export',AUTH.user,{note:'Export request'});
     toast('Export approval requested','Dual approval required before the export can be released.','warn');
     render();
@@ -3474,12 +3411,8 @@ const FORMS = {
     const hasFile=file && typeof file==='object' && file.size>0;
     if(!hasFile) return toast('No file selected','Choose a file; no document record was saved.','warn');
     if(hasFile){
-      const session=FILEVAULT.session();
       const r=await FILEVAULT.store(file,{patientId:pid,kind:d.get('kind'),classification:d.get('classification'),
         note:d.get('note')||''});
-      // Do not attach an earlier account's file or audit event to a newly
-      // signed-in workspace, even if the host accepted the upload.
-      if(!FILEVAULT.sameSession(session)) return;
       if(r.ok){ doc.fileStored=true; doc.fileId=r.id; doc.fileName=r.name; doc.fileBytes=r.bytes; doc.fileSha=r.sha256; doc.retention=r.retention; }
       else {
         /* A rejected or unknown-outcome upload is not a saved document.
@@ -3602,6 +3535,7 @@ function formatAIText(t){
 /* ---------------- User menu ---------------- */
 function userMenu(){
   const u=AUTH.user; const role=roleObj(u.roleId);
+  const demoPreviewAllowed = !(typeof trialEntryActive==='function' && trialEntryActive()) && !(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
   openModal({title:u.name, sub:`${role.name} · ${deptName(u.departmentId)}`, narrow:true, body:`
     <dl class="dl">
       <dt>Username</dt><dd class="mono">${esc(u.username)}</dd>
@@ -3612,6 +3546,18 @@ function userMenu(){
       <dt>Session started</dt><dd>${AUTH.session?fmtDateTime(AUTH.session.started):'-'}</dd>
     </dl>
     <div class="divider"></div>
+    ${(demoPreviewAllowed && (u.demo || DB.db?.meta?.demoSeeded || DB.db?.meta?.seeded==='official') && typeof DEMO_SWITCH!=='undefined') ? `
+      <div style="margin-bottom:12px">
+        <div class="xs muted" style="text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px">Instant 1-Click Role Switch</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          ${['director','chief.admin','intl.data','mcm.kisumu','nurse.kisumu','liaison.kisumu','caregiver.nyalenda','finance.kisumu','procurement','media.head']
+            .map(un => DB.db.users.find(x=>x.username===un && x.username!==u.username))
+            .filter(Boolean)
+            .slice(0,8)
+            .map(tu => `<button class="btn btn-xs btn-ghost" data-act="confirm-switch-account" data-u="${esc(tu.username)}" data-v="home" data-asset="${esc((roleObj(tu.roleId)?.consoleTitle)||tu.jobTitle||'Console')}">${esc((roleObj(tu.roleId)?.name)||tu.username)}</button>`)
+            .join('')}
+        </div>
+      </div>` : ''}
     <div class="row" style="gap:6px;flex-wrap:wrap">
       <button class="btn btn-sm btn-primary" data-act="open-switch-account">${ic('users',14)} Switch account</button>
       <button class="btn btn-sm btn-ghost" data-act="my-profile">${ic('user',14)} My profile</button>
@@ -3776,411 +3722,6 @@ const DEV_REFERRALS = {
   open(){openModal({title:'CCC / PSC referral workflow',sub:'Referral desk, MCM permission and county authorisation',wide:true,body:this.render(AUTH.user),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
   refresh(){closeAllModals(true);this.open();},
 };
-/* Online department reports use the normal signed-in application and the
-   server-owned workflow ledger, not the snapshot-based local workspace. */
-const SHARED_REPORTS = {
-  states:new Map(),
-  journal:null,
-  store(){if(!this.journal)this.journal=REFERRAL_RECOVERY.browserStore('carelink-team-recovery-v1');return this.journal;},
-  account(){return AUTH.user?.id&&AUTH.user?.username?JSON.stringify([String(AUTH.user.id),String(AUTH.user.username)]):'';},
-  validMarker(row,account){return !!row&&row.account===account&&typeof row.requestId==='string'&&/^[A-Za-z0-9_-]{12,100}$/.test(row.requestId)&&['report.save','report.publish','welfare.record','supply.order','supply.record'].includes(row.command)&&(row.fingerprint===undefined||typeof row.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(row.fingerprint));},
-  async fingerprint(requestId,command,payload){
-    if(!globalThis.crypto?.subtle||typeof TextEncoder!=='function')throw Error('Secure recovery is unavailable.');
-    const bytes=new TextEncoder().encode(JSON.stringify([requestId,command,payload]));
-    return Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-  },
-  async removeMarker(s,requestId){
-    if(!s.marker)return true;
-    if(s.marker.requestId!==requestId)return false;
-    const marker=s.marker,removed=await this.store().remove(marker);
-    // Another tab may already have resolved this marker, or may have since
-    // started a new request. Never delete the new row; a subsequent load will
-    // surface it after the old confirmed action is cleared.
-    if(!removed){const current=await this.store().get(marker.account);if(current?.requestId===marker.requestId)return false;}
-    s.marker=null;
-    return true;
-  },
-  key(){return AUTH.user?.id && SYNC.sessionToken ? String(AUTH.user.id) : ''; },
-  scope(){const u=AUTH.user;return JSON.stringify([u?.username,u?.roleId,u?.countyId,u?.areaIds||[],u?.permOverrides||null]);},
-  same(k,token,scope){return this.key()===k && SYNC.sessionToken===token && this.scope()===scope;},
-  current(){const k=this.key();if(!k)return null;const scope=this.scope();if(!this.states.has(k))this.states.set(k,{data:null,pending:null,busy:false,message:'Load workflow records from the shared source.',token:SYNC.sessionToken,scope});
-    const s=this.states.get(k);if(s.token!==SYNC.sessionToken||s.scope!==scope){s.token=SYNC.sessionToken;s.scope=scope;s.data=null;s.search=null;s.supplySearch=null;s.message=s.pending?'An earlier action is unconfirmed. Retry the same action.':'Load workflow records from the shared source.';}return s;},
-  update(k){if(this.key()===k && ['sharedreports','sharedreferrals','sharedwelfare','pharmacy'].includes(APPX.view))render();},
-  async load(){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope();if(!s||s.busy)return;
-    s.busy=true;s.message='Loading workflow records…';this.update(k);
-    try{
-      const account=this.account();if(!account)throw Error('Recovery storage requires a current account.');
-      const marker=await this.store().get(account);if(!this.same(k,token,scope))return;
-      if(marker&&!this.validMarker(marker,account))throw Error('Recovery marker needs review. No new action was sent.');
-      if(marker&&s.pending&&(s.pending.requestId!==marker.requestId||s.pending.command!==marker.command))throw Error('Different pending actions need review. No new action was sent.');
-      s.marker=marker;
-      if(marker&&!s.pending)s.pending={requestId:marker.requestId,command:marker.command,recovered:true};
-      const r=await SYNC._json('api/workspace-flows/team');if(!this.same(k,token,scope))return;
-      if(!r.ok||!Array.isArray(r.body?.reports)||!Array.isArray(r.body?.supply)||!Array.isArray(r.body?.welfare))throw Error(r.body?.error||'Workflow records could not be loaded.');
-      s.data={...r.body,people:[],desks:[],referrals:[]};s.message=s.pending?'An earlier action needs receipt review.':'Records loaded from the shared source.';
-    }catch(e){if(this.same(k,token,scope)){s.data=null;s.message=e.message||'Workflow records could not be loaded.';}}
-    finally{s.busy=false;this.update(k);}
-  },
-  async send(command,payload){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope(),account=this.account();if(!s||s.busy||s.pending||!account)return;
-    const c=globalThis.crypto;let requestId;
-    if(c?.randomUUID)requestId=c.randomUUID();else if(c?.getRandomValues)requestId=Array.from(c.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-    if(!requestId){s.message='A secure request identifier is required.';this.update(k);return;}
-    const pending={command,payload:JSON.parse(JSON.stringify(payload)),requestId},marker={account,requestId,command};
-    if(!this.validMarker(marker,account)){s.message='This shared action is not available.';this.update(k);return;}
-    s.busy=true;s.message='Preparing recovery marker…';this.update(k);
-    let ready=false;
-    try{
-      marker.fingerprint=await this.fingerprint(requestId,command,pending.payload);
-      if(!this.same(k,token,scope))return;
-      // Atomic add refuses to replace another tab's unresolved request.
-      await this.store().add(marker);s.marker=marker;s.pending=pending;s.uncertain=false;s.refused=false;
-      if(!this.same(k,token,scope))return;
-      ready=true;closeAllModals(true);
-    }catch(_e){
-      if(this.same(k,token,scope)){
-        try{const old=await this.store().get(account);if(this.same(k,token,scope)&&this.validMarker(old,account)){s.marker=old;s.pending={requestId:old.requestId,command:old.command,recovered:true};}}catch(_ignored){}
-        s.message='Recovery storage is unavailable or another action is pending. Nothing new was sent; keep the form open.';
-      }
-    }finally{s.busy=false;this.update(k);}
-    if(ready&&this.same(k,token,scope))await this.retry();
-  },
-  recoveryFields(command){
-    const common={id:['Record ID','text',true],version:['Original version','number',true],quantity:['Original quantity','number',true],confirmSynthetic:['I confirm this uses synthetic information only','checkbox',true]};
-    const fields={
-      'report.save':[['id','Report ID (leave blank for a new draft)','text',false],['version','Original version (leave blank for a new draft)','number',false],['title','Original title','text',true],['body','Original report content','textarea',true],['recipientId','Original recipient account ID (blank for private draft)','text',false]],
-      'report.publish':[['id',...common.id],['version',...common.version]],
-      'welfare.record':[['ownerId','Contributor account ID','text',true],['type','Original record type','text',true],['amount','Original amount, exactly as entered','text',true],['currency','Original currency code','text',true],['reference','Original source reference','text',true]],
-      'supply.order':[['patientId','Original patient ID','text',true],['item','Original item','text',true],['reference','Original source reference','text',true],['unit','Original unit','text',true],['quantity',...common.quantity],['confirmSynthetic',...common.confirmSynthetic]],
-      'supply.record':[['id',...common.id],['version',...common.version],['quantity',...common.quantity],['note','Original note (blank if none)','textarea',false],['confirmSynthetic',...common.confirmSynthetic]]
-    };
-    return fields[command]||null;
-  },
-  recoveryPayload(command,form){
-    const str=name=>String(form.get(name)??'');
-    const integer=name=>{const value=str(name);if(!/^\d+$/.test(value))throw Error('Enter the original whole number.');const n=Number(value);if(!Number.isSafeInteger(n)||n<1)throw Error('Enter the original whole number.');return n;};
-    switch(command){
-      case 'report.save': {
-        const id=str('id'),version=str('version');
-        if(Boolean(id)!==Boolean(version))throw Error('Enter both the original report ID and version, or leave both blank for a new draft.');
-        return {...(id?{id,version:integer('version')}:{}),title:str('title'),body:str('body'),recipientId:str('recipientId')};
-      }
-      case 'report.publish':return {id:str('id'),version:integer('version')};
-      case 'welfare.record':return {ownerId:str('ownerId'),type:str('type'),amount:str('amount'),currency:str('currency'),reference:str('reference')};
-      case 'supply.order':return {patientId:str('patientId'),item:str('item'),reference:str('reference'),unit:str('unit'),quantity:integer('quantity'),confirmSynthetic:form.get('confirmSynthetic')==='on'};
-      case 'supply.record':return {id:str('id'),version:integer('version'),quantity:integer('quantity'),note:str('note'),confirmSynthetic:form.get('confirmSynthetic')==='on'};
-      default:throw Error('This action cannot be re-entered here.');
-    }
-  },
-  async reenter(text){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope(),pending=s?.pending,marker=s?.marker;
-    if(!s||s.busy||!pending?.recovered)return 'No recovered action is ready for re-entry.';
-    if(!marker?.fingerprint||marker.requestId!==pending.requestId||marker.command!==pending.command)return 'This older marker cannot verify re-entered content. Check or cancel the request instead.';
-    let payload;
-    try{payload=JSON.parse(text);}catch(_e){return 'Enter the original action content as a JSON object.';}
-    if(!payload||typeof payload!=='object'||Array.isArray(payload))return 'Enter the original action content as a JSON object.';
-    s.busy=true;this.update(k);let ready=false,message='';
-    try{
-      const digest=await this.fingerprint(pending.requestId,pending.command,payload);
-      if(!this.same(k,token,scope)||s.pending!==pending||s.marker!==marker)return '';
-      if(digest!==marker.fingerprint){message='The details do not match the original action. Nothing was sent.';s.message=message;}
-      else{
-        s.pending={requestId:pending.requestId,command:pending.command,payload};s.uncertain=true;s.refused=false;
-        ready=true;closeAllModals(true);
-      }
-    }catch(_e){if(this.same(k,token,scope)){message='The details could not be verified. Nothing was sent.';s.message=message;}}
-    finally{s.busy=false;this.update(k);}
-    if(ready&&this.same(k,token,scope))await this.retry();
-    return message;
-  },
-  async retry(){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope();if(!s||s.busy||!s.pending||s.pending.recovered)return;
-    const uncertain=s.uncertain;let confirmed=false;s.uncertain=true;s.busy=true;s.message='Sending action…';this.update(k);
-    try{
-      const r=await SYNC._json('api/workspace-flows/team',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(s.pending)});
-      if(!this.same(k,token,scope))return;
-      if(r.ok && r.body?.ok===true && r.body.requestId===s.pending.requestId &&
-         ((r.body.duplicate===true && r.body.refreshRequired===true) ||
-          (r.body.duplicate===false && typeof r.body.id==='string' && r.body.id.length>0 && Number.isSafeInteger(r.body.rev) && r.body.rev>0))){
-        if(!await this.removeMarker(s,s.pending.requestId))throw Error('Recovery marker could not be cleared.');
-        if(!this.same(k,token,scope))return;
-        s.pending=null;s.uncertain=false;s.message='Action confirmed.';confirmed=true;
-      }else if(!uncertain && r.status>=400 && r.status<500 && ![401,408,429].includes(r.status) && r.body?.code!=='state_conflict'){
-        s.refused=true;s.uncertain=false;s.message=(r.body?.error||'Action refused.')+' The submitted content remains in this page for review.';
-      }else s.message='Action unconfirmed. Retry the same action; keep this page open.';
-    }catch(_e){if(this.same(k,token,scope))s.message='Action unconfirmed. Retry the same action; keep this page open.';}
-    finally{s.busy=false;this.update(k);}
-    if(this.same(k,token,scope)&&confirmed)await this.load();
-  },
-  async recentReceipts(){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope();
-    if(!s||s.busy)return {ok:false,error:'A request is already in progress.'};
-    s.busy=true;this.update(k);
-    try{
-      const r=await SYNC._json('api/workspace-flows/team-recent');if(!this.same(k,token,scope))return null;
-      const rows=r.body?.requests,seen=new Set(),allowed=['report.save','report.publish','welfare.record','supply.order','supply.record','team.cancelled'];
-      if(!r.ok||r.body?.ok!==true||!Array.isArray(rows)||rows.length>25||rows.some(row=>{
-        if(!row||typeof row.requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(row.requestId)||seen.has(row.requestId)||!allowed.includes(row.command)||typeof row.at!=='string'||row.at.length>40)return true;
-        seen.add(row.requestId);return false;
-      }))return {ok:false,error:'Recent requests could not be checked. An absent request may still be in flight.'};
-      return {ok:true,requests:rows};
-    }catch(_e){if(this.same(k,token,scope))return {ok:false,error:'Recent requests could not be checked. An absent request may still be in flight.'};return null;}
-    finally{s.busy=false;this.update(k);}
-  },
-  async checkReceipt(requestId){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope();
-    if(!s||s.busy)return 'A request is already in progress.';
-    if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return 'Enter the complete request ID.';
-    const pending=s.pending?.requestId===requestId?s.pending:null;
-    s.busy=true;let confirmed=false,message='';this.update(k);
-    try{
-      const pendingBody=pending?JSON.stringify(pending):null;
-      const r=pending&&!pending.recovered
-        ?await SYNC._json('api/workspace-flows/team-receipt',{method:'POST',headers:{'Content-Type':'application/json'},body:pendingBody})
-        :await SYNC._json('api/workspace-flows/team-receipt?requestId='+encodeURIComponent(requestId));
-      if(!this.same(k,token,scope))return '';
-      const b=r.body;
-      if(!r.ok||b?.ok!==true||typeof b.found!=='boolean')message='The receipt could not be checked. The outcome remains unconfirmed.';
-      else if(!b.found)message='No matching receipt was found. This does not prove the request failed; it may still be in flight.';
-      else if(b.requestId!==requestId||!['report.save','report.publish','welfare.record','supply.order','supply.record','team.cancelled'].includes(b.command))
-        message='The receipt did not match. The outcome remains unconfirmed.';
-      else if(pending&&(s.pending!==pending||JSON.stringify(pending)!==pendingBody||(b.command!=='team.cancelled'&&(pending.command!==b.command||(!pending.recovered&&b.matches!==true)))))
-        message='The receipt did not confirm this exact pending action. Keep the action for review.';
-      else{
-        message=b.command==='team.cancelled'?'The server confirmed cancellation. This request cannot be applied.':'The server confirmed this request: '+b.command+'.';
-        if(pending){
-          if(!await this.removeMarker(s,requestId))throw Error('Recovery marker could not be cleared.');
-          if(!this.same(k,token,scope))return '';
-          s.pending=null;s.uncertain=false;s.refused=false;confirmed=true;
-        }
-      }
-      s.message=message;
-    }catch(_e){if(this.same(k,token,scope)){message='The receipt could not be checked. The outcome remains unconfirmed.';s.message=message;}}
-    finally{s.busy=false;this.update(k);}
-    if(confirmed&&this.same(k,token,scope)){
-      await this.load();if(this.same(k,token,scope)){s.message=message;this.update(k);}
-    }
-    return message;
-  },
-  async cancelRequest(requestId){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope();
-    if(!s||s.busy)return 'A request is already in progress.';
-    if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return 'Enter the complete request ID.';
-    const pending=s.pending?.requestId===requestId?s.pending:null;
-    s.busy=true;let confirmed=false,message='';this.update(k);
-    try{
-      const pendingBody=pending?JSON.stringify(pending):null;
-      const body=JSON.stringify(pending&&!pending.recovered?pending:{requestId});
-      const r=await SYNC._json('api/workspace-flows/team-cancel',{method:'POST',headers:{'Content-Type':'application/json'},body});
-      if(!this.same(k,token,scope))return '';
-      const b=r.body;
-      if(!r.ok||b?.ok!==true||b.requestId!==requestId||
-        !((b.outcome==='cancelled'&&b.command==='team.cancelled')||
-          (b.outcome==='completed'&&['report.save','report.publish','welfare.record','supply.order','supply.record'].includes(b.command)))||
-        (pending&&(s.pending!==pending||JSON.stringify(pending)!==pendingBody||(b.outcome==='completed'&&b.command!==pending.command))))
-        message='Cancellation is unconfirmed. Keep the action and check the receipt before trying again.';
-      else{
-        message=b.outcome==='cancelled'?'The server confirmed cancellation. This request cannot be applied.':'The action was already saved; cancellation did not undo it.';
-        if(pending){
-          if(!await this.removeMarker(s,requestId))throw Error('Recovery marker could not be cleared.');
-          if(!this.same(k,token,scope))return '';
-          s.pending=null;s.uncertain=false;s.refused=false;confirmed=true;
-        }
-      }
-      s.message=message;
-    }catch(_e){if(this.same(k,token,scope)){message='Cancellation is unconfirmed. Keep the action and check the receipt before trying again.';s.message=message;}}
-    finally{s.busy=false;this.update(k);}
-    if(confirmed&&this.same(k,token,scope)){
-      await this.load();if(this.same(k,token,scope)){s.message=message;this.update(k);}
-    }
-    return message;
-  },
-  async searchPeople(purpose,offset=0){
-    const k=this.key(),s=this.current(),token=SYNC.sessionToken,scope=this.scope();
-    const formId=purpose==='recipient'?'sharedReportForm':'sharedWelfareForm';
-    const fieldName=purpose==='recipient'?'recipientId':'ownerId';
-    const form=document.querySelector('#'+formId),status=form?.querySelector('[data-people-status]');
-    if(!s||s.busy||s.pending||s.directoryBusy||!form||!status||!['recipient','contributor'].includes(purpose))return;
-    if(purpose==='contributor'&&!SHARED_WELFARE.officer(AUTH.user))return;
-    const query=String(new FormData(form).get('peopleQuery')||'').trim();
-    if(query.length<3){status.textContent='Enter at least three characters to search.';return;}
-    if(offset && (!s.directorySearch||s.directorySearch.form!==form||s.directorySearch.query!==query||s.directorySearch.nextOffset!==offset))return;
-    s.directoryBusy=true;status.textContent='Searching…';
-    try{
-      const url='api/workspace-flows/team-people?purpose='+encodeURIComponent(purpose)+'&q='+encodeURIComponent(query)+'&offset='+offset;
-      const r=await SYNC._json(url);
-      if(!this.same(k,token,scope)||document.querySelector('#'+formId)!==form)return;
-      if(!r.ok||!Array.isArray(r.body?.people))throw Error(r.body?.error||'Lookup unavailable.');
-      const select=form.querySelector('[name="'+fieldName+'"]');if(!select)return;
-      if(!offset){const current=select.value;select.innerHTML='<option value="">'+(purpose==='recipient'?'Private draft':'Choose a contributor')+'</option>';
-        if(current){const old=document.createElement('option');old.value=current;old.textContent=this.name(current,s);old.selected=true;select.appendChild(old);}}
-      for(const person of r.body.people){
-        if(!person||typeof person.id!=='string'||typeof person.name!=='string'||typeof person.username!=='string')continue;
-        if(!s.data.people.some(x=>x.id===person.id))s.data.people.push(person);
-        if(!Array.from(select.options).some(o=>o.value===person.id)){const option=document.createElement('option');option.value=person.id;option.textContent=person.name+' · '+person.username;select.appendChild(option);}
-      }
-      const next=Number.isSafeInteger(r.body.nextOffset)?r.body.nextOffset:null;
-      s.directorySearch={form,purpose,query,nextOffset:next};
-      status.textContent=r.body.people.length?'Select an account from the list.' :'No matches in your accessible scope. Check the search or access.';
-      const nextButton=form.querySelector('[data-people-next]');if(nextButton)nextButton.hidden=next===null;
-    }catch(e){if(this.same(k,token,scope)&&document.querySelector('#'+formId)===form)status.textContent=e.message||'Lookup unavailable.';}
-    finally{s.directoryBusy=false;}
-  },
-  name(id,s){return s.data?.people.find(p=>p.id===id)?.name||id||'—';},
-  snapshot(s,id,u){
-    if(!s?.data || !u || typeof id!=='string')return null;
-    const matches=s.data.reports.flatMap(r=>r.publications||[]).filter(p=>p.id===id && (p.ownerId===u.id || p.recipientId===u.id));
-    return matches.length===1?matches[0]:null;
-  },
-  snapshotDocument(p,s){
-    return reportShell({title:p.title,sub:'Published department report snapshot',classification:'Shared with named recipient',
-      meta:[{k:'Snapshot ID',v:p.id},{k:'Draft version',v:String(p.version)},
-        {k:'Author',v:this.name(p.ownerId,s)},{k:'Recipient',v:this.name(p.recipientId,s)},{k:'Published',v:p.publishedAt||'Not recorded'}],
-      body:`<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(p.body)}</div>`,
-      footerNote:'Snapshot ID identifies the recorded copy; it does not authenticate a printout or prevent copying.'});
-  },
-  render(u){
-    const s=this.current();
-    if(!u||!s)return pageHead('Department reports','Sign in online to use shared reports.')+`<div class="alert warn">A current online session is required.</div>`;
-    const disabled=s.busy||!!s.pending;
-    const buttons=`<button class="btn btn-sm btn-ghost" data-act="shared-reports-refresh" ${s.busy?'disabled':''}>Refresh</button> <button class="btn btn-sm btn-ghost" data-act="shared-reports-receipt-open" ${s.busy?'disabled':''}>Check request</button> <button class="btn btn-sm btn-primary" data-act="shared-report-edit" ${!s.data||disabled?'disabled':''}>New report</button>`;
-    const pendingActions=s.pending?`${s.pending.recovered?'':`<button class="btn btn-sm btn-primary" data-act="shared-reports-retry" ${s.busy?'disabled':''}>Retry same action</button> `}<button class="btn btn-sm btn-ghost" data-act="shared-reports-review">Review pending action</button>`:'';
-    if(!s.data)return pageHead('Department reports','Draft, share and publish reports.',buttons)+`<div class="alert warn">${esc(s.message)}</div>`+pendingActions;
-    const reports=s.data.reports.filter(r=>r.ownerId===u.id);
-    const publications=s.data.reports.flatMap(r=>r.publications||[]);
-    return pageHead('Department reports','Drafts and publication snapshots in the shared source.',buttons)+
-      `<div class="alert ${s.pending?'warn':'info'}" role="status">${esc(s.message)}${s.pending?(s.pending.recovered?' The request ID was recovered on this browser; its content was not saved. Check or cancel the request.':' The request ID is held on this browser; content is only in this page. Do not close or refresh until confirmed.'):''}</div>`+
-      pendingActions+
-      card('Drafts and shared reports',table([
-        {label:'Title',render:r=>esc(r.title)}, {label:'Author',render:r=>esc(this.name(r.ownerId,s))},
-        {label:'Shared with',render:r=>r.recipientId?esc(this.name(r.recipientId,s)):'Private draft'},
-        {label:'Version',render:r=>esc(r.version)},
-        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="shared-report-view" data-id="${esc(r.id)}">Open</button>`}
-      ],reports,{emptyMsg:'No reports visible for this account.'}))+
-      card('Published snapshots',table([
-        {label:'Title',render:p=>esc(p.title)}, {label:'Author',render:p=>esc(this.name(p.ownerId,s))},
-        {label:'Recipient',render:p=>esc(this.name(p.recipientId,s))}, {label:'Version',render:p=>esc(p.version)},
-        {label:'',render:p=>`<button class="btn btn-xs btn-ghost" data-act="shared-report-snapshot" data-id="${esc(p.id)}">Open</button>`}
-      ],publications,{emptyMsg:'No published snapshots visible for this account.'}));
-  }
-};
-/* Referrals use the same server-owned workflow ledger and exact retry slot as
-   department reports. Prior legacy records remain separate and untouched. */
-const SHARED_REFERRALS = {
-  allowed(u){return !!u && ['mcm','countyadmin','ccc.clinician','caregiver','coordinator','chw'].includes(u.roleId);},
-  render(u){
-    if(!this.allowed(u))return deniedPanel('referral workflow');
-    const s=SHARED_REPORTS.current();
-    if(!s)return pageHead('Referral workflow','Sign in online to continue.')+'<div class="alert warn">A current online session is required.</div>';
-    const refresh=`<button class="btn btn-sm btn-ghost" data-act="shared-reports-refresh" ${s.busy?'disabled':''}>Refresh</button>`;
-    const desk=s.data?.desks.find(d=>d.id===u.id),canCreate=u.roleId==='ccc.clinician'&&desk?.permittedBy&&desk?.authorizedBy&&!s.pending&&!s.busy;
-    const create=canCreate?'<button class="btn btn-sm btn-primary" data-act="shared-referral-search-open">New referral</button>':'';
-    const pending=s.pending?`${s.pending.recovered?'':`<button class="btn btn-sm btn-primary" data-act="shared-reports-retry" ${s.busy?'disabled':''}>Retry same action</button> `}<button class="btn btn-sm btn-ghost" data-act="shared-reports-review">Review pending action</button>`:'';
-    const notice=`<div class="alert ${s.pending?'warn':'info'}" role="status">${esc(s.message)}${s.pending?(s.pending.recovered?' The request ID was recovered on this browser; its content was not saved. Check or cancel the request.':' The request ID is held on this browser; content is only in this page. Do not close or refresh until confirmed.'):''}</div>`;
-    if(!s.data)return pageHead('Referral workflow','Sign in online and load the shared records.',refresh)+notice+pending;
-    const desks=s.data.desks;
-    const deskCard=['mcm','countyadmin','ccc.clinician'].includes(u.roleId)?card('Referral desk permission',table([
-      {label:'Desk',render:d=>esc(d.name)}, {label:'MCM permission',render:d=>d.permittedBy?'Permitted':'Awaiting MCM'},
-      {label:'County authorisation',render:d=>d.authorizedBy?'Authorised':'Awaiting authorisation'},
-      {label:'Action',render:d=>u.roleId==='mcm'&&!d.permittedBy?`<button class="btn btn-xs btn-primary" data-act="shared-desk-permit" data-id="${esc(d.id)}" ${s.busy||s.pending?'disabled':''}>Permit</button>`:
-        u.roleId==='countyadmin'&&d.permittedBy&&!d.authorizedBy?`<button class="btn btn-xs btn-primary" data-act="shared-desk-authorize" data-id="${esc(d.id)}" ${s.busy||s.pending?'disabled':''}>Authorise</button>`:''}
-    ],desks,{emptyMsg:'No referral desks visible for this account.'})):'';
-    const rows=s.data.referrals;
-    return pageHead('Referral workflow','MCM review precedes field follow-up.',`${refresh} ${create}`)+notice+pending+
-      `<div class="note"><span>Earlier referral records are retained separately. This workflow does not send an external notification or establish clinical acceptance.</span></div>`+
-      deskCard+card('Referrals',table([
-        {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||r.patientId)},
-        {label:'Facility',render:r=>esc(r.facility)}, {label:'Area',render:r=>esc(areaName(r.areaId))},
-        {label:'Referral notes',render:r=>esc(r.notes)}, {label:'Status',render:r=>esc(r.status)},
-        {label:'Action',render:r=>u.roleId==='mcm'&&r.status==='submitted'?`<button class="btn btn-xs btn-primary" data-act="shared-referral-approve" data-id="${esc(r.id)}" ${s.busy||s.pending?'disabled':''}>Approve for field follow-up</button>`:''}
-      ],rows,{emptyMsg:'No referrals visible for this account.'}));
-  },
-  async search(query,offset){
-    const k=SHARED_REPORTS.key(),s=SHARED_REPORTS.current(),token=SYNC.sessionToken,scope=SHARED_REPORTS.scope();
-    const box=document.querySelector('#sharedReferralResults');if(!s||s.busy||s.searchBusy||s.pending||!box)return;
-    query=String(query||'').trim();if(query.length<3){box.textContent='Enter at least three characters.';return;}
-    if(!Number.isSafeInteger(offset)||offset<0)return;
-    s.searchBusy=true;s.search=null;box.textContent='Searching…';
-    try{
-      const r=await SYNC._json('api/workspace-flows/patients?q='+encodeURIComponent(query)+'&offset='+offset);
-      if(!SHARED_REPORTS.same(k,token,scope)||document.querySelector('#sharedReferralResults')!==box)return;
-      if(!r.ok||!Array.isArray(r.body?.patients))throw Error(r.body?.error||'Search unavailable.');
-      s.search={query,patients:r.body.patients,nextOffset:r.body.nextOffset};
-      const rows=s.search.patients.map(p=>`<li>${esc(p.code||p.id)} · ${esc(p.name)} <button type="button" class="btn btn-xs btn-ghost" data-act="shared-referral-patient" data-id="${esc(p.id)}">Select</button></li>`).join('');
-      box.innerHTML=`<p class="small">Results for ${esc(query)}</p><ul>${rows||'<li>No matching patients in scope.</li>'}</ul>${Number.isSafeInteger(s.search.nextOffset)?'<button type="button" class="btn btn-sm btn-ghost" data-act="shared-referral-next">Next results</button>':''}`;
-    }catch(e){if(SHARED_REPORTS.same(k,token,scope)&&document.querySelector('#sharedReferralResults')===box)box.textContent=e.message||'Search unavailable.';}
-    finally{s.searchBusy=false;}
-  }
-};
-const SHARED_WELFARE = {
-  officer(u){return !!u && u.roleId==='welfare' && RBAC.has(u,'welfare.manage');},
-  render(u){
-    const s=SHARED_REPORTS.current();
-    if(!u||!s)return pageHead('Staff welfare','Sign in online to continue.')+'<div class="alert warn">A current online session is required.</div>';
-    const officer=this.officer(u),buttons=`<button class="btn btn-sm btn-ghost" data-act="shared-reports-refresh" ${s.busy?'disabled':''}>Refresh</button> <button class="btn btn-sm btn-ghost" data-act="shared-reports-receipt-open" ${s.busy?'disabled':''}>Check request</button> ${officer&&s.data&&!s.busy&&!s.pending?'<button class="btn btn-sm btn-primary" data-act="shared-welfare-create">Record entry</button>':''}`;
-    const pending=s.pending?`${s.pending.recovered?'':`<button class="btn btn-sm btn-primary" data-act="shared-reports-retry" ${s.busy?'disabled':''}>Retry same action</button> `}<button class="btn btn-sm btn-ghost" data-act="shared-reports-review">Review pending action</button>`:'';
-    const notice=`<div class="alert ${s.pending?'warn':'info'}" role="status">${esc(s.message)}${s.pending?(s.pending.recovered?' The request ID was recovered on this browser; its content was not saved. Check or cancel the request.':' The request ID is held on this browser; content is only in this page. Do not close or refresh until confirmed.'):''}</div>`;
-    if(!s.data)return pageHead('Staff welfare','Your shared records.',buttons)+notice+pending;
-    return pageHead('Staff welfare',officer?'Welfare officer view':'Your welfare records',buttons)+notice+pending+
-      `<div class="note"><span>Entries show amounts recorded by the welfare officer. No balance, contribution rule, payroll deduction or actual payment is inferred. Earlier welfare records remain separate and unavailable.</span></div>`+
-      card(officer?'Contributor entries':'Your entries',table([
-        ...(officer?[{label:'Contributor',render:r=>esc(SHARED_REPORTS.name(r.ownerId,s))}]:[]),
-        {label:'Type',render:r=>esc(r.type)}, {label:'Amount',render:r=>`${esc((r.amountMinor/100).toFixed(2))} ${esc(r.currency)}`},
-        {label:'Reference',render:r=>esc(r.reference)}, {label:'Recorded',render:r=>esc(r.recordedAt)}
-      ],s.data.welfare,{emptyMsg:'No shared entries visible for this account.'}));
-  }
-};
-/* Shared pharmacy supply records in the ordinary signed-in application.
-   These entries are not prescriptions, verified stock or clinical guidance. */
-const SHARED_SUPPLY = {
-  allowed(u){return !!u && ['mcm','nurse'].includes(u.roleId) && RBAC.has(u,'pharmacy.view') && (RBAC.has(u,'clinical.prescribe')||RBAC.has(u,'clinical.dispense'));},
-  render(u){
-    if(!this.allowed(u))return deniedPanel('pharmacy supply records');
-    const s=SHARED_REPORTS.current();if(!s)return pageHead('Pharmacy & prescriptions','Workflow unavailable — sign in online to continue.')+'<div class="alert warn">A current online session is required. The prescription and stock workflow is paused and requires review; use authorised prescriptions and physical stock records for patient care. Do not delay urgent care.</div>';
-    const busy=s.busy||!!s.pending,refresh=`<button class="btn btn-sm btn-ghost" data-act="shared-reports-refresh" ${s.busy?'disabled':''}>Refresh</button> <button class="btn btn-sm btn-ghost" data-act="shared-reports-receipt-open" ${s.busy?'disabled':''}>Check request</button>`;
-    const create=RBAC.has(u,'clinical.prescribe')&&Array.isArray(s.data?.supply)&&!busy?'<button class="btn btn-sm btn-primary" data-act="shared-supply-search-open">Record supply order</button>':'';
-    const pending=s.pending?`${s.pending.recovered?'':`<button class="btn btn-sm btn-primary" data-act="shared-reports-retry" ${s.busy?'disabled':''}>Retry same action</button> `}<button class="btn btn-sm btn-ghost" data-act="shared-reports-review">Review pending action</button>`:'';
-    const notice=`<div class="alert warn" role="status"><b>Prescription and stock review remains outstanding.</b> Use synthetic information only. These entries do not validate a prescription, establish prescribing authority, evidence actual supply, calculate doses or track physical stock. Do not use for patient care; do not delay urgent care. Earlier records remain separate.</div><div class="alert ${s.pending?'warn':'info'}" role="status">${esc(s.message)}${s.pending?(s.pending.recovered?' The request ID was recovered on this browser; its content was not saved. Check or cancel the request.':' The request ID is held on this browser; content is only in this page. Do not close or refresh until confirmed.'):''}</div>`;
-    if(!s.data || !Array.isArray(s.data.supply))return pageHead('Pharmacy & prescriptions','Shared supply records.',`${refresh} ${create}`)+notice+pending+(!s.data?'':'<div class="alert warn">Supply records are not available from this server.</div>');
-    return pageHead('Pharmacy & prescriptions','Shared supply records.',`${refresh} ${create}`)+notice+pending+
-      card('Supply orders',table([
-        {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||r.patientId)},
-        {label:'Item / source',render:r=>`${esc(r.item)}<div class="xs muted">${esc(r.reference)}</div>`},
-        {label:'Requested',render:r=>`${esc(r.quantity)} ${esc(r.unit)}`},
-        {label:'Recorded quantities',render:r=>`${esc(r.events.reduce((n,e)=>n+e.quantity,0))} ${esc(r.unit)}<div class="xs muted">${esc(r.quantity-r.events.reduce((n,e)=>n+e.quantity,0))} remaining on this record</div>`},
-        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="shared-supply-open" data-id="${esc(r.id)}" ${busy?'disabled':''}>Open</button>`}
-      ],s.data.supply,{emptyMsg:'No supply records visible to this account.'}));
-  },
-  async search(query,offset){
-    const k=SHARED_REPORTS.key(),s=SHARED_REPORTS.current(),token=SYNC.sessionToken,scope=SHARED_REPORTS.scope(),box=document.querySelector('#sharedSupplyResults');
-    if(!s||s.busy||s.supplySearchBusy||s.pending||!box||!this.allowed(AUTH.user)||!RBAC.has(AUTH.user,'clinical.prescribe'))return;
-    query=String(query||'').trim();if(query.length<3){box.textContent='Enter at least three characters.';return;}
-    if(!Number.isSafeInteger(offset)||offset<0)return;
-    s.supplySearchBusy=true;s.supplySearch=null;box.textContent='Searching…';
-    try{
-      const r=await SYNC._json('api/workspace-flows/team-patients?q='+encodeURIComponent(query)+'&offset='+offset);
-      if(!SHARED_REPORTS.same(k,token,scope)||document.querySelector('#sharedSupplyResults')!==box)return;
-      if(!r.ok||!Array.isArray(r.body?.patients))throw Error(r.body?.error||'Search unavailable.');
-      s.supplySearch={query,patients:r.body.patients,nextOffset:r.body.nextOffset};
-      const rows=s.supplySearch.patients.map(p=>`<li>${esc(p.code||p.id)} · ${esc(p.name)} <button type="button" class="btn btn-xs btn-ghost" data-act="shared-supply-patient" data-id="${esc(p.id)}">Select</button></li>`).join('');
-      box.innerHTML=`<p class="small">Results for ${esc(query)}</p><ul>${rows||'<li>No matching patients in scope.</li>'}</ul>${Number.isSafeInteger(s.supplySearch.nextOffset)?'<button type="button" class="btn btn-sm btn-ghost" data-act="shared-supply-next">Next results</button>':''}`;
-    }catch(e){if(SHARED_REPORTS.same(k,token,scope)&&document.querySelector('#sharedSupplyResults')===box)box.textContent=e.message||'Search unavailable.';}
-    finally{s.supplySearchBusy=false;}
-  }
-};
-// These commands are held in page memory, not the legacy sync outbox. Do not
-// sign out while the current account has an action that still needs a retry
-// or review. Other accounts' retained actions must not trap this account.
-function pendingSharedCommandsForCurrentAccount(){
-  const id=AUTH.user?.id;
-  return Boolean(id && (SHARED_REPORTS.states.get(String(id))?.pending ||
-    (typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.pendingFor(AUTH.user))));
-}
-if(typeof window!=='undefined')window.addEventListener('beforeunload',e=>{
-  if([...SHARED_REPORTS.states.values()].some(s=>s.pending) ||
-     (typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.hasPending())){e.preventDefault();e.returnValue='';}
-});
 const DEV_REPORTS = {
   rows(){DB.db.developmentReports=DB.db.developmentReports||[];return DB.db.developmentReports;},
   canSeeDraft(u,r){return r.ownerId===u.id || r.recipientId===u.id;},
@@ -4201,123 +3742,6 @@ const DEV_REPORTS = {
       ],published,{emptyMsg:'No published snapshots visible for this account.'}));
   }
 };
-/* Development-only supply workflow. It records entered example quantities,
-   not doses, stock, clinical eligibility or a validated prescription. */
-const DEV_SUPPLY = {
-  rows(){return Array.isArray(DB.db.developmentSupplyOrders)?DB.db.developmentSupplyOrders:[];},
-  patient(user,id){
-    const matches=(DB.db.patients||[]).filter(p=>p.id===id);
-    return matches.length===1 && RBAC.patientVisible(user,matches[0])?matches[0]:null;
-  },
-  total(order){return (order.events||[]).reduce((n,e)=>n+e.quantity,0);},
-  visible(user,order){return !!this.patient(user,order.patientId);},
-  create(user,input){
-    if(!DEVELOPMENT_WORKSPACE||!user||!RBAC.has(user,'clinical.prescribe'))return {ok:false,msg:'This development action requires the prescribing role.'};
-    const patient=this.patient(user,String(input.patientId||''));
-    const item=String(input.item||'').trim().slice(0,200),unit=String(input.unit||'').trim().slice(0,60),reference=String(input.reference||'').trim().slice(0,200);
-    const quantity=Number(input.quantity);
-    if(!patient||!item||!unit||!reference||!Number.isSafeInteger(quantity)||quantity<1||quantity>1000000)
-      return {ok:false,msg:'Choose a scoped patient and enter the item, unit, positive whole quantity and source reference.'};
-    if(DB.db.developmentSupplyOrders!==undefined&&!Array.isArray(DB.db.developmentSupplyOrders))return {ok:false,msg:'Development orders need review; no order was added.'};
-    DB.db.developmentSupplyOrders=DB.db.developmentSupplyOrders||[];
-    const order={id:uid('devsupply'),patientId:patient.id,item,unit,reference,quantity,createdBy:user.id,createdAt:todayISO(),events:[]};
-    DB.db.developmentSupplyOrders.unshift(order);DB.save();return {ok:true,order};
-  },
-  supply(user,id,input){
-    if(!DEVELOPMENT_WORKSPACE||!user||!RBAC.has(user,'clinical.dispense'))return {ok:false,msg:'This development action requires the dispensing role.'};
-    const matches=this.rows().filter(r=>r.id===id),order=matches.length===1?matches[0]:null;
-    if(!order||!this.visible(user,order)||!Number.isSafeInteger(order.quantity)||order.quantity<1||!Array.isArray(order.events)||
-      order.events.some(e=>!e||!Number.isSafeInteger(e.quantity)||e.quantity<1))return {ok:false,msg:'The development order is unavailable or needs review.'};
-    const quantity=Number(input.quantity),remaining=order.quantity-this.total(order),note=String(input.note||'').trim().slice(0,500);
-    if(!Number.isSafeInteger(quantity)||quantity<1||quantity>remaining)return {ok:false,msg:'Enter a positive whole quantity no greater than the remaining quantity.'};
-    order.events.push({id:uid('devsupplyevent'),quantity,note,by:user.id,at:todayISO()});DB.save();return {ok:true,order};
-  },
-  render(user){
-    const rows=this.rows().filter(r=>this.visible(user,r));
-    return pageHead('Pharmacy & prescriptions','Development workspace · entered orders and partial supplies',
-      RBAC.has(user,'clinical.prescribe')?'<button class="btn btn-sm btn-primary" data-act="dev-supply-create">Record example order</button>':'')+
-      `<div class="alert info"><div><b>Development workflow</b><span class="small">Enter an example source and quantities to explore partial supply. This does not validate a prescription, calculate a dose, track real stock or provide clinical advice.</span></div></div>`+
-      card('Entered orders and supply progress',table([
-        {label:'Patient',render:r=>esc(this.patient(user,r.patientId)?.name||'')},
-        {label:'Item / source',render:r=>`${esc(r.item)}<div class="xs muted">${esc(r.reference)}</div>`},
-        {label:'Requested',render:r=>`${esc(r.quantity)} ${esc(r.unit)}`},
-        {label:'Recorded supply',render:r=>`${esc(this.total(r))} ${esc(r.unit)}<div class="xs muted">${esc(r.quantity-this.total(r))} remaining</div>`},
-        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-supply-open" data-id="${esc(r.id)}">Open</button>`}
-      ],rows,{emptyMsg:'No development orders recorded.'}));
-  }
-};
-/* A separate development record: no inferred dues, balances or policy. */
-const DEV_WELFARE = {
-  rows(){return Array.isArray(DB.db.developmentWelfareEntries)?DB.db.developmentWelfareEntries:[];},
-  visible(user,entry){return !!user && (entry.ownerId===user.id||RBAC.has(user,'welfare.manage'));},
-  record(user,input){
-    if(!DEVELOPMENT_WORKSPACE||!user||!RBAC.has(user,'welfare.manage'))return {ok:false,msg:'A development welfare officer is required.'};
-    const matches=(DB.db.users||[]).filter(u=>u.id===String(input.ownerId||'')&&u.status==='active'&&u.active!==false);
-    const type=String(input.type||'').trim().slice(0,120),currency=String(input.currency||'').trim().slice(0,12),reference=String(input.reference||'').trim().slice(0,200);
-    const amount=Number(input.amount);
-    if(matches.length!==1||!type||!currency||!reference||!Number.isFinite(amount)||amount<=0||amount>1000000000)
-      return {ok:false,msg:'Choose an active contributor and enter the record type, positive amount, currency and reference.'};
-    if(DB.db.developmentWelfareEntries!==undefined&&!Array.isArray(DB.db.developmentWelfareEntries))return {ok:false,msg:'Development welfare entries need review; no entry was added.'};
-    DB.db.developmentWelfareEntries=DB.db.developmentWelfareEntries||[];
-    const entry={id:uid('devwelfare'),ownerId:matches[0].id,type,amount,currency,reference,recordedBy:user.id,recordedAt:todayISO()};
-    DB.db.developmentWelfareEntries.unshift(entry);DB.save();return {ok:true,entry};
-  },
-  render(user){
-    if(!user)return '';
-    const officer=RBAC.has(user,'welfare.manage'),rows=this.rows().filter(r=>this.visible(user,r));
-    return pageHead('Staff welfare','Development records · '+(officer?'officer view':'your records'),
-      officer?'<button class="btn btn-sm btn-primary" data-act="dev-welfare-create">Record example entry</button>':'')+
-      `<div class="alert info"><div><b>Development workflow</b><span class="small">Entries reflect only what was entered. No contribution rule, balance, deduction or payment is inferred.</span></div></div>`+
-      card(officer?'Contributor entries':'Your entries',table([
-        ...(officer?[{label:'Contributor',render:r=>esc(userName(r.ownerId))}]:[]),
-        {label:'Type',render:r=>esc(r.type)}, {label:'Amount',render:r=>`${esc(r.amount)} ${esc(r.currency)}`},
-        {label:'Reference',render:r=>esc(r.reference)}, {label:'Recorded',render:r=>esc(r.recordedAt)}
-      ],rows,{emptyMsg:'No development entries recorded.'}));
-  }
-};
-// Separate, illustrative borrowing requests. No count or physical custody is inferred.
-const DEV_EQUIPMENT = {
-  rows(){return DB.db.developmentEquipmentLoans=DB.db.developmentEquipmentLoans||[];},
-  manager(u,r){return !!u && ['countyadmin','assistant'].includes(u.roleId) && u.countyId===r.countyId && u.id!==r.requestedBy;},
-  visible(u,r){return !!u && u.countyId===r.countyId && (u.id===r.requestedBy||this.manager(u,r));},
-  create(u,input){
-    if(!DEVELOPMENT_WORKSPACE||!u||!u.id||!['kisumu','homabay'].includes(u.countyId))return {ok:false,msg:'This development account cannot request an item.'};
-    const item=String(input.item||'').trim(),purpose=String(input.purpose||'').trim(),due=String(input.due||'').trim(),quantity=Number(input.quantity);
-    const date=new Date(due+'T00:00:00Z');
-    if(!item||item.length>120||!purpose||purpose.length>280||!/^\d{4}-\d{2}-\d{2}$/.test(due)||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==due||!Number.isSafeInteger(quantity)||quantity<1||quantity>10000)return {ok:false,msg:'Enter an item, purpose, return date and whole quantity.'};
-    this.rows().push({id:uid('devloan'),countyId:u.countyId,requestedBy:u.id,item,purpose,due,quantity,status:'requested',events:[{status:'requested',by:u.id,at:new Date().toISOString()}]});DB.save();return {ok:true};
-  },
-  transition(u,id,action){
-    if(!DEVELOPMENT_WORKSPACE||!u)return {ok:false,msg:'Development workspace only.'};
-    const matches=this.rows().filter(r=>r.id===id),r=matches.length===1?matches[0]:null;
-    if(!r||!this.visible(u,r))return {ok:false,msg:'Request unavailable.'};
-    const own=u.id===r.requestedBy;
-    const next=own && action==='cancel' && ['requested','approved'].includes(r.status)?'cancelled':
-      this.manager(u,r) && r.status==='requested' && action==='approve'?'approved':
-      this.manager(u,r) && r.status==='requested' && action==='decline'?'declined':
-      this.manager(u,r) && r.status==='approved' && action==='issue'?'issued':
-      this.manager(u,r) && r.status==='issued' && action==='return'?'returned':null;
-    if(!next)return {ok:false,msg:'This transition is not available.'};
-    r.status=next;(r.events=r.events||[]).push({status:next,by:u.id,at:new Date().toISOString()});DB.save();return {ok:true};
-  },
-  render(u){
-    if(!u)return '';
-    const rows=this.rows().filter(r=>this.visible(u,r));
-    return pageHead('Office equipment loans','Development request workflow · fictional records only.',`<button class="btn btn-sm btn-primary" data-act="dev-equipment-new">Request an item</button>`)+
-      `<div class="alert warn">Development only: entered status does not verify inventory, physical handover or custody. County administrators and assistants act as provisional reviewers. Do not enter confidential information.</div>`+
-      card('Requests and recorded transitions',table([
-        {label:'Item',render:r=>esc(r.item)}, {label:'Requester',render:r=>esc(userName(r.requestedBy))},
-        {label:'Quantity',render:r=>esc(r.quantity)}, {label:'Return date',render:r=>esc(r.due)},
-        {label:'Purpose',render:r=>esc(r.purpose)}, {label:'Status',render:r=>esc(r.status)},
-        {label:'Action',render:r=>{
-          let actions=[];if(r.requestedBy===u.id&&['requested','approved'].includes(r.status))actions=[['cancel','Cancel']];
-          if(this.manager(u,r)&&r.status==='requested')actions=[['approve','Approve'],['decline','Decline']];
-          if(this.manager(u,r)&&r.status==='approved')actions=[['issue','Record issue']];
-          if(this.manager(u,r)&&r.status==='issued')actions=[['return','Record return']];
-          return actions.map(([cmd,label])=>`<button class="btn btn-xs btn-ghost" data-act="dev-equipment-transition" data-id="${esc(r.id)}" data-cmd="${cmd}">${label}</button>`).join(' ');
-        }}],rows,{emptyMsg:'No development requests visible.'}));
-  }
-};
 const DEVELOPMENT_REQUESTS = [
   ['Paper forms and print previews','forms','In application'],
   ['Live and connection status','home','In application'],
@@ -4330,229 +3754,19 @@ const DEVELOPMENT_REQUESTS = [
   ['4,444 patient register','patients','Development register loaded'],
   ['Assessment, care, reviews and discharge','clinicalmcm','Partially implemented'],
   ['Ownership and attribution','devconsole','Further work needed'],
-  ['Hospital, pharmacy and TB','pharmacy','Development partial-supply workflow available; hospital and TB need work'],
+  ['Hospital, pharmacy and TB','pharmacy','Further implementation needed'],
   ['Role-specific usage guidance','home','Initial guide available'],
   ['Location and presence','presence','Further implementation needed'],
   ['Provisioning and accounts','users','Provisional sign-in available'],
-  ['Staff welfare','welfare','Development contributor and officer records available'],
+  ['Staff welfare','welfare','Further implementation needed'],
   ['Timing and recognition','recognition','Further implementation needed']
 ];
-// Preserve the broader request register alongside the newer 17-point list.
-// These labels do not claim completion or replace the detailed source notes.
-const DEVELOPMENT_PENDING = [
-  ['Shared sync and recovery','home'],['Patient and clinical source integrity','clinicalmcm'],
-  ['Secure documents and sharing','library'],['Public health and disease surveillance','conditions'],
-  ['Staff inventory borrowing','equipmentloans'],['Adult and child nutrition','bmiboard'],
-  ['Food procurement and reconciliation','foodprotocol'],['Hospital episode status','requests'],
-  ['Print, previews and document identity','forms'],['Assessment and home-visit authority','forms'],
-  ['Monday departmental updates and decisions','monday'],['Leave and delegation','delegation'],
-  ['Platform and offline security','settings'],['Special budgets and financial evidence','finance'],
-  ['Navigation, visuals and accessibility','settings'],['Handwriting and signatures','forms'],
-  ['Care plans, PDCA and international medical','careplans'],['Clinical archive, referrals and exports','archive'],
-  ['Calendar, devotions, minutes and paper receipts','monday'],['Public statistics and patient register','patients'],
-  ['Search, assistant, announcements and recognition','recognition'],['Sessions, performance and release assurance','settings']
-];
 Object.assign(ACTIONS,{
-  'shared-supply-search-open':()=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user;if(!Array.isArray(s?.data?.supply)||s.pending||s.busy||!SHARED_SUPPLY.allowed(u)||!RBAC.has(u,'clinical.prescribe'))return;
-    s.supplySearch=null;openModal({title:'Find a patient',sub:'Search the current account’s authorised patient scope. Use synthetic information only.',wide:true,
-      body:`<form id="sharedSupplySearchForm" onsubmit="return false">${field('Patient name, code or ID','query','text',{required:true})}<button type="button" class="btn btn-sm btn-primary" data-act="shared-supply-search">Search</button></form><div id="sharedSupplyResults" aria-live="polite"></div>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
-  },
-  'shared-supply-search':()=>{const f=document.querySelector('#sharedSupplySearchForm');if(f)SHARED_SUPPLY.search(new FormData(f).get('query'),0);},
-  'shared-supply-next':()=>{const s=SHARED_REPORTS.current();if(s?.supplySearch&&Number.isSafeInteger(s.supplySearch.nextOffset))SHARED_SUPPLY.search(s.supplySearch.query,s.supplySearch.nextOffset);},
-  'shared-supply-patient':d=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user,p=s?.supplySearch?.patients.find(x=>x.id===d.id);
-    if(!p||!document.querySelector('#sharedSupplyResults')||s.busy||s.pending||!SHARED_SUPPLY.allowed(u)||!RBAC.has(u,'clinical.prescribe'))return;
-    openModal({title:'Record supply order',sub:'Patient: '+esc(p.code||p.id)+' · '+esc(p.name),wide:true,
-      body:`<div class="alert warn">Use synthetic information only. The source reference is not independently verified; this record is not a prescription.</div><form id="sharedSupplyOrderForm"><input type="hidden" name="patientId" value="${esc(p.id)}">${field('Item','item','text',{required:true})}${field('Source reference','reference','text',{required:true})}<div class="grid g2">${field('Requested quantity','quantity','number',{required:true,min:1,step:1})}${field('Unit','unit','text',{required:true})}</div><label><input type="checkbox" name="confirmSynthetic" required> I confirm this uses synthetic information only</label></form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="shared-supply-save">Save record</button>'});
-  },
-  'shared-supply-save':()=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user,f=document.querySelector('#sharedSupplyOrderForm');
-    if(!s?.data||s.pending||s.busy||!SHARED_SUPPLY.allowed(u)||!RBAC.has(u,'clinical.prescribe')||!f||!f.reportValidity())return;
-    const d=new FormData(f),patientId=String(d.get('patientId')||'');if(!s.supplySearch?.patients.some(p=>p.id===patientId))return;
-    SHARED_REPORTS.send('supply.order',{patientId,item:String(d.get('item')||'').trim(),reference:String(d.get('reference')||'').trim(),unit:String(d.get('unit')||'').trim(),quantity:Number(d.get('quantity')),confirmSynthetic:d.get('confirmSynthetic')==='on'});
-  },
-  'shared-supply-open':d=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user,r=s?.data?.supply?.find(x=>x.id===d.id);if(!r||s.busy||s.pending||!SHARED_SUPPLY.allowed(u))return;
-    const remaining=r.quantity-r.events.reduce((n,e)=>n+e.quantity,0),canAdd=remaining>0&&RBAC.has(u,'clinical.dispense');
-    openModal({title:r.item,sub:'Source reference · '+esc(r.reference),wide:true,
-      body:`<div class="alert warn">Use synthetic information only. This record is not a prescription or proof of actual supply.</div><p>Requested ${esc(r.quantity)} ${esc(r.unit)} · ${esc(remaining)} remaining on this record</p>${table([{label:'When',render:e=>esc(e.at)},{label:'By',render:e=>esc(SHARED_REPORTS.name(e.by,s))},{label:'Recorded quantity',render:e=>esc(e.quantity)+' '+esc(r.unit)},{label:'Note',render:e=>esc(e.note)}],r.events,{emptyMsg:'No quantities recorded.'})}${canAdd?`<form id="sharedSupplyPortionForm"><input type="hidden" name="id" value="${esc(r.id)}"><input type="hidden" name="version" value="${esc(r.version)}">${field('Quantity','quantity','number',{required:true,min:1,max:remaining,step:1})}${field('Note','note','textarea')}<label><input type="checkbox" name="confirmSynthetic" required> I confirm this uses synthetic information only</label></form>`:''}`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${canAdd?'<button class="btn btn-primary" data-act="shared-supply-portion">Record quantity</button>':''}`});
-  },
-  'shared-supply-portion':()=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user,f=document.querySelector('#sharedSupplyPortionForm');if(!s?.data||s.pending||s.busy||!SHARED_SUPPLY.allowed(u)||!RBAC.has(u,'clinical.dispense')||!f||!f.reportValidity())return;
-    const d=new FormData(f),id=String(d.get('id')||''),r=s.data.supply?.find(x=>x.id===id);if(!r||Number(d.get('version'))!==r.version)return;
-    SHARED_REPORTS.send('supply.record',{id,version:r.version,quantity:Number(d.get('quantity')),note:String(d.get('note')||'').trim(),confirmSynthetic:d.get('confirmSynthetic')==='on'});
-  },
-  'shared-welfare-open':()=>go('sharedwelfare'),
-  'shared-people-search':d=>SHARED_REPORTS.searchPeople(String(d.purpose||'')),
-  'shared-people-next':()=>{const s=SHARED_REPORTS.current(),q=s?.directorySearch;if(q&&q.nextOffset!==null)SHARED_REPORTS.searchPeople(q.purpose,q.nextOffset);},
-  'shared-welfare-create':()=>{
-    const s=SHARED_REPORTS.current();if(!s?.data||s.pending||s.busy||!SHARED_WELFARE.officer(AUTH.user))return;
-    openModal({title:'Record welfare entry',sub:'Record the entered amount and source; this does not establish payment or a balance.',wide:true,
-      body:`<form id="sharedWelfareForm"><label>Find contributor <input class="input" name="peopleQuery" maxlength="100"></label><button type="button" data-act="shared-people-search" data-purpose="contributor">Search</button><button type="button" data-act="shared-people-next" data-people-next hidden>More results</button><p data-people-status>Search to choose a contributor.</p>${field('Contributor','ownerId','select',{required:true,options:[{v:'',l:'Choose a contributor'}]})}${field('Record type','type','text',{required:true})}<div class="grid g2">${field('Amount','amount','number',{required:true,min:0.01,step:0.01})}${field('Currency code','currency','text',{required:true,value:'KES'})}</div>${field('Source reference','reference','text',{required:true})}</form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="shared-welfare-save">Save entry</button>'});
-  },
-  'shared-welfare-save':()=>{
-    const s=SHARED_REPORTS.current(),f=document.querySelector('#sharedWelfareForm');if(!s?.data||s.pending||s.busy||!SHARED_WELFARE.officer(AUTH.user)||!f||!f.reportValidity())return;
-    const d=new FormData(f);SHARED_REPORTS.send('welfare.record',{ownerId:String(d.get('ownerId')||''),type:String(d.get('type')||''),amount:String(d.get('amount')||''),currency:String(d.get('currency')||''),reference:String(d.get('reference')||'')});
-  },
-  'shared-referrals-open':()=>{if(!SHARED_REFERRALS.allowed(AUTH.user))return;go('cccdesk');},
-  'shared-desk-permit':d=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user;if(!s?.data||s.pending||s.busy||u?.roleId!=='mcm'||!s.data.desks.some(x=>x.id===d.id&&!x.permittedBy))return;
-    SHARED_REPORTS.send('desk.permit',{id:d.id});
-  },
-  'shared-desk-authorize':d=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user;if(!s?.data||s.pending||s.busy||u?.roleId!=='countyadmin'||!s.data.desks.some(x=>x.id===d.id&&x.permittedBy&&!x.authorizedBy))return;
-    SHARED_REPORTS.send('desk.authorize',{id:d.id});
-  },
-  'shared-referral-search-open':()=>{
-    const s=SHARED_REPORTS.current(),u=AUTH.user,desk=s?.data?.desks.find(d=>d.id===u?.id);
-    if(!s||s.pending||s.busy||u?.roleId!=='ccc.clinician'||!desk?.permittedBy||!desk?.authorizedBy)return;
-    s.search=null;openModal({title:'Find a patient for referral',sub:'Search by name, code or ID; results are limited to the authorised county.',wide:true,
-      body:`<form id="sharedReferralSearchForm" onsubmit="return false">${field('Patient name, code or ID','query','text',{required:true})}<button type="button" class="btn btn-sm btn-primary" data-act="shared-referral-search">Search</button></form><div id="sharedReferralResults" aria-live="polite"></div>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
-  },
-  'shared-referral-search':()=>{const f=document.querySelector('#sharedReferralSearchForm');if(f)SHARED_REFERRALS.search(new FormData(f).get('query'),0);},
-  'shared-referral-next':()=>{const s=SHARED_REPORTS.current();if(s?.search&&Number.isSafeInteger(s.search.nextOffset))SHARED_REFERRALS.search(s.search.query,s.search.nextOffset);},
-  'shared-referral-patient':d=>{
-    const s=SHARED_REPORTS.current(),patient=s?.search?.patients.find(p=>p.id===d.id);
-    if(!patient||!document.querySelector('#sharedReferralResults')||s.pending||s.busy||AUTH.user?.roleId!=='ccc.clinician')return;
-    openModal({title:'New referral',sub:'Patient: '+esc(patient.code||patient.id)+' · '+esc(patient.name),wide:true,
-      body:`<form id="sharedReferralForm"><input type="hidden" name="patientId" value="${esc(patient.id)}">${field('Facility','facility','text',{required:true})}${field('Referral details','notes','textarea',{required:true})}</form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="shared-referral-submit">Submit referral</button>'});
-  },
-  'shared-referral-submit':()=>{
-    const s=SHARED_REPORTS.current(),f=document.querySelector('#sharedReferralForm');if(!s||s.pending||s.busy||AUTH.user?.roleId!=='ccc.clinician'||!f||!f.reportValidity())return;
-    const d=new FormData(f),patientId=String(d.get('patientId')||'');if(!s.search?.patients.some(p=>p.id===patientId))return;
-    SHARED_REPORTS.send('referral.submit',{patientId,facility:String(d.get('facility')||''),notes:String(d.get('notes')||'')});
-  },
-  'shared-referral-approve':d=>{
-    const s=SHARED_REPORTS.current();if(!s?.data||s.pending||s.busy||AUTH.user?.roleId!=='mcm'||!s.data.referrals.some(r=>r.id===d.id&&r.status==='submitted'))return;
-    SHARED_REPORTS.send('referral.approve',{id:d.id});
-  },
-  'shared-reports-open':()=>go('sharedreports'),
-  'shared-reports-refresh':()=>SHARED_REPORTS.load(),
-  'shared-reports-retry':()=>SHARED_REPORTS.retry(),
-  'shared-reports-receipt-open':()=>{
-    const s=SHARED_REPORTS.current();if(!s||s.busy)return;
-    openModal({title:'Check a shared request',sub:'Use a request ID saved from your own account, including on another device.',wide:true,allowDraft:false,transient:true,
-      body:`<p>A receipt confirms a recorded action, not its contents. If no receipt is found, the request may still be in flight; do not assume it failed or submit another copy. This browser retains a request ID while storage remains available; it does not retain unsent content or automatically copy the ID to another device.</p><p>Find recent requests lists up to 25 recorded actions or cancellations from your account. Actions that never reached the server will not appear.</p><p>Cancel prevents an uncommitted request with this ID from being applied; it cannot undo an action already saved. Check the exact ID before cancelling.</p><form id="sharedReceiptForm" onsubmit="return false">${field('Request ID','requestId','text',{required:true,value:s.pending?.requestId||''})}<button type="button" class="btn btn-ghost" data-act="shared-reports-recent">Find recent requests</button><div id="sharedRecentResults" aria-live="polite"></div><p id="sharedReceiptStatus" role="status" aria-live="polite"></p></form>`,
-      footer:'<button type="button" class="btn btn-ghost" data-act="close-modal">Close</button><button type="button" class="btn btn-ghost" data-act="shared-reports-receipt-cancel">Cancel this request</button><button type="button" class="btn btn-primary" data-act="shared-reports-receipt-check">Check server receipt</button>'});
-  },
-  'shared-reports-recent':async()=>{
-    const f=document.querySelector('#sharedReceiptForm'),results=f?.querySelector('#sharedRecentResults'),k=SHARED_REPORTS.key(),token=SYNC.sessionToken,scope=SHARED_REPORTS.scope();if(!f||!results)return;
-    results.textContent='Checking recent requests…';const result=await SHARED_REPORTS.recentReceipts();
-    if(!result||!SHARED_REPORTS.same(k,token,scope)||document.querySelector('#sharedReceiptForm')!==f)return;
-    if(!result.ok){results.textContent=result.error;return;}
-    if(!result.requests.length){results.textContent='No recent receipts found for this account. This does not prove an unconfirmed request failed.';return;}
-    results.innerHTML=`<label for="sharedRecentSelect">Recent requests from your account</label><select class="input" id="sharedRecentSelect"><option value="">Choose a request</option>${result.requests.map(r=>`<option value="${esc(r.requestId)}">${esc(r.command)} · ${esc(r.at||'Time unavailable')} · ${esc(r.requestId)}</option>`).join('')}</select><button type="button" class="btn btn-ghost" data-act="shared-reports-recent-use">Use selected ID</button><p class="small">Only the latest 25 recorded actions or cancellations appear. Unsent actions are not listed.</p>`;
-  },
-  'shared-reports-recent-use':()=>{
-    const f=document.querySelector('#sharedReceiptForm'),selected=f?.querySelector('#sharedRecentSelect'),input=f?.querySelector('[name="requestId"]');if(!selected||!input)return;
-    if(/^[A-Za-z0-9_-]{12,100}$/.test(selected.value))input.value=selected.value;
-  },
-  'shared-reports-receipt-check':async()=>{
-    const f=document.querySelector('#sharedReceiptForm'),status=f?.querySelector('#sharedReceiptStatus');if(!f||!status)return;
-    const requestId=String(new FormData(f).get('requestId')||'').trim();status.textContent='Checking…';
-    const message=await SHARED_REPORTS.checkReceipt(requestId);
-    if(document.querySelector('#sharedReceiptForm')===f&&message)status.textContent=message;
-  },
-  'shared-reports-receipt-cancel':async()=>{
-    const f=document.querySelector('#sharedReceiptForm'),status=f?.querySelector('#sharedReceiptStatus');if(!f||!status)return;
-    const requestId=String(new FormData(f).get('requestId')||'').trim();
-    if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId)){status.textContent='Enter the complete request ID.';return;}
-    if(typeof window.confirm!=='function'||!window.confirm('Cancel request '+requestId+'? An uncommitted request with this ID cannot be applied. An already saved action will not be undone.'))return;
-    status.textContent='Requesting cancellation…';const message=await SHARED_REPORTS.cancelRequest(requestId);
-    if(document.querySelector('#sharedReceiptForm')===f&&message)status.textContent=message;
-  },
-  'shared-reports-review':()=>{
-    const s=SHARED_REPORTS.current();if(!s?.pending)return;
-    openModal({title:'Pending workflow action',sub:s.refused?'The server refused this action. Copy the contents before discarding it.':s.pending.recovered?'The request ID was recovered, but its content was not saved.':'The outcome is unconfirmed. Retry the same action; do not submit a second copy.',wide:true,
-      body:`<p>Action: ${esc(s.pending.command)}</p><p>Request ID: <code>${esc(s.pending.requestId)}</code></p><p>Keep this ID if you need to check its receipt on another device. Browser storage can be cleared or evicted.</p>${s.pending.recovered?'<p>The original content was not saved. Check the receipt, cancel the request, or re-enter an exact copy if available.</p>':`<p>The content below remains in this page only. If needed for recovery, retain an exact copy of this JSON securely; it is not automatically saved.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify(s.pending.payload,null,2))}</pre>`}`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button><button class="btn btn-ghost" data-act="shared-reports-receipt-open">Check server receipt</button>${s.pending.recovered&&s.marker?.fingerprint?'<button class="btn btn-ghost" data-act="shared-reports-fields-open">Re-enter fields</button><button class="btn btn-ghost" data-act="shared-reports-reenter-open">Paste saved JSON</button>':''}${s.refused?'<button class="btn btn-danger" data-act="shared-reports-discard-refused">Discard refused action</button>':''}`});
-  },
-  'shared-reports-fields-open':()=>{
-    const s=SHARED_REPORTS.current(),command=s?.pending?.command,fields=SHARED_REPORTS.recoveryFields(command);
-    if(!s?.pending?.recovered||!s.marker?.fingerprint||s.busy||!fields)return;
-    openModal({title:'Re-enter original fields',sub:'Only the exact original details can be retried.',wide:true,allowDraft:false,
-      body:`<p>Request ID: <code>${esc(s.pending.requestId)}</code> · Action: ${esc(command)}</p><p>Enter the original values exactly, including any IDs, version, amount formatting and optional blanks. The original details are not automatically restored. If you do not know them, check or cancel the request instead.</p><form id="sharedReentryFieldsForm" data-command="${esc(command)}" onsubmit="return false">${fields.map(([name,label,type,required])=>field(label,name,type,{required,...(type==='number'?{min:1,step:1}:{})})).join('')}<p id="sharedReentryFieldsStatus" role="status" aria-live="polite"></p></form>`,
-      footer:'<button type="button" class="btn btn-ghost" data-act="close-modal">Close</button><button type="button" class="btn btn-primary" data-act="shared-reports-fields-retry">Verify and retry this request</button>'});
-  },
-  'shared-reports-fields-retry':async()=>{
-    const f=document.querySelector('#sharedReentryFieldsForm'),status=f?.querySelector('#sharedReentryFieldsStatus'),s=SHARED_REPORTS.current();
-    if(!f||!status||!s?.pending?.recovered||s.pending.command!==f.dataset.command||!f.reportValidity())return;
-    let payload;try{payload=SHARED_REPORTS.recoveryPayload(f.dataset.command,new FormData(f));}catch(e){status.textContent=e.message||'Check the original fields.';return;}
-    status.textContent='Checking the original content…';const message=await SHARED_REPORTS.reenter(JSON.stringify(payload));
-    if(document.querySelector('#sharedReentryFieldsForm')===f&&message)status.textContent=message;
-  },
-  'shared-reports-reenter-open':()=>{
-    const s=SHARED_REPORTS.current();if(!s?.pending?.recovered||!s.marker?.fingerprint||s.busy)return;
-    openModal({title:'Re-enter exact action content',sub:'Use only the original JSON content for this request.',wide:true,allowDraft:false,
-      body:`<p>Request ID: <code>${esc(s.pending.requestId)}</code> · Action: ${esc(s.pending.command)}</p><p>Paste the exact JSON content copied from the earlier review, including all fields and their order. It will not be saved as a draft. A different value will not be sent. If you do not have it, check or cancel the request instead.</p><form id="sharedReentryForm" onsubmit="return false"><label>Original action content <textarea class="input" name="payload" rows="12" required></textarea></label><p id="sharedReentryStatus" role="status" aria-live="polite"></p></form>`,
-      footer:'<button type="button" class="btn btn-ghost" data-act="close-modal">Close</button><button type="button" class="btn btn-primary" data-act="shared-reports-reenter">Verify and retry this request</button>'});
-  },
-  'shared-reports-reenter':async()=>{
-    const f=document.querySelector('#sharedReentryForm'),status=f?.querySelector('#sharedReentryStatus');if(!f||!status)return;
-    status.textContent='Checking the original content…';
-    const message=await SHARED_REPORTS.reenter(String(new FormData(f).get('payload')||''));
-    if(document.querySelector('#sharedReentryForm')===f&&message)status.textContent=message;
-  },
-  'shared-reports-discard-refused':async()=>{
-    const k=SHARED_REPORTS.key(),s=SHARED_REPORTS.current(),token=SYNC.sessionToken,scope=SHARED_REPORTS.scope();if(!s?.pending||!s.refused||s.busy)return;
-    const pending=s.pending;s.busy=true;
-    try{
-      if(!await SHARED_REPORTS.removeMarker(s,pending.requestId))throw Error('Recovery marker could not be cleared.');
-      if(!SHARED_REPORTS.same(k,token,scope)||s.pending!==pending)return;
-      s.pending=null;s.refused=false;s.message='Refused action discarded by your choice.';closeAllModals(true);render();
-    }catch(_e){if(SHARED_REPORTS.same(k,token,scope))s.message='Could not clear the recovery marker. The refused action is still held.';}
-    finally{s.busy=false;SHARED_REPORTS.update(k);}
-  },
-  'shared-report-edit':(d={})=>{
-    const s=SHARED_REPORTS.current();if(!s?.data||s.pending||s.busy)return;
-    const r=d.id?s.data.reports.find(x=>x.id===d.id&&x.ownerId===AUTH.user.id):null;if(d.id&&!r)return;
-    const people=r?.recipientId?[{id:r.recipientId,name:SHARED_REPORTS.name(r.recipientId,s),username:''}]:[];
-    openModal({title:r?'Edit department report':'New department report',sub:'Save a private draft, then publish a snapshot to a named account.',wide:true,
-      body:`<form id="sharedReportForm"><input type="hidden" name="id" value="${esc(r?.id||'')}"><input type="hidden" name="version" value="${esc(r?.version||0)}">${field('Title','title','text',{required:true,value:r?.title||''})}${field('Report content','body','textarea',{required:true,value:r?.body||''})}<label>Find publication recipient <input class="input" name="peopleQuery" maxlength="100"></label><button type="button" data-act="shared-people-search" data-purpose="recipient">Search</button><button type="button" data-act="shared-people-next" data-people-next hidden>More results</button><p data-people-status>Search to choose a recipient; a draft remains private until published.</p>${field('Publication recipient','recipientId','select',{value:r?.recipientId||'',options:[{v:'',l:'Private draft'},...people.map(p=>({v:p.id,l:p.name+' · '+p.username}))]})}</form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="shared-report-save">Save draft</button>'});
-  },
-  'shared-report-save':()=>{
-    const s=SHARED_REPORTS.current(),f=document.querySelector('#sharedReportForm');if(!s?.data||s.pending||s.busy||!f||!f.reportValidity())return;
-    const d=new FormData(f),id=String(d.get('id')||''),version=Number(d.get('version'));
-    if(id&&!s.data.reports.some(r=>r.id===id&&r.ownerId===AUTH.user.id&&r.version===version))return;
-    SHARED_REPORTS.send('report.save',{...(id?{id,version}:{}),title:String(d.get('title')||''),body:String(d.get('body')||''),recipientId:String(d.get('recipientId')||'')});
-  },
-  'shared-report-view':d=>{
-    const s=SHARED_REPORTS.current(),r=s?.data?.reports.find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!r)return;
-    openModal({title:r.title,sub:'Draft version '+r.version,body:`<p style="white-space:pre-wrap">${esc(r.body)}</p><p class="small">${r.recipientId?'Publication recipient: '+esc(SHARED_REPORTS.name(r.recipientId,s)):'Private draft'}</p>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${r.ownerId===AUTH.user.id&&!s.pending&&!s.busy?`<button class="btn btn-ghost" data-act="shared-report-edit" data-id="${esc(r.id)}">Edit</button><button class="btn btn-primary" data-act="shared-report-publish" data-id="${esc(r.id)}">Publish snapshot</button>`:''}`});
-  },
-  'shared-report-publish':d=>{
-    const s=SHARED_REPORTS.current(),r=s?.data?.reports.find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!r||s.pending||s.busy)return;
-    if(!r.recipientId)return toast('Choose a recipient','Edit the draft and select a recipient before publishing.','warn');
-    SHARED_REPORTS.send('report.publish',{id:r.id,version:r.version});
-  },
-  'shared-report-snapshot':d=>{
-    const s=SHARED_REPORTS.current(),p=SHARED_REPORTS.snapshot(s,d.id,AUTH.user);if(!p)return;
-    openModal({title:p.title,sub:'Published version '+esc(p.version),body:`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(p.body)}</p>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button><button class="btn btn-primary" data-act="shared-report-print" data-id="${esc(p.id)}">Print or save as PDF</button>`});
-  },
-  'shared-report-print':d=>{
-    const s=SHARED_REPORTS.current(),p=SHARED_REPORTS.snapshot(s,d.id,AUTH.user);if(!p)return;
-    printDoc('Published department report',SHARED_REPORTS.snapshotDocument(p,s));
-  },
-  'dev-roadmap':()=>{
-    if(!DEVELOPMENT_WORKSPACE)return;
-    const columns=[{label:'#',render:r=>String(r.index+1)}, {label:'Requested area',render:r=>esc(r.item[0])},
-      {label:'Current state',render:r=>esc(r.item[2]||'Further development or review')},
-      {label:'Explore',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-roadmap-open" data-v="${esc(r.item[1])}">Open</button>`}];
-    openModal({title:'Development roadmap',sub:'Both request lists are preserved here. A destination may be partial, unavailable to this role or still under development.',wide:true,
-      body:`<h3>Recent 17-point request</h3>${table(columns,DEVELOPMENT_REQUESTS.map((item,index)=>({item,index})))}
-        <h3>Broader 22-area register</h3><p class="small">These areas overlap the recent requests and remain a work list, not a completion claim.</p>${table(columns,DEVELOPMENT_PENDING.map((item,index)=>({item,index})))}`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
-  },
+  'dev-roadmap':()=>{if(!DEVELOPMENT_WORKSPACE)return;openModal({title:'Development roadmap',sub:'The 17 tracked areas and their current application destinations. Access depends on the selected role.',wide:true,body:table([
+    {label:'#',render:r=>String(r.index+1)}, {label:'Requested area',render:r=>esc(r.item[0])},
+    {label:'Current state',render:r=>esc(r.item[2])},
+    {label:'Explore',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-roadmap-open" data-v="${esc(r.item[1])}">Open</button>`}
+  ],DEVELOPMENT_REQUESTS.map((item,index)=>({item,index}))),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
   'dev-roadmap-open':d=>{if(!DEVELOPMENT_WORKSPACE)return;closeAllModals(true);if(d.v==='referral-workflow')DEV_REFERRALS.open();else go(d.v);},
   'dev-report-edit':d=>{
     if(!DEVELOPMENT_WORKSPACE)return;const rec=d.id?DEV_REPORTS.rows().find(r=>r.id===d.id&&r.ownerId===AUTH.user.id):null;if(d.id&&!rec)return;
@@ -4578,70 +3792,10 @@ Object.assign(ACTIONS,{
     r.publications=r.publications||[];r.publications.unshift({id:uid('dpub'),ownerId:r.ownerId,recipientId:r.recipientId,title:r.title,body:r.body,version:r.version,publishedAt:todayISO()});DB.save();closeAllModals(true);go('reports');toast('Snapshot published','A separate copy was recorded for the named recipient.','ok');
   },
   'dev-report-snapshot':d=>{
-    if(!DEVELOPMENT_WORKSPACE)return;const p=DEV_REPORTS.rows().flatMap(r=>r.publications||[]).find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!p)return;
+    if(!DEVELOPMENT_WORKSPACE)return;const p=DEV_REPORTS.rows().flatMap(r=>r.publications||[]).find(x=>x.id===d.id&&(x.ownerId===AUTH.user.id||x.recipientId===AUTH.user.id));if(!p)return;
     openModal({title:p.title,sub:'Published version '+p.version,body:`<p style="white-space:pre-wrap">${esc(p.body)}</p>`,footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
   },
-  'dev-retry-save':()=>{if(!DEVELOPMENT_WORKSPACE)return;if(DEV_WORKSPACE.conflict)return DEV_WORKSPACE.reconcile();DEV_WORKSPACE.flush();},
-  'dev-supply-create':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user||!RBAC.has(AUTH.user,'clinical.prescribe'))return;
-    const patients=repo.patientList(AUTH.user);
-    openModal({title:'Record development order',sub:'Enter an example source and requested item. No dose is calculated.',wide:true,
-      body:`<form id="devSupplyOrderForm">${field('Patient','patientId','select',{required:true,options:[{v:'',l:'Choose a patient'},...patients.map(p=>({v:p.id,l:(p.code||p.id)+' · '+p.name}))]})}
-      ${field('Item','item','text',{required:true})}${field('Source / prescription reference','reference','text',{required:true})}
-      <div class="grid g2">${field('Requested quantity','quantity','number',{required:true,min:1,step:1})}${field('Unit','unit','text',{required:true,placeholder:'e.g. units'})}</div></form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-supply-save">Save order</button>'});
-  },
-  'dev-supply-save':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;const f=document.querySelector('#devSupplyOrderForm');if(!f||!f.reportValidity())return;
-    const d=new FormData(f),r=DEV_SUPPLY.create(AUTH.user,{patientId:d.get('patientId'),item:d.get('item'),reference:d.get('reference'),quantity:d.get('quantity'),unit:d.get('unit')});
-    if(!r.ok)return toast('Order not added',r.msg,'err');closeAllModals(true);go('pharmacy');toast('Order added','The development workspace is saving.','ok');
-  },
-  'dev-supply-open':d=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;const matches=DEV_SUPPLY.rows().filter(r=>r.id===d.id),r=matches.length===1?matches[0]:null;
-    if(!r||!DEV_SUPPLY.visible(AUTH.user,r))return;
-    const remaining=r.quantity-DEV_SUPPLY.total(r);
-    openModal({title:r.item,sub:'Development order · '+esc(r.reference),wide:true,
-      body:`<p><b>${esc(DEV_SUPPLY.patient(AUTH.user,r.patientId)?.name||'')}</b> · requested ${esc(r.quantity)} ${esc(r.unit)} · remaining ${esc(remaining)} ${esc(r.unit)}</p>
-        ${table([{label:'When',render:e=>esc(e.at)},{label:'By',render:e=>esc(userName(e.by))},{label:'Quantity',render:e=>esc(e.quantity)+' '+esc(r.unit)},{label:'Note',render:e=>esc(e.note||'')}],r.events||[],{emptyMsg:'No supply recorded.'})}
-        ${remaining>0&&RBAC.has(AUTH.user,'clinical.dispense')?`<form id="devSupplyEventForm"><input type="hidden" name="id" value="${esc(r.id)}">${field('Quantity supplied','quantity','number',{required:true,min:1,step:1})}${field('Supply note','note','textarea')}</form>`:''}`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${remaining>0&&RBAC.has(AUTH.user,'clinical.dispense')?'<button class="btn btn-primary" data-act="dev-supply-event">Record supply</button>':''}`});
-  },
-  'dev-supply-event':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;const f=document.querySelector('#devSupplyEventForm');if(!f||!f.reportValidity())return;
-    const d=new FormData(f),r=DEV_SUPPLY.supply(AUTH.user,String(d.get('id')||''),{quantity:d.get('quantity'),note:d.get('note')});
-    if(!r.ok)return toast('Supply not added',r.msg,'err');closeAllModals(true);go('pharmacy');toast('Supply added','The development workspace is saving.','ok');
-  },
-  'dev-welfare-create':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user||!RBAC.has(AUTH.user,'welfare.manage'))return;
-    const users=(DB.db.users||[]).filter(u=>u.status==='active'&&u.active!==false);
-    openModal({title:'Record development welfare entry',sub:'Enter an example record; no policy or balance is calculated.',wide:true,
-      body:`<form id="devWelfareForm">${field('Contributor','ownerId','select',{required:true,options:[{v:'',l:'Choose a contributor'},...users.map(u=>({v:u.id,l:u.name+' · '+u.username}))]})}
-      ${field('Record type','type','text',{required:true,placeholder:'e.g. example contribution'})}
-      <div class="grid g2">${field('Amount','amount','number',{required:true,min:0.01,step:0.01})}${field('Currency','currency','text',{required:true})}</div>
-      ${field('Source reference','reference','text',{required:true})}</form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-welfare-save">Save entry</button>'});
-  },
-  'dev-welfare-save':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;const f=document.querySelector('#devWelfareForm');if(!f||!f.reportValidity())return;
-    const d=new FormData(f),r=DEV_WELFARE.record(AUTH.user,{ownerId:d.get('ownerId'),type:d.get('type'),amount:d.get('amount'),currency:d.get('currency'),reference:d.get('reference')});
-    if(!r.ok)return toast('Entry not added',r.msg,'err');closeAllModals(true);go('welfare');toast('Entry added','The development workspace is saving.','ok');
-  },
-  'dev-equipment-new':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;
-    openModal({title:'Request development equipment',sub:'Example request only. No inventory availability is checked.',wide:true,
-      body:`<form id="devEquipmentForm">${field('Item','item','text',{required:true})}${field('Quantity','quantity','number',{required:true,min:1,step:1})}${field('Return date','due','date',{required:true})}${field('Purpose (no confidential information)','purpose','textarea',{required:true})}</form>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-equipment-save">Save request</button>'});
-  },
-  'dev-equipment-save':()=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;const f=document.querySelector('#devEquipmentForm');if(!f||!f.reportValidity())return;
-    const d=new FormData(f),r=DEV_EQUIPMENT.create(AUTH.user,{item:d.get('item'),quantity:d.get('quantity'),due:d.get('due'),purpose:d.get('purpose')});
-    if(!r.ok)return toast('Request not added',r.msg,'err');closeAllModals(true);go('equipmentloans');toast('Request added','The development workspace is saving.','ok');
-  },
-  'dev-equipment-transition':d=>{
-    if(!DEVELOPMENT_WORKSPACE||!AUTH.user)return;
-    const r=DEV_EQUIPMENT.transition(AUTH.user,d.id,d.cmd);if(!r.ok)return toast('Action unavailable',r.msg,'err');
-    render();toast('Status recorded','The development workspace is saving. This does not confirm physical custody.','ok');
-  },
+  'dev-retry-save':()=>{if(!DEVELOPMENT_WORKSPACE)return;if(DEV_WORKSPACE.conflict)return toast('Newer workspace exists','Your changes remain in this tab. Save conflict requires reconciliation; do not refresh.','warn');DEV_WORKSPACE.flush();},
   'dev-referrals':()=>{if(DEVELOPMENT_WORKSPACE)DEV_REFERRALS.open();},
   'dev-desk-permit':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;

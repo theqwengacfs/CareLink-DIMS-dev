@@ -4,7 +4,7 @@
 const EQUIPMENT_LOANS_UI = (()=>{
   const roles=new Set(['chief','director','program.admin','program.assistant','countyadmin','assistant','caregiver','coordinator','chw','mcm','nurse','liaison','homestay','finance','procurement','hr','welfare','vehicle','depthead','me','mediahead','pr','it','auditor']);
   const stores=new Map();
-  let activeKey=null,formSequence=0;
+  let activeKey=null;
   const eligible=u=>!!u && roles.has(u.roleId) && ['kisumu','homabay'].includes(u.countyId);
   const principal=u=>u && `${u.id}|${u.username||''}`;
   const scopeOf=u=>u && JSON.stringify([u.roleId,u.countyId,u.areaIds||[],u.permOverrides||null]);
@@ -61,17 +61,9 @@ const EQUIPMENT_LOANS_UI = (()=>{
     try{
       const r=await SYNC._json('api/equipment-loans',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(s.pending)});
       if(!sameScope(key,token,scope))return;
-      const record=r.body?.record, command=s.pending.command, payload=s.pending.payload;
-      const recordMatches=record && typeof record==='object' && !Array.isArray(record) &&
-        (['appoint','revoke'].includes(command) ? record.countyId===payload.countyId :
-          typeof record.id==='string' && record.id.length>0 &&
-          (command==='recount' ? record.id===payload.assetId :
-           ['approve','decline','issue','return','cancel'].includes(command) ? record.id===payload.loanId : true));
-      if(r.ok && r.body?.ok===true && r.body.requestId===s.pending.requestId &&
-         ((r.body.duplicate===true && r.body.refreshRequired===true) ||
-          (r.body.duplicate===false && recordMatches && Number.isSafeInteger(r.body.rev) && r.body.rev>0))){
+      if(r.ok && r.body && r.body.ok===true){
         s.pending=null;s.uncertain=false;s.lastOutcome='confirmed';s.data=null;s.message=r.body.duplicate?'The server recognized the earlier action.':'The server confirmed the action.';
-      }else if(!wasUncertain && r.status>=400 && r.status<500 && ![401,408,429].includes(r.status) && r.body?.code!=='state_conflict'){
+      }else if(!wasUncertain && r.status>=400 && r.status<500 && r.status!==408 && r.status!==429){
         s.pending=null;s.uncertain=false;s.lastOutcome='refused';s.data=null;s.message=(r.body && r.body.error)||'The server refused the action. Refresh before trying again.';
       }else{
         s.uncertain=true;s.lastOutcome='unknown';s.data=null;s.message='The outcome is unconfirmed. Retry the same action or review the ledger; do not make a second request. Keep this page open.';
@@ -93,8 +85,8 @@ const EQUIPMENT_LOANS_UI = (()=>{
     if(!eligible(user))return deniedPanel('office equipment loans');
     const s=current(), data=s.data, approver=!!(data && data.approverCounties.includes(user.countyId));
     const busy=s.busy||!!s.pending;
-    const notice=`<div class="alert warn" role="status"><div><b>Synthetic development only</b><span class="small">Use synthetic information and example equipment only. This separate ledger does not verify real stock or physical custody and is not the equipment register or library. Do not include patient or confidential information in the purpose. Pending retries are held only in this open page; do not reload or close it while an outcome is unconfirmed.</span></div></div>`;
-    const status=`${s.message?`<div class="alert ${s.pending?'warn':'info'}" role="status">${esc(s.message)}</div>`:''}${s.pending?`<button type="button" class="btn btn-sm btn-primary" data-act="equipment-loans-retry" ${s.busy?'disabled':''}>Retry the same action</button> <button type="button" class="btn btn-sm btn-ghost" data-act="equipment-loans-review">Review pending action</button>`:''}`;
+    const notice=`<div class="alert info" role="status"><div><b>Online office equipment loans</b><span class="small">This is a separate ledger from the equipment register and library. An appointed custodian records the physical count. Do not include patient or confidential information in the purpose. Pending retries are held only in this open page; do not reload or close it while an outcome is unconfirmed.</span></div></div>`;
+    const status=`${s.message?`<div class="alert ${s.pending?'warn':'info'}" role="status">${esc(s.message)}</div>`:''}${s.pending?`<button type="button" class="btn btn-sm btn-primary" data-act="equipment-loans-retry" ${s.busy?'disabled':''}>Retry the same action</button>`:''}`;
     const refresh=`<button type="button" class="btn btn-sm btn-ghost" data-act="equipment-loans-refresh" ${s.busy?'disabled':''}>${s.busy?'Working…':'Refresh loan ledger'}</button>`;
     if(!data)return pageHead('Office equipment loans','Request and track office items.',refresh)+notice+status;
     const items=data.assets.map(a=>`<tr><td>${esc(a.name)}</td><td>${esc(countyName(a.countyId))}</td><td>${num(a.count)}</td><td>${num(a.available)}</td><td>${a.countyId===user.countyId && a.available>0?`<button type="button" class="btn btn-xs btn-primary" data-act="equipment-loans-request" data-id="${esc(a.id)}" ${busy?'disabled':''}>Request</button>`:''} ${approver && a.countyId===user.countyId?`<button type="button" class="btn btn-xs btn-ghost" data-act="equipment-loans-recount" data-id="${esc(a.id)}" ${busy?'disabled':''}>Recount</button>`:''}</td></tr>`).join('');
@@ -117,31 +109,14 @@ const EQUIPMENT_LOANS_UI = (()=>{
       <section class="card" style="margin-top:16px"><div class="card-h"><h3>Requests and loans</h3></div><div class="card-b"><div style="overflow-x:auto"><table><thead><tr><th>Item</th><th>Requester</th><th>Quantity</th><th>Status</th><th>Due date</th><th>Purpose</th><th>Action</th></tr></thead><tbody>${loans||'<tr><td colspan="7">No visible requests.</td></tr>'}</tbody></table></div></div></section>`;
   }
   function modal(title,form,body){
-    // Closing sheets remain in the DOM for an animation. Each form needs a
-    // distinct ID so a new footer cannot submit a previous closing form.
-    const formId=`loan-form-${form}-${++formSequence}`;
-    openModal({title,allowDraft:false,body:`<form id="${formId}" data-form="${form}">${body}</form>`,footer:`<button type="button" class="btn btn-ghost" data-act="close-modal">Cancel</button><button type="submit" form="${formId}" class="btn btn-primary">Submit</button>`});
+    openModal({title,allowDraft:false,body:`<form id="loan-form-${form}" data-form="${form}">${body}</form>`,footer:`<button type="button" class="btn btn-ghost" data-act="close-modal">Cancel</button><button type="submit" form="loan-form-${form}" class="btn btn-primary">Submit</button>`});
   }
-  // Look up by identity even after a role/scope change; a changed permission
-  // must not hide an unconfirmed command that is still held in this page.
-  const pendingFor=u=>Boolean(u && stores.get(principal(u))?.pending);
-  const hasPending=()=>[...stores.values()].some(s=>s.pending);
-  function reviewPending(){
-    // Review only the signed-in principal's own captured request, even if a
-    // role or county change means it can no longer access the loan view.
-    const u=AUTH.user, s=u && stores.get(principal(u));
-    if(!s?.pending)return;
-    openModal({title:'Pending equipment action',sub:'The outcome is unconfirmed. Keep this page open and retry the same action; do not create a second copy.',wide:true,allowDraft:false,
-      body:`<p>This request is held only in this page. A refresh, crash or closing the page can lose it. If access has changed, contact an authorised administrator to reconcile the ledger.</p><p>Action: ${esc(s.pending.command)}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify(s.pending.payload,null,2))}</pre>`,
-      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
-  }
-  return {eligible,current,load,send,retry,renderPage,modal,pendingFor,hasPending,reviewPending};
+  return {eligible,current,load,send,retry,renderPage,modal};
 })();
 function renderEquipmentLoans(user){return EQUIPMENT_LOANS_UI.renderPage(user);}
 Object.assign(ACTIONS,{
   'equipment-loans-refresh':()=>EQUIPMENT_LOANS_UI.load(),
   'equipment-loans-retry':()=>EQUIPMENT_LOANS_UI.retry(),
-  'equipment-loans-review':()=>EQUIPMENT_LOANS_UI.reviewPending(),
   'equipment-loans-request':d=>{
     const s=EQUIPMENT_LOANS_UI.current(), a=s?.data?.assets.find(x=>x.id===d.id);
     if(!a || s.busy || s.pending || a.countyId!==AUTH.user.countyId || a.available<1)return;
@@ -149,12 +124,12 @@ Object.assign(ACTIONS,{
   },
   'equipment-loans-register':()=>{
     const s=EQUIPMENT_LOANS_UI.current();if(!s?.data?.approverCounties.includes(AUTH.user.countyId)||s.busy||s.pending)return;
-    EQUIPMENT_LOANS_UI.modal('Register synthetic equipment','equipment-loans-register',`<div class="field"><label>Example item name</label><input class="input" name="name" maxlength="120" required></div><div class="field"><label>Example opening count</label><input class="input" type="number" name="count" min="0" max="100000" required></div><label><input type="checkbox" name="confirm" required> I confirm this is a synthetic example count, not proof of physical inventory</label>`);
+    EQUIPMENT_LOANS_UI.modal('Register counted equipment','equipment-loans-register',`<div class="field"><label>Item name</label><input class="input" name="name" maxlength="120" required></div><div class="field"><label>Physical opening count</label><input class="input" type="number" name="count" min="0" max="100000" required></div><label><input type="checkbox" name="confirm" required> I have physically counted these items</label>`);
   },
   'equipment-loans-recount':d=>{
     const s=EQUIPMENT_LOANS_UI.current(),a=s?.data?.assets.find(x=>x.id===d.id);
     if(!a||!s.data.approverCounties.includes(AUTH.user.countyId)||a.countyId!==AUTH.user.countyId||s.busy||s.pending)return;
-    EQUIPMENT_LOANS_UI.modal('Recount synthetic example '+a.name,'equipment-loans-recount',`<input type="hidden" name="assetId" value="${esc(a.id)}"><input type="hidden" name="version" value="${Number(a.version)}"><div class="field"><label>Example count</label><input class="input" type="number" name="count" min="0" max="100000" required></div><label><input type="checkbox" name="confirm" required> I confirm this is a synthetic example count, not proof of physical inventory</label>`);
+    EQUIPMENT_LOANS_UI.modal('Recount '+a.name,'equipment-loans-recount',`<input type="hidden" name="assetId" value="${esc(a.id)}"><input type="hidden" name="version" value="${Number(a.version)}"><div class="field"><label>Physical count</label><input class="input" type="number" name="count" min="0" max="100000" required></div><label><input type="checkbox" name="confirm" required> I have physically counted these items</label>`);
   },
   'equipment-loans-appoint':()=>{
     const s=EQUIPMENT_LOANS_UI.current();if(AUTH.user?.roleId!=='chief'||!s?.data||s.busy||s.pending)return;
@@ -170,7 +145,7 @@ Object.assign(ACTIONS,{
 function equipmentLoanSubmit(command,payload){
   const s=EQUIPMENT_LOANS_UI.current();
   if(!s || s.busy || s.pending || !SYNC.sessionToken){toast('Not sent','Sign in online and resolve any unconfirmed action first.','warn');return;}
-  const userId=AUTH.user.id,token=SYNC.sessionToken,originModal=modalStack[modalStack.length-1];
+  const userId=AUTH.user.id,token=SYNC.sessionToken;
   const task=EQUIPMENT_LOANS_UI.send(command,payload);
   if(!s.pending){toast('Not sent',s.message||'The request could not be prepared.','warn');return task;}
   return task.then(()=>{
@@ -178,8 +153,7 @@ function equipmentLoanSubmit(command,payload){
     // A definite refusal leaves the form and its inputs open for correction.
     if(s.lastOutcome==='refused'){toast('Not saved',s.message,'warn');return;}
     // Unknown commands are kept in memory for an exact retry, not re-created.
-    // A late response must not dismiss a different form the user opened.
-    if(originModal && modalStack[modalStack.length-1]===originModal)closeModal(true);
+    closeModal(true);
   });
 }
 const equipmentLoanNumber=v=>String(v??'').trim()===''?NaN:Number(v);

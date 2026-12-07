@@ -296,7 +296,7 @@ function renderReports(user){
     .map(c => ({ type:c.type, icon:c.icon, desc:c.desc, title:c.title }));
   const monday = REPORTS.mondayStatus();
   return pageHead('Report centre','Every report states its period, data source, version and limitations.',
-    `<button class="btn btn-sm btn-primary" data-act="shared-reports-open">Department reports</button> <button class="btn btn-sm btn-ghost" data-act="go" data-v="archive">${ic('archive',14)} Archive</button>`)
+    `<button class="btn btn-sm btn-ghost" data-act="go" data-v="archive">${ic('archive',14)} Archive</button>`)
   + (REPORTS.archivePaused()?`<div class="alert warn"><div><b>Report archive and publication paused</b><span>Legacy records are retained on the server but unavailable pending privacy review. Previews use current data; they are not private drafts or preserved snapshots.</span></div></div>`:'')
   + `<div class="card" style="margin-bottom:18px"><div class="card-b">${mondayCardBody(user)}</div></div>`
   + `<div class="grid g3">${cards.map(c=>`<div class="card"><div class="card-b">

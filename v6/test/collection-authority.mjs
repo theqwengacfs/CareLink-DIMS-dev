@@ -66,18 +66,6 @@ assert.doesNotMatch(JSON.stringify(echo.body), /SYNTHETIC-PRIVATE-BUDGET-NOTE/,
    director holds hr.leave.approve but not media.publish, which makes it a
    useful negative discriminator. */
 const countyAdmin = 'kisumu.admin';
-// A claimed owner or forged before image cannot seize a different person's draft.
-fixture.change(s => { s.db.scheduleDrafts = [{id:'synthetic-other-draft',userId:'synthetic-other',note:'SYNTHETIC_ORIGINAL'}]; });
-for (const patch of [
-  {c:'scheduleDrafts',id:'synthetic-other-draft',set:{userId:'fx-caregiver',note:'SYNTHETIC_FORGERY'}},
-  {c:'scheduleDrafts',id:'synthetic-other-draft',before:{userId:'fx-caregiver'},del:true},
-]) {
-  const r = await fixture.call('state',{method:'PUT',token:fixture.tokens[caregiver],body:{patches:[patch]}});
-  assert.ok(reasons(r).includes('collection_authority_required'));
-  assert.equal(fixture.state().db.scheduleDrafts[0].note,'SYNTHETIC_ORIGINAL');
-}
-const ownDraft = await put(caregiver,'scheduleDrafts',{userId:'fx-caregiver',note:'SYNTHETIC_OWN'});
-assert.deepEqual(reasons(ownDraft),[],'an owner may create their own schedule draft');
 for (const collection of ['budgets', 'leaveRequests', 'interns', 'ohsIncidents', 'ohsChecks']) {
   const res = await put(countyAdmin, collection);
   assert.deepEqual(reasons(res), [], `${collection}: ${countyAdmin} should be permitted`);
@@ -352,26 +340,57 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'a person receives the delta for their own schedule draft');
 }
 
-/* ---------- hosted legacy dual-control writes are paused ---------------
-   Previously client-authored signatures could not establish independent consent.
-   Retain all existing records and reject every generic create, edit and delete. */
+/* ---------- dual control cannot be forged on the server ---------- *
+ * The client refuses a self-countersignature, a duplicate signer and an
+ * unauthorised approver. None of that was enforced server-side, so two array
+ * elements could be written straight into a request and read back as an
+ * approved dual-control decision.
+ */
 {
-  const me=fixture.state().db.users.find(u=>u.username===caregiver).id;
-  const admin=fixture.state().db.users.find(u=>u.username===countyAdmin).id;
-  fixture.change(s=>{s.db.approvals=[{id:'synthetic-existing-approval',requestedBy:me,
-    type:'patient data export',status:'pending',required:2,approvals:[{userId:me,role:'initiator'}]}];});
-  const before=JSON.stringify(fixture.state().db.approvals);
-  const cases=[
-    [caregiver,{c:'approvals',id:'synthetic-new',set:{id:'synthetic-new',requestedBy:me,status:'pending',required:2,approvals:[{userId:me}]}}],
-    [countyAdmin,{c:'approvals',id:'synthetic-forged',set:{id:'synthetic-forged',requestedBy:admin,status:'approved',required:2,approvals:[{userId:admin},{userId:'synthetic-nonexistent'}]}}],
-    [countyAdmin,{c:'approvals',id:'synthetic-existing-approval',set:{status:'approved',approvals:[{userId:me},{userId:admin}]}}],
-    [caregiver,{c:'approvals',id:'synthetic-existing-approval',del:true}],
-  ];
-  for(const [user,patch] of cases){
-    const r=await fixture.call('state',{method:'PUT',token:fixture.tokens[user],body:{patches:[patch]}});
-    assert.deepEqual(reasons(r),['approval_workflow_paused']);
-    assert.equal(JSON.stringify(fixture.state().db.approvals),before);
-  }
+  const me = fixture.state().db.users.find((u) => u.username === caregiver).id;
+  const adminId = fixture.state().db.users.find((u) => u.username === countyAdmin).id;
+  const approve = (user, set) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[user],
+    body: { patches: [{ c: 'approvals', id: set.id, set }] },
+  });
+  const reasonOf = (res) => (res.body.rejected || []).map((r) => r.reason);
+
+  /* A requester opens their own request. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'pending', required: 2, approvals: [{ userId: me, role: 'initiator' }],
+  })), [], 'a person may open their own dual-control request');
+
+  /* The same person then tries to be both signatures. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: me, role: 'initiator' }, { userId: me, role: 'approver' }],
+  })), ['approval_duplicate_signer'], 'one person cannot supply both signatures');
+  const held = (fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1');
+  assert.equal(held.status, 'pending', 'the refused approval left the request pending');
+
+  /* An unauthorised role cannot forge somebody else's decision. */
+  assert.deepEqual(reasonOf(await approve(caregiver, {
+    id: 'synthetic-approval-2', requestedBy: adminId, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: adminId, role: 'initiator' }],
+  })), ['collection_authority_required'], 'a field role cannot write another person\'s approval');
+
+  /* Approved with too few distinct signatures is refused. */
+  assert.deepEqual(reasonOf(await approve(countyAdmin, {
+    id: 'synthetic-approval-3', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2, approvals: [{ userId: me, role: 'initiator' }],
+  })), ['approval_signatures_missing'], 'approval needs the countersignature, not just a status');
+
+  /* The legitimate path still works: an authorised approver countersigns. */
+  assert.deepEqual(reasonOf(await approve(countyAdmin, {
+    id: 'synthetic-approval-1', requestedBy: me, type: 'patient data export',
+    status: 'approved', required: 2,
+    approvals: [{ userId: me, role: 'initiator' }, { userId: adminId, role: 'approver' }],
+  })), [], 'an authorised approver can countersign');
+  assert.equal((fixture.state().db.approvals || []).find((a) => a.id === 'synthetic-approval-1').status,
+    'approved', 'the correctly signed request is approved');
 }
 
 /* ---------- the server's role sets must match the client catalogue ------ *
@@ -524,8 +543,8 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     const mine = await fixture.call(`state/receipt?opId=${lookId}`, { method: 'GET', token: fixture.tokens[countyAdmin] });
     assert.equal(mine.status, 200);
     assert.equal(mine.body.known, true, 'the author can confirm a write landed');
-    assert.deepEqual(mine.body.results, [{index:0,status:'processed'}]);
-    assert.equal(mine.body.reviewRequired, true);
+    assert.equal(mine.body.applied, 1, 'the receipt reports what applied');
+    assert.equal(mine.body.rejected, 0);
     assert.doesNotMatch(JSON.stringify(mine.body), /SYNTH-LOOKUP-CONTENT/,
       'a receipt never returns the contents that were written');
     /* Content leakage is prevented structurally, not by a filter: the receipt
@@ -592,24 +611,18 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
       { id: 'synthetic-notice-named', body: 'SYNTH-NOTICE-NAMED', audience: 'people', userIds: ['fx-caregiver'] },
       { id: 'synthetic-notice-bogus', body: 'SYNTH-NOTICE-BOGUS', audience: 'not-a-real-audience' },
       { id: 'synthetic-notice-legacy', body: 'SYNTH-NOTICE-LEGACY' },
-      { id: 'synthetic-notice-nested', body: 'SYNTH-NOTICE-NESTED', audience: {audience:'county',countyId:'kisumu'} },
-      { id: 'synthetic-notice-nested-other', body: 'SYNTH-NOTICE-NESTED-OTHER', audience: {audience:'county',countyId:'homabay'} },
-      { id: 'synthetic-notice-malformed', body: 'SYNTH-NOTICE-MALFORMED', audience: {audience:'people',userIds:['fx-caregiver',null]} },
     ];
     fixture.change((state) => { state.db.announcements = notices; });
     const seenBy = async (user) => ((await fixture.call('state', { method: 'GET', token: fixture.tokens[user] })).body.db.announcements || []).map((a) => a.id);
 
     const caregiverSees = await seenBy(caregiver);
-    assert.ok(caregiverSees.includes('synthetic-notice-nested'));
-    assert.ok(!caregiverSees.includes('synthetic-notice-nested-other'));
-    assert.ok(!caregiverSees.includes('synthetic-notice-malformed'));
     assert.ok(caregiverSees.includes('synthetic-notice-kisumu'), 'a notice reaches the county it addresses');
     assert.ok(!caregiverSees.includes('synthetic-notice-homabay'), 'a county notice does not reach another county');
     assert.ok(caregiverSees.includes('synthetic-notice-everyone'), 'a notice addressed to everyone reaches a field role');
     assert.ok(caregiverSees.includes('synthetic-notice-caregivers'), 'a role notice reaches a holder of that role');
     assert.ok(caregiverSees.includes('synthetic-notice-named'), 'a named-person notice reaches the person named');
     assert.ok(!caregiverSees.includes('synthetic-notice-bogus'), 'an unrecognised audience reaches nobody, not everybody');
-    assert.ok(!caregiverSees.includes('synthetic-notice-legacy'), 'an unclassified legacy notice is withheld');
+    assert.ok(caregiverSees.includes('synthetic-notice-legacy'), 'a notice predating audiences reaches everyone');
 
     const homaSees = await seenBy('synthetic-homa-mcm.localtest');
     assert.ok(homaSees.includes('synthetic-notice-homabay'), 'the other county sees its own notice');
@@ -705,15 +718,8 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   const remove = await formPut(caregiver, [
     { c: 'formRecords', id: 'synthetic-form-submitted', del: true },
   ]);
-  assert.ok(reasons(remove).includes('clinical_history_retained'),
-    'clinical history is retained rather than deleted through generic patches');
-  const editVerified = await formPut(caregiver, [
-    { c: 'formRecords', id: 'synthetic-form-submitted', set: { notes: 'SYNTHETIC_UNAUTHORISED_EDIT' } },
-  ]);
-  assert.ok(reasons(editVerified).includes('form_verify_required'),
-    'editing verified content also needs verification authority');
-  assert.notEqual(fixture.state().db.formRecords.find(r => r.id === 'synthetic-form-submitted').notes,
-    'SYNTHETIC_UNAUTHORISED_EDIT');
+  assert.ok(reasons(remove).includes('form_verify_required'),
+    'deleting a verified form needs verification authority');
 
   /* The capability is real, not just a refusal: an authorised role verifies. */
   const authorised = await formPut(countyAdmin, [
@@ -735,6 +741,170 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'an account-level denial beats a role that holds the capability');
 }
 
+/* ---------------------------------------------------------------------------
+   A delete is the one operation where a duplicate is destructive.
+
+   Receipts are bounded at 5,000 writes. Evicting one is harmless for a create
+   or an edit - replaying it re-asserts values the client believed it had sent,
+   and the record simply stays. A delete carries no content, only a record name.
+   Once its receipt is gone, a client retrying after a lost response cannot be
+   told apart from a newer instruction, so before this guard the retry removed a
+   row that had been written *after* the original delete. This was reproduced,
+   not assumed: the row was recreated, the receipt aged out, the stale retry
+   arrived, and the row was destroyed.
+
+   The guard is one entry per deleted record rather than per write, so it is
+   bounded by how many records have ever been deleted. It must refuse only the
+   same operation arriving twice; a person genuinely deleting a row a second
+   time is a new operation and must still be obeyed.
+   --------------------------------------------------------------------------- */
+{
+  const delOpId = 'op-synthetic-delete-0001';
+  const recreateOpId = 'op-synthetic-recreate-01';
+  const laterDeleteOpId = 'op-synthetic-delete-0002';
+  const deleteRow = { c: 'documents', id: 'synthetic-delete-doc', del: true };
+  const createRow = (title) => ({
+    c: 'documents', id: 'synthetic-delete-doc',
+    set: { id: 'synthetic-delete-doc', patientId: 'long', title },
+  });
+  const receiptWrite = (opId, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[caregiver], body: { patches, opId },
+  });
+  const rowOf = () => (fixture.state().db.documents || []).find((r) => r && r.id === 'synthetic-delete-doc');
+  const tombstones = () => fixture.state().db.stateDeleteTombstones || [];
+  /* Age the receipt table out the way real traffic does: 5,001 receipts leave
+     only the newest 5,000, so the identifier under test is evicted. */
+  const ageOutReceipts = (tag) => fixture.change((state) => {
+    state.db.stateWriteReceipts = state.db.stateWriteReceipts || [];
+    for (let i = 0; i < 5001; i += 1) {
+      state.db.stateWriteReceipts.push({
+        id: `${tag}-${String(i).padStart(8, '0')}`, actor: 'synthetic-actor', digest: 'synthetic-digest',
+        commitRev: 1, at: '2026-01-01T00:00:00.000Z', applied: 0, rejected: 0,
+      });
+    }
+    if (state.db.stateWriteReceipts.length > 5000) {
+      state.db.stateWriteReceipts.splice(0, state.db.stateWriteReceipts.length - 5000);
+    }
+  });
+
+  await receiptWrite('op-synthetic-create-0001', [createRow('SYNTHETIC-DELETE-V1')]);
+  const firstDelete = await receiptWrite(delOpId, [deleteRow]);
+  assert.deepEqual(reasons(firstDelete), [], 'a permitted delete applies');
+  assert.equal(rowOf(), undefined, 'the deleted row is gone');
+  assert.equal(tombstones().length, 1, 'a committed delete records the operation that performed it');
+
+  await receiptWrite(recreateOpId, [createRow('SYNTHETIC-DELETE-V2')]);
+  assert.ok(rowOf(), 'the row is recreated after the delete');
+
+  ageOutReceipts('synthetic-aged-receipt');
+  const evicted = await fixture.call(`state/receipt?opId=${delOpId}`, { method: 'GET', token: fixture.tokens[caregiver] });
+  assert.equal(evicted.body.known, false, 'the delete receipt has aged out, which is what removes the ordinary guard');
+
+  const staleRelay = await receiptWrite(delOpId, [deleteRow]);
+  assert.ok(reasons(staleRelay).includes('stale_operation_replayed'),
+    'the same delete arriving twice is refused once its receipt has aged out');
+  assert.ok(rowOf() && rowOf().title === 'SYNTHETIC-DELETE-V2',
+    'a retried delete must not destroy a row written after it');
+  assert.equal(tombstones().length, 1, 'a refused retry does not disturb the recorded delete');
+
+  /* Refusing the duplicate must not become refusing deletion. */
+  const realSecondDelete = await receiptWrite(laterDeleteOpId, [deleteRow]);
+  assert.deepEqual(reasons(realSecondDelete), [], 'a new delete of the same row is a new instruction, not a replay');
+  assert.equal(rowOf(), undefined, 'the new delete applies');
+  assert.equal(tombstones().find((entry) => entry.id === 'synthetic-delete-doc').op, laterDeleteOpId,
+    'the record keeps only the newest destructive operation');
+
+  /* The bookkeeping names another account's operation, so it is server-only. */
+  const snapshot = await fixture.call('state', { method: 'GET', token: fixture.tokens[countyAdmin] });
+  assert.equal(Object.hasOwn(snapshot.body.db || {}, 'stateDeleteTombstones'), false,
+    'the deletion ledger is withheld from snapshots');
+  assert.ok(!JSON.stringify(snapshot.body).includes(laterDeleteOpId),
+    'a deletion identifier is not disclosed to clients');
+  const paged = await fixture.call('state/collection?name=documents', { method: 'GET', token: fixture.tokens[caregiver] });
+  assert.ok(!JSON.stringify(paged.body).includes('stateDeleteTombstones'),
+    'the deletion ledger is withheld from paged reads');
+  const forgeTombstone = await receiptWrite('op-synthetic-forge-00001', [
+    { c: 'stateDeleteTombstones', id: 'forged', set: { id: 'forged', c: 'documents' } },
+  ]);
+  assert.ok(reasons(forgeTombstone).includes('server_owned_security'),
+    'a client cannot write the deletion ledger');
+}
+
+/* ---------------------------------------------------------------------------
+   Server state that lives beside the client database.
+
+   `sessions`, `revokedSessions`, `deltas`, `mergeJournal`, `presence` and
+   `weatherCache` exist as *top-level* server state, and the service answers
+   from there. A generic patch naming one of them used to fall through to the
+   ordinary array upsert: it was acknowledged `processed`, and it changed
+   nothing that anything reads. A client was told its write had been applied
+   when it had not, and could replace the key with an array of its choosing.
+
+   The client never sends these - sync6.patches() skips presence, mergeJournal,
+   weatherCache and audit outright, and presence has its own route - so
+   refusing them by name cannot break a real screen.
+   --------------------------------------------------------------------------- */
+{
+  const serverState = ['sessions', 'revokedSessions', 'deltas', 'mergeJournal', 'presence', 'weatherCache'];
+  const putPatch = (patch, opId) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[caregiver], body: { patches: [patch], opId },
+  });
+  /* A real session row, so the check is not vacuous on an empty fixture. */
+  const sessionToken = 'synthetic-session-secret-0001';
+  fixture.change((state) => {
+    state.sessions = state.sessions || {};
+    state.sessions[sessionToken] = {
+      username: 'caregiver.nairobird', userId: 'fx-caregiver', roleId: 'caregiver',
+      countyId: 'kisumu', deviceId: 'synthetic-device-serial-0001',
+    };
+  });
+
+  let op = 0;
+  for (const collection of serverState) {
+    const create = await putPatch(
+      { c: collection, id: 'synthetic-server-state', set: { id: 'synthetic-server-state', note: 'SYNTHETIC' } },
+      `op-synthetic-state-${String(++op).padStart(4, '0')}`,
+    );
+    assert.ok(reasons(create).includes('server_state_not_client_owned'),
+      `${collection}: a client create must be refused by name, not silently dropped`);
+    assert.equal(create.body.results[0].status, 'rejected',
+      `${collection}: the per-index result must say refused, not processed`);
+
+    const remove = await putPatch(
+      { c: collection, id: 'synthetic-server-state', del: true },
+      `op-synthetic-state-${String(++op).padStart(4, '0')}`,
+    );
+    assert.ok(reasons(remove).includes('server_state_not_client_owned'),
+      `${collection}: a client delete must be refused by name`);
+  }
+
+  /* The stored session row is untouched, and no read path republishes it. */
+  assert.ok(fixture.state().sessions[sessionToken], 'the stored session survives a refused patch');
+  for (const [who, token] of [['caregiver', fixture.tokens[caregiver]], ['countyadmin', fixture.tokens[countyAdmin]]]) {
+    const snapshot = await fixture.call('state', { method: 'GET', token });
+    const text = JSON.stringify(snapshot.body);
+    assert.equal(Object.hasOwn(snapshot.body.db || {}, 'sessions'), false,
+      `${who}: a snapshot does not carry the session table`);
+    assert.equal(text.includes(sessionToken), false, `${who}: no session token is disclosed`);
+    assert.equal(text.includes('synthetic-device-serial-0001'), false, `${who}: no session device id is disclosed`);
+    const paged = await fixture.call('state/collection?name=sessions', { method: 'GET', token });
+    assert.equal(paged.status, 404, `${who}: a session table cannot be enumerated by name`);
+  }
+
+  /* Refusing these must not disturb ordinary writes or the delta feed. The
+     feed is capped, so the earlier blocks in this file have already filled it;
+     "it grew" would be the wrong check. The newest entry is the right one. */
+  const ordinary = await fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[countyAdmin],
+    body: { patches: [{ c: 'budgets', id: 'synthetic-after-refusal', set: { id: 'synthetic-after-refusal', amount: 7 } }] },
+  });
+  assert.deepEqual(reasons(ordinary), [], 'an ordinary governed write still applies');
+  const newest = (fixture.state().deltas || []).slice(-1)[0];
+  assert.ok(newest && (newest.patches || []).some((p) => p && p.id === 'synthetic-after-refusal'),
+    'the server still records the ordinary write in its delta feed after refusing a state patch');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, forged request records are refused, '
-  + 'and paper-form entry is separated from verification authority.');
+  + 'paper-form entry is separated from verification authority, and a replayed '
+  + 'delete cannot destroy a row written after it.');

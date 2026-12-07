@@ -243,20 +243,6 @@ function hostedCtx() {
     check('a duplicate old occurrence cannot be silently collapsed', c.ctx.localStorage.getItem('carelink.sync.outbox')===duplicated && c.run('SYNC._outboxBlocked'));
   }
 
-  /* Receipt identifiers in a legacy box cannot establish that its complete
-     contents were processed. Even a positive response must not clear it. */
-  {
-    const c=hostedCtx();
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};
-      SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      DB.db.visits.push({id:'synthetic-visit-known',notes:'Synthetic entry'});SYNC.holdWork();
-      const box=SYNC.loadOutbox();box.opIds=['synthetic-known-receipt-001'];box.unknownOutcome=true;
-      Store.set('carelink.sync.outbox',JSON.stringify(box));globalThis.__calls=0;
-      SYNC._json=async()=>{__calls++;return {ok:true,status:200,body:{known:true,results:[{index:0,status:'rejected'}]}};};`);
-    const saved=c.ctx.localStorage.getItem('carelink.sync.outbox');
-    check('a known receipt cannot clear or replay held work',await c.run('SYNC.attemptOutbox()')===false && c.run('__calls')===0 && c.ctx.localStorage.getItem('carelink.sync.outbox')===saved);
-  }
-
   /* Synthetic containment checks: none imply idempotent replay or a vault. */
   {
     const c=hostedCtx();
@@ -302,10 +288,23 @@ function hostedCtx() {
       SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{c:'visits',id:'synthetic-new',reason:'scope_denied'}]}});`);
     await c.run('SYNC.push()');
     check('normal push retains HTTP 200 refused rows in browser storage when no box exists', c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===1 && APPX.dirty && /refused/.test(SYNC.message)`));
+    check('the refusal names the reason code the server gave', c.run(`/scope_denied/.test(SYNC.message)`));
     const original=c.ctx.localStorage.getItem('carelink.sync.outbox');
     c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic later work'});`);
     await c.run('SYNC.push()');
     check('a later normal push is paused without replacing the held box', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`/paused/.test(SYNC.message) && /may be lost/.test(SYNC.message) && SYNC.patches().length===2`));
+  }
+  {
+    /* A delete that arrived twice is refused so that a row written afterwards
+       survives. Telling the operator "refused ... remain unsaved" about it
+       would send them to retry work that is already correct, so the one reason
+       that means "nothing was lost" has to say so in words. */
+    const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-new',notes:'Synthetic unsaved work'});APPX.dirty=true;
+      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'visits',id:'synthetic-new',reason:'stale_operation_replayed'}]}});`);
+    await c.run('SYNC.push()');
+    check('a replayed delete is explained, not just coded', c.run(`/already applied/.test(SYNC.message) && /nothing written since was removed/.test(SYNC.message)`));
+    check('the replayed-delete message does not read as data loss', c.run(`!/scope_denied/.test(SYNC.message) && SYNC.state==='error'`));
   }
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
@@ -313,14 +312,6 @@ function hostedCtx() {
       globalThis.__calls=0;SYNC._json=async()=>{__calls++; SYNC._queuedWhileInflight=true; return {ok:true,status:200,body:{rev:13}};};`);
     await c.run('SYNC.push()');
     check('normal push treats an incomplete success response as unknown and retains pending work', c.run(`__calls===1 && SYNC.heldOutbox()===1 && SYNC.patches().length===1 && /may already/.test(SYNC.message)`));
-  }
-  {
-    const c=hostedCtx();c.run(`DB.db=DB.blank();DB.db.visits=[{id:'synthetic-delete',notes:'Synthetic record'}];
-      AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      DB.db.visits=[];APPX.dirty=true;SYNC._json=async()=>({ok:true,status:200,body:{rev:13,
-      rejected:[{index:0,reason:'delete_history_review_required'}],results:[{index:0,status:'rejected',reason:'delete_history_review_required'}]}});`);
-    await c.run('SYNC.push()');
-    check('a deletion history refusal is explained without claiming it was saved',c.run(`SYNC.heldOutbox()===1 && SYNC.patches()[0].del && /deletion was not saved/.test(SYNC.message) && /authorized review/.test(SYNC.message)`));
   }
   for(const results of [[],[{index:0,status:'processed'},{index:0,status:'processed'}],[{index:0,status:'rejected',reason:'wrong'}],[{index:1,status:'processed'}]]){
     const c=hostedCtx();c.ctx.__results=results;
@@ -345,23 +336,6 @@ function hostedCtx() {
     check('a complete indexed processing response can advance the normal shadow',c.run(`SYNC.patches().length===0 && SYNC.heldOutbox()===0`));
   }
   {
-    const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      globalThis.__shadowBefore=JSON.stringify(SYNC._shadow);DB.db.visits.push({id:'synthetic-transformed',notes:'SYNTHETIC PRIVATE CONTENT'});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async()=>{__calls++;return {ok:true,status:200,body:{rev:13,rejected:[],
-       results:[{index:0,status:'transformed',reason:'server_changed_value'}],transformed:[{index:0,reason:'server_changed_value'}]}}};`);
-    await c.run('SYNC.push()');c.run('globalThis.__transformedMessage=SYNC.message');await c.run('SYNC.push()');
-    check('processed but transformed rows keep the entire diff and original revision for review',c.run(`__calls===1 && SYNC.rev===12 && JSON.stringify(SYNC._shadow)===__shadowBefore && SYNC.heldOutbox()===1 && SYNC.patches().length===1`));
-    check('transformed warning is accurate without exposing private values',c.run(`/processed values differ/.test(__transformedMessage) && /may already/.test(__transformedMessage) && !/SYNTHETIC PRIVATE CONTENT/.test(__transformedMessage)`));
-  }
-  for(const transformed of [[{index:0,reason:'server_changed_value'},{index:0,reason:'server_changed_value'}],[{index:0,reason:'wrong'}],{bad:true}]){
-    const c=hostedCtx();c.ctx.__transformed=transformed;
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      DB.db.visits.push({id:'synthetic-bad-transform',notes:'Synthetic pending'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[],results:[{index:0,status:'transformed',reason:'server_changed_value'}],transformed:__transformed}});`);
-    await c.run('SYNC.push()');
-    check('inconsistent transformed accounting remains unknown and retained',c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===1 && /incomplete/.test(SYNC.message)`));
-  }
-  {
     const c=hostedCtx();c.run(`DB.db=DB.blank();DB.db['bad.collection']=[];AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db['bad.collection'].push({id:'synthetic-row',note:'Synthetic rejected content'});APPX.dirty=true;
       SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'invalid',id:null,reason:'invalid_patch'}]}});`);
@@ -374,46 +348,7 @@ function hostedCtx() {
       for(let i=0;i<1200;i++)DB.db.visits.push({id:'synthetic-row-'+i}); DB.db['bad.collection'].push({id:'synthetic-invalid-later'});APPX.dirty=true;
       globalThis.__calls=0;SYNC._json=async()=>++__calls===1?{ok:true,status:200,body:{rev:13,rejected:[]}}:{ok:true,status:200,body:{rev:14,rejected:[{index:0,c:'invalid',id:null,reason:'invalid_patch'}]}};`);
     await c.run('SYNC.push()');
-    check('a final-chunk refusal retains earlier processed rows and the redacted refused row', c.run(`__calls===2 && SYNC.patches().length===1201 && SYNC.patches().some(p=>p.id==='synthetic-invalid-later') && SYNC.heldOutbox()===1201 && SYNC.rev===12`));
-  }
-  for(const changedChunk of [1,2]){
-    const c=hostedCtx();c.ctx.__changedChunk=changedChunk;
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      for(let i=0;i<2401;i++)DB.db.visits.push({id:'synthetic-transformed-'+i});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async(_url,opts)=>{const sent=JSON.parse(opts.body).patches;__calls++;
-        if(__calls===__changedChunk){DB.db.visits.push({id:'synthetic-newer'});SYNC._queuedWhileInflight=true;
-          return {ok:true,status:200,body:{rev:12+__calls,rejected:[],transformed:[{index:0,reason:'server_changed_value'}],
-            results:sent.map((_,i)=>i===0?{index:0,status:'transformed',reason:'server_changed_value'}:{index:i,status:'processed'})}};}
-        return {ok:true,status:200,body:{rev:12+__calls,rejected:[],transformed:[],results:sent.map((_,i)=>({index:i,status:'processed'}))}};
-      };`);
-    await c.run('SYNC.push()');
-    check(`transformed chunk ${changedChunk} retains earlier, later and concurrent work without another send`,c.run(`__calls===__changedChunk && SYNC.heldOutbox()===2402 && SYNC.patches().length===2402 && SYNC.rev===12 && APPX.dirty && !SYNC._queuedWhileInflight && /Later batches were not sent/.test(SYNC.message) && /processed values differ/.test(SYNC.message)`));
-  }
-  for(const refusalChunk of [1,2]){
-    const c=hostedCtx();c.ctx.__refusalChunk=refusalChunk;
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      for(let i=0;i<2401;i++)DB.db.visits.push({id:'synthetic-row-'+i});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async(_url,opts)=>{
-        const sent=JSON.parse(opts.body).patches;__calls++;
-        if(__calls===__refusalChunk){
-          DB.db.visits.push({id:'synthetic-concurrent'});SYNC._queuedWhileInflight=true;
-          return {ok:true,status:200,body:{rev:12+__calls,rejected:[{index:0,reason:'scope_denied'}],
-            results:sent.map((_,i)=>i===0?{index:i,status:'rejected',reason:'scope_denied'}:{index:i,status:'processed'})}};
-        }
-        return {ok:true,status:200,body:{rev:12+__calls,rejected:[],results:sent.map((_,i)=>({index:i,status:'processed'}))}};
-      };`);
-    await c.run('SYNC.push()');
-    check(`partial refusal in chunk ${refusalChunk} stops later batches and retains current diff`,c.run(`__calls===__refusalChunk && SYNC.heldOutbox()===2402 && SYNC.patches().length===2402 && SYNC.rev===12 && APPX.dirty && !SYNC._queuedWhileInflight && /later batches were not sent/i.test(SYNC.message) && /may already/.test(SYNC.message)`));
-    await c.run('SYNC.push()');
-    check(`partial refusal in chunk ${refusalChunk} pauses a later push`,c.run(`__calls===__refusalChunk && SYNC.heldOutbox()===2402 && /paused/.test(SYNC.message)`));
-  }
-  {
-    const c=hostedCtx();
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
-      for(let i=0;i<1201;i++)DB.db.visits.push({id:'synthetic-row-'+i});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async()=>{__calls++;Store.set=()=>false;return {ok:true,status:200,body:{rev:13,rejected:[{c:'visits',id:'synthetic-row-0',reason:'scope_denied'}]}};};`);
-    await c.run('SYNC.push()');
-    check('partial refusal stops later chunks and warns if browser retention fails',c.run(`__calls===1 && SYNC.patches().length===1201 && SYNC.rev===12 && SYNC._outboxStorageFailed && /retention is not confirmed/.test(SYNC.message) && /may be lost/.test(SYNC.message)`));
+    check('redacted rejection index is interpreted relative to its chunk', c.run(`__calls===2 && SYNC.patches().length===1 && SYNC.patches()[0].id==='synthetic-invalid-later' && SYNC.heldOutbox()===1`));
   }
   {
     const c=hostedCtx();

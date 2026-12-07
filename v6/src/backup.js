@@ -183,8 +183,6 @@ const BACKUP = {
 
   /* 5. Activate - dual approval, then apply, preserving what was replaced */
   requestActivation(user, id){
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken)
-      return {ok:false,msg:'Hosted approvals are paused pending a server-controlled dual-approval workflow. Existing records are preserved.'};
     const b = DB.db.backups.find(x=>x.id===id);
     if(!b) return {ok:false, msg:'Backup not found'};
     if(!b.validation?.ok) return {ok:false, msg:'Stage 2 (Validate) has not passed for this copy'};

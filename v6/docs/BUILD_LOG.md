@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.5 (local development reference) |
+| Application | CareLink DIMS v6.11.4 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-11-27 |
 | Database schema | 6 |
@@ -14,23 +14,364 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
-> **Local reconciliation warning:** the historical notes below describe upstream behavior, not the current branch. Upstream noon-UTC formatting was incorrect for UTC+14; see `docs/audit/MAIN-125-INTEGRATION-REVIEW.md`. Tombstone eviction and stale-create/edit replay are not safe data-integrity guarantees. This branch preserves existing tombstones, pauses generic deletes when a ledger is present, and does not implement automatic replay. See `docs/audit/MAIN-124-INTEGRATION-REVIEW.md`.
+## v6.11.5k — a refused takeover hands the account back, and writes are lease-fenced
 
-## Local reconciliation of main #136–#137 — Android extraction rules, revoked-token probes and a failed-takeover fix
+### Release notes
 
-The Android source policy now excludes nine separately scanned storage domains in both the legacy backup rules and the Android 12+ cloud/device-transfer rules, with thirty negative controls in `test:android-assets`; AOSP scans those domains as separate trees, so root-only exclusions were not enough. This is source containment only: no SDK, merged manifest, OEM or device behavior, encryption, restore or FileProvider grant was verified. The session suite gained paired current/retired token probes on real handler routes with current-session controls. A two-barrier probe then proved a real defect: a takeover that lost its compare-and-set after releasing the earlier lease left the account unowned, so a later ordinary sign-in was accepted beside the still-valid earlier session. The server now hands the exact lease back, with its original age, when the replacement cannot be reserved or committed, and says the earlier session was not confirmed; both commit orderings are asserted and disabling the hand-back fails the test. Best-effort only — a failed restore, a racing third client, multiple instances, provider failover, in-flight requests and real devices remain unproven. Writes are now also fenced by lease ownership: `saveCloudState` verifies on the writable primary that the acting session still owns the account lease before any write, refuses with `401 session_superseded` otherwise, re-takes a free lease and fails closed if the store cannot be read; the check costs one cached lease read per writing request, the cache allows a roughly three-second window, and reads, presence/lease writes, per-record collection commits and the login/beat/logout metadata save remain outside it. See `docs/audit/MAIN-137-INTEGRATION-REVIEW.md`.
+- **A takeover that loses its race no longer strands the account.** The takeover released the earlier browser's lease before it could reserve its own; if its commit then lost the compare-and-set, the account was left with no owner — the earlier session stayed valid and the next ordinary sign-in was accepted beside it, so two browsers were usable at once. The earlier lease value and age are now handed back when the replacement cannot be reserved or committed, and the refusal says the earlier session was not confirmed.
+- **Writes are fenced by lease ownership.** `saveCloudState()` verifies on the writable primary that the acting session still owns the account lease before any shard, manifest or root write. Another owner receives `401 session_superseded` and nothing is saved; a free or lapsed lease may be re-taken by the still-valid session so a window whose exit release fired is not locked out; an unreadable store fails closed. One cached lease read is added per writing request, named in the bandwidth fixture rather than hidden.
+- **Every separately scanned Android domain is excluded.** AOSP scans root, files, databases, shared preferences, their device-protected equivalents and external storage separately, so root-only exclusions were not enough. Both policies now exclude nine domains, with a Python check (30 negative controls) registered in `test:all`.
 
-## Local reconciliation of main #132–#135 — Android source defaults and session tests
+### Build notes
 
-The selected Capacitor source manifest opts out of backup and cleartext, and the instrumented app-ID assertion is aligned. Static source tests do not establish merged-APK or device behavior. The real-handler synthetic session suite now checks renewed beat tokens; a separate delayed-response fixture checks client session changes and beat ordering. Unverified FileProvider grants, native authentication, backup/restore and real-device acceptance remain open. See `docs/audit/MAIN-135-INTEGRATION-REVIEW.md`.
+- **Evidence.** `v6/test/session-and-single-client.js` (72 checks) drives both takeover commit orderings behind one-shot primary barriers, keeps the current/retired token matrix, adds valid-body write probes and the write fence (foreign lease refused with the root unchanged, reads still served, free lease re-taken). Both new behaviours were disabled in turn as negative controls and each failed the expected assertion before being restored.
+- **Reconciliation.** Production deploys `main`, which advanced separately on a partially different architecture. This change is a controlled port of the session-safety work and the Android policy onto current `main`; the rest of the older branch is preserved in Git at `29fb9b4` and still needs individual re-application. See `docs/audit/MAIN-137-INTEGRATION-REVIEW.md`.
+- **Not acceptance.** Synthetic handler/KV checks only: no real device, OEM transfer, multiple-instance/failover, in-flight replacement or authorized-workbook privacy check was performed.
 
-## Local reconciliation of main #131 — signed-session fixture
+## v6.11.5j — exercise retired tokens beyond the main state read
 
-`v6/test/signed-session-boundary.mjs` exercises the real API with synthetic mock KV and registers 11 checks in `test:all`: token tampering, device proof, and role/device/account changes against a directly modified primary fixture without a stored session row. This is not evidence of immediate revocation under stale replicas, in a real browser or on a live installation. Independent security review is still required; see `docs/audit/MAIN-131-INTEGRATION-REVIEW.md`.
+A takeover already recorded the losing signed session ID in the same cloud-state
+write and the session test already proved the older browser could not read
+`/api/state`. That was not enough evidence that a route added later would not
+accidentally treat a superseded browser as current authority.
 
-## v6.11.5 — local reconciliation of upstream version references
+`v6/test/session-and-single-client.js` now uses the real API handler, its real
+KV contract and the retired browser's same device proof to make a representative
+route matrix after takeover. It denies the old token before active snapshot and
+delta reads, scoped collection and receipt lookup, equipment boundary,
+credential export, device/audit administration, heartbeat, generic state write,
+care command and administrative mutation. The test records the serialized cloud
+snapshot before the probes and proves it is byte-for-byte unchanged afterward.
+The session suite is now **54 checks**. It also drives a stale `auth/logout`
+retry after takeover: the endpoint may acknowledge that idempotent cleanup, but
+its compare-and-release cannot free the newer owner's lease or alter shared
+state. A negative control replacing that compare-and-delete with unconditional
+lease deletion makes the newer browser's next activity beat fail the named
+owner-lease assertion. Removing revocation enforcement from a route likewise
+makes that route return a successful response or changes the snapshot, causing
+its named check to fail.
 
-This version aligns the local package, API, entry points and application with upstream `9df1cbb`. It is not evidence that this branch was committed, released or deployed. The upstream reset helper remains replaced with a non-mutating diagnostic, and safety behavior intentionally differs from upstream; an equal version number does not prove identical content. Repository and device build clocks require independent verification. See `docs/audit/MAIN-127-INTEGRATION-REVIEW.md`.
+Disabled workspace-flow routes return route-hiding 404 before any database read;
+the test proves a retired token cannot turn those into success but does not claim
+that as an enabled-route revocation test. This remains a representative
+source/handler test, not a complete future-route inventory, enabled-production
+referral-flow proof, in-flight-request analysis, device acceptance or
+privacy/security approval. Browser closure also remains best effort only.
+
+## v6.11.5g — contain the Capacitor wrapper before it contains data
+
+The Foundation-selected Android project is `android/`, the Capacitor wrapper —
+not the separate Kotlin preview. Its manifest left `android:allowBackup` at the
+Android template default of `true`. That can copy WebView/browser cache or held
+work into a device/cloud transfer precisely while native identity, encrypted
+offline storage and safe sync are still unbuilt.
+
+The application now explicitly sets **`android:allowBackup="false"`** and
+**`android:usesCleartextTraffic="false"`**. The new
+`v6/test/capacitor-android-containment.js` (7 checks, in `test:all`) also pins
+the minimal current Android surface: bundled public assets, Internet-only
+permission, non-exported app-ID-scoped FileProvider, and no Capacitor debug
+server/cleartext-navigation escape hatch. Re-enabling backup fails *"Android
+backup is explicitly disabled rather than left to a platform default"*; removing
+the cleartext restriction fails *"the wrapper explicitly refuses cleartext HTTP
+transport"*.
+
+This is deliberate containment, **not** a claim of Android readiness. The
+wrapper still needs native authentication, reviewed cross-origin transport,
+managed-device/trusted-time offline authorization, encrypted scoped storage,
+safe sync/recovery, signed release and real-device accessibility/hardware tests.
+No Android SDK is available in this editing environment, so Gradle compilation
+and installation remain user-side acceptance work.
+
+## v6.11.5i — make Android backup exclusion explicit on every supported policy path
+
+The selected Capacitor wrapper targets SDK 36, but had only the broad
+`android:allowBackup="false"` switch. That is the primary control, yet it left
+no explicit full-backup or Android 12+ cloud/device-transfer exclusion policy
+in the source. The wrapper has no approved encrypted per-account vault,
+offline authorization or recovery path, so WebView/browser state, held work and
+future files must not enter data extraction through a platform-default path.
+
+The manifest now references `@xml/backup_rules` and
+`@xml/data_extraction_rules`. Both rule sets exclude the app, device-encrypted
+and external roots; the latter applies the same exclusions independently to
+`cloud-backup` and `device-transfer`. The containment test now has **12**
+checks: target SDK 36, both manifest resources, the legacy policy, cloud
+backup and device transfer are all pinned alongside the existing backup,
+transport, permission, provider and app-ID checks. Removing the Android 12+
+manifest reference or one device-transfer exclusion fails the named test.
+
+This is source-level defense in depth, not proof of the APK's merged manifest
+or OEM-specific extraction behavior. No Android SDK/Gradle wrapper/device is
+available here. It also does not create encrypted storage, native login, safe
+sync or release approval.
+
+## v6.11.5h — make the real Android smoke test assert the real app
+
+Review of the selected Capacitor wrapper found that the template instrumentation
+test was still asserting `com.getcapacitor.app`, while Capacitor configuration,
+Gradle, namespace and `MainActivity` all identify the actual application as
+`com.lomamofoundation.org`. This would turn a routine Android instrumentation
+run into a false failure before it tested any app behavior.
+
+The smoke assertion now expects `com.lomamofoundation.org`. The Android
+containment gate now has **eight** checks and makes the Capacitor config, Gradle
+application ID/namespace, activity package and instrumentation assertion agree.
+A control that restores the template assertion fails the named package-agreement
+check. The test is source-level evidence only: Android SDK/Gradle execution,
+installation and device behavior remain unrun and required before release.
+
+## v6.11.5f — resolve the dependency advisory; make the open gates truthful
+
+**Dependency evidence.** Both `npm audit --omit=dev` and the full audit found
+one low-severity transitive advisory: `minimatch@11.0.9`, reached through the
+production dependency chain `@capacitor/cli → rimraf → glob`. The lockfile now
+resolves **`minimatch@11.0.10`**, the non-breaking fix. Fresh production-only
+and full audits both report **0 vulnerabilities**; `npm ci` reproduces the lock.
+This is dependency hygiene, not a clinical, privacy, legal or device-security
+approval, and it must be repeated when dependencies change.
+
+**Open-item correction.** The user-facing pending list still told an operator to
+sign in online, tick *Remember this device*, turn the radio off and sign in
+offline. That is no longer a valid acceptance step: hosted offline sign-in is
+deliberately unavailable because it lacks managed-device proof, trustworthy
+24-hour expiry, an encrypted scoped vault and safe reconnect. The list now asks
+for the actual external decision — the managed-device/trusted-time approach and
+a later real-device acceptance plan — rather than asking somebody to exercise a
+retired path.
+
+The session handoff gate and historical audit were also brought forward to the
+current production boundary: explicit password-authenticated takeover exists,
+revokes the losing signed session and reports `session_superseded`; `pagehide`
+remains a best-effort request, **not** evidence that a closed tab logged out.
+The pending list now cites 54 interaction-level session checks (including the
+representative retired-token route matrix and owner-safe stale-logout retry) and
+11 stateless signed-session checks, while preserving the required real-screen
+acceptance.
+
+## v6.11.5e — the activity beat really renews the browser token
+
+**The boundary.** A stateless signed session expires fifteen minutes after its
+issued-at time. `POST /api/session/beat` deliberately returns a replacement
+HMAC token rather than writing the multi-megabyte cloud snapshot just to extend
+an active person's timer. That works only when the browser installs the returned
+token. If it silently discards it, a person actively working can be signed out
+at the old token's boundary despite a visible successful heartbeat.
+
+`v6/test/session-and-single-client.js` now drives two real browser contexts
+through the real handler and asserts that the arriving window's beat returns
+**900 seconds**, replaces its stored `s1.*` token with a distinct one, and can
+make the next authenticated state request using that installed token. The suite
+is now **37 checks**. A control that discards only `r.body.token` inside
+`SYNC.beat()` fails *"the client installs the server-issued replacement token"*.
+
+## v6.11.5d — a signed token is not authority
+
+**The work.** A normal CareLink session is intentionally a small HMAC-signed
+token. It avoids rewriting the shared cloud snapshot on every poll and lets an
+immediate request survive the short interval before an Upstash replica has its
+new session row. The token necessarily contains the role, county and device ID
+that were true *at login*. That makes it a potential stale-authority trap.
+
+### `v6/test/signed-session-boundary.mjs` (11 checks)
+
+This is a real `api/index.js` handler behind the normal KV contract, not a
+regex test. It commissions one Chief, logs it in, then deliberately works with
+the issued signed token **without a stored `state.sessions[token]` row** — the
+stateless/replica-lag branch itself. It proves:
+
+- changing one token character invalidates the HMAC;
+- copying the token to another browser without its HttpOnly same-origin device
+  cookie is refused;
+- a token minted as **Chief** reports the **current** `finance` role after the
+  server demotes that account, and cannot read the Chief device console;
+- revoking its browser ends it immediately; and
+- revoking its account ends it immediately.
+
+Three controls make this more than a happy-path exercise: removing the
+fallback device-proof check fails *"a copied token without its HttpOnly device
+proof is refused"*; using the role embedded in the token fails *"a stateless
+signed token takes its role from current server credentials"*; and ignoring
+current credential revocation fails *"account revocation stops the stateless
+signed token immediately"*.
+
+The important distinction: a signature proves that **the server minted the
+token**. It does *not* prove the old role, device approval or account status is
+still authorised. Those are looked up afresh on every request.
+
+## v6.11.5c — pin the demo-entry lock
+
+**The work.** `demoEntryBlocked()` is what six separate call sites in the client
+ask before refusing shared-password demonstration entry. It returned `false` in
+earlier builds, which is exactly how "sign in with LOMAMO2026" worked on a
+hosted demo. It now returns `true` unconditionally — and **nothing pinned that.**
+Any one of those six call sites could have been re-opened and every suite would
+still have passed.
+
+### `v6/test/demo-entry-lock.js` (14 checks)
+
+- `demoEntryBlocked()` is permanently closed;
+- the sensitive action **refuses**, says *why*, and opens **no session**;
+- the three offline sign-in entry points are hard stubs, not back doors;
+- password derivation **refuses** rather than falling back when WebCrypto is
+  absent — and the test first proves the harness really has no WebCrypto, so
+  that assertion is not vacuous;
+- the credential store **fails closed**: corrupt JSON reads as empty, a record
+  with no digest is not a credential, and a well-formed record *is* readable —
+  which is checked so the two negative cases above cannot pass trivially.
+
+Negative controls: re-opening the predicate fails *"demoEntryBlocked() is
+permanently closed"*, and removing the guard **inside the action** while leaving
+the predicate closed fails *"the refusal names the lock rather than failing
+silently"*. The second is the one that matters — a closed predicate with an
+unguarded action would pass a predicate-only test.
+
+### Observed, not changed
+
+`OFFLINE_SIGNIN.derive()` and `newSalt()` — a complete PBKDF2-SHA256
+implementation at 210,000 iterations — are exported and reachable from any
+console in the shipped bundle, with **no caller anywhere in the client**. They
+are unrunnable as an authentication path because `remember`, `attempt` and
+`availability` are hard stubs, so this is not a defect. It is a latent hazard:
+a future change that wires `derive` back up would silently restore a 14-day
+offline credential shelf life that item 13 says is not designed yet. Recorded
+here rather than deleted, because removing code that a recovery procedure might
+depend on is a decision, not a cleanup.
+
+## v6.11.5b — the offline shell, executed rather than grepped
+
+**The work.** `v6/test/pwa-offline.js` asserted that `sw.js` *contains* the
+string `caches.match(APP_URL)`. That establishes nothing about what a caregiver
+with no signal actually sees. The worker is the one file that has to work when
+the network is gone, and no test had ever run it.
+
+### `v6/test/service-worker-behaviour.js` (14 checks)
+
+Executes the real worker in a sandbox and drives its fetch handler:
+
+- **offline with a cached shell serves the app** — the caregiver opens CareLink;
+- **offline with nothing cached returns 503 and says why** — "not available
+  offline yet. Open the app once while online" — never a blank screen;
+- **a stalled navigation falls back** within the documented six-second budget
+  (measured: 6008 ms against a fetch that never settles);
+- **a shell URL requested with an authorisation or session header is never
+  cached**;
+- API payloads, non-GET and cross-origin requests are never intercepted;
+- the **retired GitHub Pages host redirects** to the canonical origin instead of
+  serving a stale commissioning shell.
+
+### Three of my own checks were wrong, and only the controls said so
+
+1. The stalled-link assertion allowed **50 ms** against a 6-second timer. It
+   failed against correct code. The worker was right; the test was measuring
+   nothing. Now bounded at 9 s, and it also asserts the fallback did *not*
+   happen early.
+2. Removing the API/auth guard left the suite **green**. The seemingly obvious
+   fix — test `/api/state` — still passed with the guard gone, because an `/api/`
+   path is *also* declined by the shell-URL check. **Defence in depth was hiding
+   a weak assertion.** The guard is only load-bearing where the URL would
+   otherwise be handled: a shell URL requested with credentials. That case now
+   fails by name when the guard is removed.
+3. The API assertion is therefore **not uniquely load-bearing today** — the file
+   says so rather than implying otherwise — but it guards a real future change:
+   the day an API path is added to `SHELL_URLS`, patient payloads would be cached
+   and this is the check that would say so.
+
+Negative controls: retired-host redirect removed, API/auth guard removed, the
+no-shell fallback removed, and the navigation timeout raised to ten minutes.
+Each fails its named assertion.
+
+## v6.11.5a — prove the file people actually download boots
+
+**The work.** Every suite in this repository loads `v6/src/*`. The artefact a
+user downloads is a 5.3 MB single-file bundle, and nothing verified that it
+runs. A builder can concatenate modules in an order that breaks a top-level
+reference, or emit a bundle whose `APP.version` disagrees with the source, and
+every one of the 116 suites still passes.
+
+### `v6/test/bundle-boot.js` (38 checks)
+
+Loads both shipped bundles into a sandbox, executes **every** inline script
+block in document order, and then asserts what actually ran:
+
+- the bundle carries its inline application script and boots without throwing;
+- `APP.version` equals `package.json` — the version the user sees is the version
+  that shipped;
+- the subsystems the console needs exist afterwards (`render`, `renderLogin6`,
+  `DB`, `AUTH`, `SYNC`, `CARE_RULES`, `REPORTS`, `PRINT_CONTROL`, `fmtDate`,
+  `dateOnly`);
+- the register seeds and the sign-in screen renders **from the bundle alone**;
+- the 6.11.4c Kenyan civil-date renderer is present in the artefact, not only in
+  the source.
+
+### A vacuous guard in the guard, found by running it
+
+The first version selected only the **largest** inline script, and its retry
+selected blocks with a regex that had an escaped slash (`<\\/script>`) inside a
+template that already produced the literal — so the block list was empty, the
+loop ran nothing, and *"every inline script runs without throwing"* passed while
+executing zero blocks.
+
+Both were caught the same way: by injecting a deliberate failure and finding
+the test still green. The lesson is recorded in the file itself — **"nothing
+threw" is not evidence that anything ran.** The check now asserts an identifiable
+effect per block (`window.LOGO` is a `data:` image, `APP.version` is a string,
+`navigator` exists), and an empty block list throws instead of passing.
+
+Negative controls, each failing by name:
+
+| Control | Result |
+|---|---|
+| asset block **emptied** (throws nothing) | fails *"the embedded-asset block executed"* |
+| asset block **throws** | fails the same assertion |
+| application block emptied | fails *"the application block executed"* |
+| bundle ships the wrong version | fails *"APP.version is 6.11.5"* |
+| bundle predates the date fix | fails *"carries the Kenyan civil-date renderer"* |
+
+The emptied-block control is the important one: it is silent, and a
+"did anything throw?" test cannot see it.
+
+### Not a browser
+
+This proves the artefact parses, executes and wires its subsystems. It does not
+prove layout, paint or CSS — `tools/audit-tab-ink.cjs` and
+`tools/audit-surface-ink.cjs` were run separately for the cascade (all pairs
+meet 4.5:1), and real-browser acceptance stays on the pending list. A real
+Chromium could not be downloaded here: browser binaries are outside the sandbox's
+network allowlist.
+
+## v6.11.5 · 30 November 2026 · Dates that name the day they mean
+
+### Release notes
+
+- **Six fixes shipped under one unchanged version number.** PRs #120–#126
+  deployed between 28 and 30 November while `package.json`, `APP.version`, the
+  health endpoint, the entry-page cache-busters and both bundles all still read
+  **6.11.4**. Two builds with different behaviour were indistinguishable from
+  the console footer, the version history and `/api/health` — the one question
+  an operator asks when something behaves differently is *which build am I on*,
+  and the honest answer was "6.11.4, but I cannot tell you which one".
+- **This release is that bump**, and nothing else: no behaviour changes.
+- **What 6.11.4 actually contained**, retrospectively: a stale delete could
+  destroy a row written after it (fixed); long tables printed without column
+  headings (fixed); documents were stamped with the raw UTC date (fixed); six
+  server-state tables answered `processed` to a patch that changed nothing
+  (refused by name); the public header could not reflow at 400% zoom (fixed,
+  then fixed again for the search input's own floor); and the app-wide date
+  formatter shifted days for devices outside Nairobi and stored *yesterday*
+  for anything entered between midnight and 03:00 EAT (fixed).
+
+### Build notes
+
+`tools/audit-version.cjs` is the gate: it reads `package.json` and refuses to
+pass unless every place that quotes the version to a user or busts a cache with
+it agrees — the package and lock, `APP.version`, both builders' descriptions,
+the health endpoint and its fallbacks, three entry pages, the dist iframe, both
+bundles and this log. Bumping without rebuilding the bundles fails four checks
+by name, which is exactly how this entry was produced.
+
+No migration. Stored values are untouched; only the rendering and the future
+default for date fields changed in 6.11.4.
 
 ## v6.11.4c — the same wrong-day defect, in the formatter the whole app uses
 
@@ -58,7 +399,8 @@ stopped there. `fmtDate` — the app's universal date renderer, **184 call sites
 ### The change
 
 `CARE_TZ` moved above `fmtDate` so one constant governs every renderer. A bare
-civil date in upstream was formatted through **noon UTC**; this local branch instead pins formatting to UTC, because UTC+14 can roll noon into the following day. A real instant is resolved
+civil date is now formatted through **noon UTC**, which no offset on earth can
+roll to another day, and never becomes an instant. A real instant is resolved
 into `Africa/Nairobi`. `dateOnly()` returns the Nairobi civil date via
 `Intl.DateTimeFormat` and is idempotent for round-tripping. The account master
 file (`entry6.js`) switched from `toLocaleString('en-GB')` to `fmtDateTime`.

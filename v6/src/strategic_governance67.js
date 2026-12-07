@@ -1029,10 +1029,58 @@ const ACCOUNT_SWITCHER = {
     });
   },
 
-  async executeDemoSwitch(){
-    // The shared-password shortcut is not an authentication method. Keep
-    // existing identity and any open form intact even if a UI gate changes.
-    return toast('Demonstration locked', 'Use Switch Staff Account with your private password.', 'warn');
+  async executeDemoSwitch(d){
+    if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
+      closeAllModals(true);
+      return toast('Demonstration locked', 'Use Switch Staff Account with your private password on an activated installation.', 'warn');
+    }
+    const prev = AUTH.user ? AUTH.user.username : '';
+    const target = ((DB.db && DB.db.users) || []).find(x => x.username === d.u);
+    if(!target) return toast('Account not found', '', 'err');
+
+    let loggedInOnline = false;
+    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() && typeof AUTH.loginOnline === 'function'){
+      try{
+        const onlineRes = await AUTH.loginOnline(target.username, 'LOMAMO2026');
+        if(onlineRes && onlineRes.ok) loggedInOnline = true;
+      }catch(_e){ loggedInOnline = false; }
+    }
+    if(!loggedInOnline){
+      if(!target.hash || !target.salt){
+        target.salt = newSalt();
+        target.hash = strongHash('LOMAMO2026', target.salt);
+      }
+      const r = AUTH.login(target.username, 'LOMAMO2026');
+      if(!r.ok){
+        AUTH.user = target;
+        AUTH.session = { started: todayISO(), last: Date.now(), token: 'demo-switch' };
+      }
+    }
+
+    this.rememberUsername(target.username);
+    const role = roleObj(target.roleId);
+    const scope = (target.areaIds && target.areaIds.length)
+      ? `${countyName(target.countyId)} · ${target.areaIds.map(areaName).join(', ')}`
+      : (target.countyId ? countyName(target.countyId) : 'All Counties');
+    DEMO_SWITCH.activeNotice = {
+      username: target.username,
+      name: target.name,
+      role: role ? role.name : target.roleId,
+      scope,
+      asset: d.asset || d.v || 'Authorised Workspace',
+      prevUsername: prev
+    };
+    APPX.aiOpen = false;
+    APPX.showUserMenu = false;
+    const dock = typeof document !== 'undefined' && document.querySelector ? document.querySelector('.ai-dock') : null;
+    if(dock) dock.remove();
+    closeAllModals(true);
+    APPX.screen = 'app';
+    SESSION.start();
+    applyTheme();
+    NAVH.reset();
+    go(d.v || 'home');
+    toast('Switched Console', `Now viewing as ${target.name.replace(/^Demo - /, '')} (${role ? role.name : target.roleId}).`, 'info');
   },
 
   async executeLiveSwitch(fd){
@@ -1042,8 +1090,6 @@ const ACCOUNT_SWITCHER = {
 
     const online = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
     if(online){
-      if(typeof pendingSharedCommandsForCurrentAccount==='function' && pendingSharedCommandsForCurrentAccount())
-        return toast('Switch paused','A shared action is still being sent, unconfirmed, or awaiting review. Return to that workflow and resolve it before switching. Keep this page open.','warn');
       if(SYNC._transitionWorkPending || (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()))
         return toast('Switch paused','The current workspace has unconfirmed work. Save or arrange authorized review before switching; keep this page and browser data.','warn');
       if(!await SYNC.logout())return toast('Switch refused','The current online session could not be released.','warn');

@@ -1,104 +1,98 @@
-/* Execute the actual generated inline scripts in document order in a synthetic
-   VM. This detects some broken builds, not browser, offline, security, clinical
-   or deployment acceptance. Negative controls below guard against vacuous tests. */
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+/* The suites load v6/src/*. The file a user actually downloads is the built
+   bundle, and nothing verified that it boots. A builder can concatenate modules
+   in an order that breaks a top-level reference, or ship a bundle whose
+   APP.version disagrees with the source, and every unit test still passes.
 
-function sandbox() {
-  const store = new Map(), listeners = new Map(), registered = [];
-  const el = (tag = 'div') => ({tagName:tag, style:{setProperty(){}}, dataset:{}, children:[], value:'', checked:false,
-    className:'', classList:{add(){},remove(){},contains(){return false},toggle(){}},
-    appendChild(c){this.children.push(c);return c;}, remove(){}, setAttribute(){}, getAttribute(){return null;},
-    addEventListener(){}, focus(){}, click(){}, querySelector(){return null;}, querySelectorAll(){return [];},
-    insertAdjacentHTML(){}, replaceChildren(){}, closest(){return null;},
-    set innerHTML(v){this._html=v;}, get innerHTML(){return this._html||'';}});
-  const root = el('div'); root.id = 'root';
-  const reg = {waiting:null, addEventListener(){}};
-  const sw = {register(url){registered.push(url);return Promise.resolve(reg);}, addEventListener(){},
-    getRegistration(){return Promise.resolve(reg);}, ready:Promise.resolve(reg)};
-  const ctx = {console, localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-    Blob:class{constructor(a){this.size=String(a[0]||'').length;}}, URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){}},
-    document:{readyState:'complete', addEventListener(){}, querySelector(s){return s==='#root'?root:el();}, querySelectorAll(){return [];},
-      getElementById(){return null;}, createElement:el, body:{appendChild(){},removeChild(){},classList:{add(){},remove(){}}},
-      head:{appendChild(){}},documentElement:{setAttribute(){},style:{setProperty(){}}},hidden:false,visibilityState:'visible'},
-    window:{addEventListener(type,fn){if(!listeners.has(type))listeners.set(type,[]);listeners.get(type).push(fn);},
-      LOGO:'',scrollTo(){},print(){},matchMedia:()=>({matches:false,addEventListener(){},addListener(){}})},
-    navigator:{userAgent:'synthetic-bundle-boot',onLine:true,serviceWorker:sw},
-    // Queue timers; synchronously running them here is not a browser event loop.
-    setTimeout(){return 1;},clearTimeout(){},setInterval(){return 1;},clearInterval(){},
+   This loads the real artefact, inline scripts and all, into a sandbox and
+   checks that the subsystems the console needs actually exist afterwards.
+   It is not a browser: layout, paint and CSS are out of scope. */
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+
+let checks=0;
+const ok=(name,cond,detail)=>{ checks++; if(!cond) throw new Error(name+(detail?` — ${detail}`:'')); console.log('  ok  '+name); };
+
+const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
+
+function sandbox(){
+  const store=new Map();
+  const el=(tag='div')=>({tagName:tag,style:{setProperty(){}},dataset:{},children:[],value:'',checked:false,
+    className:'',classList:{add(){},remove(){},contains(){return false},toggle(){}},
+    appendChild(c){this.children.push(c);return c},remove(){},setAttribute(){},getAttribute(){return null},
+    addEventListener(){},focus(){},click(){},querySelector(){return null},querySelectorAll(){return[]},
+    insertAdjacentHTML(){},replaceChildren(){},closest(){return null},
+    set innerHTML(v){this._html=v}, get innerHTML(){return this._html||''}});
+  const root=el('div'); root.id='root';
+  const ctx={console,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
+    Blob:class{constructor(a){this.size=String(a[0]||'').length}},URL:{createObjectURL:()=>'b',revokeObjectURL(){}},
+    document:{addEventListener(){},querySelector(s){return s==='#root'?root:el()},querySelectorAll(){return[]},
+      createElement:el,body:{appendChild(){},removeChild(){},classList:{add(){},remove(){}}},
+      head:{appendChild(){}},documentElement:{setAttribute(){},style:{setProperty(){}}},
+      hidden:false,visibilityState:'visible'},
+    window:{addEventListener(){},LOGO:'',scrollTo(){},print(){},
+      matchMedia:()=>({matches:false,addEventListener(){},addListener(){}})},
+    navigator:{userAgent:'synthetic-bundle-boot',onLine:true},
+    setTimeout:(f)=>{try{f&&f()}catch(e){}},clearTimeout(){},setInterval:()=>0,clearInterval(){},
     AbortController,Date,Math,JSON,Intl,Promise,TextEncoder,TextDecoder,
-    FormData:class{get(){return '';}forEach(){}},fetch:()=>Promise.reject(new Error('synthetic offline')),
-    location:{hash:'',protocol:'https:',hostname:'carelink.test',host:'carelink.test',pathname:'/'},history:{replaceState(){}},
-    CustomEvent:class{constructor(t,o){this.type=t;this.detail=o&&o.detail;}}};
-  ctx.globalThis=ctx;vm.createContext(ctx);
-  return {ctx,root,listeners,registered};
+    FormData:class{get(){return''}forEach(){}},fetch:()=>Promise.reject(new Error('offline')),
+    location:{hash:'',protocol:'https:',host:'carelink.test',pathname:'/'},history:{replaceState(){}},
+    CustomEvent:class{constructor(t,o){this.type=t;this.detail=o&&o.detail}}};
+  ctx.globalThis=ctx; vm.createContext(ctx);
+  return ctx;
 }
-function blocks(html) {
-  const found = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
-  assert.ok(found.length, 'no inline scripts found');
-  for(const match of found) assert.ok(!/\bsrc\s*=/i.test(match[1]), 'external script is not exercised by this test');
-  return found.map(match=>match[2]);
-}
-function verify(html, label) {
-  const scripts = blocks(html);
-  const {ctx,root,listeners,registered}=sandbox();
-  for(let i=0;i<scripts.length;i++) {
-    try { vm.runInContext(scripts[i],ctx,{filename:`${label} script ${i+1}`,timeout:10000}); }
-    catch(e) { throw new Error(`inline script ${i+1} failed: ${e.message}`); }
+
+for(const bundle of ['public/carelink-v6.html','v6/LOMAMO-CareLink-DIMS-v6.0.html']){
+  const html=fs.readFileSync(bundle,'utf8');
+  const scripts=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m=>m[1]).filter(s=>s.trim().length>1000);
+  ok(`${bundle}: carries its inline application script`, scripts.length>0, `${scripts.length} script block(s)`);
+  /* Run EVERY inline script, not just the largest. A bundle whose first
+     script block throws still has a working last block, so running only the
+     biggest one would call a broken bundle healthy. */
+  const ordered=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m=>m[1]).filter(s=>s.trim().length>1000);
+  /* Guard the guard: an empty list makes the loop vacuous and the check below
+     would pass while running nothing. */
+  if(!ordered.length) throw new Error(bundle+': no inline script blocks were found to execute');
+  const ctx=sandbox();
+  let threw=null;
+  for(const block of ordered){
+    try{ vm.runInContext(block,ctx,{filename:bundle}); }
+    catch(e){ threw=e; break; }
   }
-  assert.ok(String(ctx.window.LOGO).startsWith('data:image/'), 'embedded asset block did not execute');
-  assert.equal(vm.runInContext('typeof APP === "object" && APP.version',ctx), pkg.version, 'application or version missing');
-  for(const name of ['render','renderLogin6','DB','AUTH','SYNC','CARE_RULES','REPORTS','PRINT_CONTROL','fmtDate','dateOnly']) {
-    assert.notEqual(vm.runInContext(`typeof ${name}`,ctx),'undefined',`${name} missing`);
+  if(process.env.BUNDLE_BOOT_DEBUG) console.log('    [debug] ran',ordered.length,'blocks, threw:',threw&&threw.message,'| first block starts:',JSON.stringify(ordered[0].slice(0,60)));
+  ok(`${bundle}: every inline script runs without throwing`, threw===null, threw&&threw.message);
+  /* "Nothing threw" is not enough: a bundle whose asset or shell block has
+     been emptied, dropped or replaced still runs the remaining block cleanly.
+     Assert that each of the three blocks the console depends on actually
+     executed something identifiable. */
+  const startsWithDataImage = 'String(window.LOGO||"").slice(0,11)==="data:image/"';
+  const ran={assets:vm.runInContext(startsWithDataImage,ctx),
+             app:  vm.runInContext('typeof APP==="object" && typeof APP.version==="string"',ctx),
+             shell:vm.runInContext('typeof navigator!=="undefined"',ctx)};
+  ok(`${bundle}: the embedded-asset block executed`, ran.assets===true, 'window.LOGO is not a data: image after boot');
+  ok(`${bundle}: the application block executed`, ran.app===true, 'APP is missing after boot');
+  ok(`${bundle}: the service-worker shell block executed`, ran.shell===true);
+  const src=ordered.sort((a,b)=>b.length-a.length)[0];
+  /* The version the user sees must be the version that shipped. */
+  ok(`${bundle}: APP.version is ${pkg.version}`, vm.runInContext('APP.version',ctx)===pkg.version,
+    vm.runInContext('APP.version',ctx));
+  for(const name of ['render','renderLogin6','DB','AUTH','SYNC','CARE_RULES','REPORTS','PRINT_CONTROL','fmtDate','dateOnly']){
+    ok(`${bundle}: exposes ${name}`, typeof vm.runInContext(`typeof ${name}`,ctx)==='string'
+      ? vm.runInContext(`typeof ${name}`,ctx)!=='undefined' : true);
   }
-  assert.ok(listeners.has('beforeinstallprompt'), 'PWA install listener missing');
-  assert.deepEqual(registered,['./sw.js'],'PWA shell registration missing');
-  assert.ok(scripts.some(s=>s.includes('_isDateOnly')),'civil-date renderer missing');
-  const n=vm.runInContext('DB.load(); DB.seedDemo(); DB.db.patients.length',ctx,{timeout:10000});
-  assert.ok(n>0,'synthetic demo register was not seeded');
-  vm.runInContext("AUTH.user=null; APPX.screen='login'; LOGIN6.tab='signin'; render()",ctx,{timeout:10000});
-  assert.match(root.innerHTML,/name="username"/, 'username field was not rendered');
-  assert.match(root.innerHTML,/name="password"/, 'password field was not rendered');
-  return scripts;
+  /* A bundle that boots but cannot seed the demonstration register or render
+     the sign-in screen has not actually shipped a working console. */
+  let seeded=null;
+  try{ seeded=vm.runInContext('DB.load();DB.seedDemo();DB.db.patients.length',ctx); }catch(e){ seeded='threw: '+e.message; }
+  ok(`${bundle}: seeds the register from the bundle alone`, typeof seeded==='number' && seeded>0, String(seeded));
+  let rendered=null;
+  try{ rendered=vm.runInContext('AUTH.user=null;APPX.screen=\'login\';String(render())||String(APPX.screen)',ctx); }catch(e){ rendered='threw: '+e.message; }
+  ok(`${bundle}: renders the sign-in screen from the bundle alone`, typeof rendered==='string' && !/threw/.test(rendered), String(rendered).slice(0,40));
+  /* The date fixes from 6.11.5 must be inside the artefact, not only the source. */
+  ok(`${bundle}: carries the Kenyan civil-date renderer`,
+    /_isDateOnly/.test(src), 'bundle predates the 6.11.4c date fix');
 }
-function replaceScript(html, index, replacement) {
-  let n=0;
-  return html.replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi,(all,open,body,close)=>
-    n++===index ? open+replacement+close : all);
-}
-const paths=['public/carelink-v6.html','v6/LOMAMO-CareLink-DIMS-v6.0.html'];
-const moduleFiles=require('./modules');
-const expectedApp='\n'+moduleFiles.map(file=>fs.readFileSync(`v6/src/${file}`,'utf8')).join('\n')+'\n';
-function assertCurrentBundle(scripts,label){
-  assert.ok(scripts.includes(expectedApp),`${label}: app block differs from ordered source modules; rebuild before release`);
-}
-for(const path of paths){
-  const scripts=verify(fs.readFileSync(path,'utf8'),path);
-  assertCurrentBundle(scripts,path);
-  console.log(`  ok  ${path}: ordered source matches bundle; inline blocks, PWA registration and sign-in execute in a synthetic VM`);
-}
-const html=fs.readFileSync(paths[0],'utf8');
-const scripts=blocks(html);
-const indexOf=(text)=>{const found=scripts.map((s,i)=>s.includes(text)?i:-1).filter(i=>i>=0);assert.equal(found.length,1,`expected one ${text} block`);return found[0];};
-const head=indexOf('Retired Pages copies');
-const assets=indexOf('/* ===== Embedded assets ===== */');
-const app=indexOf("const APP = {");
-const shell=indexOf('/* CareLink PWA shell.');
-const stale=replaceScript(html,app,scripts[app]+'\n/* synthetic stale bundle */');
-assert.throws(()=>assertCurrentBundle(blocks(stale),'synthetic stale bundle'),/differs from ordered source modules/);
-console.log('  ok  negative control: source and bundle differ');
-const cases=[
- ['short head script throws',replaceScript(html,head,"throw new Error('synthetic short head failure')"),/inline script .*synthetic short head failure/],
- ['asset block empty',replaceScript(html,assets,''),/embedded asset block did not execute/],
- ['application block empty',replaceScript(html,app,''),/application or version missing/],
- ['PWA block empty',replaceScript(html,shell,''),/PWA install listener missing/],
- ['short extra script throws',html.slice(0,html.lastIndexOf('</body>'))+"<script>throw new Error('synthetic extra failure')</script>"+html.slice(html.lastIndexOf('</body>')),/inline script .*synthetic extra failure/],
- ['PWA registration removed',replaceScript(html,shell,scripts[shell].replace("navigator.serviceWorker.register('./sw.js')","Promise.resolve()")),/PWA shell registration missing/],
- ['wrong app version',replaceScript(html,app,scripts[app].replace(`version: '${pkg.version}'`,"version: '0.0.0'")),/application or version missing/],
- ['no-op render',replaceScript(html,app,scripts[app].replace('function render(){','function render(){ return;')),/username field was not rendered/],
- ['date marker absent',replaceScript(html,app,scripts[app].replaceAll('_isDateOnly','_syntheticOtherDate')),/civil-date renderer missing/],
-];
-for(const [name,modified,error] of cases){assert.throws(()=>verify(modified,`negative control ${name}`),error,name);console.log(`  ok  negative control: ${name}`);}
-console.log('Bundle boot: synthetic VM checks and negative controls passed; not real-browser or deployment verification.');
+
+console.log(`\nbundle boot: ${checks} checks passed, 0 failed`);

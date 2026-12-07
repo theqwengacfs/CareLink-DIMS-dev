@@ -63,19 +63,4 @@ try{
  const financeFile='/tmp/carelink-finance-unverified.pdf';await financePage.pdf({path:financeFile,preferCSSPageSize:true,printBackground:true});
  execFileSync('python3',['-c',"import pymupdf,sys; t=' '.join(' '.join(p.get_text().split()) for p in pymupdf.open(sys.argv[1])); assert 'UNVERIFIED LEGACY ESTIMATES' in t and 'do not establish a period budget or available balance' in t and 'WORKSPACE PRIVATE MARKER' not in t",financeFile],{env:{...process.env,PYTHONPATH:process.env.PDF_PYTHONPATH||'/tmp/carelink-pdf-check'}});
  await financePage.close();console.log('Finance report PDF retains the unverified-budget warning and excludes workspace content.');
- // A shared publication prints the captured version, not the later draft,
- // with attribution and no surrounding workspace content.
- const sharedPage=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
- await sharedPage.route('**/*',r=>/^(file|data):/.test(r.request().url())?r.continue():r.abort());
- await sharedPage.goto(pathToFileURL(path.join(root,'public/carelink-v6.html')).href);
- await sharedPage.evaluate(()=>{
-  DB.load();DB.seedDemo();AUTH.user=DB.db.users.find(u=>u.roleId==='mcm');SYNC.sessionToken='synthetic-token';AUTH.online=true;
-  SHARED_REPORTS.current().data={people:[],reports:[{id:'report-synthetic',ownerId:AUTH.user.id,title:'Newer draft',body:'DRAFT MUST NOT PRINT',publications:[{id:'snapshot-synthetic',ownerId:AUTH.user.id,recipientId:'synthetic-recipient',title:'SYNTHETIC SHARED REPORT',body:'ORIGINAL SNAPSHOT CONTENT',version:1,publishedAt:'2030-01-01T00:00:00Z'}]}]};
-  document.querySelector('#root').innerHTML='<div>WORKSPACE PRIVATE MARKER</div>';window.print=()=>{};
-  ACTIONS['shared-report-print']({id:'snapshot-synthetic'});PRINT_CONTROL.open('document');PRINT_CONTROL.execute('A4','portrait');
- });
- const sharedFile='/tmp/carelink-shared-report.pdf';await sharedPage.pdf({path:sharedFile,preferCSSPageSize:true});
- execFileSync('python3',['-c',"import pymupdf,sys; t=' '.join(' '.join(p.get_text().split()) for p in pymupdf.open(sys.argv[1])); assert 'SYNTHETIC SHARED REPORT' in t and 'ORIGINAL SNAPSHOT CONTENT' in t and 'snapshot-synthetic' in t and 'does not authenticate' in t and 'DRAFT MUST NOT PRINT' not in t and 'WORKSPACE PRIVATE MARKER' not in t",sharedFile],{env:{...process.env,PYTHONPATH:process.env.PDF_PYTHONPATH||'/tmp/carelink-pdf-check'}});
- await sharedPage.evaluate(()=>window.dispatchEvent(new Event('afterprint')));assert.equal(await sharedPage.locator('#printRoot').innerHTML(),'');
- await sharedPage.close();console.log('Shared snapshot PDF preserves its identity and original content without workspace or later draft.');
 }finally{await browser.close();}

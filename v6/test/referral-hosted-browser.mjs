@@ -2,7 +2,7 @@
    All network requests are intercepted; no hosted account or data is touched. */
 import assert from 'node:assert/strict';import fs from 'node:fs';import {createRequire} from 'node:module';
 const modules=process.env.RULES_LAB_BROWSER_MODULES,load=modules?createRequire(`${modules}/package.json`):createRequire(import.meta.url);
-const {chromium}=load('playwright-core'),bundledModule=!process.env.CHROMIUM_PATH&&modules?load('@sparticuz/chromium'):null,bundled=bundledModule&&(bundledModule.default||bundledModule);
+const {chromium}=load('playwright-core'),bundled=modules?load('@sparticuz/chromium'):null;
 const executablePath=process.env.CHROMIUM_PATH||(bundled?await bundled.executablePath():undefined);if(!executablePath)throw Error('Set CHROMIUM_PATH or RULES_LAB_BROWSER_MODULES.');
 const browser=await chromium.launch({executablePath,headless:true,args:bundled?bundled.args.filter(a=>!['--disable-web-security','--allow-running-insecure-content'].includes(a)):['--no-sandbox']});
 try{

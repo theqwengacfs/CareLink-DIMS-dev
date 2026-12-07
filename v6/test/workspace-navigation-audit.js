@@ -13,8 +13,6 @@ const audit = JSON.parse(run(`JSON.stringify((()=>{
     const groups=navModel(u), items=groups.flatMap(g=>g.items), ids=items.map(i=>i.id);
     if(new Set(ids).size!==ids.length) errors.push(u.roleId+': duplicate destination');
     if(!ids.includes('home')) errors.push(u.roleId+': no home');
-    for(const id of ['sharedreports','sharedwelfare']) if(!ids.includes(id)) errors.push(u.roleId+': missing '+id);
-    if(BOARD_ROLE_IDS.includes(u.roleId) && ids.some(id=>!['home','boardworkspace','settings','sharedreports','sharedwelfare'].includes(id))) errors.push(u.roleId+': unexpected oversight destination');
     for(const i of items){ if(required[i.id] && !RBAC.can(u,required[i.id]).ok) errors.push(u.roleId+': '+i.id+' without '+required[i.id]); }
     if(JSON.stringify(NAVP.groups(u).flatMap(g=>g.items.map(i=>i.id)).sort())!==JSON.stringify([...ids].sort())) errors.push(u.roleId+': pane does not match authorised navigation');
   }

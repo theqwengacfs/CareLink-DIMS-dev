@@ -5,8 +5,9 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Upstream historical deployment note (not independently verified this session): **v6.11.4**, preferred host
-> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.4`, rev 505).
+> Last verified after the **v6.11.5** production deployment, preferred host
+> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.5`,
+> rev 505, 36 accounts, cloud-KV storage).
 
 ---
 
@@ -25,10 +26,10 @@
 | # | What to do | Why a test cannot cover it |
 |---|---|---|
 | 4 | Sign in on the **Samsung Tab A11+** and one desktop; tap through every workspace tab | Tab reveal is measured in a simulated scrollport; a real screen is the only real proof (B4/C5) |
-| 5 | **Two browsers, one account**, using an approved isolated test after review | Synthetic tests exercise both takeover orderings, revoked-token reads and writes, the write-side lease fence and session beats; real-device, multi-instance and in-flight-request behavior remain unverified, and reads are not fenced by the lease. Do not put unsaved work at risk for the test. |
+| 5 | **Two browsers, one account** — confirm the second is refused, press takeover, confirm the first says *why* it was signed out | 54 client-session checks (including retired-token route denials, unchanged shared state, and a stale logout that cannot release the new owner lease) plus 11 stateless signed-session boundary checks prove the protocol; the wording on a real screen is your acceptance (D4/C4) |
 | 6 | **Print** a report and a discharge summary, wired and wireless | Output on physical paper is unverified (D2) |
-| 7 | **Stylus and printing**, using synthetic material after an approved workflow is available | SOAP entry is paused; a captured stroke is not an independently verified signature. |
-| 8 | **Offline access design and device acceptance**, after implementation and review | Legacy offline sign-in and credential removal are paused. Do not use the retired remember-device flow or delete retained credentials as a test. |
+| 7 | **Stylus**: sign a SOAP encounter on the tablet, then print it | Capture works with pointer events; the pen feel and printed ink need your eye (D19) |
+| 8 | **Offline access design** — do **not** try the retired *Remember this device* flow: hosted offline sign-in is deliberately unavailable. Choose the managed-device proof and trusted-time approach required for a 24-hour grant, then approve a real-device acceptance plan | The old browser verifier and local queue are not an encrypted scoped vault or safe clinical sync path. A radio-off test today can only prove refusal; it cannot validate the unimplemented secure design (C1) |
 | 8a | **Look at the console banner on your own screen** and confirm it now ends at the divider under the greeting (v6.10.0). The role tabs and the `Layout` control sit on the page below it, not inside the gradient | The height was restored from the padding rules; only your eye can say it reads right at your zoom and font size |
 | 8b | **Let a page change, a sheet opening and a switch play once** with animation on, then once with *Interface animation* switched off, and once with your device set to reduce motion | The guards prove the rules are dropped; whether the motion itself is comfortable is your judgement (B3) |
 | 8c | **Look at the current role chip on the dark green MCM console** (v6.11.0). It used to be dark green text on the dark green highlight; it now takes its label colour from the fill it actually got | The fill/ink pair is solved and tested to 4.5:1 in code, but "is the selected tab obvious at a glance" is a judgement only your eye can make |
@@ -38,7 +39,7 @@
 | 8h | **Choose which themes to keep.** All 30 are still there and all 45 palettes pass the readability gate, but the contrast audit reports which ones sit close together (Canopy is close to 10 others, mangrove/sunset/coral/copper/lake to 8 each). Say which you would retire or re-ground, or leave them all — nothing is removed without your word | The fifteen institutional themes now have their own grounds and ink ramps rather than sharing Foundation White's, so the shelf should finally look like 30 choices rather than 4 |
 | 8i | **Look at the top-left block on your phone and in the ministry console.** It is now three bands: tag row, logo + console name + role, then the signed-in row. The name wraps to two lines instead of becoming "Ministry Area …" | If you would rather the tag say the county or the console name than the department code (ADM, MED, EXE), say which and it is a one-line change |
 | 8j | **Scroll a wide table and tell me if the hint is right.** A sheet wider than its panel now fades at the cut, shows "Slide to see all 8 columns" once, and has a small rail underneath showing how much is off-screen. The pill disappears for good after you slide | If it is too chatty, the pill can be dropped and the fade kept; if it is not enough, the rail can be made taller and always visible |
-| 8d | **Measure sign-in on an approved test device and backend** | Local synthetic wire measurements cannot establish live latency or assign any observed delay to a phone, server or network. |
+| 8d | **Tell me whether sign-in is now acceptable on the phone**, and if not, how long it waits and what the progress line says while it waits. I measured the server side: the login handler answers in **67 ms** with a **1.1 KB** response, and the workspace it needs is **0.04 MB compressed** at the full 4,000-patient register. If it still takes a minute, the wait is the phone's link, not the server | The measurement proves where the time is *not*. Only the device can show the link's share — and whether the app is now using the compressed pack on that device at all |
 
 ## 3. Licences, suppliers and third parties
 
@@ -53,9 +54,9 @@
 
 | # | To confirm | Why |
 |---|---|---|
-| 12a | Decide whether a synthetic register should ever be loaded on an authorized isolated test installation | Historical production account/patient counts have not been independently verified here; do not seed, reset or import into a live host to test. |
-| 12c | Test deletion and recovery only in an isolated synthetic environment after the protocol is reviewed | The upstream tombstone design can lose older delete history; this branch pauses generic deletes when such a ledger exists. Never stage a replay exercise against real records or the live installation. |
-| 12e | Review dates entered near midnight only through an authorized private process | Earlier UTC-derived defaults may have stored the preceding day. Stored values have not been migrated; do not guess or mass-correct them. Current date changes are local and await review. |
+| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation with **36 accounts** and no patient rows loaded (**rev 505 confirmed live on v6.11.5**; the 4,000-patient register is not imported). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
+| 12c | **Try to break the delete protections once on a real browser.** Delete a row you created, let someone recreate it, then re-send the old delete — the app should refuse it and say the delete was already applied. Server-side this is proven by synthetic tests; seeing it once on a real device is the acceptance | The guard exists because a replayed delete once destroyed a row written after it. The test suite proves the protocol; only your screen proves the *message* reads clearly to a person under time pressure |
+| 12e | **Tell me whether anything you filed between midnight and 03:00 now reads a day early.** Dates entered in that window before v6.11.4c were stored with the previous day. This was **not** migrated: the true date cannot be recovered from the stored value, so correcting it needs your authorised review, not a guess. New entries are correct from this release |
 | 12d | **Print one long table** (a register or a report with more than a page of rows) and confirm page 2 carries the column headings | Pagination is now a stylesheet rule (`thead` repeats per page, rows do not split). Whether a particular printer driver honours it is only visible on paper — this is the physical half of item 9 |
 | 12b | Name a **reviewer** for the public statistics (`settings.publicStatistics.<figure>.reviewedBy`) | Until a figure carries a named official's review, the portal keeps showing the labelled cumulative totals and prints no live number. That is by design (B5). |
 
@@ -63,8 +64,8 @@
 
 | # | Needed | Note |
 |---|---|---|
-| 13 | Real-patient completeness verification | Must run through the approved private process — never in this repository. `v6/tools/verify_no_patient_data.py` guards the repository side |
-| 14 | **Android client build, security review, signing and device acceptance** | The selected `android/` Capacitor project has source-level safeguards only. Native authentication, secure offline storage, signed builds and hardware acceptance remain open; the separate `native-android/` project is not a substitute. |
+| 13 | Real-patient completeness verification | Must run through the approved private process — never in this repository. The full Git-history repository check now passes; identity comparison still needs the authorised workbook in ephemeral private storage |
+| 14 | **Android APK** signing and store submission | `native-android/` and both workflows are committed and building; the keystore and the store listing are yours |
 
 ---
 

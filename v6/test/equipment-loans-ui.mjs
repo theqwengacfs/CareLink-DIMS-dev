@@ -13,47 +13,12 @@ modal.run(`DB.db=DB.blank();AUTH.user={id:'synthetic'};globalThis.__draftLoads=0
 assert.equal(modal.run('__draftLoads'),0);
 assert.equal(modal.run('modalStack[modalStack.length-1].__allowDraft'),false);
 assert.doesNotMatch(modal.run('modalStack[modalStack.length-1].innerHTML'),/Save draft|Saved draft restored/);
-assert.match(modal.run('modalStack[modalStack.length-1].innerHTML'),/type="submit" form="loan-form-equipment-loans-request-\d+"/,'the modal footer must submit its associated form');
+assert.match(modal.run('modalStack[modalStack.length-1].innerHTML'),/type="submit" form="loan-form-equipment-loans-request"/,'the modal footer must submit its associated form');
 modal.run(`modalDirty=()=>true; window.confirm=()=>false;closeModal();`);
 assert.equal(modal.run('modalStack.length'),1,'cancel refusal must keep the form open');
 modal.run(`window.confirm=()=>true;closeModal();`);
 assert.equal(modal.run('modalStack.length'),0,'confirmed cancel may dismiss the form');
-modal.run(`EQUIPMENT_LOANS_UI.modal('First','equipment-loans-transition','');`);
-const firstForm=modal.run('modalStack[modalStack.length-1].innerHTML').match(/id="(loan-form-[^"]+)"/)[1];
-modal.run(`EQUIPMENT_LOANS_UI.modal('Second','equipment-loans-transition','');`);
-const secondForm=modal.run('modalStack[modalStack.length-1].innerHTML').match(/id="(loan-form-[^"]+)"/)[1];
-assert.notEqual(firstForm,secondForm,'a closing sheet cannot capture the next form submission');
-const race=makeCtx();race.run(`DB.db=DB.blank();AUTH.user={id:'synthetic',username:'synthetic',roleId:'mcm',countyId:'kisumu'};SYNC.sessionToken='synthetic-token';toast=()=>{};
- EQUIPMENT_LOANS_UI.modal('Original','equipment-loans-transition','');
- EQUIPMENT_LOANS_UI.send=()=>{EQUIPMENT_LOANS_UI.current().pending={command:'synthetic'};return new Promise(r=>globalThis.__resolveLoan=r);};`);
-const delayed=race.run(`equipmentLoanSubmit('approve',{})`);
-race.run(`openModal({title:'New unsent work',body:'Keep this form'});__resolveLoan();`);await delayed;
-assert.match(race.run('modalStack[modalStack.length-1].innerHTML'),/Keep this form/,'late response must not dismiss a later form');
-// Incomplete or mismatched acknowledgements and session/CAS errors must leave
-// the exact in-page command available for retry, never claim it was saved.
-const ack=makeCtx({crypto:crypto.webcrypto});ack.run(`DB.db=DB.blank();AUTH.user={id:'ack-user',username:'ack-user',roleId:'caregiver',countyId:'kisumu'};SYNC.sessionToken='synthetic-token';APPX.view='equipmentloans';render=()=>{};
- globalThis.__responses=[];globalThis.__requests=[];SYNC._json=async(url,opts)=>{if(opts.method==='GET')return {ok:true,body:{assets:[],loans:[],approverCounties:[]}};__requests.push(opts.body);return __responses.shift();};`);
-ack.ctx.__responses.push({ok:false,status:401,body:{code:'sign_in_required'}});
-await ack.run(`EQUIPMENT_LOANS_UI.send('request',{assetId:'synthetic-asset',quantity:1,purpose:'Synthetic',dueDate:'2099-01-01'})`);
-const heldAck=JSON.parse(ack.run('JSON.stringify(EQUIPMENT_LOANS_UI.current().pending)'));
-ack.run(`globalThis.__modal=null;openModal=o=>__modal=o;EQUIPMENT_LOANS_UI.current().pending.payload.purpose='<img src=x onerror=alert(1)>';ACTIONS['equipment-loans-review']();`);
-assert.doesNotMatch(ack.run('__modal.body'),/<img src=x/);assert.match(ack.run('__modal.body'),/&lt;img/);
-ack.run(`EQUIPMENT_LOANS_UI.current().pending.payload.purpose='Synthetic';`);
-for(const response of [
- {ok:false,status:409,body:{code:'state_conflict'}},
- {ok:true,status:200,body:{ok:true}},
- {ok:true,status:200,body:{ok:true,requestId:'different-request',duplicate:true,refreshRequired:true}},
- {ok:true,status:200,body:{ok:true,requestId:heldAck.requestId,duplicate:true}},
- {ok:true,status:200,body:{ok:true,requestId:heldAck.requestId,duplicate:false,record:{},rev:1}}
-]){ack.ctx.__responses.push(response);await ack.run('EQUIPMENT_LOANS_UI.retry()');assert.equal(ack.run('EQUIPMENT_LOANS_UI.current().pending.requestId'),heldAck.requestId);}
-ack.ctx.__responses.push({ok:true,status:200,body:{ok:true,requestId:heldAck.requestId,duplicate:true,refreshRequired:true}});
-await ack.run('EQUIPMENT_LOANS_UI.retry()');assert.equal(ack.run('EQUIPMENT_LOANS_UI.current().pending'),null);
-assert.ok(ack.ctx.__requests.every(x=>x===ack.ctx.__requests[0]),'retries must use the identical request');
-ack.ctx.__responses.push({ok:false,status:409,body:{code:'state_conflict'}});
-await ack.run(`EQUIPMENT_LOANS_UI.send('request',{assetId:'synthetic-asset',quantity:1,purpose:'Synthetic conflict',dueDate:'2099-01-01'})`);
-assert.ok(ack.run('EQUIPMENT_LOANS_UI.current().pending'),'a first-attempt CAS conflict is retained for exact retry');
-// Exercise the ordinary default-enabled synthetic development endpoint.
-delete process.env.CARELINK_EQUIPMENT_LOANS_MODE;
+process.env.CARELINK_EQUIPMENT_LOANS_MODE='experimental-v1';
 const c=makeCtx({crypto:crypto.webcrypto});
 c.ctx.__api=async(url,opts)=>{
  const r=await f.call(url.replace(/^api\//,''),{method:opts.method||'GET',token:c.run('SYNC.sessionToken'),body:opts.body?JSON.parse(opts.body):{}});
@@ -87,27 +52,11 @@ f.loseNextCommitResponse();
 await c.run(`EQUIPMENT_LOANS_UI.send('request',${request})`);
 assert.match(c.run('EQUIPMENT_LOANS_UI.current().message'),/unconfirmed/);
 const pending=c.run('JSON.stringify(EQUIPMENT_LOANS_UI.current().pending)');
-assert.equal(c.run('EQUIPMENT_LOANS_UI.pendingFor(AUTH.user)'),true);
-assert.equal(c.run('EQUIPMENT_LOANS_UI.hasPending()'),true);
-assert.match(c.run("workspaceHeroBanner('home',AUTH.user,{})"),/Equipment action unconfirmed/);
-c.run(`globalThis.__review=null;globalThis.__originalOpenModal=openModal;openModal=o=>{__review=o;};ACTIONS['equipment-loans-review']();`);
-assert.match(c.run('__review.body'),/Synthetic use/);assert.match(c.run('__review.sub'),/unconfirmed/);assert.equal(c.run('__review.allowDraft'),false);assert.doesNotMatch(c.run('__review.footer'),/discard/i);
-// The same principal can still review its own pending input after a role
-// change, but a different signed-in account cannot view or acquire it.
-c.run(`AUTH.user={...AUTH.user,roleId:'board.member'};__review=null;ACTIONS['equipment-loans-review']();`);
-assert.match(c.run('__review.body'),/Synthetic use/);assert.doesNotMatch(c.run("workspaceHeroBanner('home',AUTH.user,{})"),/data-v="equipmentloans"/);
-role('synthetic-finance.localtest');c.run(`__review=null;ACTIONS['equipment-loans-review']()`);assert.equal(c.run('__review'),null);
-assert.doesNotMatch(c.run("workspaceHeroBanner('home',AUTH.user,{})"),/Equipment action unconfirmed/);
-role('caregiver.nairobird');assert.equal(c.run('JSON.stringify(EQUIPMENT_LOANS_UI.current().pending)'),pending);c.run('openModal=__originalOpenModal');
-c.run(`globalThis.__logoutAttempts=0;SYNC.logout=async()=>{__logoutAttempts++;return true};toast=()=>{};`);
-await c.run('ACTIONS.logout()');assert.equal(c.run('__logoutAttempts'),0,'unconfirmed equipment commands block voluntary sign-out');
-assert.equal(c.run('JSON.stringify(EQUIPMENT_LOANS_UI.current().pending)'),pending);
 const count=f.state().equipmentLoanLedger.loans.length;assert.equal(count,1);
 await c.run(`EQUIPMENT_LOANS_UI.send('request',${request})`);
 assert.equal(c.run('JSON.stringify(EQUIPMENT_LOANS_UI.current().pending)'),pending,'a second action is blocked');
 await c.run('EQUIPMENT_LOANS_UI.retry()');
 assert.equal(c.run('EQUIPMENT_LOANS_UI.current().pending'),null);
-assert.equal(c.run('EQUIPMENT_LOANS_UI.hasPending()'),false);
 assert.match(c.run('EQUIPMENT_LOANS_UI.current().message'),/recognized/);
 assert.equal(f.state().equipmentLoanLedger.loans.length,count,'retry must not duplicate a committed loan');
 await c.run('EQUIPMENT_LOANS_UI.load()');assert.match(c.run('renderEquipmentLoans(AUTH.user)'),/Synthetic use/);
@@ -130,14 +79,9 @@ c.run(`SYNC._json=async()=>({ok:false,status:403,body:{error:'synthetic revoked'
 await c.run('EQUIPMENT_LOANS_UI.retry()');
 assert.equal(c.run('JSON.stringify(EQUIPMENT_LOANS_UI.current().pending)'),uncertain);
 assert.match(c.run('EQUIPMENT_LOANS_UI.current().message'),/unconfirmed/);
-// A different account is not trapped by the retained action, but the page
-// still warns on unload so the original account's pending work is not hidden.
-role('synthetic-finance.localtest');
-assert.equal(c.run('pendingSharedCommandsForCurrentAccount()'),false);
-assert.equal(c.run('EQUIPMENT_LOANS_UI.hasPending()'),true);
 // A fresh account has no pending operation; missing secure randomness cannot
 // dismiss its entered form or trigger a network request.
-c.ctx.crypto=null;
+role('synthetic-finance.localtest');c.ctx.crypto=null;
 c.run(`globalThis.__closed=0;globalThis.__toasts=[];closeModal=()=>{__closed++};toast=(...a)=>__toasts.push(a);`);
 await c.run(`FORMS['equipment-loans-request']({get:k=>({assetId:__asset,quantity:'1',purpose:'Synthetic',dueDate:'2099-01-01'})[k]})`);
 assert.equal(c.run('__closed'),0);assert.match(c.run('__toasts[0][1]'),/secure request identifier/i);
