@@ -14,6 +14,19 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5k — a refused takeover hands the account back, and writes are lease-fenced
+
+### Release notes
+
+- **A takeover that loses its race no longer strands the account.** The takeover released the earlier browser's lease before it could reserve its own; if its commit then lost the compare-and-set, the account was left with no owner — the earlier session stayed valid and the next ordinary sign-in was accepted beside it, so two browsers were usable at once. The earlier lease value and age are now handed back when the replacement cannot be reserved or committed, and the refusal says the earlier session was not confirmed.
+- **Writes are fenced by lease ownership.** `saveCloudState()` verifies on the writable primary that the acting session still owns the account lease before any shard, manifest or root write. Another owner receives `401 session_superseded` and nothing is saved; a free or lapsed lease may be re-taken by the still-valid session so a window whose exit release fired is not locked out; an unreadable store fails closed. One cached lease read is added per writing request, named in the bandwidth fixture rather than hidden.
+- **Every separately scanned Android domain is excluded.** AOSP scans root, files, databases, shared preferences, their device-protected equivalents and external storage separately, so root-only exclusions were not enough. Both policies now exclude nine domains, with a Python check (30 negative controls) registered in `test:all`.
+
+### Build notes
+
+- **Evidence.** `v6/test/session-and-single-client.js` (72 checks) drives both takeover commit orderings behind one-shot primary barriers, keeps the current/retired token matrix, adds valid-body write probes and the write fence (foreign lease refused with the root unchanged, reads still served, free lease re-taken). Both new behaviours were disabled in turn as negative controls and each failed the expected assertion before being restored.
+- **Reconciliation.** Production deploys `main`, which advanced separately on a partially different architecture. This change is a controlled port of the session-safety work and the Android policy onto current `main`; the rest of the older branch is preserved in Git at `29fb9b4` and still needs individual re-application. See `docs/audit/MAIN-137-INTEGRATION-REVIEW.md`.
+- **Not acceptance.** Synthetic handler/KV checks only: no real device, OEM transfer, multiple-instance/failover, in-flight replacement or authorized-workbook privacy check was performed.
 ## Deployment designation
 
 The hosting platform calls the Vercel `main` target **production**, and every

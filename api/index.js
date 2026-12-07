@@ -934,6 +934,25 @@ async function releaseSessionLease(username, sessionId, epoch = '') {
   return released;
 }
 
+/* A takeover releases the earlier client's lease before the replacement sign-in
+   can be written, because the lease is taken with NX. If the replacement then
+   loses its compare-and-set (or cannot be reserved), the account must not be
+   left with no owner: an unowned lease lets the *next* ordinary sign-in succeed
+   without a takeover, and the earlier session is still valid, so two browsers
+   would then be usable at once. Restoring the earlier owner's exact lease value
+   keeps the single-client rule intact. The original age is carried back so the
+   person is not told their own session is a "duplicate submission" afterwards. */
+async function restoreSessionLease(username, sessionId, epoch = '', ageMs = null) {
+  if (!sessionId) return false;
+  const key = sessionLeaseKey(username, epoch, sessionId);
+  const restored = (await runKvCommand(['SET', key, sessionId, 'NX', 'EX', String(SESSION_LEASE_SECONDS)])) === 'OK';
+  if (!restored) return false;
+  const at = Number.isFinite(ageMs) && ageMs >= 0 ? Date.now() - ageMs : Date.now();
+  try { await runKvCommand(['SET', key + ':at', String(at), 'EX', String(SESSION_LEASE_SECONDS)]); } catch (_e) {}
+  forgetLeaseCache(username, epoch);
+  return true;
+}
+
 async function ensureSessionLease(sess) {
   const sessionId = sess.sessionId || crypto.createHash('sha256').update(sess.token).digest('base64url');
   if (!sess.sessionId && !await reserveLoginSession(sess.username, sessionId, sess.sessionEpoch)) return null;
@@ -1703,6 +1722,9 @@ function assertAuditSaveCapacity(state) {
 }
 
 async function saveCloudState(state, { ownerRecovery = false, onProgress = null } = {}) {
+  /* A write is committed only by the session that owns the account lease. This
+     runs before any shard, manifest or primary write. */
+  await assertActingSessionOwnsLease();
   // Refuse before any shard, manifest or primary write. The legacy ring must
   // not make room by silently deleting retained audit entries.
   assertAuditSaveCapacity(state);
@@ -3308,10 +3330,10 @@ async function sessionLeaseState(username, epoch) {
   const hit = _leaseCache.get(key);
   if (hit && Date.now() - hit.at < LEASE_CHECK_EVERY_MS) return { known: true, owner: hit.owner };
   try {
-    /* Read through the same conditional-read path the rest of the API uses, so a
-       verified, unchanged lease costs a digest rather than a fresh body - the
-       100-poll byte budget in v6105-kv-bandwidth measures exactly this. */
-    const owner = await readKvPrimaryValue(key);
+    /* Read on the writable primary through the same path the rest of the API
+       uses, so a lagging replica can never report the wrong lease owner. Outside
+       a request context there is no primary-verified read to reuse. */
+    const owner = requestSnapshot.getStore() ? await readKvString(key) : await runKvCommand(['GET', key]);
     /* Only a real owner is cached. "Nobody is signed in" is exactly the answer
        that changes the instant somebody signs in, so caching it would reject a
        fresh session for up to the cache window. */
@@ -3326,6 +3348,54 @@ async function sessionLeaseState(username, epoch) {
 }
 function forgetLeaseCache(username, epoch) {
   try { _leaseCache.delete(sessionLeaseKey(username, epoch)); } catch (_e) {}
+}
+
+/* Remember which session is acting on this request. No KV read happens here: a
+   request that only reads the database pays nothing for this, and a write pays
+   one cached lease check when it is about to commit. */
+function rememberActingSession(sess) {
+  if (!sess || !sess.username || !sess.sessionId) return;
+  const ctx = requestSnapshot.getStore();
+  if (!ctx) return;
+  ctx.acting = {
+    username: String(sess.username).toLowerCase(),
+    epoch: sess.sessionEpoch || '',
+    sessionId: sess.sessionId,
+  };
+}
+/* A write must be committed by the session that currently owns the account's
+   single-client lease. Revocation is what normally retires a superseded session,
+   but revocation is a record in the same database a write is about to replace:
+   if it is missing, stale, or was never written (a takeover that failed after
+   releasing the lease, a provider that lost the write), a session that is no
+   longer the account's owner could still commit. Checking the lease on the
+   writable primary closes that gap for every write that goes through the state
+   save, at the cost of one cached lease read per writing request. Unknown
+   ownership fails closed: the alternative is committing a change on behalf of a
+   session whose ownership could not be established. */
+async function assertActingSessionOwnsLease() {
+  const ctx = requestSnapshot.getStore();
+  const acting = ctx && ctx.acting;
+  if (!acting) return;
+  if (ctx.leaseOwnership === 'verified') return;
+  let lease;
+  try { lease = await sessionLeaseState(acting.username, acting.epoch); }
+  catch (_e) { lease = { known: false, owner: null }; }
+  if (!lease || !lease.known) {
+    throw new CloudStorageError('session_store_unavailable', 'The session could not be verified before saving, so nothing was saved. Retry while connected.');
+  }
+  if (lease.owner === acting.sessionId) { ctx.leaseOwnership = 'verified'; return; }
+  if (!lease.owner) {
+    /* The lease has lapsed or was released without a sign-out (for example an
+       exit release that fired while this window kept working). The still-valid
+       session may take the free lease; exactly one session can win. */
+    let claimed = false;
+    try { claimed = await reserveLoginSession(acting.username, acting.sessionId, acting.epoch); } catch (_e) { claimed = false; }
+    if (claimed) { ctx.leaseOwnership = 'verified'; return; }
+  }
+  const err = new CloudStorageError('session_superseded', 'Another browser now holds this account, so this change was not saved. Keep the work on this device and sign in again.');
+  err.statusCode = 401;
+  throw err;
 }
 
 async function getSession(state, req) {
@@ -3353,6 +3423,7 @@ async function getSession(state, req) {
     /* Refresh mutable authorization attributes from the server-owned account
        records on every request, so an old session cannot retain a demoted role
        or an area assignment that an administrator has revoked. */
+    rememberActingSession({ username, sessionEpoch: s.sessionEpoch || '', sessionId: s.sessionId });
     return {
       token: tok, ...s, username,
       userId: (cred && cred.id) || (user && user.id) || s.userId,
@@ -3378,6 +3449,7 @@ async function getSession(state, req) {
   /* The revocation check above is what retires a superseded session id; nothing
      further is read here, so an unchanged poll still costs one primary check. */
   if (!approvedSessionDevice(state, req, verified.d) || !validTemporarySession(cred, verified.sid, verified.d)) return null;
+  rememberActingSession({ username: verified.u, sessionEpoch: cred.sessionEpoch || '', sessionId: verified.sid || null });
   return {
     token: tok,
     username: verified.u,
@@ -4895,6 +4967,10 @@ async function handleRequest(req, res) {
        A duplicate submission of the same sign-in (inside the grace window) is
        never offered a takeover, so a simultaneous pair still has one winner. */
     let supersededSessionId = null;
+    /* Filled in once the earlier client's lease has actually been released. The
+       values are what a failed takeover needs in order to hand ownership back. */
+    let restorableLease = null;
+    let restoreSupersededLease = async () => false;
     if (!sessionReserved) {
       const age = await sessionLeaseAgeMs(username, cred.sessionEpoch);
       const duplicateSubmission = age !== null && age < LOGIN_DUPLICATE_GRACE_MS;
@@ -4910,8 +4986,14 @@ async function handleRequest(req, res) {
       }
       supersededSessionId = await runKvCommand(['GET', sessionLeaseKey(username, cred.sessionEpoch)]);
       if (supersededSessionId) {
-        try { await releaseSessionLease(username, supersededSessionId, cred.sessionEpoch); } catch (_e) { /* retried below */ }
+        let released = false;
+        try { released = await releaseSessionLease(username, supersededSessionId, cred.sessionEpoch); } catch (_e) { released = false; }
         forgetLeaseCache(username, cred.sessionEpoch);
+        if (released) {
+          const priorSessionId = supersededSessionId;
+          restorableLease = { sessionId: priorSessionId, ageMs: age };
+          restoreSupersededLease = () => restoreSessionLease(username, priorSessionId, cred.sessionEpoch, age);
+        }
         /* Retire the losing session id in the same write as the new sign-in, so the
            earlier window stops working on its very next request without the API
            having to consult the lease on every poll. */
@@ -4920,6 +5002,7 @@ async function handleRequest(req, res) {
       }
       try { sessionReserved = await reserveLoginSession(username, sessionId, cred.sessionEpoch); }
       catch (err) {
+        await restoreSupersededLease().catch(()=>{});
         if (err && err.code === 'kv_quota_exceeded') throw err;
         return sendJson(res, 503, { ok: false, code: 'session_store_unavailable', error: 'Online session security could not be verified. Please try again.' });
       }
@@ -4953,7 +5036,18 @@ async function handleRequest(req, res) {
         'Single-use temporary password redeemed; workspace locked until private-password replacement.', { deviceId:admission.deviceId });
     }
     try { await saveCloudAuthMetadata(state); }
-    catch (error) { await releaseSessionLease(username, sessionId, cred.sessionEpoch).catch(()=>{}); throw error; }
+    catch (error) {
+      /* Nothing of this sign-in was committed, so give the earlier client its
+         lease back. Without this the refused takeover would leave the account
+         unowned and a later ordinary sign-in would be allowed alongside the
+         session that was never actually retired. */
+      await releaseSessionLease(username, sessionId, cred.sessionEpoch).catch(()=>{});
+      const handedBack = await restoreSupersededLease().catch(()=>false);
+      if (restorableLease && !handedBack) {
+        error.message = `${error.message || 'The sign-in could not be saved.'} The earlier session could not be confirmed, so check both browsers before continuing.`;
+      }
+      throw error;
+    }
     mark('auth_metadata_saved');
     if (wantsTiming) {
       stageTimes.totalMs = Date.now() - loginStarted;

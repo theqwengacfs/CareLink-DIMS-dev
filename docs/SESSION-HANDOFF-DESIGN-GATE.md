@@ -28,8 +28,19 @@ previous browser, or close the remaining multi-device and real-device review.
   signed token, preserving the fifteen-minute active-session window without
   rewriting the full cloud snapshot for every heartbeat.
 
+A takeover releases the earlier client's lease before it can reserve its own
+(the lease is taken with `NX`). If the replacement then loses its compare-and-set,
+the earlier owner's exact lease value and age are handed back, so a refused
+takeover cannot leave the account unowned; the error says the earlier session was
+not confirmed. Writes are also fenced: `saveCloudState()` verifies on the
+writable primary that the acting session still owns the account lease before any
+shard, manifest or root write, refuses with `401 session_superseded` when another
+session owns it, re-takes a free or lapsed lease for the still-valid session, and
+fails closed when ownership cannot be read. That check costs one cached lease
+read per writing request.
+
 The executable evidence is deliberately interaction-level, not source-text
-only: `v6/test/session-and-single-client.js` has **54 checks** for conflict,
+only: `v6/test/session-and-single-client.js` has **72 checks** for conflict,
 takeover, explanation, owner-safe release/retry and token renewal. Its
 real-handler revoked-token matrix now denies the retired browser at representative
 active reads, receipts, exports, administrative routes, heartbeat and mutations,
@@ -40,8 +51,13 @@ hide before a state read and return 404; the matrix asserts they cannot become
 successful through a retired token, but does not present that deployment gate as
 authenticated-route proof. `v6/test/signed-session-boundary.mjs`
 has **11 checks** for stateless signed-token HMAC, device binding, live role,
-account and device revocation. Both run in `npm run test:all` against the real
-API handler and its KV contract.
+account and device revocation. The same suite drives both takeover commit orderings behind one-shot primary
+barriers — an earlier window that commits first leaves the account held (and a
+third browser still refused), a takeover that commits first refuses the delayed
+write with `409` and leaves the stored configuration unchanged — and checks the
+write fence: a foreign lease refuses the save with the root unchanged, a read is
+still served, and a free lease is re-taken so the next write succeeds. Both
+suites run in `npm run test:all` against the real API handler and its KV contract.
 
 ## Boundaries that remain open
 
@@ -57,6 +73,13 @@ API handler and its KV contract.
   review still needs to inventory every authenticated command, export and future
   file endpoint for the same revoked-session and scope boundary, and to analyse
   in-flight work across concurrent instances.
+- The write fence does not cover reads, presence heartbeats, lease writes,
+  per-record collection commits, isolated-trial operation batches or the
+  auth-metadata save used during login, beats and logout (the new session
+  deliberately takes the lease as it signs in). The ownership answer is cached
+  for about three seconds, so a superseded session could still commit inside that
+  window, and a failed hand-back or a racing third client can still leave the
+  account unowned.
 - Synthetic success is not acceptance on a Samsung tablet, desktop browser or
   real account. It also is not clinical/privacy approval.
 
@@ -74,6 +97,10 @@ API handler and its KV contract.
 3. Preserve owner-safe behavior for simultaneous takeovers, duplicate logins,
    retries, delayed logout/heartbeat, password changes, provider outages and
    lost acknowledgements. Fail closed if primary ownership cannot be verified.
+   A failed takeover must hand the earlier lease back; a write must not commit
+   for a session that no longer owns the account. Both orderings and the write
+   fence are asserted, but multiple instances, provider failover and requests
+   already in flight at replacement time remain unproven.
 4. Do not promote a best-effort unload beacon into a definitive logout. It must
    not log out on refresh, navigation, back/forward cache, backgrounding or when
    another tab owns the account.

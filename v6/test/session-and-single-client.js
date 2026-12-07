@@ -109,6 +109,9 @@ async function openBrowser(handler) {
 
   /* ---- a second browser signs in: no approval step, no waiting --------- */
   const B = await openBrowser(handler);
+  /* A third, independent browser is used for the losing-takeover ordering so the
+     second browser's conflict state still drives the real takeover below. */
+  const F = await openBrowser(handler);
   ok('the second browser is a different physical device',
     B.__br.getCookie() !== A.__br.getCookie(), 'device cookies matched');
   await B.run(`FORMS.login6(__fd({username:'${ACCOUNT}',password:'${PRIVATE}'}))`);
@@ -119,9 +122,86 @@ async function openBrowser(handler) {
     B.run('Boolean(LOGIN6.conflict && LOGIN6.conflict.username)') === true);
   ok('a takeover is never offered for what looks like a duplicate submission',
     /canTakeover: !duplicateSubmission/.test(API));
-  /* Take the account over deliberately, as the person would by pressing the button. */
-  await B.run('ACTIONS["login-takeover"]()');
+  /* ---- ordering 1: the earlier window wins, so the takeover is refused ---
+     A takeover releases the earlier lease before it can reserve its own. If it
+     then loses the compare-and-set, the account must not be left without an
+     owner: an unowned lease lets the next ordinary sign-in succeed while the
+     earlier session is still valid, which would mean two browsers at once. */
+  const configBeforeTakeover = await (await A.__br.fetch('/api/admin/system-config',
+    { headers: { 'X-CareLink-Session': staleToken } })).json();
+  ok('the held session can read configuration before any takeover',
+    configBeforeTakeover && configBeforeTakeover.config && typeof configBeforeTakeover.config.entryTheme === 'string');
+  const themeForRace = configBeforeTakeover.config.entryTheme === 'clinic' ? 'heritage' : 'clinic';
+  const baseFetch = global.fetch;
+  /* Pause the next primary root compare-and-set so a test can decide which of
+     two concurrent requests commits first. Each barrier resumes exactly once;
+     the wrapper is always removed before the next scenario. */
+  function holdNextRootCommit(){
+    const gate={arrived:false};
+    gate.reached=new Promise(r=>{gate._reached=r;});
+    gate.release=new Promise(r=>{gate.resume=r;});
+    let closed=false;
+    global.fetch=async (input,init={})=>{
+      let cmd;
+      try { cmd=JSON.parse(init.body || 'null'); } catch (_e) { cmd=null; }
+      if(!closed && Array.isArray(cmd) && cmd[0]==='EVAL' && typeof cmd[1]==='string' &&
+         cmd[1].includes('redis.sha1hex') && cmd[1].includes("redis.call('SET'") && cmd[3]==='carelink_cloud_v66'){
+        closed=true; gate.arrived=true; gate._reached(); await gate.release;
+      }
+      return baseFetch(input,init);
+    };
+    return gate;
+  }
+  async function awaitBarrier(gate){
+    let timer;
+    try {
+      await Promise.race([gate.reached,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('synthetic CAS barrier was not reached')),10000);})]);
+    } finally { clearTimeout(timer); }
+  }
+  const writeConfigFor=(browser,token,theme)=>browser.fetch('/api/admin/system-config',{method:'POST',headers:{
+    'X-CareLink-Session':token,'Content-Type':'application/json'},body:JSON.stringify({entryTheme:theme})});
+
+  const firstGate=holdNextRootCommit();
+  const earlyWrite=writeConfigFor(A.__br,staleToken,themeForRace);
+  await awaitBarrier(firstGate);
+  const secondGate=holdNextRootCommit();
+  const refusedTakeover=(async()=>{
+    await F.run(`LOGIN6.takeover=true; FORMS.login6(__fd({username:'${ACCOUNT}',password:'${PRIVATE}'}))`);
+  })();
+  await awaitBarrier(secondGate);
+  firstGate.resume(); const earlyResult=await earlyWrite;
+  secondGate.resume(); await refusedTakeover;
+  global.fetch=baseFetch;
+  ok('the earlier synthetic write commits when it reaches the primary first',earlyResult.status===200,String(earlyResult.status));
+  ok('a takeover that loses that race reports a conflict instead of appearing to succeed',F.run('AUTH.user') === null);
+  ok('the refused takeover is explained to the person',F.run('Boolean(LOGIN6.error)') === true);
+  const stillOwned=await A.run('SYNC._json("api/state",{timeoutMs:8000})');
+  ok('the window that was never actually retired keeps its session',stillOwned.status===200,String(stillOwned.status));
+  const G=await openBrowser(handler);
+  await G.run(`FORMS.login6(__fd({username:'${ACCOUNT}',password:'${PRIVATE}'}))`);
+  ok('a refused takeover leaves the account still held, not silently shared',G.run('AUTH.user') === null &&
+    G.run('Boolean(LOGIN6.conflict)') === true);
+  const settledConfig=await (await A.__br.fetch('/api/admin/system-config',{headers:{'X-CareLink-Session':staleToken}})).json();
+  ok('the earlier window writes the setting the race committed',settledConfig.config.entryTheme===themeForRace);
+
+  /* ---- ordering 2: the takeover wins, so an authorized older write is
+     refused rather than overwriting the new sign-in --------------------- */
+  const nextTheme=themeForRace==='clinic'?'heritage':'clinic';
+  const thirdGate=holdNextRootCommit();
+  const pendingWrite=writeConfigFor(A.__br,staleToken,nextTheme);
+  await awaitBarrier(thirdGate);
+  const takeoverRun=B.run('ACTIONS["login-takeover"]()');
+  await takeoverRun;
+  thirdGate.resume();
+  const delayedWrite=await pendingWrite;
+  global.fetch=baseFetch;
   ok('the takeover signs the new browser in', B.run('Boolean(AUTH.user)') === true);
+  ok('a previously authorized synthetic write cannot overwrite a committed takeover',
+    delayedWrite.status===409,String(delayedWrite.status));
+  const afterConfig=await B.__br.fetch('/api/admin/system-config',{headers:{'X-CareLink-Session':B.run('SYNC.sessionToken')}});
+  const afterConfigBody=await afterConfig.json();
+  ok('the delayed write did not change the synthetic configuration',afterConfig.status===200 &&
+    afterConfigBody.config.entryTheme===themeForRace,String(afterConfigBody.config.entryTheme));
   ok('and needs no administrator approval to get there', B.run('LOGIN6.busy') === false);
 
   /* ---- the older window is retired at once, not in 31 minutes ---------- */
@@ -185,6 +265,61 @@ async function openBrowser(handler) {
   }
   ok('retired-token commands leave the shared snapshot unchanged',
     kv.get('carelink_cloud_v66') === cloudBeforeStaleProbes);
+  /* The mutation probes above deliberately send invalid bodies, so they only
+     show the retired token is stopped before validation. This pair uses a valid,
+     authorized-shape write: the current session's is accepted and the same
+     request with the retired token is refused. This route folds "not signed in"
+     and "not chief" into one 403, so the unchanged root is the load-bearing
+     evidence, not the status. */
+  const liveConfig = await (await B.__br.fetch('/api/admin/system-config',{headers:{'X-CareLink-Session':B.run('SYNC.sessionToken')}})).json();
+  const validTheme = liveConfig.config.entryTheme === 'clinic' ? 'heritage' : 'clinic';
+  const currentValidWrite = await B.__br.fetch('/api/admin/system-config',{method:'POST',
+    headers:{'X-CareLink-Session':B.run('SYNC.sessionToken'),'Content-Type':'application/json'},
+    body:JSON.stringify({entryTheme:validTheme})});
+  ok('the current session can commit a valid configuration change',currentValidWrite.status===200,String(currentValidWrite.status));
+  const rootAfterCurrentWrite = kv.get('carelink_cloud_v66');
+  const retiredValidWrite = await staleRequest('admin/system-config',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:{entryTheme: validTheme === 'clinic' ? 'heritage' : 'clinic'}});
+  ok('a retired session cannot commit a valid configuration change',retiredValidWrite.status===403,String(retiredValidWrite.status));
+  ok('the refused retired write left the synthetic cloud root untouched',kv.get('carelink_cloud_v66') === rootAfterCurrentWrite);
+
+  /* ---- write-side lease fence ------------------------------------------
+     Revocation normally retires a superseded session, but revocation is only a
+     record in the database being written. Here the revocation record is absent
+     and the lease names another owner, which is what a stale replica, a lost
+     revocation write or a takeover that failed after releasing the lease can
+     look like. The write must be refused and the root must not change; a read is
+     still served, which is a documented limitation rather than a guarantee. */
+  const leaseKey = [...kv.store.keys()].find(k => k.startsWith('carelink_account_session_v3_') && !k.endsWith(':at'));
+  ok('the synthetic lease key is present for the fence probe', Boolean(leaseKey));
+  const rootBeforeFence = kv.get('carelink_cloud_v66');
+  const tokenNow = B.run('SYNC.sessionToken');
+  kv.store.set(leaseKey, 'synthetic-foreign-owner');
+  /* The lease answer is cached for a few seconds; this window is a documented
+     bound on how long a superseded session could still commit. */
+  await new Promise(r => setTimeout(r, 3300));
+  const fencedWrite = await B.__br.fetch('/api/admin/system-config',{method:'POST',
+    headers:{'X-CareLink-Session':tokenNow,'Content-Type':'application/json'},
+    body:JSON.stringify({entryTheme:validTheme === 'clinic' ? 'heritage' : 'clinic'})});
+  const fencedBody = await fencedWrite.json();
+  ok('a write is refused while another session owns the account lease',
+    fencedWrite.status === 401 && fencedBody.code === 'session_superseded',
+    `${fencedWrite.status} ${fencedBody.code || ''}`);
+  ok('the fenced write left the synthetic cloud root untouched', kv.get('carelink_cloud_v66') === rootBeforeFence);
+  const readWhileFenced = await B.__br.fetch('/api/state',{headers:{'X-CareLink-Session':tokenNow}});
+  ok('reads are not fenced by lease ownership in this build', readWhileFenced.status === 200, String(readWhileFenced.status));
+  /* A lease that has lapsed or been released without a sign-out may be taken by
+     the still-valid session, so a window that kept working is not stuck. */
+  kv.store.delete(leaseKey); kv.store.delete(leaseKey + ':at');
+  await new Promise(r => setTimeout(r, 3300));
+  const selfHealed = await B.__br.fetch('/api/admin/system-config',{method:'POST',
+    headers:{'X-CareLink-Session':tokenNow,'Content-Type':'application/json'},
+    body:JSON.stringify({entryTheme:validTheme === 'clinic' ? 'heritage' : 'clinic'})});
+  ok('a valid session can take a lease nobody holds instead of being locked out',
+    selfHealed.status === 200, String(selfHealed.status));
+  ok('the reclaimed lease now names a single owner', Boolean(kv.store.get(leaseKey)) &&
+    !String(kv.store.get(leaseKey)).startsWith('synthetic-foreign-owner'));
   /* Workspace-flow routes are disabled in this fixture before the database is
      loaded, intentionally returning a route-hiding 404 even to a valid session.
      This test does not mistake that deployment gate for session enforcement: it
