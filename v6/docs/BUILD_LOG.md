@@ -39,6 +39,29 @@ safe sync/recovery, signed release and real-device accessibility/hardware tests.
 No Android SDK is available in this editing environment, so Gradle compilation
 and installation remain user-side acceptance work.
 
+## v6.11.5i — make Android backup exclusion explicit on every supported policy path
+
+The selected Capacitor wrapper targets SDK 36, but had only the broad
+`android:allowBackup="false"` switch. That is the primary control, yet it left
+no explicit full-backup or Android 12+ cloud/device-transfer exclusion policy
+in the source. The wrapper has no approved encrypted per-account vault,
+offline authorization or recovery path, so WebView/browser state, held work and
+future files must not enter data extraction through a platform-default path.
+
+The manifest now references `@xml/backup_rules` and
+`@xml/data_extraction_rules`. Both rule sets exclude the app, device-encrypted
+and external roots; the latter applies the same exclusions independently to
+`cloud-backup` and `device-transfer`. The containment test now has **12**
+checks: target SDK 36, both manifest resources, the legacy policy, cloud
+backup and device transfer are all pinned alongside the existing backup,
+transport, permission, provider and app-ID checks. Removing the Android 12+
+manifest reference or one device-transfer exclusion fails the named test.
+
+This is source-level defense in depth, not proof of the APK's merged manifest
+or OEM-specific extraction behavior. No Android SDK/Gradle wrapper/device is
+available here. It also does not create encrypted storage, native login, safe
+sync or release approval.
+
 ## v6.11.5h — make the real Android smoke test assert the real app
 
 Review of the selected Capacitor wrapper found that the template instrumentation
