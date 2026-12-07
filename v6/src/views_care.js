@@ -213,28 +213,23 @@ function renderConditions(user){
 
 /* ------------------------------------------------------------------ */
 function renderDelegation(user){
-  if(!RBAC.has(user,'delegation.manage') && !(DELEGATION.forUser(user).length)) return deniedPanel('delegation.manage');
-  const issued = DELEGATION.issuedBy(user);
-  const received = DELEGATION.forUser(user);
-  return `${pageHead('Delegation review','Retained client entries are not verified server grants.')}
-    <div class="alert warn" role="alert"><div><b>Delegation paused</b><span class="small">Legacy records cannot establish approval, authority or server-side revocation. Use the authorized manual process and contact an administrator about access. Entries are preserved for review.</span></div></div>
-    <div class="grid g2">
-      ${card('Authority you have issued', issued.length? table([
-        {label:'Delegate', render:d=>`<b>${esc(userName(d.delegateId))}</b>`},
-        {label:'Responsibilities', render:d=>`<span class="small">${esc(d.caps.map(c=>capLabel(c)).join(', '))}</span>`},
-        {label:'Window', render:d=>`<span class="small">${esc(d.from.slice(0,10))} to ${esc(d.to.slice(0,10))}</span>`},
-        {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':d.status==='expired'?'b-neutral':'b-warn')},
-        {label:'Review', render:d=>'Unverified legacy entry'}
-      ], issued) : emptyState('Nothing issued','Use a delegation to cover planned absence without sharing credentials.','key'))}
-      ${card('Authority delegated to you', received.length? table([
-        {label:'From', render:d=>esc(d.fromName)},
-        {label:'Responsibilities', render:d=>`<span class="small">${esc(d.caps.map(c=>capLabel(c)).join(', '))}</span>`},
-        {label:'Until', render:d=>esc(d.to.slice(0,10))},
-        {label:'Status', render:d=>badge(titleCase(d.status), d.status==='active'?'b-ok':'b-neutral')}
-      ], received) : emptyState('Nothing delegated to you','Your permissions are your own role permissions.','key'))}
-    </div>
-    <div class="note" style="margin-top:14px">${ic('shield',14)}<span>Stored dates and status are not proof of an approved absence or server-enforced access.</span></div>
-  `;
+  const rows = (()=>{ try{ return DELEGATION.list(DB.db, user, new Date().toISOString()); }catch(_e){ return []; } })();
+  const badgeFor = (st) => badge(
+    st==='active'?'Active':st==='draft'?'Awaiting approval':st==='awaiting_reliever'?'Awaiting reliever':st==='approved'?'Approved · not yet in its dates':st==='expired'?'Expired':'Revoked',
+    st==='active'?'b-ok':st==='expired'?'b-neutral':st==='revoked'?'b-crit':'b-warn');
+  return pageHead('Delegation review',
+    'A handover is a dated grant of named duties in named areas: a supervisor approves it, the reliever accepts it, and it ends on its last day or the moment it is revoked.',
+    `<button class="btn btn-sm btn-ghost" data-act="go" data-v="handover">${ic('key',15)} Delegation &amp; role handover</button>`)
+    + card('Delegations you are part of', table([
+      {label:'Covering for',render:d=>`<div class="cellname">${esc(d.absentName||d.absentUsername)}<span class="sm">${esc(d.relieverName||d.relieverUsername)} relieving</span></div>`},
+      {label:'Period',render:d=>`${esc(d.from)} – ${esc(d.to)}`},
+      {label:'Duties',render:d=>`<span class="small">${(d.duties||[]).map(x=>esc(DELEGATION.DUTIES[x]||x)).join('; ')}</span>`},
+      {label:'Areas',render:d=>`<span class="small">${(d.areas||[]).map(a=>esc(areaName(a))).join(', ')}</span>`},
+      {label:'Status',render:d=>badgeFor(d.computedStatus)},
+      {label:'Approved',render:d=>d.approval?`${esc(fmtDate(d.approval.at))}<span class="xs muted"> ${esc(d.approval.byName||d.approval.by)}</span>`:'<span class="muted">Not approved</span>'},
+      {label:'Accepted',render:d=>d.acceptance?`${esc(fmtDate(d.acceptance.at))}<span class="xs muted"> ${esc(d.acceptance.byName||d.acceptance.by)}</span>`:'<span class="muted">Not accepted</span>'},
+    ], rows, {emptyMsg:'No delegations recorded where you are the person on leave, the reliever or the supervisor.'}),
+    {foot:'<span>Capabilities are never delegated. Only the named duties, in the named areas, for the published dates.</span>'});
 }
 
 /* ------------------------------------------------------------------

@@ -14,6 +14,24 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5s — group A: a handover is a dated, bounded grant that can be revoked
+
+### Release notes
+
+- **Delegation is no longer a set of flags.** The old model was a handover packet containing `supervisorApproved: true`, `relieverAccepted: true` and `status: 'active_reliever'`, typed by whoever created it — no date, no named approver, no end that anything enforced, no revocation, and no statement of what was actually handed over. A handover is now a record (`v6/src/delegation.js`) with **named duties** (an allowlist), **named ministry areas**, a **from/to window of at most 60 days**, a **named supervisor**, a **dated approval**, a **dated acceptance by the reliever**, a **dated revocation with a reason**, and an **append-only history**. Capabilities are never delegated: the old capability door returns a refusal that points at this workflow.
+- **The rules that make it bounded.** The reliever cannot be the person on leave or the supervisor; the supervisor cannot be either of them; only the named supervisor or an HR approver may approve; only the reliever may accept; a second approval, acceptance or revocation is refused so the first date stands; a handover may only name areas that are actually the absent person's, so it cannot be used to widen anyone's reach; and a legacy packet grants nothing at all.
+- **Access exists only inside the window.** `RBAC.patientVisible()` now consults active delegations: the reliever — who must already hold `patient.list` in their own role — sees a household only while the delegation is approved, accepted, inside its dates, not revoked, and the household is in a handed-over area. Status is computed from the record and today's date, so an expired delegation stops working overnight without a sweep; a revocation stops it on the next check.
+- **The reliever's screen says so.** A banner on every page names the colleague being covered for, the last day, the supervisor and the areas ("You are covering for … until …: 2 duties in 1 area"), and disappears with the delegation.
+- **The pages are real.** *Delegation & Role Handover* lists the delegations a person is on leave for, relieving, or supervising, with Approve / Accept duties / Revoke actions; *Delegation review* reads the same records; retained legacy packets are shown separately as history that carries no authority.
+
+### Build notes
+
+- **Evidence.** New `v6/test/leave-delegation.js` (44 checks, in `test:all`) drives the real module and pages: every create/approve/accept/revoke refusal, the dated approval and acceptance, expiry before/after the window, the area bound (in-area visible, another area not), the duty bound, the banner text and its presence/absence on the shell, immediate revocation, first-date-wins, the ordered history, a legacy packet granting nothing, capability delegation refused, and the four page actions end to end including the audit entries.
+- **Negative controls, each run and reverted.** Removing the delegation consult from `RBAC.patientVisible()` fails "inside the window, the reliever can see the handed-over household"; removing the revoked check from the computed status fails "revocation takes effect immediately, not at the end date". Both restored, suite re-run green.
+- **Existing tests updated to the stronger behaviour, not weakened.** `v6/test/handover-containment.js` asserted the old "Handover creation and acceptance paused" warning; it now asserts the real workflow page, that legacy packets are labelled *not authority*, and — unchanged — that stale actions and client grants change no stored record and grant no capability.
+- **Also re-validated.** `wiring.js` (every emitted action handled), `views.js` (all renders), `modals.js` (67 paths, 28 report documents), `smoke.js` (25), `v60.js` (175), `v66.js`.
+- **Not acceptance.** No server-side delegation: the record lives in the same database (and, on a hosted installation, the shared document, where the existing write fence applies), so a hostile operator who can rewrite the whole document can also rewrite the grant. Only record visibility is enforced by a duty today; `visits.record`, `support.issue`, `reports.view` and `care.command` are recorded as the scope of the handover and their write paths are not yet gated by them — stated here rather than implied. No real leave, staff or roster data was used.
+
 ## v6.11.5r — group A: a report is preserved with a content hash, and an empty report says it is blank
 
 ### Release notes

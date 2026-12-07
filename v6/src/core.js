@@ -787,15 +787,23 @@ const RBAC = {
   patientVisible(user, patient){
     if(!user) return false;
     if(!this.has(user,'patient.list')) return false;
+    /* A dated, approved, accepted delegation is the only thing besides the
+       person's own role that can widen this, and only inside its window and its
+       named areas. An expired or revoked delegation grants nothing, because
+       DELEGATION recomputes the status from the record and the clock. */
+    const delegated = () => {
+      try{ return typeof DELEGATION!=='undefined' && DELEGATION.patientInScope(DB.db, user, patient); }
+      catch(_e){ return false; }
+    };
     const role = roleObj(user.roleId)||{scope:{}};
     const scope = role.scope||{};
     if(scope.records==='assigned'){
-      return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id);
+      return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id) || delegated();
     }
     if(scope.geo==='global'||scope.crossCounty) return true;
-    if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId);
-    if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId);
-    return false;
+    if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId) || delegated();
+    if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId) || delegated();
+    return delegated();
   },
   patientIds(user){ return new Set((DB.db.patients||[]).filter(p=>this.patientVisible(user,p)).map(p=>p.id)); }
 };

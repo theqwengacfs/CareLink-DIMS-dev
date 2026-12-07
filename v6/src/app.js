@@ -804,6 +804,7 @@ function renderShell(){
     </nav>
 
     <main class="content" id="content" tabindex="-1">
+    ${delegationBannerHTML(user)}
     ${roleHero ? `<div class="shell-role-banner no-print" role="region" aria-label="Role console banner" tabindex="0">${roleHero}</div>` : ''}
       <nav class="cb-quick console-shortcuts no-print" role="navigation" aria-label="Quick console shortcuts">
         ${quickBarItems.map(qi=>`<button class="cb-qbtn ${here(qi.id)?'on':''}" data-act="go" data-v="${esc(qi.id)}" title="${esc(qi.label)}">${ic(qi.icon,14)}<span>${esc(qi.id==='home'?'Home':qi.id==='smartflow'?'Smart QA':qi.id==='monday'?'Monday':qi.id==='messages'?'Messages':qi.label)}</span></button>`).join('')}
@@ -1548,7 +1549,77 @@ const ACTIONS = {
   'care-incident-close':(d)=>openCareIncidentClose(d.id),
   'condition-record':(d)=>openConditionRecord(d.id),
   'condition-confirm':(d)=>{ const r=COND.confirm(AUTH.user,d.id); toast(r.ok?'Diagnosis confirmed':'Cannot confirm', r.ok?'The confirmation is recorded against your name.':r.msg, r.ok?'ok':'err'); render(); },
-  'delegation-issue':()=>toast('Delegation paused','Use the authorized manual process; no grant was issued.','warn'),
+  'delegation-issue':()=>{ try{ closeAllModals(true); }catch(_e){} go('handover'); },
+  'delegation-new':()=>{
+    if(!RBAC.can(AUTH.user,'handover.use').ok) return toast('Not permitted','Your role may not arrange a handover.','err');
+    const people=(DB.db.users||[]).filter(u=>u && u.status==='active');
+    const areas=[...new Set((DB.db.patients||[]).map(p=>p.areaId).filter(Boolean))].sort();
+    openModal({title:'New delegation',wide:true,
+      sub:'A dated, bounded handover: named duties, named areas, a named supervisor, then the reliever accepts.',
+      body:`<form id="delegationForm">
+        ${field('Person going on leave','absentUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        ${field('Reliever','relieverUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        ${field('Supervisor who must approve','supervisorUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        <div class="grid g2">${field('First day','from','date',{required:true})}${field('Last day','to','date',{required:true})}</div>
+        <div class="field"><label>Duties handed over</label>
+          <div style="max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+            ${Object.entries(DELEGATION.DUTIES).map(([k,l])=>`<label class="row" style="gap:9px;padding:5px 4px"><input type="checkbox" name="duties" value="${esc(k)}"><span class="small"><b>${esc(l)}</b><div class="xs muted">${esc(k)}</div></span></label>`).join('')}
+          </div></div>
+        <div class="field"><label>Ministry areas handed over</label>
+          <div style="max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+            ${areas.map(a=>`<label class="row" style="gap:9px;padding:5px 4px"><input type="checkbox" name="areas" value="${esc(a)}"><span class="small">${esc(areaName(a))}</span></label>`).join('')}
+          </div></div>
+        ${field('Note','note','text',{placeholder:'For example: annual leave, 12 to 22 December'})}
+      </form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="delegation-create">Record delegation for approval</button>`});
+  },
+  'delegation-create':()=>{
+    const f=document.querySelector('#delegationForm'); if(!f) return;
+    const d=new FormData(f);
+    const res=DELEGATION.create(DB.db, AUTH.user, {
+      absentUsername:d.get('absentUsername'), relieverUsername:d.get('relieverUsername'),
+      supervisorUsername:d.get('supervisorUsername'), from:d.get('from'), to:d.get('to'),
+      duties:d.getAll('duties'), areas:d.getAll('areas'), note:d.get('note'),
+    });
+    if(!res.ok) return toast('Delegation not recorded', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.created', entity:'delegation', entityId:res.rec.id,
+      detail:`${res.rec.absentUsername} → ${res.rec.relieverUsername}, ${res.rec.from} to ${res.rec.to}`});
+    DB.save(); closeModal(true); render();
+    toast('Delegation recorded','It grants nothing until the supervisor approves it and the reliever accepts it.','warn');
+  },
+  'delegation-approve':(d)=>{
+    const res=DELEGATION.approve(DB.db, AUTH.user, d && d.id);
+    if(!res.ok) return toast('Not approved', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.approved', entity:'delegation', entityId:res.rec.id,
+      detail:`${res.rec.absentUsername} → ${res.rec.relieverUsername}, approved ${res.rec.approval.at.slice(0,10)}`});
+    DB.save(); render(); toast('Handover approved',`Dated approval recorded. The reliever must accept the duties before any access begins.`,'ok');
+  },
+  'delegation-accept':(d)=>{
+    const res=DELEGATION.accept(DB.db, AUTH.user, d && d.id);
+    if(!res.ok) return toast('Not accepted', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.accepted', entity:'delegation', entityId:res.rec.id,
+      detail:`Reliever accepted duties until ${res.rec.to}`});
+    DB.save(); render(); toast('Duties accepted',`The handover is active for its dates only, and can be revoked at any time.`,'ok');
+  },
+  'delegation-revoke':(d)=>{
+    const rec=(DB.db.delegations||[]).find(x=>x && x.id===(d&&d.id));
+    if(!rec) return toast('Delegation unavailable','That record was not found.','err');
+    if(!rec.createdAt || !Array.isArray(rec.history)) return toast('Not revoked','This retained entry is not a dated delegation and grants nothing.','warn');
+    openModal({title:'Revoke this handover',sub:`${rec.absentUsername} → ${rec.relieverUsername}`,
+      body:`<form id="delegationRevokeForm">${field('Reason','reason','textarea',{required:true,placeholder:'Why the handover is ending early'})}</form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="delegation-revoke-confirm" data-id="${esc(rec.id)}">Revoke now</button>`});
+  },
+  'delegation-revoke-confirm':(d)=>{
+    const f=document.querySelector('#delegationRevokeForm');
+    const reason=f?String(new FormData(f).get('reason')||''):'';
+    const res=DELEGATION.revoke(DB.db, AUTH.user, d && d.id, {reason});
+    if(!res.ok) return toast('Not revoked', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.revoked', entity:'delegation', entityId:res.rec.id,
+      detail:`Revoked ${res.rec.revokedAt.slice(0,10)}: ${res.rec.revocation.reason.slice(0,120)}`});
+    DB.save(); closeModal(true); render(); toast('Handover revoked','It takes effect immediately; nothing waits for the end date.','warn');
+  },
   'delegation-revoke':()=>toast('Revocation unavailable','Contact the authorized administrator; this does not change server access.','warn'),
   'pdca-complete':(d)=>openPdcaComplete(d.id, d.day),
   'pdca-extension':(d)=>openPdcaExtension(d.id),
@@ -3182,6 +3253,19 @@ function systemActions(){ return {
     setTimeout(()=>render(),200);
   }
 };}
+
+/* The reliever's screen says, on every page, whose work this is and when the
+   authority ends. A handover that is invisible is one a person forgets they are
+   acting under. */
+function delegationBannerHTML(user){
+  try{
+    const b = (typeof DELEGATION!=='undefined' && DELEGATION.banner) ? DELEGATION.banner(DB.db, user) : null;
+    if(!b) return '';
+    return `<div class="alert info no-print" role="status" data-delegation-banner="true" style="margin-bottom:12px">${ic('key',18)}
+      <div><b>Covering for ${esc(b.coveringFor)} · until ${esc(b.to)}</b>
+      <span class="small">${esc(b.text)} Supervisor: ${esc(b.supervisor)}. Areas: ${b.areas.map(a=>esc(areaName(a))).join(', ')}.</span></div></div>`;
+  }catch(_e){ return ''; }
+}
 
 function reportActions(){ return {
   generate:(d)=>{
