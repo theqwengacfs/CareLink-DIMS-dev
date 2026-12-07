@@ -1,0 +1,174 @@
+/* Admission status must come from a dated episode, not from a form type.
+   These checks drive the real register, the real patient card and the real
+   hospital desk on synthetic records. */
+const assert = require('node:assert/strict');
+const { makeCtx } = require('./dom');
+const { run, nodes } = makeCtx();
+
+let passed = 0;
+const ok = (name, condition, detail) => {
+  assert.ok(condition, name + (detail === undefined ? '' : ` — ${detail}`));
+  passed++;
+  console.log(`  ok  ${name}`);
+};
+
+run('DB.load();DB.seedDemo();DB.db.hospitalEpisodes=[];');
+const NOW = '2026-11-23T09:00:00.000Z';
+const patientId = run(`repo.patientList(DB.db.users.find(u=>u.username==='mcm.kisumu'))[0].id`);
+const as = (username) => run(`AUTH.user=DB.db.users.find(u=>u.username===${JSON.stringify(username)});`);
+const cmd = (name, payload) => run(`EPISODES.command(DB.db,AUTH.user,${JSON.stringify(name)},${JSON.stringify(payload)},{now:${JSON.stringify(NOW)}})`);
+const status = () => run(`EPISODES.categorize(DB.db,${JSON.stringify(patientId)}).status`);
+
+ok('a patient with no episode has an unknown admission status, not "outpatient"', status() === 'unknown');
+ok('and the reason says so plainly',
+  /not current admission status/i.test(run(`EPISODES.categorize(DB.db,${JSON.stringify(patientId)}).reason`)));
+
+/* ---- who may record --------------------------------------------------- */
+as('caregiver.nyalenda');
+let r = cmd('admit', { patientId, facility: 'JOOTRH', admittedAt: '2026-11-20' });
+ok('a caregiver cannot record an admission', r.ok === false && /clinical command authority/i.test(r.msg));
+
+as('mcm.kisumu');
+r = cmd('admit', { patientId, facility: 'JOOTRH', admittedAt: '2026-11-20' });
+ok('an officer with clinical command authority records the admission', r.ok === true);
+ok('the episode is open, dated, named and located',
+  r.rec.status === 'inpatient' && r.rec.admittedAt === '2026-11-20' &&
+  r.rec.facility === 'JOOTRH' && r.rec.admittedBy === run('AUTH.user.id'));
+ok('and its history starts with the admission',
+  r.rec.history.length === 1 && r.rec.history[0].event === 'admitted');
+ok('the patient is now categorised as an inpatient', status() === 'inpatient');
+ok('inpatient-only support is allowed only now',
+  run(`EPISODES.inpatientOnly(DB.db,${JSON.stringify(patientId)}).allowed`) === true);
+
+r = cmd('admit', { patientId, facility: 'JOOTRH', admittedAt: '2026-11-21' });
+ok('a second open admission for the same patient is refused',
+  r.ok === false && /already recorded as an inpatient/i.test(r.msg));
+r = cmd('admit', { patientId: 'no-such-patient', facility: 'JOOTRH' });
+ok('an unknown patient is refused', r.ok === false && /not in the register/i.test(r.msg));
+
+/* ---- scope and dates -------------------------------------------------- */
+as('mcm.homabay');
+r = cmd('admit', { patientId, facility: 'Homa Bay Teaching', admittedAt: '2026-11-20' });
+ok('a patient outside the officer\u2019s scope cannot be admitted', r.ok === false && /outside your scope/i.test(r.msg));
+
+as('mcm.kisumu');
+const other = run(`repo.patientList(AUTH.user).find(p=>p.id!==${JSON.stringify(patientId)}).id`);
+r = cmd('admit', { patientId: other, facility: 'X' });
+ok('a facility that is not named properly is refused', r.ok === false && /Name the facility/i.test(r.msg));
+r = cmd('admit', { patientId: other, facility: 'JOOTRH', admittedAt: '2026-12-01' });
+ok('an admission dated in the future is refused', r.ok === false && /future/i.test(r.msg));
+r = cmd('admit', { patientId: other, facility: 'JOOTRH', admittedAt: '2024-01-01' });
+ok('an episode older than the register window is refused', r.ok === false && /cannot be opened here/i.test(r.msg));
+
+/* ---- discharge -------------------------------------------------------- */
+r = cmd('discharge', { id: run(`EPISODES.open(DB.db,${JSON.stringify(patientId)}).id`), outcome: 'recovered', dischargedAt: '2026-11-19' });
+ok('a discharge before the admission is refused', r.ok === false && /cannot predate/i.test(r.msg));
+r = cmd('discharge', { id: run(`EPISODES.open(DB.db,${JSON.stringify(patientId)}).id`), outcome: 'recovered', dischargedAt: '2026-12-01' });
+ok('a discharge dated in the future is refused', r.ok === false && /future/i.test(r.msg));
+r = cmd('discharge', { id: run(`EPISODES.open(DB.db,${JSON.stringify(patientId)}).id`), dischargedAt: '2026-11-22' });
+ok('a discharge without an outcome is refused', r.ok === false && /how the episode ended/i.test(r.msg));
+r = cmd('discharge', { id: run(`EPISODES.open(DB.db,${JSON.stringify(patientId)}).id`), outcome: 'recovered', dischargedAt: '2026-11-22' });
+ok('the discharge closes the episode with a date and outcome',
+  r.ok === true && r.rec.status === 'discharged' && r.rec.dischargedAt === '2026-11-22' && r.rec.dischargeOutcome === 'recovered');
+ok('the history keeps both events in order',
+  r.rec.history.map((h) => h.event).join(',') === 'admitted,discharged');
+ok('a closed episode leaves the patient recorded as not an inpatient here', status() === 'outpatient');
+ok('inpatient-only support is then refused with a reason',
+  run(`EPISODES.inpatientOnly(DB.db,${JSON.stringify(patientId)}).allowed`) === false &&
+  /recorded as outpatient/i.test(run(`EPISODES.inpatientOnly(DB.db,${JSON.stringify(patientId)}).reason`)));
+r = cmd('discharge', { id: run(`EPISODES.latest(DB.db,${JSON.stringify(patientId)}).id`), outcome: 'recovered', dischargedAt: '2026-11-23' });
+ok('a second discharge of the same episode is refused', r.ok === false && /already closed/i.test(r.msg));
+
+as('caregiver.nyalenda');
+r = cmd('discharge', { id: run(`EPISODES.latest(DB.db,${JSON.stringify(patientId)}).id`), outcome: 'referred', dischargedAt: '2026-11-23' });
+ok('a caregiver cannot close an episode', r.ok === false);
+
+/* ---- cancelling a mistaken admission ---------------------------------- */
+as('mcm.kisumu');
+r = cmd('admit', { patientId, facility: 'JOOTRH', ward: 'Ward 4', admittedAt: '2026-11-22' });
+ok('a new episode can be opened after the previous one closed', r.ok === true);
+const secondId = r.rec.id;
+r = cmd('cancel', { id: secondId, reason: 'no' });
+ok('cancelling needs a stated reason', r.ok === false && /made in error/i.test(r.msg));
+r = cmd('cancel', { id: secondId, reason: 'Recorded against the wrong patient.' });
+ok('a mistaken admission is cancelled and kept as history',
+  r.ok === true && r.rec.status === 'cancelled' && r.rec.history.some((h) => h.event === 'cancelled'));
+ok('a cancelled episode does not count as an inpatient', status() === 'outpatient');
+ok('and a cancelled episode cannot be cancelled twice',
+  cmd('cancel', { id: secondId, reason: 'Again.' }).ok === false);
+
+/* ---- death closes the episode differently ----------------------------- */
+r = cmd('admit', { patientId, facility: 'JOOTRH', admittedAt: '2026-11-22' });
+const thirdId = r.rec.id;
+r = cmd('discharge', { id: thirdId, outcome: 'died', dischargedAt: '2026-11-23' });
+ok('a death is recorded as the episode outcome', r.ok === true && status() === 'deceased');
+ok('and inpatient-only support is refused for a deceased patient',
+  run(`EPISODES.inpatientOnly(DB.db,${JSON.stringify(patientId)}).allowed`) === false);
+
+/* ---- the desk and the patient card ------------------------------------ */
+const deskUser = run(`DB.db.users.find(u=>u.username==='mcm.kisumu')`);
+const desk = run(`EPISODES.desk(DB.db,${'DB.db.users.find(u=>u.username===\'mcm.kisumu\')'})`);
+ok('the desk counts only episodes the reader can see',
+  desk.inpatientCount === 0 && desk.visiblePatients > 0);
+ok('and counts patients with no episode as unknown rather than outpatient',
+  desk.unknownCount >= 1);
+ok('the desk says it is not a ward census', /not a ward census/i.test(desk.note));
+
+const card = run(`EPISODES_UI.patientCard(${'DB.db.users.find(u=>u.username===\'mcm.kisumu\')'},repo.patient(DB.db.users.find(u=>u.username==='mcm.kisumu'),${JSON.stringify(patientId)}))`);
+ok('the patient card states the derived status', /Deceased/.test(card));
+ok('the patient card says the register is not the facility record',
+  /not the facility/.test(card));
+ok('the card offers no admission button while an episode could still be open',
+  !/Record admission/.test(card));
+
+const unknownPatient = run(`repo.patientList(DB.db.users.find(u=>u.username==='mcm.kisumu')).find(p=>!EPISODES.forPatient(DB.db,p.id).length).id`);
+const unknownCard = run(`EPISODES_UI.patientCard(DB.db.users.find(u=>u.username==='mcm.kisumu'),repo.patient(DB.db.users.find(u=>u.username==='mcm.kisumu'),${JSON.stringify(unknownPatient)}))`);
+ok('a patient with no episode shows an unknown status and the honest reason',
+  /Admission status unknown/.test(unknownCard) && /form type or a referral category is not current admission status/i.test(unknownCard));
+ok('and the officer who may admit is offered the admission action', /Record admission/.test(unknownCard));
+const caregiverCard = run(`(()=>{const u=DB.db.users.find(x=>x.username==='caregiver.nyalenda');
+  const p=repo.patientList(u).find(x=>!EPISODES.forPatient(DB.db,x.id).length);
+  return p?EPISODES_UI.patientCard(u,p):'';})()`);
+ok('a caregiver sees the same status and no admission action', /Admission status unknown/.test(caregiverCard) && !/Record admission/.test(caregiverCard));
+
+const ops = run(`contentFor('liaison',{},DB.db.users.find(u=>u.username==='liaison.kisumu'))`);
+ok('the hospital desk page carries the episode summary', /Admission episodes recorded in CareLink/.test(ops));
+ok('and still says form types are not admission status', /Form types are not admission status/i.test(ops));
+
+/* ---- the actions ------------------------------------------------------ */
+run(`globalThis.__fields={};globalThis.__origQS=document.querySelector.bind(document);
+  document.querySelector=(sel)=>{ if(sel==='#root') return __origQS(sel);
+    if(!__fields[sel]) __fields[sel]={value:'',innerHTML:'',dataset:{},children:[],style:{setProperty(){}},
+      classList:{add(){},remove(){},contains(){return false}},appendChild(){},remove(){},focus(){},click(){},
+      addEventListener(){},setAttribute(){},getAttribute(){return null},querySelector(){return null},querySelectorAll(){return[]}};
+    return __fields[sel]; };`);
+const modalText = () => nodes.map((n) => String(n.innerHTML || '')).join('\n');
+
+as('mcm.kisumu');
+run(`ACTIONS['episode-admit-open']({patient:${JSON.stringify(unknownPatient)}})`);
+ok('the admission action opens a dated form', /Record admission/.test(modalText()));
+run(`document.querySelector('#epiPatient').value=${JSON.stringify(unknownPatient)};
+  document.querySelector('#epiFacility').value='JOOTRH';
+  document.querySelector('#epiWard').value='Ward 2';
+  document.querySelector('#epiAdmittedAt').value='2026-11-22';`);
+const auditBefore = run('(DB.db.audit||[]).length');
+run(`ACTIONS['episode-admit-save']()`);
+ok('the action records the episode through the register',
+  run(`EPISODES.open(DB.db,${JSON.stringify(unknownPatient)}).facility`) === 'JOOTRH');
+ok('and the admission is audited', run('(DB.db.audit||[]).length') === auditBefore + 1 &&
+  /episode\.admitted/.test(run('JSON.stringify(DB.db.audit.slice(-1))')));
+
+const openId = run(`EPISODES.open(DB.db,${JSON.stringify(unknownPatient)}).id`);
+run(`ACTIONS['episode-discharge-open']({id:${JSON.stringify(openId)},patient:${JSON.stringify(unknownPatient)}})`);
+ok('the discharge action opens its form', /Record discharge/.test(modalText()));
+run(`document.querySelector('#epiId').value=${JSON.stringify(openId)};
+  document.querySelector('#epiDischargedAt').value='2026-11-23';
+  document.querySelector('#epiOutcome').value='referred';
+  document.querySelector('#epiNote').value='Referred to KCRH.';`);
+run(`ACTIONS['episode-discharge-save']()`);
+ok('the action closes the episode with its outcome',
+  run(`EPISODES.latest(DB.db,${JSON.stringify(unknownPatient)}).status`) === 'discharged' &&
+  run(`EPISODES.latest(DB.db,${JSON.stringify(unknownPatient)}).dischargeOutcome`) === 'referred');
+ok('and the discharge is audited', /episode\.discharged/.test(run('JSON.stringify(DB.db.audit.slice(-1))')));
+
+console.log(`hospital-episodes: ${passed} checks passed`);

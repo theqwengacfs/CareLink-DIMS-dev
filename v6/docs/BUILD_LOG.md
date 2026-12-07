@@ -14,6 +14,22 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5w — group A: admission status is a dated episode, not a form type
+
+### Release notes
+
+- **The hospital desk no longer says "unavailable" and no longer implies a form type is a bed.** There is now an admission episode register (`v6/src/episodes.js`): admitted on a date, at a named facility and ward, by a named officer; closed on a date with an outcome (recovered, referred, left against advice, died, other); or cancelled with a reason when the record was made in error. Every change appends to an ordered history.
+- **Status is derived, never stored.** `categorize()` answers `inpatient` (an episode is open), `outpatient` (a closed episode exists and nothing is open), `deceased` (the last episode ended in death) or **`unknown`** — and `unknown` is the answer whenever there is no episode at all. A submitted `hospital_inpatient` or `hospital_outpatient` form is now labelled on the page as a historical form type, not admission status.
+- **Inpatient-only support has one gate.** `inpatientOnly()` returns allowed only while an episode is open; every other case returns a refusal with a reason. Nothing in the register can be read as proof that a patient is physically in a bed, and the desk says its counts are not a ward census.
+- **Recording is narrow on purpose.** Admitting needs `care.manage`, discharging needs `patient.discharge.approve`, both require the patient to be visible to the officer, and both are refused for a future date, a discharge before the admission, a second open admission, a second discharge, and an episode older than 400 days. A first discharge is not reopened; a mistake is corrected by a new episode or a cancellation.
+
+### Build notes
+
+- **Evidence.** New `v6/src/episodes.js` and `v6/test/hospital-episodes.js` (47 checks, in `test:all`): unknown-vs-outpatient for a patient with no episode, caregiver refused an admission, MCM records one with dates/names/history, inpatient-only allowed only then, a second open admission refused, unknown patient and unnamed facility refused, out-of-county refused, future and over-age admissions refused, discharge before admission / in the future / without an outcome refused, the closing discharge leaving the patient recorded as not an inpatient, a second discharge refused, a caregiver unable to close an episode, cancellation with a reason and its history, cancellation not repeatable, death recorded as an outcome, the desk's visible-only counts and unknown count, the patient card for a deceased patient (no admission action), an unknown patient (action offered to the MCM, not to a caregiver), the hospital desk page carrying the summary and the form-type warning, and the two actions end to end with audit entries.
+- **Negative controls, each run and reverted.** Removing the open-episode check fails "a second open admission for the same patient is refused"; making a missing episode read as `outpatient` fails "a patient with no episode has an unknown admission status". Both restored, suite re-run green.
+- **Also re-validated.** `views.js` (all renders), `wiring.js` (219 emitted controls, including the new episode actions), `dev-restore-safety.cjs` with `hospitalEpisodes` added to the record restore set.
+- **Not acceptance.** This is CareLink's register, not the hospital's: it cannot read the facility system and cannot prove a bed. The `programAdmissions` (foundation-supported hospitalization) record is untouched and is still the MCM's support record, not admission status. Nothing yet blocks food-bag or support issuance automatically — `inpatientOnly()` is the gate a caller must use, and the existing issuance paths have not been rewired to it in this increment. No real admission data was used.
+
 ## v6.11.5v — group A: the Monday meeting tracks each department's update, and only a chair decides it
 
 ### Release notes

@@ -97,7 +97,8 @@ function renderLiaison(user){
       ${kpi('Caregiver clinic feedback', num(unacked.length), `${feedbackItems.length} total MOPC/GOPC/Physio notes`, unacked.length?'info':'ok','send')}
       ${kpi('Completed', num(mine.filter(r=>['reconciled','closed'].includes(r.status)).length),'Reconciled or closed','ok','check')}
     </div>
-    <div class="alert warn" role="alert" style="margin-bottom:14px">${ic('info',15)}<div><b>Current admission status unavailable</b><span class="small">Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types, not confirmation of current admission or discharge. The same patient may appear in both. Check the current facility record before providing inpatient-only support.</span></div></div>
+    ${typeof EPISODES_UI!=='undefined' ? EPISODES_UI.desk(user) : ''}
+    <div class="alert warn" role="alert" style="margin-bottom:14px">${ic('info',15)}<div><b>Form types are not admission status</b><span class="small">Inpatient and outpatient sections below show submitted or verified forms for patients with assignments visible to you. They are historical form types: the same patient may appear in both. Inpatient-only support is issued only while an admission episode is open above; otherwise check the current facility record.</span></div></div>
     <div class="grid g2" style="margin-bottom:16px">
       ${formSection('hospital_inpatient','Recorded inpatient forms')}
       ${formSection('hospital_outpatient','Recorded outpatient forms')}

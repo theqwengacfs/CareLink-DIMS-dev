@@ -24,7 +24,7 @@ const BACKUP = {
     'concerns','pdcas','pdcaDiscussions','referralEntities','employees','leaveRequests','welfareContributions',
     'welfareActivities','vehicles','trips','targets','accountRequests','patientConditions',
     'careBeds','careResidents','careLogs','careIncidents','delegations','reports','notifications',
-    'mondayDepartmentUpdates','mondaySittingMinutes'],
+    'mondayDepartmentUpdates','mondaySittingMinutes','hospitalEpisodes'],
   REQUIRED: ['patients','visits','requests','transactions','settings','users','audit'],
 
   counts(db){
