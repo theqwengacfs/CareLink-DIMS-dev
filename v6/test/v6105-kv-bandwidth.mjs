@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { dispatchWithDeviceCookie } from './device-cookies.cjs';
-import { isSnapshotRead, conditionalPrimaryRead } from './kv-primary-read.cjs';
+import { isSnapshotRead, isLeaseRead, conditionalPrimaryRead } from './kv-primary-read.cjs';
 
 const ROOT = 'carelink_cloud_v66';
 const kv = new Map(), secondary = new Map();
@@ -212,7 +212,12 @@ await check('a quota refusal of a large CAS write is terminal, never a reason to
   refusal={writeOnly:true,status:403,error:'ERR This database has reached current Fixed plan limits.'};traffic=[];
   r=await api('state',{method:'PUT',token,body:{patches:[{c:'personalPrefs',id:large.creds['chief.admin'].id,set:{wtheme:'foundation'}}]}});
   assert.equal(r.status,503);assert.equal(r.body.code,'kv_quota_exceeded');assert.match(r.body.error,/refused the write/);
-  const writes=traffic.filter(t=>t.command && !isSnapshotRead(t.command[1]));
+  /* Name the one lease check explicitly: a writing request now verifies that its
+     session still owns the account before the commit. */
+  const leaseReads=traffic.filter(t=>t.command && isLeaseRead(t.command[1],t.command[3]));
+  assert.ok(leaseReads.length<=1,'at most one lease check per writing request, got '+leaseReads.length);
+  const writes=traffic.filter(t=>t.command && !isSnapshotRead(t.command[1]) &&
+    !isLeaseRead(t.command[1],t.command[3]));
   assert.equal(writes.length,1);assert.ok(writes[0].requestBytes>900*1024,'exercise the old large-write shard fallback');
   assert.ok(!traffic.some(t=>t.path.startsWith('/set/')));assert.equal(kv.get(ROOT),prior);
   refusal=null;kv.set(ROOT,original);__resetCloudCachesForTests();

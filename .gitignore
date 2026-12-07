@@ -53,7 +53,6 @@ native-android/.idea/
 
 # Local visual previews rendered by tools/preview-v6110.cjs (generated, not shipped).
 .preview/
-
 # IDE project state belongs to the developer's workstation, not the application.
 /.idea/
 /android/.idea/
