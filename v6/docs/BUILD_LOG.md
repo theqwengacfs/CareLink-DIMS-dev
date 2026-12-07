@@ -14,6 +14,21 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5t — group A: public statistics survive differencing, not just small cells
+
+### Release notes
+
+- **A withheld figure cannot be recovered by subtraction.** `GET /api/public/statistics` now computes each figure from the register and puts it through three rules: a count of fewer than **five people** is never published; a **breakdown that has to hide one cell is withheld in full**, so a large county beside a small one cannot be subtracted to recover the small one; and a **total is never published beside a breakdown of the same people**. Period-over-period differences are not published at all, because two large released totals can still difference down to a handful of people.
+- **A review cannot make a small cell publishable.** Publication still requires a named reviewer, a date and a stated basis per figure, and the Foundation still decides whether anything is released — the default remains *withheld*. When a figure is released, its value is returned with `reviewedBy`, `reviewedAt` and `basis`; when it is below the floor, the value stays `null` even though the review is recorded.
+- **The payload states its own rules.** Every response carries `suppressionFloor`, `complementary.applied`, the complementary rule in words, `timeSeriesDeltasPublished: false`, the county breakdown's release state and the reason it was withheld or omitted, and `generatedAt`. No patient identifier, name or record is read or returned — only counts.
+
+### Build notes
+
+- **Evidence.** New `api/public-statistics.mjs` (pure, testable) and `v6/test/public-statistics-suppression.mjs` (27 checks, in `test:all`): floor at four/five, a counted zero versus a small cell, an uncountable value, one-small-cell breakdown withheld in full with the large cell suppressed too, two small cells hiding each other, all-large breakdown published, all-small breakdown showing nothing, no-review default, a released figure with reviewer/date/basis, an unreleased figure in the same response, a review that cannot release a small cell, a released county breakdown without its total, a mixed breakdown withheld with its reason, and the live endpoint (anonymous, then against a synthetic installation) including that no identifier appears.
+- **Negative controls, each run and reverted.** Making the complementary rule publish the large cell fails "a breakdown holding one small cell is withheld in full" (`[100,null]`); letting a release override primary suppression fails "a review cannot make a small cell publishable". Both restored and re-run green.
+- **Also re-validated.** `v6/test/public-statistics-governance.js` still passes unchanged: with no release, nothing is published and no static marketing number is printed.
+- **Not acceptance.** The publication policy itself — what may be released and by whom — remains the Foundation's decision and is not made here; the mechanism is safe-by-default and unreleased. The floor is a single global number, not a per-figure policy, and there is no k-anonymity across combinations of breakdowns (two different released breakdowns could still combine); the county breakdown is the only partition implemented, and it is withheld when mixed. Counts are synthetic.
+
 ## v6.11.5s — group A: a handover is a dated, bounded grant that can be revoked
 
 ### Release notes

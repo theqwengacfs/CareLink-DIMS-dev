@@ -23,6 +23,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
 import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,cancelWorkspaceFlow} from './workspace-flows.mjs';
+import {computePublicStatistics} from './public-statistics.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
 import careWorkflow from '../v6/src/care_workflow.js';
@@ -4432,14 +4433,13 @@ async function handleRequest(req, res) {
      Do not return hidden counts, suppression reasons, register size or stale
      labels to an anonymous caller while governance is being designed. */
   if (route === 'public/statistics' && method === 'GET') {
-    const figures = {};
-    for (const key of ['patientsDischargedHealthy','activeCaseload','homeVisitsThisYear',
-      'countiesServed','ministryAreasServed','departmentsOperating']) {
-      figures[key] = {value:null, suppressed:false, publishable:false,
-        reason:'Public statistics are unavailable pending provenance and publication review.'};
-    }
-    return sendJson(res, 200, {ok:true, source:'withheld', registerSize:null, figures,
-      note:'Public statistics are unavailable pending provenance, privacy and publication review.'});
+    /* The figures are computed from the register, then put through primary
+       suppression, complementary suppression and named review. Nothing here is
+       published unless a named reviewer released that exact figure, and a
+       release cannot make a small cell publishable. Whether anything is
+       released at all remains the Foundation's decision. */
+    const stats = computePublicStatistics({ db: state.db || {} }, { now: nowISO() });
+    return sendJson(res, 200, stats);
   }
 
   if (route === 'public/status' && method === 'GET') {
