@@ -14,6 +14,22 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5ad — item 8: an admission ledger, so a closed episode is still answerable
+
+### Release notes
+
+- **The desk could answer one question and not the next.** The hospital desk lists the episodes that are **open now**. Once an episode closed, the only place its officer, outcome or cancellation reason existed was the patient card, one patient at a time — so "who discharged this patient, when, with what outcome, and who recorded the admission that was later cancelled" had no answer at the desk that asks it. The register gained a ledger: every episode the reader may see, newest admission first, with facility and ward, the admitting date and officer, how each one ended, and the days it lasted.
+- **A cancelled admission stays cancelled.** The register distinguishes three endings — still open, discharged with an outcome, and cancelled because the record was made in error — and the ledger refuses to collapse them: a cancelled row reads **"Cancelled, not discharged"** with the officer and the stated reason, never an outcome. That distinction is the whole point of keeping the cancellation, and it is asserted by name.
+- **Reads stay on patient visibility.** The ledger is filtered by `RBAC.patientVisible` per patient, exactly like the desk and the patient card, so an episode whose patient is outside the officer's county or area does not appear even when the episode's own fields name a facility the officer recognises. Patients with no episode at all are counted separately and described as unknown, not as outpatients.
+- **It says what it is not.** The card repeats that this is CareLink's record of admissions and not the facility's, that a patient absent from it may still be in a bed, and it foots its own counts (open · discharged · cancelled · visible patients with no episode) and states whether it is showing all of them or the most recent N.
+
+### Build notes
+
+- **Evidence.** `v6/test/hospital-episodes.js` 56 → **74 checks**. New coverage: the ledger lists exactly the in-scope episodes; counts open/discharged/cancelled; orders by admission date; a closed row carries outcome, date, officer and the four days it lasted; an open row counts its days so far against a stated date; a cancelled row keeps its reason and has no outcome; a limit shows the most recent rows and the true total; the rendered card labels the cancellation, foots the counts and repeats the limits; the hospital desk page carries the ledger beside the open-episode summary; an episode for a synthetic third-county patient is absent, and a second role's ledger shows only what it may see.
+- **Negative controls, each run and reverted.** Resolving patients without `RBAC.patientVisible` fails *"the ledger lists every episode in the reader's scope"* with 4 rows where 3 are expected. Rendering the cancelled row through the discharge branch fails *"a cancelled admission is labelled cancelled on the page, never discharged"*. Removing the card from the hospital desk fails *"the hospital desk page carries the ledger beside the open-episode summary"*. All three exit 1.
+- **Also re-validated.** `views.js` (5,154 renders), `wiring.js`, `clinical-ui.js` (31 policy groups), `v61.js` (616).
+- **Still open.** This is a screen over CareLink's own record; it is not the hospital's, cannot prove anybody is in a bed, and does not read a facility system. Whether a discharge outcome is clinically correct, whether a cancellation was justified, and whether the two-role seating for recording and closing is the right one remain reviewers' decisions. No real admission, facility record, account or device was used.
+
 ## v6.11.5ac — item 22: the permission catalogue was writable by the accounts it governs
 
 ### Release notes
