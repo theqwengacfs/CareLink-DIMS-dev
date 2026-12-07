@@ -14,6 +14,31 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5g — contain the Capacitor wrapper before it contains data
+
+The Foundation-selected Android project is `android/`, the Capacitor wrapper —
+not the separate Kotlin preview. Its manifest left `android:allowBackup` at the
+Android template default of `true`. That can copy WebView/browser cache or held
+work into a device/cloud transfer precisely while native identity, encrypted
+offline storage and safe sync are still unbuilt.
+
+The application now explicitly sets **`android:allowBackup="false"`** and
+**`android:usesCleartextTraffic="false"`**. The new
+`v6/test/capacitor-android-containment.js` (7 checks, in `test:all`) also pins
+the minimal current Android surface: bundled public assets, Internet-only
+permission, non-exported app-ID-scoped FileProvider, and no Capacitor debug
+server/cleartext-navigation escape hatch. Re-enabling backup fails *"Android
+backup is explicitly disabled rather than left to a platform default"*; removing
+the cleartext restriction fails *"the wrapper explicitly refuses cleartext HTTP
+transport"*.
+
+This is deliberate containment, **not** a claim of Android readiness. The
+wrapper still needs native authentication, reviewed cross-origin transport,
+managed-device/trusted-time offline authorization, encrypted scoped storage,
+safe sync/recovery, signed release and real-device accessibility/hardware tests.
+No Android SDK is available in this editing environment, so Gradle compilation
+and installation remain user-side acceptance work.
+
 ## v6.11.5f — resolve the dependency advisory; make the open gates truthful
 
 **Dependency evidence.** Both `npm audit --omit=dev` and the full audit found

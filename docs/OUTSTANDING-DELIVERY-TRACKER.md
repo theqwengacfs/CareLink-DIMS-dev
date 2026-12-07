@@ -46,7 +46,7 @@ This tracker records known outstanding work; it is **not** proof of completion, 
 | # | Needs | Note |
 |---|---|---|
 | 13 | Real-patient data completeness verification | Must run through the approved private process; never in this repository. `v6/tools/verify_no_patient_data.py` guards the repo side. |
-| 14 | Independent review and device test of the user's **Capacitor `android/`** build | Native authentication, offline security, a reproducible signed build and device acceptance remain open; `native-android/` is a separate project, not a substitute. |
+| 14 | Independent review and device test of the user's **Capacitor `android/`** build | The wrapper now disables Android backup and cleartext HTTP (seven static containment checks), but native authentication, offline security, a reproducible signed build and device acceptance remain open; `native-android/` is a separate project, not a substitute. |
 
 ## Safety and release rules
 
