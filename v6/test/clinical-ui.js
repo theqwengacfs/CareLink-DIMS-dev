@@ -449,10 +449,15 @@ check('focal desk separates accessible inpatient and outpatient forms without in
     {id:'synthetic-draft-in',kind:'hospital_inpatient',patientId:'synthetic-assigned',status:'draft',visitDate:'2028-03-01'},
     {id:'synthetic-hidden-form',kind:'hospital_inpatient',patientId:'synthetic-other',status:'verified',visitDate:'2028-01-01'}];`);
  const html=r('renderLiaison(AUTH.user)');
- assert.match(html,/Current admission status unavailable/);
+ /* The desk no longer says "unavailable": it names the episodes recorded in
+    CareLink, counts the patients whose status is unknown, and still refuses to
+    treat a form type as admission status. */
+ assert.match(html,/Admission episodes recorded in CareLink/);
+ assert.match(html,/Admission status is <b>unknown<\/b>|admission status is <b>unknown<\/b>/);
+ assert.match(html,/not admission status/);
  assert.match(html,/Recorded inpatient forms/);assert.match(html,/Recorded outpatient forms/);
  assert.match(html,/synthetic-in/);assert.match(html,/synthetic-out/);assert.doesNotMatch(html,/synthetic-draft-in|synthetic-hidden-form|Synthetic unassigned patient/);
- assert.match(html,/not confirmation of current admission or discharge/);
+ assert.match(html,/historical form types/);
 });
 
 check('legacy finance and budget views warn before unverified amounts are relied on',()=>{
