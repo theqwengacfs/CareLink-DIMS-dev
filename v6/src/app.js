@@ -3322,16 +3322,23 @@ function reportActions(){ return {
   'export-report':(d)=>{
     const r=REPORTS.archive(AUTH.user,{}).find(x=>x.id===d.id);
     if(!r) return toast('Report unavailable','This report is not available in your authorised archive.','err');
+    /* This CSV is computed from current records, so it is labelled as such in
+       its own rows and in its name: a file carrying the issued report's period
+       in its name must not be mistaken for the figures that were issued, which
+       are in the preserved document only. */
+    const basis='Current data at '+new Date().toISOString().slice(0,10)+' — not the issued report (v'+r.version+', '+(r.periodKey||'')+')';
     if(r.type==='patient_figures'){
       const f=REPORTS.patientFigures(AUTH.user,{countyId:r.countyId==='all'?'all':r.countyId});
-      const csv=toCSV(f.byArea,[{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
+      const csv=toCSV(f.byArea,[{label:'Basis',get:()=>basis},{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
         {label:'Active',get:x=>x.active},{label:'New',get:x=>x.newEnrol},{label:'Discharged',get:x=>x.discharged},
         {label:'Follow-up',get:x=>x.followup},{label:'Requests',get:x=>x.requests}]);
-      download('LOMAMO-patient-figures-'+r.periodKey+'.csv',csv);
+      download('LOMAMO-patient-figures-'+r.periodKey+'-current-'+new Date().toISOString().slice(0,10)+'.csv',csv);
     } else {
-      download('LOMAMO-'+r.type+'-'+r.periodKey+'.csv',toCSV([{title:r.title,period:r.periodKey,version:r.version}],[{label:'Report',key:'title'},{label:'Period',key:'period'},{label:'Version',key:'version'}]));
+      download('LOMAMO-'+r.type+'-'+r.periodKey+'-current.csv',
+        toCSV([{title:r.title,period:r.periodKey,version:r.version,basis}],
+          [{label:'Basis',key:'basis'},{label:'Report',key:'title'},{label:'Period',key:'period'},{label:'Version',key:'version'}]));
     }
-    AUDIT.append({actor:AUTH.user.id,action:'report.exported',entity:'report',entityId:r.id,detail:r.title});
+    AUDIT.append({actor:AUTH.user.id,action:'report.exported',entity:'report',entityId:r.id,detail:r.title+' · CSV of current data, not the issued figures'});
     DB.save();
   },
   'export-patients':()=>{
