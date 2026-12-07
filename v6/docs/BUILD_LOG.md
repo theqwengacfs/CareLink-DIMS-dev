@@ -14,6 +14,40 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5d — a signed token is not authority
+
+**The work.** A normal CareLink session is intentionally a small HMAC-signed
+token. It avoids rewriting the shared cloud snapshot on every poll and lets an
+immediate request survive the short interval before an Upstash replica has its
+new session row. The token necessarily contains the role, county and device ID
+that were true *at login*. That makes it a potential stale-authority trap.
+
+### `v6/test/signed-session-boundary.mjs` (11 checks)
+
+This is a real `api/index.js` handler behind the normal KV contract, not a
+regex test. It commissions one Chief, logs it in, then deliberately works with
+the issued signed token **without a stored `state.sessions[token]` row** — the
+stateless/replica-lag branch itself. It proves:
+
+- changing one token character invalidates the HMAC;
+- copying the token to another browser without its HttpOnly same-origin device
+  cookie is refused;
+- a token minted as **Chief** reports the **current** `finance` role after the
+  server demotes that account, and cannot read the Chief device console;
+- revoking its browser ends it immediately; and
+- revoking its account ends it immediately.
+
+Three controls make this more than a happy-path exercise: removing the
+fallback device-proof check fails *"a copied token without its HttpOnly device
+proof is refused"*; using the role embedded in the token fails *"a stateless
+signed token takes its role from current server credentials"*; and ignoring
+current credential revocation fails *"account revocation stops the stateless
+signed token immediately"*.
+
+The important distinction: a signature proves that **the server minted the
+token**. It does *not* prove the old role, device approval or account status is
+still authorised. Those are looked up afresh on every request.
+
 ## v6.11.5c — pin the demo-entry lock
 
 **The work.** `demoEntryBlocked()` is what six separate call sites in the client
