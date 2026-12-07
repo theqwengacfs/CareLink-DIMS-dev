@@ -14,6 +14,22 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5e — the activity beat really renews the browser token
+
+**The boundary.** A stateless signed session expires fifteen minutes after its
+issued-at time. `POST /api/session/beat` deliberately returns a replacement
+HMAC token rather than writing the multi-megabyte cloud snapshot just to extend
+an active person's timer. That works only when the browser installs the returned
+token. If it silently discards it, a person actively working can be signed out
+at the old token's boundary despite a visible successful heartbeat.
+
+`v6/test/session-and-single-client.js` now drives two real browser contexts
+through the real handler and asserts that the arriving window's beat returns
+**900 seconds**, replaces its stored `s1.*` token with a distinct one, and can
+make the next authenticated state request using that installed token. The suite
+is now **37 checks**. A control that discards only `r.body.token` inside
+`SYNC.beat()` fails *"the client installs the server-issued replacement token"*.
+
 ## v6.11.5d — a signed token is not authority
 
 **The work.** A normal CareLink session is intentionally a small HMAC-signed
