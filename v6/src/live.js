@@ -196,7 +196,12 @@ const LIVE = {
       ? SYNC.unconfirmedOutbox() : true);
   },
   label(){
-    if(this.unconfirmedWork()) return 'Work unconfirmed';
+    if(this.unconfirmedWork()){
+      /* A refused row is a definite answer, not an unknown one: the clinic has
+         to be told to correct it, not to wait for a receipt. */
+      const refused = typeof SYNC!=='undefined' && typeof SYNC.refusedWork==='function' ? SYNC.refusedWork() : 0;
+      return refused > 0 ? 'Changes refused · not saved' : 'Work unconfirmed';
+    }
     return ({
       off:'Live update off', live:'Live', connecting:'Connecting', waiting:'Reconnecting', device:'This device only',
       holding:'Update waiting', paused:'Live update paused'

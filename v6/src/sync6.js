@@ -123,6 +123,10 @@ const SYNC = {
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
   outboxReadRisk(){ const status=this.readOutbox().status; return status==='unavailable' || status==='invalid'; },
   unconfirmedOutbox(){ return Boolean(this._outboxStorageFailed || this._unknownPushOutcome) || this.transitionReviewPending() || this.readOutbox().status!=='absent'; },
+  /* Refused rows are a definite answer from the server: they were not applied.
+     They are unsaved work, not an unknown outcome, and the two must not read
+     alike - one is fixed by correcting the row, the other by checking a receipt. */
+  refusedWork(){ return Number(this._refusedRows)||0; },
   hasPendingLocal(){
     if(typeof APPX !== 'undefined' && APPX.dirty) return true;
     // An uninitialized shadow does not prove the initial loaded workspace is a
@@ -153,6 +157,53 @@ const SYNC = {
     if(this._transitionWorkPending)return true;
     try{ return sessionStorage.getItem(SYNC_TRANSITION_KEY)!==null; }
     catch(_e){ return false; }
+  },
+  /* Clearing the review is a decision, not a shrug: it is only ever called when
+     what the flag protected is either confirmed or absent. */
+  clearTransitionReview(){
+    this._transitionWorkPending=false;
+    try{ sessionStorage.removeItem(SYNC_TRANSITION_KEY); }catch(_e){}
+    this._transitionClearedAt=new Date().toISOString();
+  },
+  /* Whose work this page is holding. Used only to let that same person sign
+     back in to finish their own save; never as a claim about anyone else. */
+  pageWorkOwner(){
+    try{ if(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.username) return String(AUTH.user.username).toLowerCase(); }catch(_e){}
+    try{ if(typeof DB!=='undefined' && DB.db && DB.db.meta && DB.db.meta.snapshotOwner) return String(DB.db.meta.snapshotOwner).toLowerCase(); }catch(_e){}
+    return '';
+  },
+  /* Held work can cross a sign-in only if it is durably in a readable box. Work
+     that exists only in this page cannot be carried, and is not pretended to. */
+  heldWorkResumable(){
+    if(this._outboxStorageFailed || this._outboxBlocked) return false;
+    const read=this.readOutbox();
+    return Boolean(read.status==='available' && read.box && Array.isArray(read.box.patches) && read.box.patches.length);
+  },
+  /* A review flag is worth blocking on only while it protects something: a held
+     box, or work that exists only in this page. With neither it is a leftover
+     from a session that has ended, and leaving it would close every account in
+     this tab for as long as the tab lives - which is what happened. */
+  resolveStaleTransition(){
+    if(!this.transitionReviewPending()) return false;
+    if(this._inflight || this._outboxStorageFailed || this._outboxBlocked) return false;
+    const box=this.loadOutbox();
+    const held=box && Array.isArray(box.patches) ? box.patches.length : 0;
+    /* Work the server already answered is not an unknown outcome: it was
+       refused, so no receipt can exist and nothing about its fate is open. */
+    if(held && box.refused===true){
+      this.clearTransitionReview();
+      this.transitionNotice=`${held} change${held===1?' from an earlier session is':'s from an earlier session are'} still held in this browser and ${held===1?'was':'were'} not applied by the shared source. Nothing was discarded; sign in and save deliberately.`;
+      return true;
+    }
+    if(held) return false;
+    if(this.hasPendingLocal()) return false;
+    this.clearTransitionReview();
+    /* Clearing it is not the same as saying the work was saved. A page that
+       closed with unconfirmed edits has already lost them from this browser
+       when no box holds them, and the person is told that once, plainly,
+       instead of being locked out of every account for the life of the tab. */
+    this.transitionNotice='Earlier unsaved work from this browser was not confirmed on the shared source and could not be recovered after the page reloaded. Nothing was saved on its behalf; check the records you were editing.';
+    return true;
   },
   protectSessionTransition(){
     if(this.transitionWorkAtRisk()) this.markTransitionReview();
@@ -237,7 +288,7 @@ const SYNC = {
          the save. A superseded window says so, because "signed out" with no reason
          looks like a fault to the person sitting in front of it. */
       const superseded = Boolean(body && body.code === 'session_superseded');
-      try{ if(url !== 'api/auth/logout') this.holdWork(); }catch(_e){}
+      try{ if(url !== 'api/auth/logout') this.holdWork(true); }catch(_e){}
       this.storeToken(null);
       if(typeof SESSION !== 'undefined' && AUTH.user) SESSION.serverExpired(superseded ? 'superseded' : 'server');
     }
@@ -245,11 +296,32 @@ const SYNC = {
   },
 
   async login(username, password, device, opts={}){
-    if(this.transitionReviewPending()){
-      this.state='error';
-      this.message='Sign-in is paused because work from an earlier session may not be confirmed. Keep this page and browser data open and contact an authorized administrator; closing or reloading may lose work.';
-      this.bump();
-      return {ok:false,code:'work_recovery_required',error:this.message,status:0};
+    if(this.transitionReviewPending() && !this.resolveStaleTransition()){
+      /* Two honest cases, and one way out of each. Work that is held in a
+         readable box can be carried across a sign-in and checked against the
+         server once the session exists, so the person is offered exactly that
+         instead of being told to find an administrator who cannot reach this
+         browser. Work that exists only in this page cannot be carried, and the
+         sign-in stays paused with the reason stated. */
+      const resumable=this.heldWorkResumable();
+      /* Unsaved work that is still in this page belongs to whoever was signed
+         in while it was typed. That person signing back in to finish the save
+         is the one case where the work is neither lost nor replaced - the pull
+         is already refused over pending local work. Refusing them is what kept
+         a browser shut out of its own account. */
+      const owner=this.pageWorkOwner();
+      const sameAccount=Boolean(owner && String(username||'').toLowerCase()===owner);
+      if(!(opts && opts.resumeHeldWork===true && (resumable || sameAccount))){
+        this.state='error';
+        this.message = resumable
+          ? 'Sign-in is paused because work from an earlier session is still held in this browser. Nothing is discarded: sign in to have it checked against the shared source.'
+          : sameAccount
+            ? 'Sign-in is paused because work from an earlier session is still in this page and has not been saved. Nothing is discarded: sign in to the same account to finish it.'
+            : 'Sign-in is paused because work from an earlier session exists only in this page and cannot be carried to another account. Keep this page and this browser data open and contact an authorized administrator; closing or reloading may lose it.';
+        this.bump();
+        return {ok:false,code:'work_recovery_required',error:this.message,status:0,canResume:resumable||sameAccount};
+      }
+      this._resumeHeldWork=true;
     }
     clearTimeout(this._timer);
     this.stopPolling();
@@ -329,6 +401,18 @@ const SYNC = {
         this.bump();
         return {ok:false, code:'state_unavailable', error:this.message, status:503};
       }
+      if(this._resumeHeldWork){
+        this._resumeHeldWork=false;
+        /* Checked, never resent: a receipt proves a held chunk already landed,
+           and only then is the duplicate box cleared and the review closed.
+           Work still in this page is now under a live session of the account
+           that typed it, so the review has nothing left to protect and the
+           normal save can finish. */
+        await this.attemptOutbox();
+        if(!this.heldOutbox()) this.clearTransitionReview();
+      } else if(this.transitionReviewPending()){
+        this.resolveStaleTransition();
+      }
       return {ok:true, user:r.body.user, mustChange:!!r.body.mustChange, idleSeconds:r.body.idleSeconds, username:r.body.username, supersededClient:Boolean(r.body.supersededClient)};
     }
     this.authError = r.body.error || 'The shared online source did not accept that sign-in.';
@@ -396,10 +480,15 @@ const SYNC = {
   /* ---- boot ----------------------------------------------------------- */
   async start(){
     if(this._entryRetryInProgress || this._passwordBeforeWorkspace) return;
-    if(this.transitionReviewPending()){
+    if(this.transitionReviewPending() && !this.resolveStaleTransition() && !this.sessionToken){
+      /* No session yet: the sign-in screen is where the held work is checked,
+         and it offers that. With a session, boot continues so the held box can
+         be confirmed against the server. */
       this.stopPolling();
       this.state='error';
-      this.message='Sync is paused because earlier work may be unconfirmed. Keep this page and browser data and contact an authorized administrator; reloading may have lost work.';
+      this.message = this.heldWorkResumable()
+        ? 'Earlier work is held in this browser and has not been confirmed. Sign in to have it checked; nothing is discarded.'
+        : 'Sync is paused because earlier work exists only in this page. Keep this page and browser data; reloading may lose work.';
       this.bump(); return;
     }
     this.loadToken();
@@ -418,7 +507,7 @@ const SYNC = {
     this.state = 'probing'; this.bump();
     let health = null;
     try{ health = await this._json('api/health', { skipAuthHeader: true, timeoutMs: 8000 }); }catch(e){ health = null; }
-    if(this._entryRetryInProgress || this._passwordBeforeWorkspace || this.transitionReviewPending()) return;
+    if(this._entryRetryInProgress || this._passwordBeforeWorkspace || (this.transitionReviewPending() && !this.sessionToken)) return;
     if(!health || !health.ok){
       this.state = this.available() ? 'error' : 'device';
       this.message = this.available()
@@ -937,7 +1026,7 @@ const SYNC = {
 
   /* Best-effort legacy storage only. An empty current diff must not erase
      previously held work after a pull or failed replay. */
-  holdWork(){
+  holdWork(refused=false){
     const patches = this.patches();
     if(!patches.length) return 0;
     let username = null;
@@ -1002,7 +1091,11 @@ const SYNC = {
       authFailed: false,
       username,
       opIds: opIds.filter(id => typeof id === 'string' && id),
-      unknownOutcome
+      unknownOutcome,
+      /* Only a hold caused by a per-row refusal has a known fate. A hold after
+         a lost response, a sign-out or an exception does not, and must keep the
+         conservative "may already be on the shared source" reading. */
+      refused: Boolean(refused && !unknownOutcome)
     });
     this._outboxStorageFailed = !this.writeOutbox();
     if(this._outboxStorageFailed){
@@ -1026,7 +1119,13 @@ const SYNC = {
      is left exactly as it was. */
   async attemptOutbox(){
     const box = this.loadOutbox();
-    if(!box || !this.sessionToken) return false;
+    if(!box){
+      /* Nothing held: a review flag protects nothing, so it must not outlive
+         the work it was raised for. */
+      if(this.resolveStaleTransition()){ this.bump(); return true; }
+      return false;
+    }
+    if(!this.sessionToken) return false;
     const ids = Array.isArray(box.opIds) ? box.opIds.filter(id => typeof id === 'string' && id) : [];
     /* Confirmation is bound to the person who typed the work, for the same
        reason replay is: this browser may now be signed in as someone else, and
@@ -1039,6 +1138,16 @@ const SYNC = {
     /* Confirm only work whose fate is genuinely unknown. A box held from a
        definite refusal - or one written before identifiers existed - has
        nothing a server could confirm, and asking would waste a request. */
+    if(box.refused === true && ownedByCurrentUser){
+      /* The server already answered about this work: it was refused. No receipt
+         can exist, so this is not a recovery problem - the work is held until
+         it is corrected and saved again, and the review it raised is closed. */
+      this.clearTransitionReview();
+      this.state='error';
+      this.message=`${box.patches.length} change${box.patches.length===1?' is':'s are'} still held in this browser and ${box.patches.length===1?'was':'were'} not applied by the shared source. Nothing was discarded; correct and save again.`;
+      this.bump();
+      return false;
+    }
     if(!ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
       this.state='error';
       this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
@@ -1073,6 +1182,10 @@ const SYNC = {
       this._unknownPushOutcome = false;
       this._outboxBlocked = false;
       this._outboxStorageFailed = false;
+      /* The held copy was proven to be a duplicate, so the review it raised is
+         closed here. Leaving the flag behind is what used to keep the sign-in
+         screen shut after a successful recovery. */
+      this.clearTransitionReview();
       this.state='ok';
       this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the duplicate copy has been cleared. Nothing was resent.`;
       this.bump();
@@ -1188,15 +1301,32 @@ const SYNC = {
         if(this.sessionToken!==pushToken){
           // The request may have committed, but the current workspace and
           // identity may now belong to someone else; do not rebase or hold it.
-          this._unknownPushOutcome=true; this.markTransitionReview(); this._queuedWhileInflight=false;
+          // A 401 is the exception: the session ended before these rows were
+          // looked at, so nothing landed. That is a known fate, and only a
+          // failure to retain the copy is worth a transition warning.
+          const notApplied = Boolean(r && r.status === 401);
+          const durable = this.heldOutbox() > 0 && !this._outboxStorageFailed && !this._outboxBlocked;
+          if(!notApplied || !durable){ this._unknownPushOutcome=true; this.markTransitionReview(); }
+          this._queuedWhileInflight=false;
+          if(notApplied && durable){
+            this.state='error';
+            this.message='The session ended before these changes were sent. They are held in this browser and were not applied by the shared source; sign in again to save them.';
+            this.bump();
+            return;
+          }
           this.pauseUnconfirmedSync(); return;
         }
         if(!r.ok){
-          this._unknownPushOutcome=true; this.markTransitionReview();
+          /* A status code is an answer: the rows in this request were not
+             applied. Only the durability of the held copy is still open, so the
+             transition warning is raised when the work is *not* durably held -
+             not for every refusal. Raising it unconditionally is what closed
+             the sign-in screen after a session simply ended. */
           /* A refusal is not permission to discard unsent work. _json already
              attempted to hold before ending a 401 session; do not recompute a
              diff after sign-out, when the current account may have changed. */
-          const held = r.status === 401 && !this.sessionToken ? this.heldOutbox() : this.holdWork();
+          /* Every status code means the rows in this request were not applied. */
+          const held = r.status === 401 && !this.sessionToken ? this.heldOutbox() : this.holdWork(true);
           // Do not immediately resend the whole diff from the finally block.
           // A prior chunk may already have committed without a durable receipt.
           this._queuedWhileInflight=false;
@@ -1209,6 +1339,9 @@ const SYNC = {
                 ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
                 : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`)
               : this._outboxStorageFailed ? ' Browser retention is not confirmed; unsaved changes may be lost if this page closes.' : '');
+          if(!held || this._outboxStorageFailed || this._outboxBlocked){
+            this._unknownPushOutcome=true; this.markTransitionReview();
+          }
           this.bump(); this._inflight=false; return;
         }
         // A success status without the expected response is an unknown
@@ -1242,7 +1375,13 @@ const SYNC = {
       }
       // HTTP 200 may include per-row refusals. They remain visibly unsaved;
       // never bless them into the confirmed shadow or preflight a decision.
-      if(rejected.length){ this._unknownPushOutcome=true; this.markTransitionReview(); }
+      /* A 200 with per-row refusals is a definite answer: those rows were not
+         applied. It used to be recorded as an unknown outcome, which raised a
+         transition review that closed sign-in to every account in this tab
+         until the tab was closed - for a row the server had answered about
+         plainly. Refused rows stay unsaved and stay visible. */
+      this._refusedRows=rejected.length;
+      this._refusedAt=rejected.length?new Date().toISOString():null;
       for(const p of rejected){
         if(p.c==='settings'){sentShadow.__settings=previousShadow.__settings;continue;}
         if(p.c==='audit'){sentShadow.__auditLen=previousShadow.__auditLen;continue;}
@@ -1268,7 +1407,7 @@ const SYNC = {
       // Preserve newly refused work only if there is no readable existing box;
       // holdWork itself also refuses to replace unreadable/unowned boxes.
       const existingHeld=this.heldOutbox();
-      if(rejected.length && remaining.length && !existingHeld) this.holdWork();
+      if(rejected.length && remaining.length && !existingHeld) this.holdWork(true);
       const held = this.heldOutbox();
       this.state = rejected.length || held ? 'error' : merged ? 'merge' : 'connected';
       /* Reasons reach the operator as codes. One of them means the opposite of
@@ -1280,7 +1419,7 @@ const SYNC = {
         ? 'a delete was already applied and has not been repeated, so nothing written since was removed'
         : reason).join(', ');
       this.message = rejected.length
-        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and remain unsaved (${reasonText}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
+        ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and ${rejected.length===1?'remains':'remain'} unsaved (${reasonText}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
         : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';
@@ -1536,6 +1675,9 @@ const SYNC = {
        waiting here. */
     if(this.outboxReadRisk()) return 'Browser work cannot be checked';
     if(this._outboxStorageFailed) return 'Unsaved work at risk';
+    /* A refused row is the actionable fact, even when a copy is also held: the
+       person has to correct the row, not wait for a receipt. */
+    if(this._refusedRows) return 'Refused — not saved';
     if(this.heldOutbox() > 0) return 'Held on this device';
     if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
     if(this.transitionReviewPending()) return 'Session work unconfirmed';
@@ -1559,6 +1701,7 @@ const SYNC = {
   detail(){
     if(this.outboxReadRisk()) return 'Browser-held work cannot be checked. Do not clear browser data; contact an authorized administrator. Current changes may be lost if this page closes.';
     if(this._outboxStorageFailed) return 'Browser storage failed to retain all unsaved work; it may be lost if this page closes. Shared receipt is not confirmed.';
+    if(this._refusedRows) return this.message || `${this._refusedRows} change${this._refusedRows===1?'':'s'} were refused by the shared source and are not saved. Nothing was discarded; correct the row and save again.`;
     if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page and browser data; contact an authorized administrator. Some changes may already be on the shared source.';
     if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this browser data and contact an authorized administrator; do not assume it was saved.';
     if(this.offline()) return 'No network. Secure offline clinical access is not available; do not rely on this device to retain or sync clinical work.';
