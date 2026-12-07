@@ -19,21 +19,37 @@ const APP_URL=ORIGIN+'/carelink-v6.html';
 
 function loadWorker(opts={}){
   const src=fs.readFileSync('public/sw.js','utf8');
-  const listeners={};
-  const self={addEventListener:(e,f)=>{listeners[e]=f},skipWaiting(){},
+  const listeners={}, puts=[]; let skipped=0;
+  const self={addEventListener:(e,f)=>{listeners[e]=f},skipWaiting(){skipped++;},
     clients:{claim(){},matchAll:async()=>[]},
     location:{hostname:opts.hostname||HOST,origin:ORIGIN},
     registration:{scope:ORIGIN+'/'}};
   const shell=('cachedShell' in opts)?opts.cachedShell:new Response('CACHED SHELL',{status:200});
+  /* The worker reads its shell through its own versioned cache, so the stub has
+     to answer open().match as well as the global match. */
   const ctx={self,
-    caches:{open:async()=>({put:async()=>{},addAll:async()=>{},add:async()=>{}}),
-      keys:async()=>[],match:async()=>shell,delete:async()=>true},
+    caches:{open:async()=>({put:async(url)=>{puts.push(url)},addAll:async()=>{},add:async()=>{},
+        match:async()=>shell}),
+      /* A DIFFERENT shell sits in the ambient cache. The worker must read its
+         own versioned cache; if it ever falls back to a global match it will
+         serve another app's document, which is exactly what this makes visible. */
+      keys:async()=>[],match:async()=>new Response('FOREIGN CACHE SHELL'),delete:async()=>true},
     fetch:opts.fetch||(async()=>new Response('LIVE',{status:200})),
     Response,Request,URL,Promise,console,setTimeout,clearTimeout,
     location:self.location};
   ctx.globalThis=ctx; vm.createContext(ctx);
   vm.runInContext(src,ctx,{filename:'sw.js'});
-  return {listeners,ctx,run:c=>vm.runInContext(c,ctx)};
+  return {listeners,ctx,puts,skipped:()=>skipped,run:c=>vm.runInContext(c,ctx)};
+}
+
+/* A response as fetch really resolves it: its url, redirect state and
+   content-type describe what came back. A bare Response() carries an empty url,
+   which the worker correctly refuses to cache as the app. */
+function live(url,{status=200,body='LIVE SHELL',type='text/html; charset=utf-8',redirected=false}={}){
+  const r=new Response(body,{status,headers:type?{'content-type':type}:{}});
+  Object.defineProperty(r,'url',{value:url});
+  Object.defineProperty(r,'redirected',{value:redirected});
+  return r;
 }
 const nav=(url=APP_URL)=>{ const e={request:{url,method:'GET',mode:'navigate',headers:{has:()=>false}}}; e.respondWith=p=>{e.p=p}; return e; };
 const req=(url,headers=()=>false)=>({ request:{url,method:'GET',mode:'cors',headers:{has:headers}} });
@@ -124,6 +140,61 @@ const req=(url,headers=()=>false)=>({ request:{url,method:'GET',mode:'cors',head
     const r=await e.p;
     ok('the retired host redirects to the canonical origin rather than serving a cached shell',
       r.status===302, String(r.status));
+  }
+
+  /* ---- only the entry pages may fall back to the app ----
+     A failed document download or a deep link is not the app. Serving the shell
+     there would answer a different question from the one asked. */
+  {
+    const w=loadWorker({fetch:async()=>{throw new Error('offline')}});
+    for (const url of [ORIGIN+'/download?file=synthetic', ORIGIN+'/documents/example.pdf', ORIGIN+'/other-page']) {
+      const e={request:{url,method:'GET',mode:'navigate',headers:{has:()=>false}},respondWith(){e.p=true;}};
+      w.listeners.fetch(e);
+      ok('a non-entry navigation is not answered with the app shell: '+url.replace(ORIGIN,''), e.p===undefined);
+    }
+    const e=nav(); w.listeners.fetch(e);
+    ok('the entry page still is, so the check above is not vacuous', e.p!==undefined);
+  }
+
+  /* ---- a live refusal must reach the caregiver unchanged ---- */
+  for (const status of [302,401,403,404]) {
+    const w=loadWorker({fetch:async()=>live(APP_URL,{status,body:'DENIED'})});
+    const e=nav(); w.listeners.fetch(e);
+    const r=await e.p;
+    ok('a live '+status+' is not replaced with an older app', r.status===status, String(r.status));
+  }
+
+  /* ---- a response that is not the app must not overwrite the app ----
+     This is the difference between a working offline shell and a redirect page
+     or a JSON error being installed as "the application". */
+  {
+    const w=loadWorker({fetch:async()=>live(APP_URL,{body:'{"not":"html"}',type:'application/json'})});
+    const e=nav(); w.listeners.fetch(e);
+    await e.p;
+    ok('a JSON response for the app URL is served but never cached as the shell', w.puts.length===0, w.puts.join(','));
+
+    const r=loadWorker({fetch:async()=>live(APP_URL,{redirected:true})});
+    const e2=nav(); r.listeners.fetch(e2); await e2.p;
+    ok('a redirected response is never cached as the shell', r.puts.length===0);
+
+    const good=loadWorker({fetch:async()=>live(APP_URL,{body:'LIVE HTML'})});
+    const e3=nav(); good.listeners.fetch(e3); await e3.p;
+    ok('a real HTML app response is cached, so the two checks above are not vacuous',
+      good.puts.includes(APP_URL), good.puts.join(','));
+  }
+
+  /* ---- an incomplete update must leave the old shell in charge ---- */
+  {
+    const okw=loadWorker({fetch:async url=>live(url,{type:/carelink-v6\.html$/.test(url)?'text/html':'text/plain',body:'asset'})});
+    let done=null; okw.listeners.install({waitUntil:p=>{done=p}}); await done;
+    ok('install completes and takes over when the shell is stored', okw.skipped()===1);
+
+    const bad=loadWorker({fetch:async url=>live(url,{type:'application/json',body:'{}'})});
+    let rejected=null, badDone=null;
+    bad.listeners.install({waitUntil:p=>{badDone=p}});
+    try { await badDone; } catch(e) { rejected=e; }
+    ok('install refuses when the shell could not be stored', Boolean(rejected), rejected?'': 'it resolved');
+    ok('and a refused install does not activate over the working shell', bad.skipped()===0);
   }
 
   console.log(`\nservice worker behaviour: ${checks} checks passed, 0 failed`);

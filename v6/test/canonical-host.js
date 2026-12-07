@@ -108,13 +108,29 @@ function worker(scope) {
          while the worker itself was correct. */
       keys: async () => [...SHELL_LINEAGE, 'unrelated-cache'],
       delete: async key => { deleted.push(key); return true; },
-      open: async name => { opened.push(name); return { put: async (url, response) => { written.push({ url, status: response.status }); } }; },
+      /* The worker reads the shell through its OWN cache (open().match), not a
+         global caches.match, so this stub has to provide both the write and the
+         read side or the fallback path is never exercised. */
+      open: async name => { opened.push(name); return {
+        put: async (url, response) => { written.push({ url, status: response.status }); },
+        match: async url => { matched.push(url); return new Response('synthetic cached shell'); },
+      }; },
       match: async url => { matched.push(url); return new Response('synthetic cached shell'); },
     },
     fetch: async input => {
       fetched.push(input);
       if (offline) throw new Error('synthetic network offline');
-      return new Response('synthetic live shell');
+      /* A real fetch resolves with a response whose url, redirect state and
+         content-type describe what came back; the worker now inspects all three
+         before it replaces a cached shell. A bare Response() has an empty url,
+         so it would look like a redirect to somewhere else. */
+      const url = typeof input === 'string' ? input : input.url;
+      const isShell = /carelink-v6\.html$/.test(url);
+      const response = new Response(isShell ? 'synthetic live shell' : 'synthetic asset', {
+        status: 200, headers: { 'content-type': isShell ? 'text/html; charset=utf-8' : 'text/plain' },
+      });
+      Object.defineProperty(response, 'url', { value: url });
+      return response;
     },
   }, { filename: 'public/sw.js' });
   function dispatch(name, request) {

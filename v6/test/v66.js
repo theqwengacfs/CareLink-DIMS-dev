@@ -315,6 +315,14 @@ test('7. Symmetrical Executive Console, Global Expenditure Against Budget, C-DIM
 
 /* 8. Full 4-Step Live Host Setup -> Official Login -> Password Change -> Activate System Globally -> WhatsApp Sheet -> Demo Removal & County Urgent Requests */
 test('8. 4-Step Live Host Setup -> Official Login -> Must-Change Password -> Activate System Globally -> WhatsApp Sheet & Demo Removal', async () => {
+  /* First-run commissioning only happens on a browser with no session and no
+     held work: it refuses to run beside an active sign-in rather than replacing
+     the workspace underneath it. Clear the state the earlier tests left behind,
+     which is what a fresh commissioning browser actually looks like. */
+  run(`AUTH.user=null; AUTH.session=null; AUTH.online=false; AUTH.mustChange=false;
+       SYNC.sessionToken=null; SYNC._inflight=false; SYNC._pulling=false;
+       SYNC._clinicalBusy=false; SYNC._activationBusy=false; APPX.dirty=false;
+       PROD_SETUP._setupUnconfirmed=false; PROD_SETUP._setupBusy=false;`);
   /* Step A: Run 4-Step Live Host Setup */
   const setupRes = await JA(`PROD_SETUP.completeFourStepHostSetup({
     orgName: 'LOMAMO Foundation Kenya',

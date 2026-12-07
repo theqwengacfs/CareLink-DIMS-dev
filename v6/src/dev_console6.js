@@ -64,98 +64,149 @@ const PROD_SETUP = {
 
   /* Step 4 completion of 4-Step Online Setup:
      Establishes system & global organogram structures, configures Chief System Admin
-     with mandatory password change on Official Sign-In, and enables "Activate System Globally". */
+     with mandatory password change on Official Sign-In, and enables "Activate System Globally".
+
+     Commissioning is staged, never destructive. The candidate installation is
+     built in a detached document; the live workspace and device storage are not
+     rewritten before the request, and a failed or unverified attempt never
+     restores an old snapshot over work someone else has since done. On a hosted
+     installation the candidate never becomes the local document at all - the
+     shared source is the only authority - so there is nothing here to roll back.
+     A device-only installation still commissions itself, but writes once, at the
+     end, and only if the workspace is unchanged from when it started. */
   async completeFourStepHostSetup({ orgNameVal, orgName, shortNameVal, shortName, emailDomain, loginUrl, portalUrl, primaryCounty, chiefName, chiefUsername, chiefPassword, chiefTempPassword, seedMode }) {
     if(this.isGloballyActivated()) throw new Error('First-run setup is locked after global activation.');
-    const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
+    const hosted = Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available());
     if(hosted && seedMode !== 'empty'){
       throw new Error('Live Vercel setup must start with an empty patient register. After setup, use Master data import before global activation to upload the complete reference master in verified chunks; the full package exceeds Vercel\'s 4.5 MB Function request limit.');
     }
+    if(this._setupBusy) throw new Error('Setup is already pending. Wait for the current attempt to finish; nothing has been sent twice.');
+    if(this._setupUnconfirmed) throw new Error('An earlier setup outcome is unconfirmed. Check the shared installation before retrying; no new request was sent.');
+    const pendingWork = Boolean(
+      (typeof AUTH !== 'undefined' && (AUTH.user || AUTH.session || AUTH.online)) || SYNC.sessionToken ||
+      (typeof APPX !== 'undefined' && APPX.dirty) || SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy ||
+      (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()) || (SYNC.unconfirmedOutbox && SYNC.unconfirmedOutbox()) || (SYNC.hasPendingLocal && SYNC.hasPendingLocal()));
+    if(pendingWork) throw new Error('Setup is paused while a session or pending work exists. Keep device data intact and arrange authorized review; no setup request was sent.');
+
     const domain = OFFICIAL_EMAIL_DOMAIN;
     const portal = String(loginUrl || portalUrl || this.defaultPortalUrl()).trim();
     const chiefUser = String(chiefUsername || 'chief.admin').trim().toLowerCase();
     const chiefFull = String(chiefName || 'Chief System Administrator').trim();
-    const effectivePw = chiefPassword || chiefTempPassword || 'TempSetup#2026!';
+    /* No default credential: a commissioning password that ships in the source
+       is not a password. */
+    const effectivePw = String(chiefPassword || chiefTempPassword || '');
+    if(!effectivePw) throw new Error('An explicit Chief password is required; no default credential was used.');
     const effectiveOrg = orgNameVal || orgName || 'LOMAMO Foundation Kenya';
     const effectiveShort = shortNameVal || shortName || 'LOMAMO';
-    const previousRaw = JSON.stringify(DB.db || DB.blank());
-    const previousHost = typeof APPX !== 'undefined' ? APPX.host : null;
-    const previousServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
-    const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
-    const rollback = () => {
-      try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
-      if(typeof APPX !== 'undefined'){ APPX.host = previousHost; APPX.dirty = previousDirty; }
-      if(typeof SYNC !== 'undefined') SYNC.server = previousServer;
+
+    const liveDb = DB.db;
+    const initialDb = JSON.stringify(liveDb);
+    const initialHost = typeof APPX !== 'undefined' ? APPX.host : null;
+    const initialServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
+    const initialRev = typeof SYNC !== 'undefined' ? SYNC.rev : undefined;
+    const initialUser = typeof AUTH !== 'undefined' ? AUTH.user : null;
+    const initialSession = typeof AUTH !== 'undefined' ? AUTH.session : null;
+    const initialToken = typeof SYNC !== 'undefined' ? SYNC.sessionToken : null;
+    const initialOnline = typeof AUTH !== 'undefined' ? AUTH.online : false;
+    const initialDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
+    const initialScreen = typeof APPX !== 'undefined' ? APPX.screen : undefined;
+    const unchanged = () => {
+      try {
+        return DB.db === liveDb && JSON.stringify(DB.db) === initialDb &&
+          (typeof APPX === 'undefined' || (APPX.dirty === initialDirty && APPX.host === initialHost && APPX.screen === initialScreen)) &&
+          (typeof SYNC === 'undefined' || (SYNC.server === initialServer && SYNC.rev === initialRev && SYNC.sessionToken === initialToken)) &&
+          (typeof AUTH === 'undefined' || (AUTH.user === initialUser && AUTH.session === initialSession && AUTH.online === initialOnline)) &&
+          !(typeof SYNC !== 'undefined' && (SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy)) &&
+          !(typeof SYNC !== 'undefined' && SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()) &&
+          !(typeof SYNC !== 'undefined' && SYNC.unconfirmedOutbox && SYNC.unconfirmedOutbox()) &&
+          !(typeof SYNC !== 'undefined' && SYNC.hasPendingLocal && SYNC.hasPendingLocal());
+      } catch (_e) { return false; }
+    };
+    const finish = () => {
+      if (typeof SYNC !== 'undefined') {
+        clearTimeout(SYNC._timer);
+        if (SYNC.stopPolling) SYNC.stopPolling();
+        if (SYNC.storeToken) SYNC.storeToken(null);
+      }
+      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:!hosted});
+      if (typeof APPX !== 'undefined') APPX.dirty = false;
     };
 
-    DB.reset();
-    const now = new Date();
-    seedOfficial(DB.db, now, { patients: seedMode === 'empty' ? 0 : DEMO_REGISTER.patients, mustChange: true });
-
-    let admin = (DB.db.users || []).find(u => u.username === chiefUser || u.roleId === 'chief');
-    const cSalt = newSalt();
-    const cHash = strongHash(effectivePw, cSalt);
-    if (!admin) {
-      admin = {
-        id: 'u-chief', username: chiefUser, name: chiefFull, roleId: 'chief',
-        departmentId: 'exec', countyId: primaryCounty || 'kisumu', areaIds: []
+    this._setupBusy = true;
+    try {
+      /* Build a detached candidate. DB.reset()/DB.save() on the live document is
+         what used to rewrite retained storage before the request. */
+      const staged = DB.blank();
+      /* Hosted commissioning is forced to an empty register above; a device-only
+         installation keeps the historical seed choice. Either way it is seeded
+         into the detached candidate, never into the live document. */
+      seedOfficial(staged, new Date(), { patients: seedMode === 'empty' ? 0 : DEMO_REGISTER.patients, mustChange: true });
+      let admin = (staged.users || []).find(u => u && (u.username === chiefUser || u.roleId === 'chief'));
+      if (!admin) {
+        admin = { id: 'u-chief', username: chiefUser, name: chiefFull, roleId: 'chief',
+          departmentId: 'exec', countyId: primaryCounty || 'kisumu', areaIds: [] };
+        staged.users.unshift(admin);
+      }
+      Object.assign(admin, {
+        name: chiefFull, username: chiefUser, email: hosted ? '' : `${chiefUser}@lomamo.example`,
+        status: 'pending_activation', active: true, mustChange: true, mustChangePassword: true,
+        dpaFirstLoginRequired: true, demo: false, execTeam: true
+      });
+      staged.settings = staged.settings || {};
+      staged.settings.security = Object.assign({ loginAttempts: 6, passwordMinLength: 12, sessionLock: true }, staged.settings.security || {});
+      staged.settings.idleMinutes = staged.settings.idleMinutes || 30;
+      staged.settings.org = {
+        name: effectiveOrg, shortName: effectiveShort, county: primaryCounty || 'kisumu',
+        primaryCounty: primaryCounty || 'kisumu', emailDomain: domain, loginUrl: portal
       };
-      DB.db.users.unshift(admin);
-    }
-    admin.name = chiefFull;
-    admin.username = chiefUser;
-    admin.email = hosted ? '' : `${chiefUser}@lomamo.example`; // no mailbox is inferred
-    admin.salt = cSalt;
-    admin.hash = cHash;
-    admin.status = 'pending_activation';
-    admin.active = true;
-    /* Chief System Administrator MUST change password right after signing in on Official Sign-In */
-    admin.mustChange = true;
-    admin.mustChangePassword = true;
-    admin.dpaFirstLoginRequired = true;
-    admin.demo = false;
-    admin.execTeam = true;
+      staged.settings.onboarding = { complete: true, step: 4 };
+      staged.settings.hostSetupComplete = true;
+      staged.settings.awaitingGlobalActivation = true;
+      staged.settings.globallyActivated = false;
+      staged.meta = Object.assign({}, staged.meta || {}, {
+        setupComplete: true, hostCommissionedAt: todayISO(), globallyActivated: false,
+        label: 'Host Commissioned · Awaiting Global Activation'
+      });
 
-    DB.db.settings = DB.db.settings || {};
-    DB.db.settings.security = Object.assign({ loginAttempts: 6, passwordMinLength: 12, sessionLock: true }, DB.db.settings.security || {});
-    DB.db.settings.idleMinutes = DB.db.settings.idleMinutes || 30;
-    DB.db.settings.org = {
-      name: effectiveOrg,
-      shortName: effectiveShort,
-      county: primaryCounty || 'kisumu',
-      primaryCounty: primaryCounty || 'kisumu',
-      emailDomain: domain,
-      loginUrl: portal
-    };
-    DB.db.settings.onboarding = { complete: true, step: 4 };
-    DB.db.settings.hostSetupComplete = true;
-    DB.db.settings.awaitingGlobalActivation = true;
-    DB.db.settings.globallyActivated = false;
-    DB.db.meta = Object.assign({}, DB.db.meta || {}, {
-      setupComplete: true,
-      hostCommissionedAt: todayISO(),
-      globallyActivated: false,
-      label: 'Host Commissioned · Awaiting Global Activation'
-    });
-    AUDIT.append({
-      actor: admin.id,
-      action: 'system.host_setup_completed',
-      entity: 'system',
-      entityId: 'four-step-host-setup',
-      detail: `4-Step Online Setup completed for ${DB.db.settings.org.name}. Returning to Official Sign-In for Chief Admin (${chiefUser}) password change & Global System Activation.`
-    });
-    if(!hosted) DB.save();
+      if (!hosted) {
+        /* Device-only commissioning is the only authority on this device, so the
+           candidate carries its own credential - but it is installed once, at the
+           end, and never over a workspace that changed underneath it. */
+        const cSalt = newSalt();
+        admin.salt = cSalt;
+        admin.hash = strongHash(effectivePw, cSalt);
+        if (!unchanged()) throw new Error('Setup paused because the workspace changed. No credential or account was created; keep device data intact.');
+        const previousDb = DB.db;
+        try {
+          DB.db = staged;
+          DB.migrate();
+          AUDIT.append({
+            actor: admin.id,
+            action: 'system.host_setup_completed',
+            entity: 'system',
+            entityId: 'four-step-host-setup',
+            detail: `4-Step Online Setup completed for ${effectiveOrg}. Returning to Official Sign-In for Chief Admin (${chiefUser}) password change & Global System Activation.`
+          });
+          DB.save();
+        } catch (e) {
+          DB.db = previousDb;
+          throw new Error('The commissioning account could not be written on this device. Nothing was replaced; keep device data intact. ' + (e && e.message ? e.message : ''));
+        }
+        finish();
+        return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: false, rev: 0 };
+      }
 
-    /* On a hosted PC this is a transaction from the user's perspective.  A
-       refused/offline request, or a health read that cannot confirm the new
-       commissioned state, must never produce a success screen. */
-    if(hosted){
+      /* Server-side credential derivation is authoritative; a client-generated
+         hash in the candidate is neither needed nor trusted. */
+      for (const user of staged.users || []) {
+        if (user && typeof user === 'object') { delete user.hash; delete user.salt; }
+      }
       const setupBody = JSON.stringify({
-        admin: { name: chiefFull, username: chiefUser, email: admin.email, password: effectivePw, countyId: primaryCounty || 'kisumu', mustChange: true },
-        org: DB.db.settings.org,
+        admin: { name: chiefFull, username: chiefUser, email: '', password: effectivePw, countyId: primaryCounty || 'kisumu', mustChange: true },
+        org: staged.settings.org,
         awaitingGlobalActivation: true,
         globallyActivated: false,
-        db: DB.db
+        db: staged
       });
       const setupBytes = typeof TextEncoder !== 'undefined'
         ? new TextEncoder().encode(setupBody).length
@@ -163,12 +214,12 @@ const PROD_SETUP = {
       /* Keep a margin below Vercel's 4.5 MB Function limit. This is a
          fail-closed preflight, not permission to split a live installation
          into an unverified series of public setup writes. */
-      if(setupBytes > 4 * 1024 * 1024){
-        rollback();
+      if (setupBytes > 4 * 1024 * 1024) {
         throw new Error('The setup package exceeds the safe Vercel request-size limit. Choose "Start with an empty patient register"; no setup request was sent and no completion is being claimed.');
       }
+      if (!unchanged()) throw new Error('Setup paused because the workspace changed before sending. No setup request was sent.');
       let response;
-      try{
+      try {
         response = await SYNC._json('api/setup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -176,15 +227,17 @@ const PROD_SETUP = {
           skipAuthHeader: true,
           timeoutMs: 25000
         });
-      }catch(e){
-        rollback();
-        throw new Error('The shared online database could not be reached. Setup was not completed locally.');
+      } catch (_e) {
+        this._setupUnconfirmed = true;
+        throw new Error('The setup outcome is unconfirmed. Keep device data intact and check the shared installation before retrying; no completion is being claimed.');
       }
-      if(!response || !response.ok || !response.body || response.body.ok !== true){
-        const authoritative = typeof hostProbe === 'function' ? await hostProbe() : null;
-        rollback();
-        if(authoritative){ APPX.host = authoritative; SYNC.server = authoritative; }
-        throw new Error((response && response.body && response.body.error) || 'The shared online database refused setup. No completion is being claimed.');
+      if (!response || !response.ok || !response.body || response.body.ok !== true) {
+        this._setupUnconfirmed = true;
+        throw new Error((response && response.body && response.body.error) || 'The setup outcome is unconfirmed. Check the shared installation before retrying.');
+      }
+      if (!unchanged()) {
+        this._setupUnconfirmed = true;
+        throw new Error('The API accepted setup, but the workspace changed. Keep local work intact and verify the shared installation before continuing.');
       }
       let health = null;
       if (typeof hostProbe === 'function') {
@@ -194,35 +247,25 @@ const PROD_SETUP = {
           if (health && health.setup === true && health.globallyActivated !== true) break;
         }
       }
-      if(!health || health.setup !== true || health.globallyActivated === true){
-        /* The API already acknowledged a KV write.  Keep a fail-closed
-           commissioned marker while verification is pending, rather than
-           rolling back to a fresh-looking page that could offer demo/setup
-           again.  This still does not return setup success. */
-        APPX.host = Object.assign({}, previousHost || {}, health || {}, {
-          setup:true, commissioned:true, demoMode:false,
-          globallyActivated:Boolean(health && health.globallyActivated)
-        });
-        SYNC.server = APPX.host;
-        try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
-        throw new Error('The API accepted setup, but a fresh health read did not verify it. No completion is being claimed; check the shared installation before retrying.');
+      if (!health || health.setup !== true || health.globallyActivated === true || !unchanged()) {
+        this._setupUnconfirmed = true;
+        /* The API already acknowledged a KV write, so the installation may well
+           be commissioned. Claiming success is wrong; quietly reverting to a
+           fresh-looking page that offers setup or demo again is worse. */
+        if (typeof APPX !== 'undefined') {
+          APPX.host = Object.assign({}, initialHost || health || {}, { setup: true, commissioned: true, demoMode: false, globallyActivated: Boolean(health && health.globallyActivated) });
+        }
+        if (typeof SYNC !== 'undefined') SYNC.server = typeof APPX !== 'undefined' ? APPX.host : health || { setup: true };
+        throw new Error('The API accepted setup, but a fresh health read or unchanged workspace could not verify it. Keep local work intact and check the shared installation before retrying.');
       }
       APPX.host = health;
       SYNC.server = health;
       SYNC.rev = health.rev || response.body.rev || 0;
-      try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
-      APPX.dirty = false;
+      finish();
+      return { ok: true, chiefUsername: chiefUser, chiefEmail: '', loginUrl: portal, cloudVerified: true, rev: SYNC.rev };
+    } finally {
+      this._setupBusy = false;
     }
-
-    if (typeof SYNC !== 'undefined') {
-      clearTimeout(SYNC._timer);
-      if (SYNC.stopPolling) SYNC.stopPolling();
-      if (SYNC.storeToken) SYNC.storeToken(null);
-    }
-    if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:!hosted});
-    if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
-    if (typeof APPX !== 'undefined') APPX.dirty = false;
-    return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: hosted, rev: hosted ? SYNC.rev : 0 };
   },
 
   /* Chief System Administrator clicks "Activate System Globally":

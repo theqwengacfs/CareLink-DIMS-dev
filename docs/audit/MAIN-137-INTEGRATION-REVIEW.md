@@ -42,11 +42,15 @@ self-contained work is ported onto it:
 
 Everything else this branch held — service-worker shell guards, the non-mutating
 `tools/dev-restore.sh` diagnostic, offline-credential pauses, setup staging and
-the earlier `MAIN-1xx` reconciliation notes — is **preserved in Git** at commit
-`29fb9b4` (and in ephemeral tarballs under `/tmp`, which are not durable). It is
-not part of this port; those items need to be re-applied individually against the
-current `main` architecture, each with its own tests, because their old
-surrounding code no longer exists there.
+the earlier `MAIN-1xx` reconciliation notes — was **preserved in Git** at commit
+`29fb9b4` (and in ephemeral tarballs under `/tmp`, which are not durable) rather
+than merged, because their old surrounding code no longer exists on `main`.
+
+Those items have since been re-applied individually, each with its own tests, and
+the differences that were chosen deliberately (device-only commissioning still
+exists; credential erasure still erases) are recorded in
+[POST-MERGE-PORT-REMAINDER.md](POST-MERGE-PORT-REMAINDER.md). `29fb9b4` remains
+the record of the older line; nothing in it is lost.
 
 ## What was checked
 
