@@ -15,6 +15,27 @@ const ok=(name,cond,detail)=>{ checks++; if(!cond) throw new Error(name+(detail?
 
 const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
 
+/* The repository retains the pre-v6 `sync.js` source for historical and
+   standalone-server reference. It is not safe for the selected hosted bundle:
+   it uses a different session API and predates the paused legacy-outbox recovery
+   boundary. All three assemblers must therefore select the one `sync6.js`
+   runtime and exclude `sync.js`; checking only the source module fixture would
+   leave either production builder free to drift. */
+const countModule=(text,name)=>{
+  const source=String(text);
+  return source.split(`'${name}'`).length-1 + source.split(`\"${name}\"`).length-1;
+};
+const builders=[
+  ['test module fixture', JSON.stringify(require('./modules'))],
+  ['Lovable/static bundle builder', fs.readFileSync('tools/sync-lovable.mjs','utf8')],
+  ['standalone Python bundle builder', fs.readFileSync('v6/build.py','utf8')],
+];
+for(const [name,source] of builders){
+  ok(`${name}: selects sync6 exactly once and excludes legacy sync.js`,
+    countModule(source,'sync6.js')===1 && countModule(source,'sync.js')===0,
+    `sync6=${countModule(source,'sync6.js')} sync=${countModule(source,'sync.js')}`);
+}
+
 function sandbox(){
   const store=new Map();
   const el=(tag='div')=>({tagName:tag,style:{setProperty(){}},dataset:{},children:[],value:'',checked:false,
@@ -75,6 +96,26 @@ for(const bundle of ['public/carelink-v6.html','v6/LOMAMO-CareLink-DIMS-v6.0.htm
   ok(`${bundle}: the application block executed`, ran.app===true, 'APP is missing after boot');
   ok(`${bundle}: the service-worker shell block executed`, ran.shell===true);
   const src=ordered.sort((a,b)=>b.length-a.length)[0];
+  ok(`${bundle}: contains the selected sync6 client and no legacy sync.js client`,
+    html.includes('sync6.js - Shared online source client (v6)') &&
+      !html.includes('sync.js - Central database client'));
+  /* A name marker alone is not enough. The booted object must expose the
+     receipt-only held-work path and the session-release path, while excluding
+     the legacy start/end-session API. `attemptOutbox` itself must not contain a
+     generic state PUT, so simply restoring the old client or a write-replay
+     implementation cannot pass as the paused recovery boundary. */
+  const syncRuntime=vm.runInContext(`({
+    receiptOnly: typeof SYNC.attemptOutbox === 'function' &&
+      /api\\/state\\/receipt/.test(String(SYNC.attemptOutbox)) &&
+      !/method:\\s*['\"]PUT['\"]/.test(String(SYNC.attemptOutbox)),
+    release: typeof SYNC.releaseOnExit === 'function' && typeof SYNC.logout === 'function',
+    legacyStart: typeof SYNC.openSession,
+    legacyEnd: typeof SYNC.closeSession
+  })`,ctx);
+  ok(`${bundle}: boots the paused-recovery sync6 boundary rather than legacy sync`,
+    syncRuntime.receiptOnly && syncRuntime.release &&
+      syncRuntime.legacyStart === 'undefined' && syncRuntime.legacyEnd === 'undefined',
+    JSON.stringify(syncRuntime));
   /* The version the user sees must be the version that shipped. */
   ok(`${bundle}: APP.version is ${pkg.version}`, vm.runInContext('APP.version',ctx)===pkg.version,
     vm.runInContext('APP.version',ctx));

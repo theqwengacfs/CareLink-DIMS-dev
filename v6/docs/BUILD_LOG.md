@@ -14,6 +14,17 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## Deployment designation
+
+The hosting platform calls the Vercel `main` target **production**, and every
+verified merge is intentionally captured there as the shared CareLink system.
+For this project that target is presently the **development, testing and
+demonstration system**. Its label and a successful deployment do not mean
+clinical, operational or public-production acceptance. The system becomes fully
+production only after the remaining development features and their applicable
+privacy, security, clinical, backup/recovery and real-device acceptance gates
+are completed and recorded.
+
 ## v6.11.5j — exercise retired tokens beyond the main state read
 
 A takeover already recorded the losing signed session ID in the same cloud-state
@@ -43,6 +54,25 @@ that as an enabled-route revocation test. This remains a representative
 source/handler test, not a complete future-route inventory, enabled-production
 referral-flow proof, in-flight-request analysis, device acceptance or
 privacy/security approval. Browser closure also remains best effort only.
+
+## v6.11.5k — keep the legacy sync client out of generated artefacts
+
+`v6/src/sync.js` remains in the repository for the older standalone-server
+lineage, but the selected hosted and Capacitor bundles use `sync6.js`. Replacing
+the modern client accidentally would undo the current signed-session and paused
+legacy-outbox behavior without necessarily breaking ordinary source unit tests.
+
+`v6/test/bundle-boot.js` now checks the test module fixture plus both production
+assemblers (`tools/sync-lovable.mjs` and `v6/build.py`) for exactly one
+`sync6.js` and no legacy `sync.js`. It boots each generated HTML artefact and
+requires the modern client marker, receipt-only `attemptOutbox()` path, explicit
+session-release methods and the absence of legacy open/end-session methods. The
+bundle boot gate is now **45 checks**. Adding legacy `sync.js` to one builder or
+removing the public artefact's `sync6` marker fails its named assertion.
+
+This is an assembly regression guard, not offline security or migration. It
+cannot encrypt existing browser work, recover an ambiguous operation, revoke an
+older downloaded artefact or make the legacy local outbox clinically safe.
 
 ## v6.11.5g — contain the Capacitor wrapper before it contains data
 

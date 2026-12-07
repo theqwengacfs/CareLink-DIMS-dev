@@ -2,6 +2,26 @@
 
 Initially reviewed against `a3b776a` on 2026-11-23. Initial reproductions used synthetic fixtures only; later sections describe subsequent code changes. No production data or live browser storage was inspected or changed. This is not a secure or durable offline implementation and is not a migration authorization. Later sections supersede earlier descriptions of replay behavior.
 
+## Selected generated runtime containment
+
+The repository still retains the pre-v6 `v6/src/sync.js` for historical and
+standalone-server reference. It has a different session API and predates the
+paused legacy-outbox recovery boundary, so it must not silently re-enter the
+selected hosted/Capacitor runtime. `v6/test/bundle-boot.js` now has **45**
+checks that pin all three checked assembly inputs — the shared test module list,
+`tools/sync-lovable.mjs`, and `v6/build.py` — to exactly one `sync6.js` and no
+`sync.js`. It then boots both generated HTML artefacts and proves they carry the
+`sync6` marker, expose its receipt-only held-work confirmation path and
+session-release path, omit the legacy open/end-session API, and do not contain a
+generic state `PUT` in `attemptOutbox()`.
+
+Named negative controls show the check is load-bearing: adding `sync.js` to the
+Lovable/static builder fails its selected-runtime assertion, and removing the
+`sync6` marker from the public artefact fails its artefact assertion. This only
+prevents an accidental builder/module regression. It does **not** encrypt a
+legacy box, authorize or recover its contents, make replay safe, revoke cached
+older artefacts, or establish offline clinical safety.
+
 ## Reproduced with isolated synthetic fixtures
 
 The existing `v6/test/dom` harness and synthetic notes/identities were used in memory; no real records were accessed. The following observations describe current behavior, not desired behavior:
