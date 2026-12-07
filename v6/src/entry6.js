@@ -27,7 +27,11 @@ const LOGIN6 = {
      turns it into one explicit takeover button instead of a wait. */
   conflict:null, takeover:false,
   /* Set when this session was opened from the device's own offline credential. */
-  offlineNotice:null
+  offlineNotice:null,
+  /* Set when sign-in was paused by work held in this browser. The held work is
+     kept and checked after sign-in; the form offers that as one explicit step
+     rather than as advice to find an administrator who cannot reach this tab. */
+  recovery:null, resumeHeld:false
 };
 
 const LOGIN_TEAM_SLIDES = [
@@ -667,7 +671,8 @@ function renderLogin6(){
         ${LOGIN6.error?(()=>{
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
+          const canResume = Boolean(LOGIN6.recovery && LOGIN6.recovery.canResume);
+          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${canResume ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-resume-held">${ic('lock',12)} Sign in and check held work</button>` : ''}${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
         ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
@@ -1006,6 +1011,21 @@ Object.assign(ACTIONS, {
     } finally { LOGIN6.takeover = false; }
   },
   'login-conflict-dismiss': () => { LOGIN6.conflict = null; LOGIN6.error = ''; render(); },
+  /* Sign in with the same credentials, carrying only the held-work flag. The
+     held box is not sent, resent or cleared here: the server is asked whether
+     each chunk already has a receipt, and only a full confirmation retires it. */
+  'login-resume-held': async () => {
+    const c = LOGIN6.recovery;
+    if (!c || LOGIN6.busy) return;
+    LOGIN6.recovery = null;
+    LOGIN6.error = '';
+    LOGIN6.resumeHeld = true;
+    const btn = $('[data-act="login-resume-held"]');
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy','true'); }
+    try {
+      await FORMS.login6({ get: (k) => (k === 'username' ? c.username : k === 'password' ? c.password : '') });
+    } finally { LOGIN6.resumeHeld = false; }
+  },
   /* Sign in from the device's own credential without waiting for a network call
      to time out first. The password is still required. */
   'login-offline-now': async () => {
@@ -1236,7 +1256,7 @@ Object.assign(FORMS, {
       // not a label typed at sign-in. Do not require staff to name their device.
       let res = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
         ? AUTH.login(username,password)
-        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover), resumeHeldWork: Boolean(LOGIN6.resumeHeld) });
       if(res.ok && typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) try{sessionStorage.setItem('carelink.development.user',AUTH.user.username);}catch(_e){}
       if(!res.ok){
         // Never fall back to a cached verifier after *any* server refusal.
@@ -1272,6 +1292,13 @@ Object.assign(FORMS, {
           toast(LOGIN6.offlineNotice.title, LOGIN6.offlineNotice.body, 'warn');
         }
         if(!res.offline) LOGIN6.offlineNotice = null;
+        /* A reload can close a review whose work could not be recovered. Say so
+           once, after the person is through the door, rather than leaving them
+           to believe the earlier edits were saved. */
+        if(typeof SYNC!=='undefined' && SYNC.transitionNotice){
+          if(typeof toast==='function') toast('Earlier work was not recovered', SYNC.transitionNotice, 'warn');
+          SYNC.transitionNotice='';
+        }
         if(res.supersededClient && typeof toast==='function'){
           toast('Earlier window signed out',
             'This account is only open here now. The previous browser window was signed out.', 'info');
@@ -1287,6 +1314,10 @@ Object.assign(FORMS, {
       } else {
         LOGIN6.error = res.error || res.msg || 'That username and password were not accepted.';
         LOGIN6.conflict = null;
+        /* Held work that can cross a sign-in gets a button, not a shrug: the
+           box is kept either way and is checked as soon as the session exists. */
+        LOGIN6.recovery = res.code==='work_recovery_required'
+          ? { username, password, canResume: Boolean(res.canResume) } : null;
         render();
       }
     }catch(e){

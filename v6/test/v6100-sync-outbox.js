@@ -637,8 +637,17 @@ function hostedCtx() {
     await reloaded.run('SYNC.start()');
     const pulled=await reloaded.run('SYNC.pullFull()');
     const result=await reloaded.run(`SYNC.login('other','password','device')`);
-    check('reload blocks resume, startup, direct snapshot reads and sign-in while the transition warning remains',
-      !resumed && !pulled && !result.ok && result.code==='work_recovery_required' && reloaded.ctx.__count===0 && reloaded.run(`SYNC.state==='error' && /earlier session/.test(SYNC.message)`));
+    /* A reloaded tab cannot resume the earlier session on its own authority,
+       and it must not read a snapshot over work it cannot see. What it must
+       *not* do is stay shut for every account: nothing is held in a box and
+       nothing is pending in this page, so the earlier work is already gone
+       from here and refusing sign-in protects nothing while stopping all
+       clinical work in this browser. The flag is closed, and the loss is
+       reported rather than assumed away. */
+    check('reload does not resume the earlier session or adopt a snapshot over work it cannot see',
+      !resumed && !pulled && reloaded.run(`SYNC.state!=='connected' && (DB.db.patients||[]).length===0`));
+    check('a reloaded tab is not shut for every account, and says the earlier work was not recovered',
+      result.code!=='work_recovery_required' && reloaded.run(`!SYNC.transitionReviewPending() && /could not be recovered/.test(SYNC.transitionNotice)`));
   }
   {
     const values=new Map();const session={getItem:k=>values.has(k)?values.get(k):null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
