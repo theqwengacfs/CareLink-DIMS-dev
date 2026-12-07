@@ -57,6 +57,32 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5t — distinguish verified generic ledger-integrity pauses from unknown writes
+
+The generic handler's `503 state_receipts_invalid` and
+`503 state_delete_tombstones_invalid` replies are also received, atomic
+pre-mutation pauses: handler tests prove each leaves the snapshot and revision
+unchanged. The selected hosted `sync6.js` client now includes these two exact
+ledger-integrity codes alongside the two retention-capacity codes in its
+first-chunk no-mutation allow-list. It retains the local diff as definite
+refused work (`unknownOutcome:false`) without receipt lookup or automatic
+resend, rather than describing it as possibly committed.
+
+The rule remains deliberately exact: a wrong status, unrecognised body/code,
+malformed response, transport/session loss, or any pause after an earlier chunk
+remains unknown and follows the receipt-confirmation-only boundary. Synthetic
+client coverage drives all four codes, including true local delete patches for
+the tombstone paths, and retains the earlier no-replay and negative controls.
+This does not repair the server ledger, retain data outside the existing
+best-effort unencrypted browser box, provide a recovery or operator workflow,
+or claim operational or clinical readiness.
+
+Focused `clinical-sync` (35 policy groups), `collection-authority`,
+`state-patch-accounting` and `sync-ack-api` passed. Both generated bundles were
+rebuilt; `npm run build`, bundle boot (45 checks), complete `npm run test:all`
+and `npm audit --audit-level=low` (zero vulnerabilities) passed. This remains
+containment evidence for the shared development/testing/demonstration system.
+
 ## v6.11.5s — distinguish verified generic capacity pauses from unknown writes
 
 The selected hosted `sync6.js` client now recognizes exactly two received

@@ -85,17 +85,19 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(c.run(`SYNC.loadOutbox().patches.some(p=>p.c==='personalPrefs' && p.set.font==='editorial')`),true);
   assert.equal(c.run('APPX.dirty'),true);assert.match(c.run('SYNC.message'),/paused/);
  });
- await check('received first-chunk receipt or delete-retention capacity pauses are held as definite refusals without automatic replay',async()=>{
-  for(const [code,notice] of [
-    ['state_receipt_retention_capacity',/receipt retention is full/],
-    ['state_delete_tombstone_retention_capacity',/delete replay-protection retention is full/],
+ await check('received first-chunk verified generic no-mutation pauses are held as definite refusals without automatic replay',async()=>{
+  for(const [code,notice,change] of [
+    ['state_receipts_invalid',/receipt storage needs authorized review/,`DB.db.visits[0].notes='Synthetic malformed receipt ledger';APPX.dirty=true;`],
+    ['state_receipt_retention_capacity',/receipt retention is full/,`DB.db.visits[0].notes='Synthetic receipt capacity pause';APPX.dirty=true;`],
+    ['state_delete_tombstones_invalid',/delete replay protection needs authorized review/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
+    ['state_delete_tombstone_retention_capacity',/delete replay-protection retention is full/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
   ]){
     const c=hosted();
-    c.run(`DB.db.visits[0].notes='Synthetic capacity pause';APPX.dirty=true;`);
-    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic server capacity pause'},503);};
+    c.run(change);
+    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic verified no-mutation pause'},503);};
     await c.run('SYNC.push()');
     assert.equal(c.requests.length,1,`${code} is received once`);
-    assert.match(c.run('SYNC.message'),notice,`${code} identifies the capacity pause`);
+    assert.match(c.run('SYNC.message'),notice,`${code} identifies the verified no-mutation pause`);
     assert.equal(c.run('SYNC._unknownPushOutcome'),false,`${code} is not represented as a possible commit`);
     assert.equal(c.run('SYNC.transitionReviewPending()'),false,`${code} does not mark a session transition as uncertain`);
     assert.equal(c.run('SYNC.loadOutbox().unknownOutcome'),false,`${code} is retained only as definite refused work`);
@@ -110,7 +112,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
     assert.equal(c.requests.length,1,`${code} retry control sends nothing`);
   }
  });
- await check('generic capacity handling remains fail-closed for a wrong status, unrecognised code, or later chunk',async()=>{
+ await check('generic no-mutation handling remains fail-closed for a wrong status, unrecognised code, or later chunk',async()=>{
   for(const [status,code] of [
     [503,'synthetic_other_capacity'],
     [500,'state_receipt_retention_capacity'],

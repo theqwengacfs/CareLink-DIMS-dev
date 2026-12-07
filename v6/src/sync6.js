@@ -32,19 +32,28 @@ const SYNC_OUTBOX_KEY = 'carelink.sync.outbox';
 const SYNC_TRANSITION_KEY = 'carelink.sync.transition-review';
 
 /* These are the generic handler's only verified, received pre-mutation
-   capacity pauses. This is deliberately narrower than a 503 allow-list: an
-   unrecognised body, another status, or a later-chunk failure remains unknown. */
-const GENERIC_WRITE_NO_MUTATION_CAPACITY_CODES = new Set([
+   pauses. This is deliberately narrower than a 503 allow-list: an unrecognised
+   body, another status, or a later-chunk failure remains unknown. */
+const GENERIC_WRITE_NO_MUTATION_PAUSE_CODES = new Set([
+  'state_receipts_invalid',
+  'state_delete_tombstones_invalid',
   'state_receipt_retention_capacity',
   'state_delete_tombstone_retention_capacity',
 ]);
-function genericWriteNoMutationCapacityCode(code){
-  return typeof code === 'string' && GENERIC_WRITE_NO_MUTATION_CAPACITY_CODES.has(code) ? code : '';
+function genericWriteNoMutationPauseCode(code){
+  return typeof code === 'string' && GENERIC_WRITE_NO_MUTATION_PAUSE_CODES.has(code) ? code : '';
 }
-function genericWriteNoMutationCapacityMessage(code){
-  return code === 'state_delete_tombstone_retention_capacity'
-    ? 'The shared source paused this delete because delete replay-protection retention is full and needs authorized review.'
-    : 'The shared source paused new writes because receipt retention is full and needs authorized review.';
+function genericWriteNoMutationPauseMessage(code){
+  switch(code){
+    case 'state_receipts_invalid':
+      return 'The shared source paused this write because receipt storage needs authorized review.';
+    case 'state_delete_tombstones_invalid':
+      return 'The shared source paused this delete because delete replay protection needs authorized review.';
+    case 'state_delete_tombstone_retention_capacity':
+      return 'The shared source paused this delete because delete replay-protection retention is full and needs authorized review.';
+    default:
+      return 'The shared source paused new writes because receipt retention is full and needs authorized review.';
+  }
 }
 
 const SYNC = {
@@ -1256,19 +1265,19 @@ const SYNC = {
         }
         if(!r.ok){
           /* The generic handler documents these exact 503 codes as atomic,
-             received pre-mutation capacity pauses. Only before the first
-             chunk, no earlier chunk can have committed, so preserve the local
-             diff as a *definite refusal* (not a possible duplicate). A later
-             chunk, any different status/code, a malformed response or transport
-             loss remains fail-closed below as an unknown outcome. */
-          const capacityPause = i===0 && r.status===503 && r.body &&
-            genericWriteNoMutationCapacityCode(r.body.code);
-          if(capacityPause){
+             received pre-mutation pauses. Only before the first chunk, no
+             earlier chunk can have committed, so preserve the local diff as a
+             *definite refusal* (not a possible duplicate). A later chunk, any
+             different status/code, a malformed response or transport loss
+             remains fail-closed below as an unknown outcome. */
+          const noMutationPause = i===0 && r.status===503 && r.body &&
+            genericWriteNoMutationPauseCode(r.body.code);
+          if(noMutationPause){
             this._unknownPushOutcome=false;
             const held=this.holdWork();
             this._queuedWhileInflight=false;
             this.state='error';
-            this.message=`${genericWriteNoMutationCapacityMessage(capacityPause)} The shared source reported no mutation for this received request; it was not automatically resent.`+
+            this.message=`${genericWriteNoMutationPauseMessage(noMutationPause)} The shared source reported no mutation for this received request; it was not automatically resent.`+
               (held ? (this._outboxBlocked
                 ? ' Existing browser work was not replaced; not all current unsaved changes are in the held-work box and they may be lost if this page closes.'
                 : this._outboxStorageFailed
