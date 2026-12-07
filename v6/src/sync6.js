@@ -31,6 +31,22 @@ const SYNC_OUTBOX_KEY = 'carelink.sync.outbox';
 // A non-sensitive, best-effort warning marker, not a queue or receipt.
 const SYNC_TRANSITION_KEY = 'carelink.sync.transition-review';
 
+/* These are the generic handler's only verified, received pre-mutation
+   capacity pauses. This is deliberately narrower than a 503 allow-list: an
+   unrecognised body, another status, or a later-chunk failure remains unknown. */
+const GENERIC_WRITE_NO_MUTATION_CAPACITY_CODES = new Set([
+  'state_receipt_retention_capacity',
+  'state_delete_tombstone_retention_capacity',
+]);
+function genericWriteNoMutationCapacityCode(code){
+  return typeof code === 'string' && GENERIC_WRITE_NO_MUTATION_CAPACITY_CODES.has(code) ? code : '';
+}
+function genericWriteNoMutationCapacityMessage(code){
+  return code === 'state_delete_tombstone_retention_capacity'
+    ? 'The shared source paused this delete because delete replay-protection retention is full and needs authorized review.'
+    : 'The shared source paused new writes because receipt retention is full and needs authorized review.';
+}
+
 const SYNC = {
   /* idle | probing | connected | device | saving | merge | error */
   state:'idle', rev:0, saved:null, message:'', latency:null,
@@ -162,8 +178,14 @@ const SYNC = {
     return this._transitionWorkPending;
   },
   pauseUnconfirmedSync(){
+    const held=this.readOutbox().box;
     this.state='error';
-    this.message='Sync is paused because earlier work is unconfirmed or cannot be checked. Some changes may already be on the shared source. Keep this page and browser data; newer changes may be lost if this page closes. Contact an authorized administrator.';
+    /* A retained box from a definite first-request refusal deliberately has no
+       receipt probe. Preserve the no-replay boundary without telling staff that
+       this narrow, server-declared no-mutation case may already be committed. */
+    this.message=held && held.unknownOutcome===false && !this._unknownPushOutcome && !this.transitionReviewPending()
+      ? 'Sync is paused because browser-held work was definitely refused by the shared source. It was not automatically resent. Keep this page and browser data; contact an authorized administrator before retrying.'
+      : 'Sync is paused because earlier work is unconfirmed or cannot be checked. Some changes may already be on the shared source. Keep this page and browser data; newer changes may be lost if this page closes. Contact an authorized administrator.';
     this.bump();
   },
 
@@ -1233,6 +1255,28 @@ const SYNC = {
           this.pauseUnconfirmedSync(); return;
         }
         if(!r.ok){
+          /* The generic handler documents these exact 503 codes as atomic,
+             received pre-mutation capacity pauses. Only before the first
+             chunk, no earlier chunk can have committed, so preserve the local
+             diff as a *definite refusal* (not a possible duplicate). A later
+             chunk, any different status/code, a malformed response or transport
+             loss remains fail-closed below as an unknown outcome. */
+          const capacityPause = i===0 && r.status===503 && r.body &&
+            genericWriteNoMutationCapacityCode(r.body.code);
+          if(capacityPause){
+            this._unknownPushOutcome=false;
+            const held=this.holdWork();
+            this._queuedWhileInflight=false;
+            this.state='error';
+            this.message=`${genericWriteNoMutationCapacityMessage(capacityPause)} The shared source reported no mutation for this received request; it was not automatically resent.`+
+              (held ? (this._outboxBlocked
+                ? ' Existing browser work was not replaced; not all current unsaved changes are in the held-work box and they may be lost if this page closes.'
+                : this._outboxStorageFailed
+                  ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
+                  : ` ${held} change${held===1?' is':'s are'} held in browser storage as refused work.`)
+                : this._outboxStorageFailed ? ' Browser retention is not confirmed; unsaved changes may be lost if this page closes.' : '');
+            this.bump(); this._inflight=false; return;
+          }
           this._unknownPushOutcome=true; this.markTransitionReview();
           /* A refusal is not permission to discard unsent work. _json already
              attempted to hold before ending a 401 session; do not recompute a

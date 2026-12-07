@@ -85,6 +85,59 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(c.run(`SYNC.loadOutbox().patches.some(p=>p.c==='personalPrefs' && p.set.font==='editorial')`),true);
   assert.equal(c.run('APPX.dirty'),true);assert.match(c.run('SYNC.message'),/paused/);
  });
+ await check('received first-chunk receipt or delete-retention capacity pauses are held as definite refusals without automatic replay',async()=>{
+  for(const [code,notice] of [
+    ['state_receipt_retention_capacity',/receipt retention is full/],
+    ['state_delete_tombstone_retention_capacity',/delete replay-protection retention is full/],
+  ]){
+    const c=hosted();
+    c.run(`DB.db.visits[0].notes='Synthetic capacity pause';APPX.dirty=true;`);
+    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic server capacity pause'},503);};
+    await c.run('SYNC.push()');
+    assert.equal(c.requests.length,1,`${code} is received once`);
+    assert.match(c.run('SYNC.message'),notice,`${code} identifies the capacity pause`);
+    assert.equal(c.run('SYNC._unknownPushOutcome'),false,`${code} is not represented as a possible commit`);
+    assert.equal(c.run('SYNC.transitionReviewPending()'),false,`${code} does not mark a session transition as uncertain`);
+    assert.equal(c.run('SYNC.loadOutbox().unknownOutcome'),false,`${code} is retained only as definite refused work`);
+    assert.equal(c.run('SYNC.patches().length'),1,`${code} leaves the local change unsent`);
+    assert.equal(c.run('APPX.dirty'),true,`${code} leaves the workspace dirty`);
+    assert.equal(await c.run('SYNC.attemptOutbox()'),false,`${code} has no receipt to probe`);
+    assert.equal(c.requests.length,1,`${code} spends no confirmation request`);
+    await c.run('SYNC.push()');
+    assert.equal(c.requests.length,1,`${code} does not automatically replay retained refused work`);
+    assert.match(c.run('SYNC.message'),/definitely refused.*not automatically resent/);
+    assert.equal(await c.run('SYNC.retryNow()'),false,`${code} retry control preserves the no-replay pause`);
+    assert.equal(c.requests.length,1,`${code} retry control sends nothing`);
+  }
+ });
+ await check('generic capacity handling remains fail-closed for a wrong status, unrecognised code, or later chunk',async()=>{
+  for(const [status,code] of [
+    [503,'synthetic_other_capacity'],
+    [500,'state_receipt_retention_capacity'],
+  ]){
+    const c=hosted();
+    c.run(`DB.db.visits[0].notes='Synthetic unrecognised capacity response';APPX.dirty=true;`);
+    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic non-allow-listed response'},status);};
+    await c.run('SYNC.push()');
+    assert.equal(c.requests.length,1,`${status}/${code} reaches the generic handler once`);
+    assert.equal(c.run('SYNC._unknownPushOutcome'),true,`${status}/${code} stays a possible commit`);
+    assert.equal(c.run('SYNC.transitionReviewPending()'),true,`${status}/${code} still requires transition review`);
+    assert.equal(c.run('SYNC.loadOutbox().unknownOutcome'),true,`${status}/${code} is held for receipt-only confirmation`);
+  }
+  const later=hosted();let puts=0;
+  later.run(`for(let i=0;i<1201;i++)DB.db.visits.push({id:'synthetic-capacity-later-'+i,patientId:'synthetic-p1',notes:'Synthetic later capacity '+i});APPX.dirty=true;`);
+  later.ctx.__transport=async(url,opts)=>{
+    later.requests.push({url,opts});
+    if(opts && opts.method==='PUT' && ++puts===1)return reply({ok:true,rev:13,appliedCount:1200,rejected:[]});
+    return reply({ok:false,code:'state_receipt_retention_capacity',error:'Synthetic later capacity pause'},503);
+  };
+  await later.run('SYNC.push()');
+  assert.equal(puts,2,'the synthetic later-chunk case reaches the second chunk');
+  assert.equal(later.run('SYNC._unknownPushOutcome'),true,'a later capacity pause cannot forget that an earlier chunk may have committed');
+  assert.equal(later.run('SYNC.transitionReviewPending()'),true,'a later capacity pause retains transition review');
+  assert.equal(later.run('SYNC.loadOutbox().unknownOutcome'),true,'a later capacity pause stays receipt-confirmation-only');
+  assert.match(later.run('SYNC.message'),/Earlier chunks may already have reached/);
+ });
  await check('full refresh waits for an already-started ordinary save instead of failing first-login reconciliation',async()=>{
   const c=hosted(),put=deferred();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return put.promise;};
   c.run(`DB.db.visits[0].notes='Synthetic just-saved note';`);const saving=c.run('SYNC.push()');

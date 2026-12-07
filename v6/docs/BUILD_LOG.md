@@ -57,6 +57,33 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5s — distinguish verified generic capacity pauses from unknown writes
+
+The selected hosted `sync6.js` client now recognizes exactly two received
+first-chunk generic responses as definite no-mutation pauses:
+`503 state_receipt_retention_capacity` and
+`503 state_delete_tombstone_retention_capacity`. It retains the unsent local
+diff as refused legacy work with `unknownOutcome:false`, does not mark it as a
+possibly committed session transition, does not issue a receipt lookup, and
+will not automatically resend it through push, reconnect, or the Retry control.
+The user-facing state calls this a refusal rather than suggesting that this
+narrow server-declared no-mutation response may have committed.
+
+The allow-list is intentionally exact. A different status or code, malformed
+response, transport loss, session change, or the same capacity code after an
+earlier 1,200-patch chunk remains unknown and keeps the existing
+receipt-confirmation-only boundary. Synthetic `clinical-sync` coverage proves
+both pause codes, no confirmation request or automatic replay, wrong-status and
+unrecognised-code controls, and the later-chunk negative control. It does not
+create an encrypted durable queue, automatic replay/recovery protocol, operator
+workflow, archive/retention service, or clinical/operational readiness claim.
+
+Focused `clinical-sync` (35 policy groups), `collection-authority`,
+`state-patch-accounting`, `sync-ack-api`, and legacy `sync-outbox` (108 checks)
+passed, as did `npm run build`, `bundle-boot` (45 checks), and the complete
+`npm run test:all` suite. This is containment evidence for the shared
+development/testing/demonstration system only.
+
 ## v6.11.5r — preserve delete replay tombstones at retention capacity
 
 The server-owned per-record delete-tombstone ledger no longer drops its oldest

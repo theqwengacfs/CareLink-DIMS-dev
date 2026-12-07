@@ -50,6 +50,19 @@ exercises malformed ledgers and both retention boundaries in an isolated fixture
 proving the API returns 503 without changing the snapshot or revision for the
 paused write.
 
+The selected `sync6.js` client recognizes only those two received `503` codes,
+and only on its first 1,200-patch chunk, as a definite no-mutation capacity
+pause. It retains the local diff in the legacy box with `unknownOutcome:false`,
+so it is visibly refused work rather than a possible duplicate, but does not
+send it again or issue a receipt lookup. That distinction is intentionally
+narrow: an unrecognised code, another status, a malformed response, transport
+loss, session change, and the same capacity code after any earlier chunk all
+remain unknown and use the receipt-confirmation-only boundary. `clinical-sync`
+proves both codes, the no-automatic-replay/retry behavior, and those negative
+controls. This is not an authorized recovery workflow or durable client
+storage; the retained legacy box is still unencrypted, best-effort browser
+storage and capacity remains an operator pause.
+
 Receipt-only legacy-box cleanup is deliberately narrower than `known:true`.
 The client requires one valid, unique ID per original 1,200-patch chunk, an
 exact echoed operation ID for each receipt lookup, and an exact receipt count
