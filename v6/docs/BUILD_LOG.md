@@ -14,6 +14,32 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5f — resolve the dependency advisory; make the open gates truthful
+
+**Dependency evidence.** Both `npm audit --omit=dev` and the full audit found
+one low-severity transitive advisory: `minimatch@11.0.9`, reached through the
+production dependency chain `@capacitor/cli → rimraf → glob`. The lockfile now
+resolves **`minimatch@11.0.10`**, the non-breaking fix. Fresh production-only
+and full audits both report **0 vulnerabilities**; `npm ci` reproduces the lock.
+This is dependency hygiene, not a clinical, privacy, legal or device-security
+approval, and it must be repeated when dependencies change.
+
+**Open-item correction.** The user-facing pending list still told an operator to
+sign in online, tick *Remember this device*, turn the radio off and sign in
+offline. That is no longer a valid acceptance step: hosted offline sign-in is
+deliberately unavailable because it lacks managed-device proof, trustworthy
+24-hour expiry, an encrypted scoped vault and safe reconnect. The list now asks
+for the actual external decision — the managed-device/trusted-time approach and
+a later real-device acceptance plan — rather than asking somebody to exercise a
+retired path.
+
+The session handoff gate and historical audit were also brought forward to the
+current production boundary: explicit password-authenticated takeover exists,
+revokes the losing signed session and reports `session_superseded`; `pagehide`
+remains a best-effort request, **not** evidence that a closed tab logged out.
+The pending list now cites 37 interaction-level session checks and 11 stateless
+signed-session checks, while preserving the required real-screen acceptance.
+
 ## v6.11.5e — the activity beat really renews the browser token
 
 **The boundary.** A stateless signed session expires fifteen minutes after its
