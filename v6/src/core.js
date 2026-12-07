@@ -59,7 +59,16 @@ const areaObj = id => { for(const c of COUNTIES){ const a=c.areas.find(x=>x.id==
 const countyName = id => (COUNTIES.find(c=>c.id===id)||{}).name || '-';
 const deptName = id => (DEPARTMENTS.find(d=>d.id===id)||{}).name || '-';
 const deptObj = id => DEPARTMENTS.find(d=>d.id===id);
-const roleObj = id => (DB.db?.roles||[]).find(r=>r.id===id) || (DB.db?.customRoles||[]).find(r=>r.id===id) || ROLE(id);
+/* A compiled role wins over a row in the shared state. The order used to be the
+   reverse, which meant one forged `roles` row redefined a role for every console
+   in the installation - and a row cannot be trusted to grant what the server's
+   own catalogue does not, because the server never reads these rows for
+   authority. State rows are still consulted, but only for ids the compiled
+   catalogue does not define, which is how an installation's own custom roles
+   keep working. `RBAC.catalogue()` is the one list both this and the Roles &
+   permissions screen read, so the matrix cannot show a definition the checks do
+   not use. */
+const roleObj = id => ROLE(id) || (DB.db?.roles||[]).find(r=>r.id===id) || (DB.db?.customRoles||[]).find(r=>r.id===id) || null;
 const userById = id => DB.db?.users.find(u=>u.id===id) || null;
 const userName = id => userById(id)?.name || '-';
 const capLabel = c => (CAPS[c]?.l) || c;
@@ -743,6 +752,29 @@ const RBAC = {
     return this.activeDelegations(user).find(d=>(d.caps||[]).includes(cap)) || null;
   },
   has(user, cap){ return this.permsFor(user).has(cap); },
+
+  /* The compiled catalogue, plus any state row whose id it does not define.
+     Purely presentational - every capability decision goes through permsFor,
+     which reads roleObj and therefore the compiled definition first. */
+  catalogue(){
+    const compiled = new Set(ROLES.map(r=>r.id));
+    const out = ROLES.slice();
+    const seen = new Set(compiled);
+    for(const r of [...(DB.db?.roles||[]), ...(DB.db?.customRoles||[])]){
+      if(!r || !r.id || seen.has(r.id)) continue;
+      seen.add(r.id); out.push(r);
+    }
+    return out;
+  },
+
+  /* Rows in the shared state that claim an id the compiled catalogue defines,
+     and are therefore ignored. Named on the Roles & permissions screen rather
+     than silently dropped. */
+  shadowedCatalogueRows(){
+    const compiled = new Set(ROLES.map(r=>r.id));
+    return [...(DB.db?.roles||[]), ...(DB.db?.customRoles||[])]
+      .filter(r=>r && compiled.has(r.id));
+  },
 
   /* Central authorisation decision. Returns {ok, reason}. */
   can(user, cap, ctx={}){
