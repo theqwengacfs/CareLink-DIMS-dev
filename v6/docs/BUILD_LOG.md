@@ -57,6 +57,31 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5o — preserve equipment-loan idempotency at retention capacity
+
+The disabled-by-default, server-owned office-equipment pilot now refuses a new
+command once it contains 5,000 request receipts. It does **not** trim receipts
+to create space: losing one could turn a response-loss retry into a duplicate
+loan action. The exact existing request ID remains available at capacity after
+actor, command and payload-digest verification; only a genuinely new command is
+paused with `receipt_retention_capacity`.
+
+Synthetic authenticated API coverage fills a structurally valid ledger to the
+boundary, proves the exact retry returns the duplicate acknowledgement, proves a
+new action makes no ledger change, and restores the synthetic state. This is a
+capacity guard, not a receipt archive, backup/restore design, inventory
+reconciliation, durable browser retry, operational appointment or production
+release. The existing client feature remains disabled by default.
+
+Verification for this increment: the focused API and UI pilot suites passed,
+as did `npm run build`, the complete `npm run test:all`,
+`npm run privacy:repository`, `npm audit --audit-level=low` (zero
+vulnerabilities) and `git diff --check`. Removing the receipt-capacity guard
+made the new-action assertion return HTTP 200 instead of 503, causing the
+negative control to fail as expected; the source was restored. The repository
+privacy scan covered 512 text files but did not read or compare the authorized
+workbook, so it is not full privacy clearance.
+
 ## v6.11.5n — bind a receipt response to the held chunk that requested it
 
 Receipt-only confirmation now requires the hosted response to echo the exact

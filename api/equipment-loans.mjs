@@ -6,6 +6,11 @@ const GLOBAL_VIEW = new Set(['chief','director','program.admin','program.assista
 const COUNTIES = new Set(['kisumu','homabay']);
 const text = (v,n) => typeof v === 'string' && v.trim().length <= n ? v.trim() : '';
 const bad = (code,msg,status=400) => ({ok:false,code,msg,status});
+/* Receipts are the only safe duplicate acknowledgement after a lost response.
+   Do not silently evict them to make room: an evicted command could run twice.
+   New actions pause at this bounded capacity; exact existing-ID retries remain
+   available so an already committed action is never turned into a fresh one. */
+const RECEIPT_MAX = 5000;
 const initial = () => ({version:1,approvers:[],assets:[],loans:[],receipts:[]});
 // Reject damaged ledgers instead of treating malformed quantities, duplicate
 // identifiers or orphaned loans as available equipment. This validates the
@@ -96,6 +101,11 @@ export function equipmentLoanCommand(value,user,command,payload,ctx){
   if(prior.actor!==user.userId || prior.command!==command || prior.digest!==ctx.digest)return bad('request_id_conflict','This request identifier has already been used.',409);
   return {ok:true,duplicate:true};
  }
+ /* The duplicate branch intentionally precedes this limit. A successful command
+    must remain retryable even while retention needs authorised intervention;
+    only a new operation is paused. */
+ if(existing.receipts.length>=RECEIPT_MAX)
+  return bad('receipt_retention_capacity','Equipment action paused because receipt retention needs authorized review. No new action was saved.',503);
  const l=structuredClone(existing), now=ctx.now;
  let result;
  if(adminCommand){

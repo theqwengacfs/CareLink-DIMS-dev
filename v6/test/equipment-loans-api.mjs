@@ -149,6 +149,25 @@ assert.equal(JSON.stringify(f.state().equipmentLoanLedger),beforeCapacity);
 assert.equal(JSON.stringify(f.state().audit),auditAtCapacity);
 f.change(s=>{s.audit=oldAudit;});
 
+// Receipt history cannot be silently truncated: a full ledger pauses a *new*
+// operation, while an exact previously committed request remains retryable.
+const receiptCapacityOriginal=structuredClone(f.state().equipmentLoanLedger);
+const receiptCapacityPayload={countyId:'kisumu',userId:'fx-finance',confirmCustodian:true};
+const receiptCapacityRetryId='synthetic-receipt-retention-duplicate';
+const receiptCapacityDigest=crypto.createHash('sha256').update(JSON.stringify(receiptCapacityPayload)).digest('hex');
+const chiefId=f.state().creds['chief.admin'].id;
+f.change(s=>{s.equipmentLoanLedger={...s.equipmentLoanLedger,receipts:[
+  ...Array.from({length:4999},(_,i)=>({id:`synthetic-retention-${String(i).padStart(5,'0')}`,actor:chiefId,command:'appoint',digest:'a'.repeat(64),at:'2029-01-01T00:00:00.000Z'})),
+  {id:receiptCapacityRetryId,actor:chiefId,command:'appoint',digest:receiptCapacityDigest,at:'2029-01-01T00:00:00.000Z'}
+]};});
+const retainedAtCapacity=JSON.stringify(f.state().equipmentLoanLedger);
+const retainedDuplicate=await command(chief,'appoint',receiptCapacityPayload,receiptCapacityRetryId);
+assert.equal(retainedDuplicate.status,200);assert.equal(retainedDuplicate.body.duplicate,true,'an exact retry remains available at receipt capacity');
+const receiptBlocked=await command(chief,'appoint',receiptCapacityPayload,'synthetic-receipt-retention-new');
+assert.equal(receiptBlocked.status,503);assert.equal(receiptBlocked.body.code,'receipt_retention_capacity');
+assert.equal(JSON.stringify(f.state().equipmentLoanLedger),retainedAtCapacity,'receipt capacity cannot save or discard ledger work');
+f.change(s=>{s.equipmentLoanLedger=receiptCapacityOriginal;});
+
 // Current manifest must not recover an older ledger without its receipt.
 // Force a compressed envelope to verify the real head writer as well.
 f.change(s=>{s.db.meta.syntheticPadding='x'.repeat(140000);});
