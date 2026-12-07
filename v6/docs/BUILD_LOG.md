@@ -14,6 +14,22 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5v — group A: the Monday meeting tracks each department's update, and only a chair decides it
+
+### Release notes
+
+- **A sitting now has a register of departmental updates.** Every registered department (16, including Hospital Coordination and International Data & Verification) either has an update for that meeting Monday or is listed as missing. The Medical & Clinical Services update is the dedicated hospital/clinical report: while it is missing the page says the sitting is missing the hospital ministry report, and the warning clears only when it is submitted.
+- **Submission is the department's, the decision is the chair's.** An officer records an update for their own department; a chair or the county office can record another department's. Only a chair (`chief`, `president`, `director`, `program.admin`, `countyadmin`, `mcm`, `assistant` in that county) decides, with a **dated, named decision and their role**, and a **reason whenever the update is not accepted**. Holding is the only outcome a later decision can revisit; the first acceptance or refusal stands. A decided update cannot be decided again, and an update that was never submitted cannot be decided at all.
+- **Amendments never erase.** Resubmitting the same text is recognised and changes nothing; a change keeps the wording it replaced (`corrections[].previousSummary`) and moves the version so a decision can be tied to the text it saw. A correction after a decision is flagged `amendedAfterDecision` rather than quietly rewriting the record the decision was taken on.
+- **The only indicator is the registered status.** The page prints `N accepted · N held · N not accepted · N missing` and says, on the page and in the data, that this is not attendance, not a resolution and not a claim that the meeting processed anything. Nothing in the register can hold an attendance count or a figure, and the legacy "processed plan" remains labelled unverified.
+
+### Build notes
+
+- **Evidence.** New `v6/src/monday_updates.js` (rules + a page section) and `v6/test/monday-department-updates.js` (46 checks, in `test:all`): week normalisation (any day resolves to its Monday, an unreadable week refused), self-department-only submission, another department's update refused for an officer and allowed for a chair, short text and unknown department refused, out-of-county refused, identical resubmission recognised without a version bump, amendment keeping the replaced wording, chair-only decisions, reason required for held/refused, the recorded name/role/date, duplicate decision recognised, held→accepted with `supersedes`, accepted not reopened, deciding a missing department refused, author/chair-only corrections with the post-decision flag, the sitting register's counts and missing list, both hospital rows identified, the hospital warning clearing only when the clinical update arrives, the page's tab and wording, and the four actions end to end with audit entries.
+- **Negative controls, each run and reverted.** Removing the chair check fails "a department officer cannot decide their own update"; dropping `previousSummary` from an amendment fails "an amended update keeps the wording it replaced". Both restored, suite re-run green.
+- **Also re-validated.** `wiring.js` (every emitted control has a handler, including the four new actions), `views.js` (all renders), `dev-restore-safety.cjs` (27) with the new collection added to the record restore set, and `v6100-monday-procurement-protocol`, `meetings.js` and `v6110-monday-procurement-protocol` were not changed by this work.
+- **Not acceptance.** The register lives in the workspace document, so the existing limits apply: it is not server authorization, an older client or a direct write can bypass these rules, and there is no receipt. There is no department-update deadline, no escalation for a missing update, no per-area bundling and no fair-selection mechanism in this increment — the drawn order that exists elsewhere in the Monday page is unchanged and is not presented here as a selection decision. Attendance, minutes and the legacy processed plan are untouched.
+
 ## v6.11.5u — group A: an unconfirmed setup survives the reload that used to forget it
 
 ### Release notes
