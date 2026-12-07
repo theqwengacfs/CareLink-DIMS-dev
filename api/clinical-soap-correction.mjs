@@ -3,6 +3,7 @@
    The caller must authorize the session and save note, receipt and audit in a
    single CAS snapshot. No input object or retained record is mutated here. */
 import {createHash} from 'node:crypto';
+import {SOAP_RECEIPT_MAX} from './clinical-soap.mjs';
 const TEXT=['subjective','objective','assessment','plan'];
 const INPUT=['patientId','noteId','expectedVersion',...TEXT,'reason'];
 const fail=(code,status=400)=>({ok:false,code,status});
@@ -92,6 +93,9 @@ export function correctSoapNote(notes,receipts,actor,input,ctx){
   }
   if(input.expectedVersion!==revisions.length+1)return fail('soap_version_conflict',409);
   if(revisions.length>=128)return fail('soap_correction_capacity',503);
+  // Never evict a receipt to create another correction. Existing exact retries
+  // returned above remain safe acknowledgements at the retention boundary.
+  if(receipts.length>=SOAP_RECEIPT_MAX)return fail('soap_receipt_retention_capacity',503);
   const id=ctx.newId();
   if(!safeId(id) || notes.some(n=>n && n.id===id))return fail('soap_storage_invalid',503);
   const version=input.expectedVersion+1;

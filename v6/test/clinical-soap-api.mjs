@@ -30,6 +30,23 @@ try{
  assert.ok(!Number.isNaN(Date.parse(note.recordedAt)));
  assert.equal(state().soapCommandReceipts.length,1);assert.ok(!JSON.stringify(state().db.audit).includes(fields.subjective),'audit must not contain note text');
  assert.equal((await send(mcm,fields,'synthetic-soap-first-01')).body.duplicate,true);
+ // Retention is bounded without evicting a receipt. Build structurally complete
+ // synthetic note/receipt pairs so the boundary is exercised through the handler.
+ const receiptCapacityOriginal={notes:structuredClone(state().db.mcmNotes),receipts:structuredClone(state().soapCommandReceipts)};
+ const receiptCapacityDigest=crypto.createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+ const retainedRows=Array.from({length:4999},(_,i)=>{
+  const id=`synthetic-soap-retained-${String(i).padStart(5,'0')}`;
+  return {note:{id:`${id}-note`,...fields,authorId:'fx-mcm',recordedAt:'2029-01-01T00:00:00.000Z',source:'authenticated-soap-command-v1'},
+   receipt:{id,actor:'fx-mcm',patientId:'long',noteId:`${id}-note`,digest:receiptCapacityDigest,recordedAt:'2029-01-01T00:00:00.000Z'}};
+ });
+ const retainedTargetId='synthetic-soap-retained-target',retainedTargetNote={id:'synthetic-soap-retained-target-note',...fields,authorId:'fx-mcm',recordedAt:'2029-01-01T00:00:00.000Z',source:'authenticated-soap-command-v1'};
+ const retainedTargetReceipt={id:retainedTargetId,actor:'fx-mcm',patientId:'long',noteId:retainedTargetNote.id,digest:receiptCapacityDigest,recordedAt:'2029-01-01T00:00:00.000Z'};
+ f.change(s=>{s.db.mcmNotes=[...retainedRows.map(row=>row.note),retainedTargetNote];s.soapCommandReceipts=[...retainedRows.map(row=>row.receipt),retainedTargetReceipt];});
+ const receiptCapacityState=JSON.stringify([state().db.mcmNotes,state().soapCommandReceipts,state().audit,state().rev]);
+ const retainedRetry=await send(mcm,fields,retainedTargetId);assert.equal(retainedRetry.status,200);assert.equal(retainedRetry.body.duplicate,true,'an exact retry remains available at receipt capacity');
+ const retainedBlocked=await send(mcm,fields,'synthetic-soap-retained-new');assert.equal(retainedBlocked.status,503);assert.equal(retainedBlocked.body.code,'soap_receipt_retention_capacity');
+ assert.equal(JSON.stringify([state().db.mcmNotes,state().soapCommandReceipts,state().audit,state().rev]),receiptCapacityState,'receipt capacity cannot save or discard SOAP history');
+ f.change(s=>{s.db.mcmNotes=receiptCapacityOriginal.notes;s.soapCommandReceipts=receiptCapacityOriginal.receipts;});
  assert.equal(state().db.mcmNotes.length,1);
  f.change(s=>{s.db.mcmNotes.find(n=>n.id===note.id).plan='SYNTHETIC-TAMPER';});
  assert.equal((await send(mcm,fields,'synthetic-soap-first-01')).body.code,'soap_storage_invalid','a receipt cannot confirm a mismatched stored note');
@@ -88,5 +105,5 @@ try{
  f.change(s=>{s.db.mcmNotes=[];s.soapCommandReceipts={legacy:'SYNTHETIC-MALFORMED-RECEIPTS'};});
  assert.equal((await send(mcm,fields)).body.code,'soap_storage_invalid');
  assert.equal(state().soapCommandReceipts.legacy,'SYNTHETIC-MALFORMED-RECEIPTS');
- console.log('SOAP API: default-off authenticated synthetic create, scope, exact retry, CAS, failure and preservation checks passed.');
+ console.log('SOAP API: default-off authenticated synthetic create, scope, receipt retention, exact retry, CAS, failure and preservation checks passed.');
 }finally{delete process.env.CARELINK_SOAP_MODE;}

@@ -2,6 +2,10 @@
    diagnosis, measurement, signature or encounter date. The HTTP handler owns
    authorization and atomic persistence; this module never modifies its input. */
 const FIELDS=['patientId','subjective','objective','assessment','plan'];
+/* Receipts are the only safe acknowledgement after a lost response. Do not
+   trim them to make room: an evicted command could create another note when
+   retried. New work pauses at this bounded capacity; exact retries still run. */
+export const SOAP_RECEIPT_MAX=5000;
 const failure=(code,status=400)=>({ok:false,code,status});
 
 export function createSoapNote(notes,receipts,actor,input,ctx){
@@ -29,6 +33,9 @@ export function createSoapNote(notes,receipts,actor,input,ctx){
       return failure('soap_storage_invalid',503);
     return {ok:true,duplicate:true};
   }
+  // This deliberately follows duplicate validation so a committed command
+  // remains safely retryable while authorized retention work is pending.
+  if(journal.length>=SOAP_RECEIPT_MAX)return failure('soap_receipt_retention_capacity',503);
   const id=ctx.newId();
   if(typeof id!=='string' || !id || rows.some(n=>n && n.id===id))return failure('soap_storage_invalid',503);
   const note={id,patientId:input.patientId,subjective:input.subjective,objective:input.objective,

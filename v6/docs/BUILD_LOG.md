@@ -57,6 +57,33 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5p — preserve default-off SOAP idempotency at retention capacity
+
+The isolated, disabled-by-default SOAP create and append-only correction
+commands now share a 5,000-receipt boundary. The server checks an existing
+actor- and payload-bound receipt first, so an exact authorized retry remains a
+safe duplicate acknowledgement. It refuses a genuinely new create or
+correction at the boundary with `soap_receipt_retention_capacity` and never
+trims a receipt to manufacture room.
+
+Synthetic authenticated handler coverage constructs complete synthetic
+note/receipt pairs at the boundary for each command path. It proves both an
+existing create and an existing correction retry are acknowledged, and a new
+create/correction is refused without changing notes, receipts, audit history or
+revision. This is a fail-closed capacity guard only—not a clinical retention or
+archive policy, independent backup/restore, durable client retry, correction
+review workflow, real-account validation or clinical release. The endpoints and
+legacy SOAP editor remain off by default.
+
+Focused create, correction and pure correction-history suites passed. `npm run
+build`, complete `npm run test:all`, `npm run privacy:repository`, `npm audit
+--audit-level=low` (zero vulnerabilities) and `git diff --check` also passed.
+The repository-only privacy scan covered 512 text files but neither read nor
+compared the authorized workbook, so it is not full privacy clearance. Disabling
+each boundary check made its new-command assertion return HTTP 200 instead of
+503 and fail as expected; both source checks were restored. No authorized
+workbook or real clinical record is read by these tests.
+
 ## v6.11.5o — preserve equipment-loan idempotency at retention capacity
 
 The disabled-by-default, server-owned office-equipment pilot now refuses a new
