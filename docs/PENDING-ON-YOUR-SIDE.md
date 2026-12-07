@@ -5,8 +5,9 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Last verified against the deployed system: **v6.11.4**, preferred host
-> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.4`, rev 505).
+> Last verified after the **v6.11.5** production deployment, preferred host
+> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.5`,
+> rev 505, 36 accounts, cloud-KV storage).
 
 ---
 
@@ -25,10 +26,10 @@
 | # | What to do | Why a test cannot cover it |
 |---|---|---|
 | 4 | Sign in on the **Samsung Tab A11+** and one desktop; tap through every workspace tab | Tab reveal is measured in a simulated scrollport; a real screen is the only real proof (B4/C5) |
-| 5 | **Two browsers, one account** — confirm the second is refused, press takeover, confirm the first says *why* it was signed out | 31 automated checks prove the behaviour; the wording on a real screen is your acceptance (D4/C4) |
+| 5 | **Two browsers, one account** — confirm the second is refused, press takeover, confirm the first says *why* it was signed out | 37 client-session checks plus 11 stateless signed-session boundary checks prove the protocol; the wording on a real screen is your acceptance (D4/C4) |
 | 6 | **Print** a report and a discharge summary, wired and wireless | Output on physical paper is unverified (D2) |
 | 7 | **Stylus**: sign a SOAP encounter on the tablet, then print it | Capture works with pointer events; the pen feel and printed ink need your eye (D19) |
-| 8 | **Offline sign-in**: sign in online, tick *Remember this device*, turn the radio off, sign in offline | Credential expiry and refusals are tested; a real network going down is not (C1) |
+| 8 | **Offline access design** — do **not** try the retired *Remember this device* flow: hosted offline sign-in is deliberately unavailable. Choose the managed-device proof and trusted-time approach required for a 24-hour grant, then approve a real-device acceptance plan | The old browser verifier and local queue are not an encrypted scoped vault or safe clinical sync path. A radio-off test today can only prove refusal; it cannot validate the unimplemented secure design (C1) |
 | 8a | **Look at the console banner on your own screen** and confirm it now ends at the divider under the greeting (v6.10.0). The role tabs and the `Layout` control sit on the page below it, not inside the gradient | The height was restored from the padding rules; only your eye can say it reads right at your zoom and font size |
 | 8b | **Let a page change, a sheet opening and a switch play once** with animation on, then once with *Interface animation* switched off, and once with your device set to reduce motion | The guards prove the rules are dropped; whether the motion itself is comfortable is your judgement (B3) |
 | 8c | **Look at the current role chip on the dark green MCM console** (v6.11.0). It used to be dark green text on the dark green highlight; it now takes its label colour from the fill it actually got | The fill/ink pair is solved and tested to 4.5:1 in code, but "is the selected tab obvious at a glance" is a judgement only your eye can make |
@@ -53,7 +54,7 @@
 
 | # | To confirm | Why |
 |---|---|---|
-| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation with **36 accounts** and no patient rows loaded (**rev 505 confirmed live on v6.11.4**; the 4,000-patient register is not imported). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
+| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation with **36 accounts** and no patient rows loaded (**rev 505 confirmed live on v6.11.5**; the 4,000-patient register is not imported). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
 | 12c | **Try to break the delete protections once on a real browser.** Delete a row you created, let someone recreate it, then re-send the old delete — the app should refuse it and say the delete was already applied. Server-side this is proven by synthetic tests; seeing it once on a real device is the acceptance | The guard exists because a replayed delete once destroyed a row written after it. The test suite proves the protocol; only your screen proves the *message* reads clearly to a person under time pressure |
 | 12e | **Tell me whether anything you filed between midnight and 03:00 now reads a day early.** Dates entered in that window before v6.11.4c were stored with the previous day. This was **not** migrated: the true date cannot be recovered from the stored value, so correcting it needs your authorised review, not a guess. New entries are correct from this release |
 | 12d | **Print one long table** (a register or a report with more than a page of rows) and confirm page 2 carries the column headings | Pagination is now a stylesheet rule (`thead` repeats per page, rows do not split). Whether a particular printer driver honours it is only visible on paper — this is the physical half of item 9 |
@@ -63,7 +64,7 @@
 
 | # | Needed | Note |
 |---|---|---|
-| 13 | Real-patient completeness verification | Must run through the approved private process — never in this repository. `v6/tools/verify_no_patient_data.py` guards the repository side |
+| 13 | Real-patient completeness verification | Must run through the approved private process — never in this repository. The full Git-history repository check now passes; identity comparison still needs the authorised workbook in ephemeral private storage |
 | 14 | **Android APK** signing and store submission | `native-android/` and both workflows are committed and building; the keystore and the store listing are yours |
 
 ---
