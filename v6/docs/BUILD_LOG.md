@@ -14,6 +14,21 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5u — group A: an unconfirmed setup survives the reload that used to forget it
+
+### Release notes
+
+- **The fence was in memory only.** When a commissioning attempt could not be verified — a refused request, a lost response, a workspace that changed mid-flight, or an accepted request whose health read disagreed — the page set `_setupUnconfirmed`. A reload erased it, and the setup screen was free to offer first-run setup again over an installation that may already exist. The outcome is now written to durable storage (`carelink.setup.unconfirmed.v1`, `{at, reason}`: no password, no username, no patient data) at the moment it becomes unconfirmed, and read back before anything is offered.
+- **The refusal is on the function, not only the screen.** `completeFourStepHostSetup` reads the stored record and refuses, sending nothing, so a stale button, a deep link or a second tab cannot get past it. The setup screen discloses the same outcome on a reloaded page.
+- **Only a confirmed commissioning clears it.** A verified hosted setup (health shows `setup: true`, not activated, workspace unchanged) calls `clearSetupUnconfirmed()`. Nothing in the interface clears the fence; an operator who has established that the shared installation is real signs in instead.
+
+### Build notes
+
+- **Evidence.** `v6/test/setup-staging-preservation.cjs` gained two blocks, driving the real functions and pages: a lost response writes the record (and the record contains no credential or username); a *second, freshly constructed page* over the same storage — the reload — reads it, starts with no in-page flag, refuses a new attempt with `/unconfirmed/`, sends **zero** requests, shows "Setup outcome unconfirmed" on its onboarding screen, and leaves retained data untouched; a confirmed commissioning leaves no record behind.
+- **Negative control, run and reverted.** Restoring the in-memory-only guard (`if (this._setupUnconfirmed)`) makes the reloaded page's refusal succeed and its whole attempt fail with "did not match /unconfirmed/". Restored, green.
+- **Also re-validated.** The other seven blocks of `setup-staging-preservation.cjs` (staging, pending-work refusal, no default credential, lost response, accepted-but-unverifiable, confirmed success, device-only commissioning) are unchanged and pass.
+- **Not acceptance.** This is a browser-storage fence, not a server lock: the installation itself still accepts a `setup` POST if one arrives (the API refuses a root that already exists, which is the real boundary), and an operator who clears this browser's storage can attempt setup again — the server's existing-root refusal, not this record, is what protects a commissioned installation. No real commissioning attempt was made against a live installation.
+
 ## v6.11.5t — group A: public statistics survive differencing, not just small cells
 
 ### Release notes
