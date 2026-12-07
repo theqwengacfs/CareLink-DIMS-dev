@@ -182,7 +182,61 @@ const EPISODES = (() => {
     };
   }
 
-  return { COLLECTION, OUTCOMES, OUTCOME_LABEL, categorize, inpatientOnly, command, admit, discharge, cancel, desk, open, latest, forPatient, list };
+  /* The desk answers "who is recorded as being in a bed now". This answers the
+     next question - what happened to that admission, who recorded it and who
+     ended it - which the patient card could only answer one patient at a time.
+     A cancelled admission stays visibly cancelled: it is never shown as a
+     discharge, because "we opened this by mistake" and "the patient left" are
+     different facts. Reading stays on `RBAC.patientVisible`. */
+  function ledger(db, user, opts = {}) {
+    const limit = Math.max(1, Math.min(Number(opts.limit) || 25, 200));
+    const now = clean(opts.now || new Date().toISOString()).slice(0, 10);
+    const patients = (db.patients || []).filter((p) => p && RBAC.patientVisible(user, p));
+    const byId = new Map(patients.map((p) => [String(p.id), p]));
+    const rows = list(db)
+      .filter((e) => e && byId.has(String(e.patientId)))
+      .map((e) => {
+        const patient = byId.get(String(e.patientId));
+        const open_ = e.status === 'inpatient';
+        const endAt = e.status === 'discharged' ? e.dischargedAt : (e.status === 'cancelled' ? e.cancelledAt : null);
+        const spanTo = endAt ? clean(endAt).slice(0, 10) : now;
+        return {
+          id: e.id, patientId: e.patientId,
+          patientName: clean(patient.name) || patient.id,
+          patientCode: clean(patient.code),
+          facility: clean(e.facility), ward: clean(e.ward),
+          status: e.status, open: open_,
+          admittedAt: clean(e.admittedAt).slice(0, 10),
+          admittedByName: clean(e.admittedByName) || clean(e.admittedBy),
+          admittedBy: e.admittedBy || null,
+          recordedAt: e.recordedAt || null,
+          dischargedAt: e.dischargedAt ? clean(e.dischargedAt).slice(0, 10) : null,
+          dischargedByName: clean(e.dischargedByName),
+          outcome: e.dischargeOutcome || null,
+          outcomeLabel: e.dischargeOutcome ? (OUTCOME_LABEL[e.dischargeOutcome] || e.dischargeOutcome) : null,
+          cancelledAt: e.cancelledAt ? clean(e.cancelledAt).slice(0, 10) : null,
+          cancelledByName: clean(e.cancelledByName),
+          cancelReason: clean(e.cancelReason),
+          days: isDate(e.admittedAt) && isDate(spanTo) ? Math.max(0, days(clean(e.admittedAt).slice(0, 10), spanTo)) : null,
+          version: e.version || 1,
+        };
+      })
+      .sort((a, b) => String(b.admittedAt).localeCompare(String(a.admittedAt)) ||
+        String(b.recordedAt || '').localeCompare(String(a.recordedAt || '')));
+    const counted = (status) => rows.filter((r) => r.status === status).length;
+    const withEpisode = new Set(rows.map((r) => String(r.patientId)));
+    return {
+      rows: rows.slice(0, limit), shown: Math.min(limit, rows.length), total: rows.length, limit,
+      counts: {
+        episodes: rows.length, open: counted('inpatient'), discharged: counted('discharged'),
+        cancelled: counted('cancelled'), patientsWithoutEpisode: patients.length - withEpisode.size,
+      },
+      now,
+      note: 'This is CareLink’s record of admissions, discharges and cancelled admissions — not the facility’s. A cancelled admission is shown as cancelled, not as a discharge; a patient absent from this list may still be in a bed.',
+    };
+  }
+
+  return { COLLECTION, OUTCOMES, OUTCOME_LABEL, categorize, inpatientOnly, command, admit, discharge, cancel, desk, ledger, open, latest, forPatient, list };
 })();
 
 const EPISODES_UI = {
@@ -208,6 +262,27 @@ const EPISODES_UI = {
         { label: 'Admitted', render: r => `<span class="small">${esc(r.admittedAt)}</span><div class="xs muted">recorded by ${esc(r.admittedByName)}</div>` },
         { label: 'Status', render: () => EPISODES_UI.badge('inpatient') },
       ], rows) : `<div class="xs muted" style="margin-bottom:12px">No open admission episode is recorded for the patients you can see.</div>`}`;
+  },
+
+  /* The admission ledger. Every episode the reader may see, newest first, with
+     how each one ended and who ended it. */
+  ledger(user) {
+    const l = EPISODES.ledger(DB.db, user);
+    if (!l.total) return card('Admission ledger',
+      `<div class="xs muted">No admission episode is recorded for the patients you can see. That is not evidence that nobody is admitted — the facility record is the authority.</div>`);
+    const end = (r) => r.status === 'discharged'
+      ? `<b>${esc(r.outcomeLabel)}</b><div class="xs muted">${esc(r.dischargedAt)}${r.dischargedByName ? ` · recorded by ${esc(r.dischargedByName)}` : ''}</div>`
+      : r.status === 'cancelled'
+        ? `<b>Cancelled, not discharged</b><div class="xs muted">${esc(r.cancelledAt)}${r.cancelledByName ? ` · by ${esc(r.cancelledByName)}` : ''}${r.cancelReason ? ` · ${esc(r.cancelReason)}` : ''}</div>`
+        : `<b>Still open</b><div class="xs muted">${r.days === null ? '' : `${r.days} day${r.days === 1 ? '' : 's'} to ${esc(l.now)}`}</div>`;
+    return card('Admission ledger', table([
+      { label: 'Patient', render: (r) => `<b>${esc(r.patientName)}</b>${r.patientCode ? `<div class="xs muted">${esc(r.patientCode)}</div>` : ''}` },
+      { label: 'Facility', render: (r) => `${esc(r.facility)}${r.ward ? ` <span class="xs muted">${esc(r.ward)}</span>` : ''}` },
+      { label: 'Admitted', render: (r) => `<span class="small">${esc(r.admittedAt)}</span><div class="xs muted">recorded by ${esc(r.admittedByName || 'not named')}</div>` },
+      { label: 'Ended', render: end },
+      { label: 'Status', render: (r) => EPISODES_UI.badge(r.status === 'inpatient' ? 'inpatient' : r.status === 'cancelled' ? 'outpatient' : (r.outcome === 'died' ? 'deceased' : 'outpatient')) },
+    ], l.rows, { emptyMsg: 'No episodes.' }),
+    { sub: `${l.shown === l.total ? `All ${l.total}` : `The ${l.shown} most recent of ${l.total}`} episode${l.total === 1 ? '' : 's'} in your scope · ${l.counts.open} open · ${l.counts.discharged} discharged · ${l.counts.cancelled} cancelled · ${l.counts.patientsWithoutEpisode} visible patient${l.counts.patientsWithoutEpisode === 1 ? '' : 's'} with no episode recorded. ${esc(l.note)}` });
   },
 
   /* The patient file: the current episode, or the honest statement that there
