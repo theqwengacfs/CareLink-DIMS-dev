@@ -14,6 +14,21 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.5p — group A: search and assistant results are records, and an acknowledgement is only a receipt once the host has it
+
+### Release notes
+
+- **Search and the assistant now check the record, not just the collection.** Hospital requests were filtered by the request row's own county and area, so a row that disagreed with the register it points at — a household moved after the referral was written, a stale or mis-filed row, a request naming a patient who is no longer there — could be found and summarised by somebody who cannot open that household. `repo.requests()` now drops any request whose patient the person cannot see, and `repo.search()` repeats the check on each returned result. `repo.search()` is the single search path used by the header search box, so the popover and the assistant read exactly the rows the person is entitled to.
+- **Notice receipts no longer vanish, and are no longer counted as delivered before they are.** `seen` and `acknowledged` are per-person and add-only: a second acknowledgement keeps the date of the first (it is evidence of when the person first read it), and a host refresh now carries receipts across instead of replacing the document that held them. A receipt made while the host copy does not contain it is marked **awaiting the server**, counted separately in the author's receipt view (`1 awaiting the server`), and reported as pending to the person who acknowledged. It clears only when a host copy actually contains it. The acknowledgement toast says which of the two happened.
+- **Opening a notice is a read, not an acknowledgement.** Both are recorded with the time they first happened; neither is claimed as delivery to anyone.
+
+### Build notes
+
+- **Evidence.** New `v6/test/record-scoping-and-notice-receipts.js` (30 checks, in `test:all`) builds a request that names an out-of-area household while every field the collection filter reads says the caregiver's own area, then asserts the caregiver's collection, the search helper, the search popover, and the assistant's context and hospital answer all omit it, while a leadership role still sees it; an administrative row without a patient is not over-filtered; a request naming a patient absent from the register is hidden from a scoped role. For notices it drives pending → confirmed → second-acknowledgement-keeps-the-date, a host copy that lacks the receipt (carried forward, still pending), a host copy that has it (confirmed, marker cleared), and the real `DB.adopt()` path.
+- **Negative controls, each run and reverted.** Removing the per-record filter from `repo.requests()` fails "its request no longer appears in the collection the caregiver may read"; removing `ANNOUNCEMENTS.carryReceipts()` from `DB.adopt()` fails "adopting a fresh host copy keeps the receipt and its pending marker". Both restored, suite re-run green.
+- **Also re-validated.** `smoke.js` (25), `ai_and_export.js` (10), `scoped-announcements.js` (44, extended by the pending fields without changing its rules) and `search-session-containment.js` (still green).
+- **Not acceptance.** The host is simulated by a second copy of the document in the same process: no real multi-device receipt race, no host rejection of a receipt, no delivery to any person, and no server-side announcement workflow. The audience is still resolved on read from the local register; a person who transfers between the send and the read is resolved by the current register, and the author's receipt view reports current recipients, not former ones.
+
 ## v6.11.5o — group A: the session fence finished across instances, and the pre-save write closed
 
 ### Release notes

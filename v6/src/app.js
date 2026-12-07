@@ -1216,6 +1216,13 @@ function workspaceGuide(user, view){
   </ol><p class="small muted">This guide does not grant access or replace training. Secure offline clinical storage and recovery are not established.</p>`;
 }
 
+/* A notice receipt is confirmed only by the host copy. When this build is online
+   the receipt is marked pending until a refresh brings it back from the server, so
+   the author's count never includes a receipt the server has not accepted. */
+function hostedAnnouncements(){
+  try { return Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()); } catch(_e) { return false; }
+}
+
 const ACTIONS = {
   'workspace-tips':()=>{
     if(!AUTH.user)return;
@@ -3123,24 +3130,26 @@ function systemActions(){ return {
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
     if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
-    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id);
+    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
     const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
     const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
     openModal({ title: rec.title, wide:true,
       body:`<div class="alert ${severity.tone}"><b>${esc(severity.label)}</b>
           <span class="small"> · ${esc(rec.audienceLabel)} · published ${fmtDateTime(rec.publishedAt)} by ${esc(rec.authorName)}</span></div>
         <p class="small" style="white-space:pre-wrap">${esc(rec.body)}</p>
-        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Current audience ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}`:''}. Local audience and open/acknowledgement fields are not verified delivery receipts; the audience is re-evaluated on read.</div>` : ''}`,
+        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Current audience ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${r.pendingSeen?` (${r.pendingSeen} awaiting the server)`:''}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}${r.pendingAcknowledged?` (${r.pendingAcknowledged} awaiting the server)`:''}`:''}. Local audience and open/acknowledgement fields are not verified delivery receipts; the audience is re-evaluated on read.</div>` : ''}`,
       footer:`${rec.authorId===AUTH.user.id?`<button class="btn btn-ghost" data-act="notice-withdraw" data-id="${esc(rec.id)}">Withdraw</button>`:''}
         ${rec.needsAcknowledgement && rec.authorId!==AUTH.user.id ? `<button class="btn btn-primary" data-act="notice-ack" data-id="${esc(rec.id)}">${ic('check',14)} I have read this</button>` : ''}
         <button class="btn btn-ghost" data-act="close-modal">Close</button>` });
   },
   'notice-ack':(d)=>{
-    const res=ANNOUNCEMENTS.acknowledge(DB.db, AUTH.user, d.id);
+    const res=ANNOUNCEMENTS.acknowledge(DB.db, AUTH.user, d.id, new Date().toISOString(), { pending: hostedAnnouncements() });
     if(!res.ok) return toast('Not recorded', res.msg, 'err');
     AUDIT.append({ actor:AUTH.user.id, action:'notice.acknowledged', entity:'announcement', entityId:d.id, detail:res.rec.title });
     DB.save(); closeModal(true); render();
-    toast('Acknowledgement entered','A shared save or delivery receipt is not confirmed; this entry may not be retained.','warn');
+    toast('Acknowledgement entered', res.pending
+      ? 'It is held on this device and marked as not yet confirmed by the host. It will be sent when the connection returns; it will not be counted as read by others until then.'
+      : 'Recorded on this installation. Delivery to people is not confirmed by this entry.','warn');
   },
   'notice-withdraw':(d)=>{
     const res=ANNOUNCEMENTS.withdraw(DB.db, AUTH.user, d.id, 'Withdrawn by the author');
@@ -3593,8 +3602,8 @@ document.addEventListener('input',(e)=>{
   if(!e.target.matches('[data-search]')) return;
   const q=e.target.value.trim().toLowerCase();
   if(!AUTH.user || q.length<2){ const old=$('#searchPanel'); if(old) old.remove(); return; }
-  const ps=repo.patientList(AUTH.user,{q}).slice(0,5);
-  const rs=repo.requests(AUTH.user).filter(r=>String(r.no||'').toLowerCase().includes(q)||String(r.reason||'').toLowerCase().includes(q)).slice(0,3);
+  const hits=repo.search(AUTH.user,q);
+  const ps=hits.patients, rs=hits.requests;
   let panel=$('#searchPanel');
   if(!panel){ panel=document.createElement('div'); panel.id='searchPanel';
     panel.style.cssText='position:fixed;top:70px;left:50%;transform:translateX(-50%);width:min(520px,92vw);z-index:80;background:var(--surface);color:var(--ink);border-radius:14px;box-shadow:var(--shadow-lg);border:1px solid var(--line);overflow:hidden';

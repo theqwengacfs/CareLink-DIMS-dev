@@ -310,6 +310,16 @@ const DB = {
   adopt(remote){
     if(!remote || !remote.meta) return false;
     const prevPrefs = (this.db && this.db.personalPrefs) || {};
+    /* Notice receipts are per person and add-only. A refresh replaces the whole
+       document, so an acknowledgement made a moment before it - or while the host
+       could not be reached - would silently disappear. Carry them across, and
+       let an announcement record that the host has since accepted lose its
+       "pending" marker. */
+    try {
+      if(typeof ANNOUNCEMENTS !== 'undefined' && typeof ANNOUNCEMENTS.carryReceipts === 'function') {
+        ANNOUNCEMENTS.carryReceipts(this.db, remote);
+      }
+    } catch(_e) {}
     this.db = remote;
     this.migrate();
     this.db.personalPrefs = Object.assign({}, prevPrefs, this.db.personalPrefs || {});
@@ -780,7 +790,33 @@ const repo = {
     if(s.records==='assigned') rows = rows.filter(r=>r.assignedTo===user.id);
     else if(s.records==='areas') rows = rows.filter(r=>(user.areaIds||[]).includes(r.areaId));
     else if(s.records==='county'||s.geo==='county') rows = rows.filter(r=>r.countyId===user.countyId || leadMcmClinicalCounty(user,r.countyId));
+    /* A request that names a patient is only visible to somebody who may see that
+       patient. The county and area tests above read the request's own fields, and
+       a request can disagree with the register it points at (a transfer, a
+       re-assignment, a stale row). The patient record decides, per row, so a
+       scoped officer cannot read a request about a household outside their scope
+       even when the row's county says otherwise. */
+    if(RBAC.has(user,'patient.list')){
+      rows = rows.filter(r=>!r.patientId || RBAC.patientVisible(user, DB.db.patients.find(p=>p.id===r.patientId)||{id:r.patientId}));
+    }
     return rows.sort((a,b)=>new Date(b.submittedAt)-new Date(a.submittedAt));
+  },
+  /* One search over the records a person may see, with the permission checked
+     per row as well as per collection. The handlers below (patient list, request
+     list) already filter, and this repeats the check on each result so that a
+     single widening change elsewhere cannot turn the search box into a way to
+     read a record the person is not entitled to. Nothing here reads a record the
+     person could not open by id. */
+  search(user, q){
+    const term = String(q||'').trim().toLowerCase();
+    if(!user || term.length < 2) return { patients:[], requests:[], term };
+    const patients = this.patientList(user,{q:term}).filter(p=>RBAC.patientVisible(user,p)).slice(0,5);
+    const ids = new Set(patients.map(p=>p.id));
+    const requests = this.requests(user)
+      .filter(r=>String(r.no||'').toLowerCase().includes(term)||String(r.reason||'').toLowerCase().includes(term))
+      .filter(r=>!r.patientId || RBAC.patientVisible(user, DB.db.patients.find(p=>p.id===r.patientId)||{id:r.patientId}))
+      .slice(0,3);
+    return { patients, requests, term };
   },
   transactions(user){
     if(!RBAC.has(user,'finance.view')&&!RBAC.has(user,'finance.reconcile')&&!RBAC.has(user,'audit.view')) { AUDIT.deny(user,'finance.view',{},'no finance capability'); return []; }
