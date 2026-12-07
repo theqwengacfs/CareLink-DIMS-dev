@@ -778,7 +778,7 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     state.db.stateWriteReceipts = state.db.stateWriteReceipts || [];
     for (let i = 0; i < 5001; i += 1) {
       state.db.stateWriteReceipts.push({
-        id: `${tag}-${String(i).padStart(8, '0')}`, actor: 'synthetic-actor', digest: 'synthetic-digest',
+        id: `${tag}-${String(i).padStart(8, '0')}`, actor: 'synthetic-actor', digest: 'a'.repeat(64),
         commitRev: 1, at: '2026-01-01T00:00:00.000Z', applied: 0, rejected: 0,
       });
     }
@@ -904,7 +904,52 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'the server still records the ordinary write in its delta feed after refusing a state patch');
 }
 
+/* A receipt or delete tombstone is safety state, not disposable cache. A
+   malformed present ledger must pause the dependent request before it can be
+   reset, overwrite a receipt or apply part of a mixed batch. */
+{
+  const receiptWrite = (opId, patches) => fixture.call('state', {
+    method: 'PUT', token: fixture.tokens[countyAdmin], body: { patches, opId },
+  });
+  const receiptId = 'synthetic-invalid-receipt-01';
+  fixture.change((state) => {
+    state.db.stateWriteReceipts = [{
+      id: receiptId, actor: 'synthetic-owner', digest: 'not-a-sha256-digest',
+      commitRev: 1, at: '2026-01-01T00:00:00.000Z', applied: 1, rejected: 0,
+    }];
+  });
+  const receiptSnapshot = JSON.stringify(fixture.state().db);
+  const receiptRev = fixture.state().rev;
+  const lookup = await fixture.call(`state/receipt?opId=${receiptId}`, { method: 'GET', token: fixture.tokens[countyAdmin] });
+  assert.equal(lookup.status, 503, 'malformed receipt storage is not treated as an empty ledger');
+  assert.equal(lookup.body.code, 'state_receipts_invalid');
+  const blockedWrite = await receiptWrite('synthetic-blocked-write-01', [
+    { c: 'budgets', id: 'synthetic-invalid-receipt-budget', set: { id: 'synthetic-invalid-receipt-budget', amount: 8 } },
+  ]);
+  assert.equal(blockedWrite.status, 503, 'a receipt-bound write pauses before applying');
+  assert.equal(blockedWrite.body.code, 'state_receipts_invalid');
+  assert.equal(JSON.stringify(fixture.state().db), receiptSnapshot, 'a malformed receipt ledger is retained, not reset or overwritten');
+  assert.equal(fixture.state().rev, receiptRev, 'a paused receipt-bound write does not advance revision');
+
+  fixture.change((state) => {
+    state.db.stateWriteReceipts = [];
+    state.db.stateDeleteTombstones = [{
+      c: 'documents', id: 'synthetic-invalid-tombstone-doc', op: 'synthetic-invalid-tombstone-01',
+      actor: 'synthetic-owner', at: 'not-a-date',
+    }];
+  });
+  const tombstoneSnapshot = JSON.stringify(fixture.state().db);
+  const tombstoneRev = fixture.state().rev;
+  const blockedDelete = await receiptWrite('synthetic-blocked-delete-01', [
+    { c: 'documents', id: 'synthetic-invalid-tombstone-doc', del: true },
+  ]);
+  assert.equal(blockedDelete.status, 503, 'malformed delete replay protection pauses before a delete');
+  assert.equal(blockedDelete.body.code, 'state_delete_tombstones_invalid');
+  assert.equal(JSON.stringify(fixture.state().db), tombstoneSnapshot, 'a malformed tombstone ledger is retained, not reset or replaced');
+  assert.equal(fixture.state().rev, tombstoneRev, 'a paused delete does not advance revision');
+}
+
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, forged request records are refused, '
-  + 'paper-form entry is separated from verification authority, and a replayed '
-  + 'delete cannot destroy a row written after it.');
+  + 'paper-form entry is separated from verification authority, replayed deletes '
+  + 'cannot destroy newer rows, and malformed receipt/tombstone ledgers pause safely.');

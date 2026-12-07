@@ -25,6 +25,36 @@ production only after the remaining development features and their applicable
 privacy, security, clinical, backup/recovery and real-device acceptance gates
 are completed and recorded.
 
+## Current safety corrections to historical release notes below
+
+This file retains historical build notes, some of which describe experiments or
+behaviour that later safety work deliberately paused. The current controls and
+limitations take precedence over older release language:
+
+- **Browser close is not definitive logout.** `pagehide`/`visibilitychange` may
+  attempt a keepalive release, but a browser may suppress the event or abandon
+  the request. Only explicit **Sign out** or the disclosed current-password
+  takeover has the verified owner-bound release/revocation path. See
+  `docs/SESSION-HANDOFF-DESIGN-GATE.md`; do not rely on closure to free an
+  account immediately.
+- **Legacy held work is not a durable or encrypted outbox.** Automatic replay
+  remains paused. The current client may only ask for actor-bound receipts for a
+  genuinely unknown outcome, clears a held copy only after every receipt is
+  positively confirmed, and otherwise retains it for authorized review. It does
+  not migrate, decrypt, resend or clear legacy browser storage automatically;
+  see `docs/audit/SYNC-OUTBOX-INVESTIGATION.md` and
+  `docs/OFFLINE_SECURITY_REQUIREMENTS.md`.
+- **Browser-local offline sign-in is paused.** The older local verifier is a
+  hard refusal in the updated client; stored legacy material is retained for
+  authorized review, not accepted as an offline authorization. Managed-device
+  proof, trusted time, an encrypted scoped vault, safe commands/reconnect and
+  real-device/security/clinical review remain required before any future
+  offline access can be enabled.
+
+These corrections are containment evidence for the shared development/testing/
+demonstration system, not a claim of operational or clinical production
+readiness.
+
 ## v6.11.5j — exercise retired tokens beyond the main state read
 
 A takeover already recorded the losing signed session ID in the same cloud-state
@@ -73,6 +103,32 @@ removing the public artefact's `sync6` marker fails its named assertion.
 This is an assembly regression guard, not offline security or migration. It
 cannot encrypt existing browser work, recover an ambiguous operation, revoke an
 older downloaded artefact or make the legacy local outbox clinically safe.
+
+## v6.11.5l — fail closed when generic write-receipt bookkeeping is malformed
+
+Generic hosted writes that carry an operation ID have actor-bound, digest-bound
+outcome receipts, plus a per-record tombstone guard for destructive retries.
+Those structures are safety state: treating a malformed present ledger as an
+empty list could turn a duplicate into a fresh command or allow an aged-out
+stale delete to remove a newer row.
+
+`api/index.js` now validates both ledgers before using them. A malformed receipt
+ledger makes `GET /api/state/receipt` and ID-bearing writes return
+`state_receipts_invalid` without changing state. A malformed delete-tombstone
+ledger returns `state_delete_tombstones_invalid` before an ID-bearing delete or
+mixed batch runs. A missing pre-feature ledger may begin empty; a present
+invalid one is retained for authorized review rather than reset. The expanded
+`v6/test/collection-authority.mjs` injects malformed ledger rows and proves both
+503 refusals leave the database snapshot and revision unchanged. As a named
+negative control, restoring the old accept-any-array receipt accessor makes the
+receipt test fail at its expected 503 (it instead receives 200); the deliberate
+mutation was restored.
+
+This is narrow state-corruption containment, not durable offline recovery:
+receipt/tombstone tables are bounded, older identifier-less clients have weaker
+behavior, and nothing here encrypts browser storage, guarantees a client can
+retain an operation ID, resolves conflicts, makes a clinical semantic
+acknowledgement, or authorizes replay of legacy held work.
 
 ## v6.11.5g — contain the Capacitor wrapper before it contains data
 

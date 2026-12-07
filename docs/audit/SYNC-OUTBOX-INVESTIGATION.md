@@ -22,6 +22,35 @@ prevents an accidental builder/module regression. It does **not** encrypt a
 legacy box, authorize or recover its contents, make replay safe, revoke cached
 older artefacts, or establish offline clinical safety.
 
+## Generic write-receipt ledger containment
+
+The current hosted generic `PUT /api/state` accepts an optional operation ID,
+binds its SHA-256 batch digest to the authenticated actor and stores the compact
+outcome receipt in the same cloud save as the processed batch. An exact retry
+receives a receipt-only duplicate acknowledgement; a changed batch or another
+actor using that ID is refused. `GET /api/state/receipt` is actor-bound and
+reveals only known/unknown plus bounded outcome metadata, never patch contents.
+The selected `sync6.js` client uses these IDs only to confirm a genuinely
+unknown earlier send; it does not automatically resend held legacy work.
+
+A present but malformed receipt ledger now fails closed with
+`state_receipts_invalid`; it is retained rather than silently reset. A malformed
+per-record delete-tombstone ledger likewise blocks an ID-bearing delete with
+`state_delete_tombstones_invalid` before any mixed batch can apply. This avoids
+turning corrupted bookkeeping into a fresh duplicate write or a destructive
+stale delete. `v6/test/collection-authority.mjs` corrupts each ledger in an
+isolated fixture and proves the API returns 503 without changing the snapshot or
+revision.
+
+This is still bounded server-side bookkeeping, not an offline recovery system:
+receipts age out after 5,000 later writes; deletes have a separate 5,000-record
+tombstone guard; identifier-less/older clients retain weaker behavior; and the
+receipt does not establish encrypted browser persistence, device management,
+semantic clinical acknowledgement, migration, multi-tab atomicity or a safe
+legacy replay procedure. The older historical sections below that say generic
+writes have no receipt protocol predate this containment and are superseded by
+this section.
+
 ## Reproduced with isolated synthetic fixtures
 
 The existing `v6/test/dom` harness and synthetic notes/identities were used in memory; no real records were accessed. The following observations describe current behavior, not desired behavior:

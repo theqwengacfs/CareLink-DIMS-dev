@@ -88,6 +88,19 @@ async function openBrowser(handler) {
   page.run(`releaseSessionOnPageHide({persisted:false})`);
   ok('a non-cached exit attempts release without claiming delivery',page.run('__exitCalls')===1);
   ok('server conflict text does not promise a browser close succeeded',!/Closing that window releases the account immediately|A closed window releases the account immediately/.test(API));
+  /* Operational guidance is a safety boundary too. Historical notes once
+     overclaimed that pagehide releases were definitive and that browser-held
+     work replayed safely. Pin the current, deliberately narrower statement so
+     a future wording cleanup cannot turn a best-effort attempt into a promise. */
+  const promptAudit = fs.readFileSync(path.join(__dirname, '..', '..', 'docs', 'audit', 'PROMPT-AUDIT-001.md'), 'utf8');
+  const buildLog = fs.readFileSync(path.join(__dirname, '..', 'docs', 'BUILD_LOG.md'), 'utf8');
+  ok('the prompt audit labels browser-close release partial and best effort',
+    /\| B1 \|[\s\S]*?\*\*PARTIAL[\s\S]*?best effort only[\s\S]*?must \*\*not\*\* be represented as immediate logout/.test(promptAudit));
+  ok('the build log corrects historical close, outbox and offline-sign-in overclaims',
+    /Current safety corrections to historical release notes below/.test(buildLog) &&
+    /Browser close is not definitive logout/.test(buildLog) &&
+    /Legacy held work is not a durable or encrypted outbox/.test(buildLog) &&
+    /Browser-local offline sign-in is paused/.test(buildLog));
 
   /* ---- a real host, two real browsers ---------------------------------- */
   const kv = makeKv();

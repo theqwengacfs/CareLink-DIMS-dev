@@ -2270,18 +2270,64 @@ const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
    much is written. */
 const STATE_DELETE_TOMBSTONE_MAX = 5000;
 
-function stateWriteReceipts(db) {
-  if (!Array.isArray(db.stateWriteReceipts)) db.stateWriteReceipts = [];
-  return db.stateWriteReceipts;
+/* The two ledgers distinguish an unknown result from a safe duplicate only
+   while their own contents are trustworthy. Resetting a malformed ledger to an
+   empty array would silently turn a duplicate into a fresh command, which is
+   especially unsafe for a delete after its normal receipt has aged out. Missing
+   pre-feature ledgers may start empty; a present but malformed one pauses the
+   dependent operation for authorized recovery instead. */
+function validStateWriteReceipts(rows) {
+  if (!Array.isArray(rows) || rows.length > STATE_WRITE_RECEIPT_MAX) return false;
+  const ids = new Set();
+  return rows.every((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        typeof row.id !== 'string' || !STATE_WRITE_ID.test(row.id) || ids.has(row.id) ||
+        typeof row.actor !== 'string' || !row.actor || row.actor.length > 160 ||
+        typeof row.digest !== 'string' || !/^[a-f0-9]{64}$/.test(row.digest) ||
+        !Number.isSafeInteger(row.commitRev) || row.commitRev < 0 ||
+        typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) ||
+        !Number.isSafeInteger(row.applied) || row.applied < 0 ||
+        !Number.isSafeInteger(row.rejected) || row.rejected < 0) return false;
+    ids.add(row.id);
+    return true;
+  });
 }
 
-function stateDeleteTombstones(db) {
-  if (!Array.isArray(db.stateDeleteTombstones)) db.stateDeleteTombstones = [];
-  return db.stateDeleteTombstones;
+function stateWriteReceipts(db) {
+  if (!Object.hasOwn(db, 'stateWriteReceipts')) {
+    db.stateWriteReceipts = [];
+    return db.stateWriteReceipts;
+  }
+  return validStateWriteReceipts(db.stateWriteReceipts) ? db.stateWriteReceipts : null;
 }
 
 function deleteTombstoneKey(collection, id) {
   return `${String(collection)}\u0000${String(id)}`;
+}
+
+function validStateDeleteTombstones(rows) {
+  if (!Array.isArray(rows) || rows.length > STATE_DELETE_TOMBSTONE_MAX) return false;
+  const records = new Set();
+  return rows.every((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        typeof row.c !== 'string' || !SAFE_COLLECTION.test(row.c) || FORBIDDEN_KEYS.has(row.c) ||
+        typeof row.id !== 'string' || !row.id || row.id.length > 240 ||
+        typeof row.op !== 'string' || !STATE_WRITE_ID.test(row.op) ||
+        typeof row.actor !== 'string' || !row.actor || row.actor.length > 160 ||
+        typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at))) return false;
+    const key = deleteTombstoneKey(row.c, row.id);
+    if (records.has(key)) return false;
+    records.add(key);
+    return true;
+  });
+}
+
+function stateDeleteTombstones(db) {
+  if (!Object.hasOwn(db, 'stateDeleteTombstones')) {
+    db.stateDeleteTombstones = [];
+    return db.stateDeleteTombstones;
+  }
+  return validStateDeleteTombstones(db.stateDeleteTombstones) ? db.stateDeleteTombstones : null;
 }
 
 /* The newest destructive operation for a record, or null if it has never been
@@ -2291,6 +2337,7 @@ function deleteTombstoneKey(collection, id) {
 function deleteTombstoneFor(db, collection, id) {
   const key = deleteTombstoneKey(collection, id);
   const tombstones = stateDeleteTombstones(db);
+  if (!tombstones) return null;
   for (let i = tombstones.length - 1; i >= 0; i -= 1) {
     const entry = tombstones[i];
     if (entry && deleteTombstoneKey(entry.c, entry.id) === key) return entry;
@@ -2301,6 +2348,7 @@ function deleteTombstoneFor(db, collection, id) {
 function recordDeleteTombstone(db, collection, id, opId, actor, at) {
   const key = deleteTombstoneKey(collection, id);
   const tombstones = stateDeleteTombstones(db);
+  if (!tombstones) return null;
   const existing = tombstones.findIndex((entry) => entry && deleteTombstoneKey(entry.c, entry.id) === key);
   const entry = { c: String(collection), id: String(id), op: opId || '', actor: actor || '', at: at || '' };
   if (existing >= 0) tombstones.splice(existing, 1);
@@ -6124,8 +6172,12 @@ async function handleRequest(req, res) {
         error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore.' });
     }
     const scopeForLookup = principalScope(state, sess);
-    const receipt = stateWriteReceipts(state.db)
-      .find((r) => r && r.id === requested && r.actor === (scopeForLookup.userId || scopeForLookup.username));
+    const receiptActor = scopeForLookup.userId || scopeForLookup.username;
+    const receipts = stateWriteReceipts(state.db);
+    if (!receipts) return sendJson(res, 503, { ok:false, code:'state_receipts_invalid',
+      error:'Write receipt storage needs authorized review. No outcome was confirmed.' });
+    const receipt = receipts
+      .find((r) => r && r.id === requested && r.actor === receiptActor);
     /* Unknown covers "never arrived", "evicted from the bounded table" and
        "belongs to another account" alike. A caller must treat unknown as "do not
        assume it applied", which is exactly the honest answer in all three. */
@@ -6154,6 +6206,7 @@ async function handleRequest(req, res) {
        not send one, so the path still works; they simply keep the weaker
        at-least-once behaviour and are told so in the response. */
     const scopeForReceipt = principalScope(state, sess);
+    const receiptActor = scopeForReceipt.userId || scopeForReceipt.username;
     const suppliedId = body.opId !== undefined && body.opId !== null;
     if (suppliedId && !(typeof body.opId === 'string' && STATE_WRITE_ID.test(body.opId))) {
       return sendJson(res, 400, { ok:false, code:'request_id_invalid',
@@ -6161,16 +6214,28 @@ async function handleRequest(req, res) {
     }
     const writeId = suppliedId ? body.opId : '';
     const writeDigest = writeId ? sha256Hex(JSON.stringify(patches)) : '';
+    let receipts = null;
     if (writeId) {
-      const receipts = stateWriteReceipts(state.db);
+      receipts = stateWriteReceipts(state.db);
+      if (!receipts) return sendJson(res, 503, { ok:false, code:'state_receipts_invalid',
+        error:'Write receipt storage needs authorized review. No changes were applied.' });
       const prior = receipts.find((r) => r && r.id === writeId);
       if (prior) {
-        if (prior.actor !== scopeForReceipt.userId || prior.digest !== writeDigest) {
+        if (prior.actor !== receiptActor || prior.digest !== writeDigest) {
           return sendJson(res, 409, { ok:false, code:'request_id_conflict',
             error:'This write identifier was already used for different content; no changes were applied.' });
         }
         return sendJson(res, 200, stateWriteReceiptResponse(prior));
       }
+    }
+    /* A malformed destructive-operation ledger must not be replaced by an
+       empty one while processing a fresh delete. Check before the patch loop so
+       a mixed batch cannot apply an earlier edit and then discover that its
+       delete replay guard was unavailable. */
+    const idempotentDelete = Boolean(writeId && patches.some((p) => p && typeof p === 'object' && !Array.isArray(p) && p.del));
+    if (idempotentDelete && !stateDeleteTombstones(state.db)) {
+      return sendJson(res, 503, { ok:false, code:'state_delete_tombstones_invalid',
+        error:'Delete replay protection needs authorized review. No changes were applied.' });
     }
 
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
@@ -6408,13 +6473,13 @@ async function handleRequest(req, res) {
            only thing that can tell the two apart is our own record of which
            operation last removed this record: if it is this operation, this is
            the same delete arriving twice, not a new instruction. */
-        const tombstone = deleteTombstoneFor(state.db, p.c, p.id);
+        const tombstone = writeId ? deleteTombstoneFor(state.db, p.c, p.id) : null;
         if (writeId && tombstone && tombstone.op === writeId) {
           rejected.push({index, c:p.c, id:p.id, reason:'stale_operation_replayed'});
           continue;
         }
         if (idx >= 0) col.splice(idx, 1);
-        if (writeId) recordDeleteTombstone(state.db, p.c, p.id, writeId, scopeForReceipt.userId || scopeForReceipt.username, nowISO());
+        if (writeId) recordDeleteTombstone(state.db, p.c, p.id, writeId, receiptActor, nowISO());
         applied.push(p);
         continue;
       }
@@ -6490,9 +6555,8 @@ async function handleRequest(req, res) {
        applied with no receipt - exactly the unknown outcome a receipt exists
        to remove. */
     if (writeId) {
-      const receipts = stateWriteReceipts(state.db);
       receipts.push({
-        id: writeId, actor: scopeForReceipt.userId || scopeForReceipt.username,
+        id: writeId, actor: receiptActor,
         digest: writeDigest, commitRev: state.rev, at: state.saved || nowISO(),
         applied: results.filter((r) => r.status === 'processed').length,
         rejected: rejected.length,
