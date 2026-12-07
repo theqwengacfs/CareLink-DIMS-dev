@@ -660,6 +660,31 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   ]);
   assert.ok((forge.body.rejected || []).some((r) => r.reason === 'server_owned_security'),
     'the receipt table cannot be written by a client');
+
+  /* Receipt history cannot be silently truncated. At the retained boundary an
+     exact retry remains available, while a new receipt-bearing write pauses
+     without changing the state it would otherwise acknowledge. */
+  const retainedId = 'synthetic-retained-write-0001';
+  const retainedBatch = batch('synthetic-retained-vehicle', 'SYNTH-RETAINED-1');
+  assert.equal((await write(countyAdmin, retainedId, retainedBatch)).status, 200);
+  const retainedReceipt = fixture.state().db.stateWriteReceipts.find((row) => row.id === retainedId);
+  const receiptsBeforeCapacity = structuredClone(fixture.state().db.stateWriteReceipts);
+  const retainedRows = Array.from({ length:4999 }, (_, i) => ({
+    id:`synthetic-retention-${String(i).padStart(5, '0')}`, actor:'synthetic-actor', digest:'a'.repeat(64),
+    commitRev:1, at:'2026-01-01T00:00:00.000Z', applied:0, rejected:0,
+  }));
+  fixture.change((state) => { state.db.stateWriteReceipts = [...retainedRows, retainedReceipt]; });
+  assert.equal(fixture.state().db.stateWriteReceipts.length, 5000);
+  const receiptCapacityState = JSON.stringify(fixture.state());
+  const retainedRetry = await write(countyAdmin, retainedId, retainedBatch);
+  assert.equal(retainedRetry.status, 200);assert.equal(retainedRetry.body.duplicate, true,
+    'an exact write retry remains available at receipt capacity');
+  const retainedBlocked = await write(countyAdmin, 'synthetic-retained-write-new',
+    batch('synthetic-retained-vehicle-new', 'SYNTH-RETAINED-2'));
+  assert.equal(retainedBlocked.status, 503);assert.equal(retainedBlocked.body.code, 'state_receipt_retention_capacity');
+  assert.equal(JSON.stringify(fixture.state()), receiptCapacityState,
+    'receipt capacity cannot save or discard generic-write history');
+  fixture.change((state) => { state.db.stateWriteReceipts = receiptsBeforeCapacity; });
 }
 
 /* ---------------------------------------------------------------------------
@@ -744,19 +769,16 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
 /* ---------------------------------------------------------------------------
    A delete is the one operation where a duplicate is destructive.
 
-   Receipts are bounded at 5,000 writes. Evicting one is harmless for a create
-   or an edit - replaying it re-asserts values the client believed it had sent,
-   and the record simply stays. A delete carries no content, only a record name.
-   Once its receipt is gone, a client retrying after a lost response cannot be
-   told apart from a newer instruction, so before this guard the retry removed a
-   row that had been written *after* the original delete. This was reproduced,
-   not assumed: the row was recreated, the receipt aged out, the stale retry
-   arrived, and the row was destroyed.
+   Current receipt capacity now pauses new receipt-bearing writes rather than
+   evicting a receipt. A delete carries no content, though, so an older or
+   externally rolled-back snapshot where that receipt is already absent still
+   cannot tell a stale retry from a new instruction naming the same row. Before
+   this guard the retry removed a row that had been written *after* the original
+   delete. This was reproduced, not assumed.
 
-   The guard is one entry per deleted record rather than per write, so it is
-   bounded by how many records have ever been deleted. It must refuse only the
-   same operation arriving twice; a person genuinely deleting a row a second
-   time is a new operation and must still be obeyed.
+   The tombstone is one entry per deleted record rather than per write. It must
+   refuse only the same operation arriving twice; a person genuinely deleting a
+   row a second time is a new operation and must still be obeyed.
    --------------------------------------------------------------------------- */
 {
   const delOpId = 'op-synthetic-delete-0001';
@@ -772,19 +794,15 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   });
   const rowOf = () => (fixture.state().db.documents || []).find((r) => r && r.id === 'synthetic-delete-doc');
   const tombstones = () => fixture.state().db.stateDeleteTombstones || [];
-  /* Age the receipt table out the way real traffic does: 5,001 receipts leave
-     only the newest 5,000, so the identifier under test is evicted. */
-  const ageOutReceipts = (tag) => fixture.change((state) => {
-    state.db.stateWriteReceipts = state.db.stateWriteReceipts || [];
-    for (let i = 0; i < 5001; i += 1) {
-      state.db.stateWriteReceipts.push({
-        id: `${tag}-${String(i).padStart(8, '0')}`, actor: 'synthetic-actor', digest: 'a'.repeat(64),
-        commitRev: 1, at: '2026-01-01T00:00:00.000Z', applied: 0, rejected: 0,
-      });
-    }
-    if (state.db.stateWriteReceipts.length > 5000) {
-      state.db.stateWriteReceipts.splice(0, state.db.stateWriteReceipts.length - 5000);
-    }
+  /* Simulate a legacy/rollback snapshot where this old receipt is absent. Keep
+     enough free slots for the stale retry, real second delete and forge test;
+     current code will not create this receipt-loss state by evicting entries. */
+  let receiptBeforeLegacySimulation;
+  const simulateLegacyReceiptLoss = (tag) => fixture.change((state) => {
+    state.db.stateWriteReceipts = Array.from({ length:4997 }, (_, i) => ({
+      id: `${tag}-${String(i).padStart(8, '0')}`, actor: 'synthetic-actor', digest: 'a'.repeat(64),
+      commitRev: 1, at: '2026-01-01T00:00:00.000Z', applied: 0, rejected: 0,
+    }));
   });
 
   await receiptWrite('op-synthetic-create-0001', [createRow('SYNTHETIC-DELETE-V1')]);
@@ -796,13 +814,14 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   await receiptWrite(recreateOpId, [createRow('SYNTHETIC-DELETE-V2')]);
   assert.ok(rowOf(), 'the row is recreated after the delete');
 
-  ageOutReceipts('synthetic-aged-receipt');
-  const evicted = await fixture.call(`state/receipt?opId=${delOpId}`, { method: 'GET', token: fixture.tokens[caregiver] });
-  assert.equal(evicted.body.known, false, 'the delete receipt has aged out, which is what removes the ordinary guard');
+  receiptBeforeLegacySimulation = structuredClone(fixture.state().db.stateWriteReceipts || []);
+  simulateLegacyReceiptLoss('synthetic-legacy-receipt');
+  const absentLegacyReceipt = await fixture.call(`state/receipt?opId=${delOpId}`, { method: 'GET', token: fixture.tokens[caregiver] });
+  assert.equal(absentLegacyReceipt.body.known, false, 'the simulated older snapshot lacks the original delete receipt');
 
   const staleRelay = await receiptWrite(delOpId, [deleteRow]);
   assert.ok(reasons(staleRelay).includes('stale_operation_replayed'),
-    'the same delete arriving twice is refused once its receipt has aged out');
+    'the same delete arriving twice is refused when an older snapshot lacks its receipt');
   assert.ok(rowOf() && rowOf().title === 'SYNTHETIC-DELETE-V2',
     'a retried delete must not destroy a row written after it');
   assert.equal(tombstones().length, 1, 'a refused retry does not disturb the recorded delete');
@@ -828,6 +847,7 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   ]);
   assert.ok(reasons(forgeTombstone).includes('server_owned_security'),
     'a client cannot write the deletion ledger');
+  fixture.change((state) => { state.db.stateWriteReceipts = receiptBeforeLegacySimulation; });
 }
 
 /* ---------------------------------------------------------------------------
@@ -951,5 +971,6 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
 
 console.log('Non-patient collection authority: 21 governed collections refuse a field role, '
   + 'the owning roles still write, denials win, forged request records are refused, '
-  + 'paper-form entry is separated from verification authority, replayed deletes '
-  + 'cannot destroy newer rows, and malformed receipt/tombstone ledgers pause safely.');
+  + 'paper-form entry is separated from verification authority, retained receipts '
+  + 'pause new writes without eviction, replayed deletes cannot destroy newer rows, '
+  + 'and malformed receipt/tombstone ledgers pause safely.');

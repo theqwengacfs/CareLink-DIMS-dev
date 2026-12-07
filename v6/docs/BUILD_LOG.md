@@ -57,6 +57,34 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5q — preserve generic write receipts at retention capacity
+
+The generic authenticated `PUT /api/state` receipt ledger no longer evicts its
+oldest entry when it reaches 5,000 retained receipts. The handler validates and
+acknowledges an exact existing actor/digest-bound retry before it evaluates
+capacity. A genuinely new receipt-bearing write at that boundary now receives
+`503 state_receipt_retention_capacity`; no patches, revision, audit entries or
+receipts are saved or removed. Identifier-less legacy writes retain their
+existing weaker compatibility behavior because they do not claim a receipt.
+
+Synthetic handler coverage fills a valid receipt journal to the boundary, proves
+an exact retry remains an acknowledgement, proves a new write is refused without
+mutation, and preserves the older/rollback missing-receipt delete-tombstone
+scenario separately. This is a fail-closed capacity guard, not a retention or
+archive service, backup/restore, encrypted browser persistence, durable replay,
+conflict policy or clinical authorization. The browser outbox remains paused for
+unknown legacy work.
+
+Focused generic-write, patch-accounting, receipt acknowledgement and clinical
+sync suites passed. `npm run build`, complete `npm run test:all`, `npm run
+privacy:repository`, `npm audit --audit-level=low` (zero vulnerabilities) and
+`git diff --check` also passed. The repository-only privacy scan covered 512
+text files but did not read or compare the authorized workbook, so it is not
+full privacy clearance. Disabling the capacity check made the new-write
+assertion receive HTTP 200 instead of 503 and fail as expected; the source was
+restored. No real accounts, browser storage or clinical data are used in this
+work.
+
 ## v6.11.5p — preserve default-off SOAP idempotency at retention capacity
 
 The isolated, disabled-by-default SOAP create and append-only correction

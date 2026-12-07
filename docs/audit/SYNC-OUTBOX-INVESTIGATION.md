@@ -34,13 +34,16 @@ The selected `sync6.js` client uses these IDs only to confirm a genuinely
 unknown earlier send; it does not automatically resend held legacy work.
 
 A present but malformed receipt ledger now fails closed with
-`state_receipts_invalid`; it is retained rather than silently reset. A malformed
-per-record delete-tombstone ledger likewise blocks an ID-bearing delete with
-`state_delete_tombstones_invalid` before any mixed batch can apply. This avoids
-turning corrupted bookkeeping into a fresh duplicate write or a destructive
-stale delete. `v6/test/collection-authority.mjs` corrupts each ledger in an
-isolated fixture and proves the API returns 503 without changing the snapshot or
-revision.
+`state_receipts_invalid`; it is retained rather than silently reset. At 5,000
+valid retained rows, the server checks an exact actor/digest-bound retry first,
+then refuses a genuinely new receipt-bearing write with
+`state_receipt_retention_capacity` without mutating state or evicting history.
+A malformed per-record delete-tombstone ledger likewise blocks an ID-bearing
+delete with `state_delete_tombstones_invalid` before any mixed batch can apply.
+This avoids turning corrupted bookkeeping into a fresh duplicate write or a
+destructive stale delete. `v6/test/collection-authority.mjs` exercises malformed
+ledgers and the retention boundary in an isolated fixture, proving the API
+returns 503 without changing the snapshot or revision for the paused write.
 
 Receipt-only legacy-box cleanup is deliberately narrower than `known:true`.
 The client requires one valid, unique ID per original 1,200-patch chunk, an
@@ -57,13 +60,14 @@ IDs, malformed ID lists, concurrent replacement during the checks and swallowed
 legacy deletion failure.
 
 This is still bounded server-side bookkeeping, not an offline recovery system:
-receipts age out after 5,000 later writes; deletes have a separate 5,000-record
-tombstone guard; identifier-less/older clients retain weaker behavior; and the
-receipt does not establish encrypted browser persistence, device management,
-semantic clinical acknowledgement, migration, multi-tab atomicity or a safe
-legacy replay procedure. The older historical sections below that say generic
-writes have no receipt protocol predate this containment and are superseded by
-this section.
+new receipt-bearing writes pause at 5,000 retained rows until authorized
+retention work occurs; deletes retain a separate 5,000-record tombstone guard
+for older or externally rolled-back receipt history; identifier-less/older
+clients retain weaker behavior; and the receipt does not establish encrypted
+browser persistence, device management, semantic clinical acknowledgement,
+migration, multi-tab atomicity or a safe legacy replay procedure. The older
+historical sections below that say generic writes have no receipt protocol
+predate this containment and are superseded by this section.
 
 ## Reproduced with isolated synthetic fixtures
 
@@ -129,7 +133,7 @@ This is not account isolation, recovery, or atomic storage: another tab can stil
 
 After a generic push refusal, incomplete response or transport exception, an in-memory unknown-outcome flag prevents later timer, manual, reconnect and queued normal pushes from resending the diff with a fresh operation ID. Known held boxes, unreadable storage and failed retention also pause these sends. Polling stops while work is unconfirmed, and a poll already in flight is discarded if work becomes unconfirmed before it returns. Inline, paged and fast snapshots are refused when unconfirmed work and local edits coexist; a paged or fast pull started clean also refuses adoption if edits arrive during the read. Delta catch-up defers if an edit arrives during the request rather than rebasing it away. Synthetic reference-import actions refuse to start when local work is pending or unconfirmed, so they do not knowingly commit before a blocked refresh. A partial refusal can now pause an unrelated queued preference change; the UI warns that later edits may exist only in memory. This is an intentionally conservative operational interruption, not retry or recovery.
 
-The flag is **memory-only**. A restart, eviction, storage failure, old cached client or different tab can lose or bypass it; an unreadable or missing box is not a durable receipt. In particular, a lost response after the user reverts all local changes may leave no persistent outbox at all. A full pull begun with pre-existing local differences and no known held/unknown work can still replace them, and sign-out resets the sync shadow; safe account-transition preservation remains unresolved. The generic endpoint still has no actor/device-bound per-operation receipts and can silently transform values, so even an apparently successful response is not proof of exact application. Other commands, direct API clients, cross-tab writes, sign-out/account transitions, storage durability, rollback and recovery must be separately solved and tested. Do not enter real clinical work or delete browser data based on this mitigation.
+The flag is **memory-only**. A restart, eviction, storage failure, old cached client or different tab can lose or bypass it; an unreadable or missing box is not a durable receipt. In particular, a lost response after the user reverts all local changes may leave no persistent outbox at all. A full pull begun with pre-existing local differences and no known held/unknown work can still replace them, and sign-out resets the sync shadow; safe account-transition preservation remains unresolved. The generic endpoint now has actor/digest-bound receipts only for identifier-bearing writes; it remains neither device-bound nor a proof that legacy/no-ID writes or every transformed field applied exactly, so an apparently successful response is not general proof of exact application. Other commands, direct API clients, cross-tab writes, sign-out/account transitions, storage durability, rollback and recovery must be separately solved and tested. Do not enter real clinical work or delete browser data based on this mitigation.
 
 Synthetic coverage includes manual/poll/reconnect retries, queued edits after partial refusal, lost responses after local reversion, no mutation of the held box, concurrent paged/fast reads, in-flight polls and delta catch-up. A password-gated placeholder is not sent as a generic workspace patch. The outbox test passed 79 checks, clinical sync 15 groups, and the full `npm run test:all` passed after updating the synthetic import fixture to finish its pending save before importing. Both bundle builds, `npm run build`, repository-only privacy, `npm audit` and `git diff --check` also passed. These tests do not establish real-device behavior, durability or production authorization; the authorized-workbook identity comparison was not run.
 

@@ -2245,24 +2245,16 @@ function approvalRefusal(state, sess, patch) {
  * The table is server-owned (clients cannot patch it) and bounded, so it
  * cannot be used to grow the state without limit.
  * ------------------------------------------------------------------ */
-/* Bounded, and the bound is a real limit rather than an implementation detail:
-   once a receipt is evicted by 5,000 later writes, a replay of that old id is
-   applied again. The window is deliberately far wider than any plausible retry
-   (a retry is seconds, not thousands of writes), but a client must not treat
-   the identifier as an eternal one-shot receipt, and the docs say so.
-   Eviction is not equally bad for every kind of write, and the difference is
-   what the deletion tombstones below are for. Replaying an evicted create or
-   edit re-asserts values the client believed it had written: the record keeps
-   existing and the replay is the same last-write-wins the endpoint already
-   documents for concurrent edits. Replaying an evicted *delete* is not that.
-   It carries no content, only a record name, so it cannot tell "finish
-   deleting the row I deleted a moment ago" from "delete the row that has been
-   written since my first attempt". The second destroys work that was never in
-   the replaying client's history, so each delete leaves behind the identifier
-   that performed it, per record rather than per write. That is the same
-   actor/digest-bound receipt idea narrowed to the one operation where a
-   duplicate is destructive, and it is bounded by how many records have ever
-   been deleted rather than by how much is written. */
+/* Bounded, and the bound is a fail-closed retention boundary rather than an
+   implementation detail. Never evict a receipt to make room: an evicted ID can
+   turn a lost-response retry into a fresh write. Exact retries are checked
+   before the limit; only a genuinely new receipt-bearing write pauses once the
+   ledger is full. This is not a retention/archive, backup or recovery design.
+
+   The deletion tombstones below remain a narrow defence for an older or
+   externally rolled-back snapshot where a historical receipt is already
+   absent. A delete carries no content, so the tombstone can distinguish a
+   stale replay from a new instruction that happens to name the same row. */
 const STATE_WRITE_RECEIPT_MAX = 5000;
 const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
 /* One tombstone per deleted (collection, record), not per write, so the table
@@ -2273,9 +2265,10 @@ const STATE_DELETE_TOMBSTONE_MAX = 5000;
 /* The two ledgers distinguish an unknown result from a safe duplicate only
    while their own contents are trustworthy. Resetting a malformed ledger to an
    empty array would silently turn a duplicate into a fresh command, which is
-   especially unsafe for a delete after its normal receipt has aged out. Missing
-   pre-feature ledgers may start empty; a present but malformed one pauses the
-   dependent operation for authorized recovery instead. */
+   especially unsafe for a delete when an older or recovery snapshot is already
+   missing its normal receipt. Missing pre-feature ledgers may start empty; a
+   present but malformed one pauses the dependent operation for authorized
+   recovery instead. */
 function validStateWriteReceipts(rows) {
   if (!Array.isArray(rows) || rows.length > STATE_WRITE_RECEIPT_MAX) return false;
   const ids = new Set();
@@ -6178,11 +6171,11 @@ async function handleRequest(req, res) {
       error:'Write receipt storage needs authorized review. No outcome was confirmed.' });
     const receipt = receipts
       .find((r) => r && r.id === requested && r.actor === receiptActor);
-    /* Unknown covers "never arrived", "evicted from the bounded table" and
-       "belongs to another account" alike. A caller must treat unknown as "do not
-       assume it applied", which is exactly the honest answer in all three. */
+    /* Unknown covers "never arrived", "belongs to another account" and any
+       historical receipt absent after an older deployment or recovery event.
+       A caller must treat it as "do not assume it applied" in every case. */
     if (!receipt) return sendJson(res, 200, { ok:true, known:false, opId:requested,
-      note:'No receipt for this identifier under the current account. It may never have been applied, or the receipt may have aged out of the bounded table.' });
+      note:'No receipt for this identifier under the current account. It may never have been applied, or retained history may need authorized recovery.' });
     return sendJson(res, 200, { ok:true, known:true, opId:requested,
       rev: receipt.commitRev, saved: receipt.at, applied: receipt.applied, rejected: receipt.rejected });
   }
@@ -6236,6 +6229,13 @@ async function handleRequest(req, res) {
     if (idempotentDelete && !stateDeleteTombstones(state.db)) {
       return sendJson(res, 503, { ok:false, code:'state_delete_tombstones_invalid',
         error:'Delete replay protection needs authorized review. No changes were applied.' });
+    }
+    /* The duplicate branch above intentionally comes first. A committed write
+       must remain safely retryable at capacity; only a genuinely new operation
+       pauses until receipt retention has authorized recovery. */
+    if (writeId && receipts.length >= STATE_WRITE_RECEIPT_MAX) {
+      return sendJson(res, 503, { ok:false, code:'state_receipt_retention_capacity',
+        error:'Write paused because receipt retention needs authorized review. No changes were applied.' });
     }
 
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
@@ -6468,11 +6468,12 @@ async function handleRequest(req, res) {
       }
 
       if (p.del) {
-        /* A retry of a delete whose receipt has aged out must not take a row
-           that has been written since. The delete carries no content, so the
-           only thing that can tell the two apart is our own record of which
-           operation last removed this record: if it is this operation, this is
-           the same delete arriving twice, not a new instruction. */
+        /* A retry from an older or recovery snapshot missing its delete receipt
+           must not take a row that has been written since. The delete carries
+           no content, so the only thing that can tell the two apart is our own
+           record of which operation last removed this record: if it is this
+           operation, this is the same delete arriving twice, not a new
+           instruction. */
         const tombstone = writeId ? deleteTombstoneFor(state.db, p.c, p.id) : null;
         if (writeId && tombstone && tombstone.op === writeId) {
           rejected.push({index, c:p.c, id:p.id, reason:'stale_operation_replayed'});
@@ -6561,9 +6562,6 @@ async function handleRequest(req, res) {
         applied: results.filter((r) => r.status === 'processed').length,
         rejected: rejected.length,
       });
-      if (receipts.length > STATE_WRITE_RECEIPT_MAX) {
-        receipts.splice(0, receipts.length - STATE_WRITE_RECEIPT_MAX);
-      }
     }
     await saveCloudState(state);
     return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved,
