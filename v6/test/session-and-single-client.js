@@ -94,6 +94,7 @@ async function openBrowser(handler) {
      a future wording cleanup cannot turn a best-effort attempt into a promise. */
   const promptAudit = fs.readFileSync(path.join(__dirname, '..', '..', 'docs', 'audit', 'PROMPT-AUDIT-001.md'), 'utf8');
   const buildLog = fs.readFileSync(path.join(__dirname, '..', 'docs', 'BUILD_LOG.md'), 'utf8');
+  const offlineRequirements = fs.readFileSync(path.join(__dirname, '..', '..', 'docs', 'OFFLINE_SECURITY_REQUIREMENTS.md'), 'utf8');
   ok('the prompt audit labels browser-close release partial and best effort',
     /\| B1 \|[\s\S]*?\*\*PARTIAL[\s\S]*?best effort only[\s\S]*?must \*\*not\*\* be represented as immediate logout/.test(promptAudit));
   ok('the build log corrects historical close, outbox and offline-sign-in overclaims',
@@ -101,6 +102,9 @@ async function openBrowser(handler) {
     /Browser close is not definitive logout/.test(buildLog) &&
     /Legacy held work is not a durable or encrypted outbox/.test(buildLog) &&
     /Browser-local offline sign-in is paused/.test(buildLog));
+  ok('offline requirements say a held generic batch is never automatically resent',
+    /selected hosted client does \*\*not\*\* automatically resend a browser-held generic batch/.test(offlineRequirements) &&
+    /actor-bound, receipt-only GET checks/.test(offlineRequirements));
 
   /* ---- a real host, two real browsers ---------------------------------- */
   const kv = makeKv();

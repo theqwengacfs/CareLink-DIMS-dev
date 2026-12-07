@@ -42,6 +42,18 @@ stale delete. `v6/test/collection-authority.mjs` corrupts each ledger in an
 isolated fixture and proves the API returns 503 without changing the snapshot or
 revision.
 
+Receipt-only legacy-box cleanup is deliberately narrower than `known:true`.
+The client requires one valid, unique ID per original 1,200-patch chunk and an
+exact receipt count with `rejected:0` for every chunk; a known partial/refused or
+malformed outcome remains held because the compact receipt does not identify
+which individual patches may be removed. Before deleting, it compares the exact
+stored box bytes again and verifies that the key is absent afterward. A changed,
+unreadable or undeleted box is retained. This detects replacement while receipt
+GETs await, but local storage has no atomic compare-and-delete or multi-tab
+ownership protocol, so it is containment—not tab isolation or durable recovery.
+`v6/test/clinical-sync.js` covers partial/refused receipts, malformed ID lists,
+concurrent replacement during the checks and swallowed legacy deletion failure.
+
 This is still bounded server-side bookkeeping, not an offline recovery system:
 receipts age out after 5,000 later writes; deletes have a separate 5,000-record
 tombstone guard; identifier-less/older clients retain weaker behavior; and the

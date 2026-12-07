@@ -116,7 +116,10 @@ const SYNC = {
       const parsed=JSON.parse(result.value);
       if(!parsed || typeof parsed!=='object' || Array.isArray(parsed) || !Array.isArray(parsed.patches) || !parsed.patches.length)
         return {status:'invalid'};
-      return {status:'available',box:parsed};
+      /* Keep the exact durable bytes for the receipt-only clean-up path. It
+         must detect a replacement made while its asynchronous GET checks ran
+         rather than deleting whichever legacy box happens to share this key. */
+      return {status:'available',box:parsed,raw:result.value};
     }catch(e){ return {status:'invalid'}; }
   },
   loadOutbox(){ return this.readOutbox().box || null; },
@@ -1017,17 +1020,25 @@ const SYNC = {
      duplicate a clinical row, and nothing here can undo that.
      What is now safe is the opposite operation - *confirming* rather than
      sending. Each held chunk carries the identifier it was sent under, and the
-     server can be asked whether that identifier has a receipt. Only when every
-     chunk is positively confirmed is the box cleared; any unconfirmed chunk
-     leaves the box untouched and says so.
-     So this reduces "unknown, ask a person" to "confirmed, nothing to ask" in
-     the cases that can actually be proven, and never converts unknown into a
-     write. A box written before identifiers existed has nothing to confirm and
-     is left exactly as it was. */
+     server can be asked whether that identifier has a receipt. A receipt is
+     sufficient to remove a held duplicate only when it accounts for every
+     patch in that chunk with zero refusals. A known partial/refused outcome is
+     still work requiring review; it is not a safe clear.
+
+     The browser box is a shared, unencrypted legacy key rather than a tab-safe
+     queue. Before removal, the exact stored bytes are re-read to detect a
+     replacement while the asynchronous GET checks were running, and removal is
+     re-read as absent afterward. Neither check creates a cross-tab lock, so a
+     detected change or storage uncertainty remains held rather than being
+     overwritten. A box written before identifiers existed is left as it was. */
   async attemptOutbox(){
-    const box = this.loadOutbox();
+    const initial = this.readOutbox();
+    const box = initial.box;
     if(!box || !this.sessionToken) return false;
-    const ids = Array.isArray(box.opIds) ? box.opIds.filter(id => typeof id === 'string' && id) : [];
+    const chunk = 1200;
+    const expectedChunks = Math.ceil(box.patches.length / chunk);
+    const declaredIds = Array.isArray(box.opIds) ? box.opIds : [];
+    const ids = declaredIds.filter(id => typeof id === 'string' && /^[A-Za-z0-9_-]{12,100}$/.test(id));
     /* Confirmation is bound to the person who typed the work, for the same
        reason replay is: this browser may now be signed in as someone else, and
        another account has no business asking the server about this one's
@@ -1038,24 +1049,32 @@ const SYNC = {
     const ownedByCurrentUser = Boolean(currentUser && box.username && box.username === currentUser);
     /* Confirm only work whose fate is genuinely unknown. A box held from a
        definite refusal - or one written before identifiers existed - has
-       nothing a server could confirm, and asking would waste a request. */
-    if(!ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
+       nothing a server could confirm, and asking would waste a request. The
+       stored IDs must map one-to-one to the original 1,200-patch chunks: a
+       missing, duplicate or extra ID cannot prove all held work landed. */
+    if(!ids.length || ids.length!==declaredIds.length || ids.length!==expectedChunks || new Set(ids).size!==ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
       this.state='error';
       this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
       this.bump();
       return false;
     }
-    /* A box that predates receipt identifiers cannot be confirmed either, and
-       guessing would be worse than saying so. */
-    let confirmed = 0, unconfirmed = 0, unknown = 0;
-    for(const opId of ids){
+    let confirmed = 0, unconfirmed = 0, incomplete = 0, unknown = 0;
+    for(let index=0; index<ids.length; index+=1){
+      const opId=ids[index];
+      const expected = Math.min(chunk, box.patches.length - index * chunk);
       let answer = null;
       try{
         const r = await this._json(`api/state/receipt?opId=${encodeURIComponent(opId)}`, { method:'GET' });
         if(r && r.ok && r.body && typeof r.body.known === 'boolean') answer = r.body;
       }catch(e){ answer = null; }
       if(!answer){ unknown += 1; continue; }
-      if(answer.known) confirmed += 1; else unconfirmed += 1;
+      if(!answer.known){ unconfirmed += 1; continue; }
+      /* `known` says the request reached the server, not that every patch was
+         accepted. The receipt is outcome-only by design, so any partial or
+         malformed accounting must preserve the whole legacy box for review. */
+      if(Number.isSafeInteger(answer.applied) && answer.applied===expected &&
+         Number.isSafeInteger(answer.rejected) && answer.rejected===0) confirmed += 1;
+      else incomplete += 1;
     }
     if(unknown){
       this.state='error';
@@ -1064,22 +1083,40 @@ const SYNC = {
       return false;
     }
     if(confirmed === ids.length){
-      /* Every chunk has a server receipt, so the held copy is a duplicate of
-         work already on the shared source. Clearing it removes the block that
-         was stopping later edits from being retained, which is the real cost of
-         leaving it. Nothing is sent. */
+      /* The exact box that was checked must still be present before any delete.
+         This detects a competing tab replacement during the receipt requests;
+         localStorage has no compare-and-delete primitive, so it is a narrow
+         containment check rather than a multi-tab ownership protocol. */
+      const current = this.readOutbox();
+      if(current.status!=='available' || current.raw!==initial.raw){
+        this.state='error';
+        this.message='Every checked receipt was complete, but the browser-held work changed or could not be reread while it was being checked. To avoid clearing different work, nothing was removed or resent. Keep this browser data for authorized review.';
+        this.bump();
+        return false;
+      }
       try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
+      /* `Store.del` historically has no result and can swallow storage errors.
+         Re-read persistent storage before reporting a clear; memory fallback or
+         an inaccessible browser store is not proof that the old key is gone. */
+      if(this.readOutbox().status!=='absent'){
+        this.state='error';
+        this.message='Every checked receipt was complete, but the duplicate browser-held copy could not be confirmed removed. Nothing was resent; keep this browser data and ask an authorized administrator to review it.';
+        this.bump();
+        return false;
+      }
       this.outbox = null;
       this._unknownPushOutcome = false;
       this._outboxBlocked = false;
       this._outboxStorageFailed = false;
-      this.state='ok';
-      this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the duplicate copy has been cleared. Nothing was resent.`;
+      this.state='connected';
+      this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the matching duplicate copy was removed after storage verification. Nothing was resent.`;
       this.bump();
       return true;
     }
     this.state='error';
-    this.message=`Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and ask an authorized administrator to review it.`;
+    this.message=incomplete
+      ? `Automatic recovery is paused. The shared source recorded ${incomplete} change group${incomplete===1?'':'s'} with incomplete or refused patch accounting. Browser-held work has not been resent or cleared; keep it for authorized review.`
+      : `Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and ask an authorized administrator to review it.`;
     this.bump();
     return false;
   },

@@ -328,14 +328,70 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(seen.some(r=>r.method==='PUT'),false,'a confirmed box is not resent');
 
   /* One unconfirmed chunk is enough to keep the whole box: a partial clear would
-     drop work that may never have landed. */
+     drop work that may never have landed. The two IDs must describe the natural
+     1,200-row chunk split; a malformed ID list is not evidence for a clear. */
   const c2=hosted();
-  c2.ctx.__transport=async(url)=>reply({ok:true,known:url.includes('aaaa')});
+  c2.ctx.__transport=async(url)=>reply(url.includes('aaaa')
+    ? {ok:true,known:true,applied:1200,rejected:0}
+    : {ok:true,known:false});
   c2.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  c2.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-two',set:{id:'synthetic-held-two'}}],username:'mcm.kisumu',opIds:['op-12-0-aaaaaaaaaaaa','op-12-0-bbbbbbbbbbbb'],unknownOutcome:true}));`);
+  c2.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:Array.from({length:1201},(_,i)=>({c:'visits',id:'synthetic-held-two-'+i,set:{id:'synthetic-held-two-'+i}})),username:'mcm.kisumu',opIds:['op-12-0-aaaaaaaaaaaa','op-12-0-bbbbbbbbbbbb'],unknownOutcome:true}));`);
   assert.equal(await c2.run('SYNC.attemptOutbox()'),false,'a partly confirmed box is kept');
   assert.equal(c2.run(`Store.get('carelink.sync.outbox')!==null`),true,'the unconfirmed chunk is not discarded');
   assert.match(c2.run('SYNC.message'),/unconfirmed/);
+
+  const malformedIds=hosted();let malformedIdCalls=0;
+  malformedIds.ctx.__transport=async()=>{malformedIdCalls++;return reply({ok:true,known:true,applied:1,rejected:0});};
+  malformedIds.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  malformedIds.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-invalid-id',set:{id:'synthetic-held-invalid-id'}}],username:'mcm.kisumu',opIds:['op-12-0-1020304050607080','not a valid operation id'],unknownOutcome:true}));`);
+  assert.equal(await malformedIds.run('SYNC.attemptOutbox()'),false,'a malformed operation-ID list cannot prove a box complete');
+  assert.equal(malformedIdCalls,0,'an invalid operation-ID list is retained without receipt probing');
+  assert.equal(malformedIds.run(`Store.get('carelink.sync.outbox')!==null`),true,'a malformed operation-ID list is not discarded');
+
+  /* A receipt proves arrival, not full acceptance. A rejected/partial chunk
+     must be kept because this compact ledger intentionally stores no per-row
+     receipt data with which the client could safely remove just one patch. */
+  const partial=hosted();let partialCalls=0;
+  partial.ctx.__transport=async()=>{partialCalls++;return reply({ok:true,known:true,applied:0,rejected:1});};
+  partial.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  partial.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-partial',set:{id:'synthetic-held-partial'}}],username:'mcm.kisumu',opIds:['op-12-0-445566778899aabb'],unknownOutcome:true}));`);
+  assert.equal(await partial.run('SYNC.attemptOutbox()'),false,'a receipt with rejected work is retained for review');
+  assert.equal(partialCalls,1,'a rejected receipt is checked once and never replayed');
+  assert.equal(partial.run(`Store.get('carelink.sync.outbox')!==null`),true,'a known partial outcome is not discarded');
+  assert.match(partial.run('SYNC.message'),/incomplete or refused patch accounting/);
+
+  /* Treat a structurally contradictory receipt as incomplete too. This isolates
+     the zero-refusal requirement from the applied-count requirement, and avoids
+     blessing a malformed/tampered ledger row that claims a full apply as well
+     as a rejection. */
+  const rejectedComplete=hosted();
+  rejectedComplete.ctx.__transport=async()=>reply({ok:true,known:true,applied:1,rejected:1});
+  rejectedComplete.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  rejectedComplete.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-rejected-complete',set:{id:'synthetic-held-rejected-complete'}}],username:'mcm.kisumu',opIds:['op-12-0-112233445566aabb'],unknownOutcome:true}));`);
+  assert.equal(await rejectedComplete.run('SYNC.attemptOutbox()'),false,'a receipt with any rejection cannot clear a complete-looking chunk');
+  assert.equal(rejectedComplete.run(`Store.get('carelink.sync.outbox')!==null`),true,'a contradictory receipt remains held');
+
+  /* Confirmation requests await network responses. If another tab replaced the
+     shared legacy key during that wait, do not remove the replacement just
+     because the earlier bytes had a complete receipt. */
+  const changed=hosted();
+  const replacement=JSON.stringify({patches:[{c:'visits',id:'synthetic-newer-held',set:{id:'synthetic-newer-held'}}],username:'mcm.kisumu',opIds:['op-12-0-778899aabbccddee'],unknownOutcome:true});
+  changed.ctx.__transport=async()=>{changed.ctx.localStorage.setItem('carelink.sync.outbox',replacement);return reply({ok:true,known:true,applied:1,rejected:0});};
+  changed.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+  changed.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-before-race',set:{id:'synthetic-held-before-race'}}],username:'mcm.kisumu',opIds:['op-12-0-66778899aabbccdd'],unknownOutcome:true}));`);
+  assert.equal(await changed.run('SYNC.attemptOutbox()'),false,'a replacement during receipt checks is retained');
+  assert.equal(changed.run(`Store.get('carelink.sync.outbox')`),replacement,'receipt confirmation does not delete a changed legacy box');
+  assert.match(changed.run('SYNC.message'),/changed or could not be reread/);
+
+  /* Store.del is legacy best-effort code that returns no result. A swallowed
+     removal failure must not be reported as a cleared duplicate. */
+  const removal=hosted();
+  removal.ctx.__transport=async()=>reply({ok:true,known:true,applied:1,rejected:0});
+  removal.run(`SYNC._json=(url,opts)=>__transport(url,opts); Store.del=()=>{};`);
+  removal.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-removal',set:{id:'synthetic-held-removal'}}],username:'mcm.kisumu',opIds:['op-12-0-8899aabbccddeeff'],unknownOutcome:true}));`);
+  assert.equal(await removal.run('SYNC.attemptOutbox()'),false,'an unverifiable browser deletion is not called confirmed');
+  assert.equal(removal.run(`Store.get('carelink.sync.outbox')!==null`),true,'a failed removal retains the duplicate copy');
+  assert.match(removal.run('SYNC.message'),/could not be confirmed removed/);
 
   /* Unknown is never treated as confirmed: an unreachable server, a malformed
      answer and a box with no identifiers all leave the box alone. */

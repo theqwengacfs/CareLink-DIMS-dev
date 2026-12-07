@@ -39,10 +39,12 @@ limitations take precedence over older release language:
   account immediately.
 - **Legacy held work is not a durable or encrypted outbox.** Automatic replay
   remains paused. The current client may only ask for actor-bound receipts for a
-  genuinely unknown outcome, clears a held copy only after every receipt is
-  positively confirmed, and otherwise retains it for authorized review. It does
-  not migrate, decrypt, resend or clear legacy browser storage automatically;
-  see `docs/audit/SYNC-OUTBOX-INVESTIGATION.md` and
+  genuinely unknown outcome. It considers removing a held duplicate only when
+  every original chunk has complete, zero-refusal accounting, the same stored
+  bytes still re-read after the checks, and the delete re-reads absent; every
+  other result is retained for authorized review. This is not a cross-tab lock.
+  It does not migrate, decrypt, resend or erase unconfirmed legacy browser
+  storage automatically; see `docs/audit/SYNC-OUTBOX-INVESTIGATION.md` and
   `docs/OFFLINE_SECURITY_REQUIREMENTS.md`.
 - **Browser-local offline sign-in is paused.** The older local verifier is a
   hard refusal in the updated client; stored legacy material is retained for
@@ -54,6 +56,31 @@ limitations take precedence over older release language:
 These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
+
+## v6.11.5m — do not clear partially acknowledged legacy held work
+
+A generic receipt's `known:true` means that its request reached the server; it
+does **not** mean every patch was accepted. The former receipt-only cleanup path
+could clear a held box after checking only `known`, so a response-lost batch with
+one or more refusals could lose the browser copy that the operator still needed
+to review. It also did not detect a same-key replacement while its asynchronous
+receipt GETs were pending, and trusted legacy `Store.del()` despite its
+best-effort, no-result API.
+
+The selected `sync6.js` client now requires a valid unique operation ID for each
+original 1,200-patch chunk and exact `applied` accounting with `rejected:0` from
+every receipt before considering the held data a duplicate. It re-reads the exact
+stored bytes before removal, then verifies that the key reads absent afterward.
+Known partial/refused, malformed, changed, unreadable or undeleted cases keep
+work and remain paused; nothing is resent. `clinical-sync` now tests partial and
+contradictory receipt outcomes, malformed ID lists, concurrent key replacement
+and swallowed deletion failure. The named negative control removes the
+zero-refusal check; the test then fails because a complete-looking receipt with a
+rejection is incorrectly cleared. The deliberate mutation was restored.
+
+This detects a replacement during the receipt check, but does **not** provide an
+atomic cross-tab compare-and-delete, encrypted persistence, a durable queue,
+conflict resolution, automatic legacy recovery or clinical/offline acceptance.
 
 ## v6.11.5j — exercise retired tokens beyond the main state read
 
