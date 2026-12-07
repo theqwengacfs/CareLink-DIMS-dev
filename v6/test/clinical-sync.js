@@ -86,15 +86,17 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(c.run('APPX.dirty'),true);assert.match(c.run('SYNC.message'),/paused/);
  });
  await check('received first-chunk verified generic no-mutation pauses are held as definite refusals without automatic replay',async()=>{
-  for(const [code,notice,change] of [
-    ['state_receipts_invalid',/receipt storage needs authorized review/,`DB.db.visits[0].notes='Synthetic malformed receipt ledger';APPX.dirty=true;`],
-    ['state_receipt_retention_capacity',/receipt retention is full/,`DB.db.visits[0].notes='Synthetic receipt capacity pause';APPX.dirty=true;`],
-    ['state_delete_tombstones_invalid',/delete replay protection needs authorized review/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
-    ['state_delete_tombstone_retention_capacity',/delete replay-protection retention is full/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
+  for(const [status,code,notice,change] of [
+    [503,'state_receipts_invalid',/receipt storage needs authorized review/,`DB.db.visits[0].notes='Synthetic malformed receipt ledger';APPX.dirty=true;`],
+    [503,'state_receipt_retention_capacity',/receipt retention is full/,`DB.db.visits[0].notes='Synthetic receipt capacity pause';APPX.dirty=true;`],
+    [503,'state_delete_tombstones_invalid',/delete replay protection needs authorized review/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
+    [503,'state_delete_tombstone_retention_capacity',/delete replay-protection retention is full/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
+    [409,'rebuild_refresh_required',/hierarchy changed/,`DB.db.visits[0].notes='Synthetic stale hierarchy write';APPX.dirty=true;`],
+    [413,'patch_batch_too_large',/patch batch exceeds/,`DB.db.visits[0].notes='Synthetic server limit mismatch';APPX.dirty=true;`],
   ]){
     const c=hosted();
     c.run(change);
-    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic verified no-mutation pause'},503);};
+    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic verified no-mutation pause'},status);};
     await c.run('SYNC.push()');
     assert.equal(c.requests.length,1,`${code} is received once`);
     assert.match(c.run('SYNC.message'),notice,`${code} identifies the verified no-mutation pause`);
@@ -116,6 +118,9 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   for(const [status,code] of [
     [503,'synthetic_other_capacity'],
     [500,'state_receipt_retention_capacity'],
+    [503,'rebuild_refresh_required'],
+    [409,'state_receipt_retention_capacity'],
+    [413,'state_receipt_retention_capacity'],
   ]){
     const c=hosted();
     c.run(`DB.db.visits[0].notes='Synthetic unrecognised capacity response';APPX.dirty=true;`);

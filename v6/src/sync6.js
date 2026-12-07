@@ -32,16 +32,21 @@ const SYNC_OUTBOX_KEY = 'carelink.sync.outbox';
 const SYNC_TRANSITION_KEY = 'carelink.sync.transition-review';
 
 /* These are the generic handler's only verified, received pre-mutation
-   pauses. This is deliberately narrower than a 503 allow-list: an unrecognised
-   body, another status, or a later-chunk failure remains unknown. */
-const GENERIC_WRITE_NO_MUTATION_PAUSE_CODES = new Set([
-  'state_receipts_invalid',
-  'state_delete_tombstones_invalid',
-  'state_receipt_retention_capacity',
-  'state_delete_tombstone_retention_capacity',
+   pauses. Exact status/code pairing matters: an unrecognised body, a mismatched
+   status, or a later-chunk failure remains unknown. */
+const GENERIC_WRITE_NO_MUTATION_PAUSES = new Set([
+  '503:state_receipts_invalid',
+  '503:state_delete_tombstones_invalid',
+  '503:state_receipt_retention_capacity',
+  '503:state_delete_tombstone_retention_capacity',
+  /* A hierarchy rebuild rejects stale writes before the patch loop, and an
+     oversized batch is rejected before its prefix can apply. */
+  '409:rebuild_refresh_required',
+  '413:patch_batch_too_large',
 ]);
-function genericWriteNoMutationPauseCode(code){
-  return typeof code === 'string' && GENERIC_WRITE_NO_MUTATION_PAUSE_CODES.has(code) ? code : '';
+function genericWriteNoMutationPauseCode(status,code){
+  return typeof status === 'number' && typeof code === 'string' &&
+    GENERIC_WRITE_NO_MUTATION_PAUSES.has(`${status}:${code}`) ? code : '';
 }
 function genericWriteNoMutationPauseMessage(code){
   switch(code){
@@ -51,6 +56,10 @@ function genericWriteNoMutationPauseMessage(code){
       return 'The shared source paused this delete because delete replay protection needs authorized review.';
     case 'state_delete_tombstone_retention_capacity':
       return 'The shared source paused this delete because delete replay-protection retention is full and needs authorized review.';
+    case 'rebuild_refresh_required':
+      return 'The shared source refused this write because its hierarchy changed and an authorized refresh and review are required.';
+    case 'patch_batch_too_large':
+      return 'The shared source refused this write because the patch batch exceeds its accepted limit and needs authorized review.';
     default:
       return 'The shared source paused new writes because receipt retention is full and needs authorized review.';
   }
@@ -1264,14 +1273,14 @@ const SYNC = {
           this.pauseUnconfirmedSync(); return;
         }
         if(!r.ok){
-          /* The generic handler documents these exact 503 codes as atomic,
-             received pre-mutation pauses. Only before the first chunk, no
-             earlier chunk can have committed, so preserve the local diff as a
-             *definite refusal* (not a possible duplicate). A later chunk, any
-             different status/code, a malformed response or transport loss
-             remains fail-closed below as an unknown outcome. */
-          const noMutationPause = i===0 && r.status===503 && r.body &&
-            genericWriteNoMutationPauseCode(r.body.code);
+          /* The generic handler documents these exact status/code pairs as
+             atomic, received pre-mutation pauses. Only before the first chunk,
+             no earlier chunk can have committed, so preserve the local diff as
+             a *definite refusal* (not a possible duplicate). A later chunk,
+             mismatched status/code, malformed response or transport loss stays
+             fail-closed below as an unknown outcome. */
+          const noMutationPause = i===0 && r.body &&
+            genericWriteNoMutationPauseCode(r.status,r.body.code);
           if(noMutationPause){
             this._unknownPushOutcome=false;
             const held=this.holdWork();

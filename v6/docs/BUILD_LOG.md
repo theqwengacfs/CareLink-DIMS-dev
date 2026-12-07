@@ -57,6 +57,36 @@ These corrections are containment evidence for the shared development/testing/
 demonstration system, not a claim of operational or clinical production
 readiness.
 
+## v6.11.5u — retain server-proven stale-hierarchy and oversized-batch refusals as non-commits
+
+The selected hosted `sync6.js` client now treats two additional, exact
+first-chunk generic response pairs as definite refused local work:
+`409 rebuild_refresh_required` and `413 patch_batch_too_large`. The server
+returns both before its generic patch loop—respectively when a hierarchy rebuild
+invalidates the supplied base revision, and when the batch exceeds the maximum
+before a prefix can apply. The isolated accounting fixture proves a stale,
+non-empty hierarchy write leaves both state and revision unchanged; its existing
+oversized-batch case proves the same atomicity boundary.
+
+Like the four previously admitted ledger `503` pairs, either exact response
+retains the local diff with `unknownOutcome:false`, makes no receipt request,
+and is not resent through push, reconnect or Retry. The status is intentionally
+part of the allow-list: a wrong status, unknown code, malformed body, transport
+loss or later-chunk result remains a possible commit and follows the existing
+receipt-confirmation-only boundary. The client does not automatically refresh a
+stale workspace or split a batch, because either action could overwrite or
+misrepresent unsaved work.
+
+Synthetic `clinical-sync` covers all six positive status/code pairs plus
+wrong-status/code and later-chunk controls; `state-patch-accounting` covers the
+new non-empty stale-hierarchy atomicity assertion. Focused authority/receipt
+checks, regenerated standalone bundles, `npm run build`, bundle boot (45
+checks), complete `npm run test:all`, and `npm audit --audit-level=low` (zero
+vulnerabilities) passed. This is containment evidence for the shared
+development/testing/demonstration system—not encrypted recovery, a safe rebase
+workflow, browser-storage durability, or operational/clinical production
+readiness.
+
 ## v6.11.5t — distinguish verified generic ledger-integrity pauses from unknown writes
 
 The generic handler's `503 state_receipts_invalid` and

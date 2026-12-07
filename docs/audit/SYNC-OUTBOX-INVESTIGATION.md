@@ -50,21 +50,26 @@ exercises malformed ledgers and both retention boundaries in an isolated fixture
 proving the API returns 503 without changing the snapshot or revision for the
 paused write.
 
-The selected `sync6.js` client recognizes only four received `503` codes, and
-only on its first 1,200-patch chunk, as definite no-mutation pauses:
+The selected `sync6.js` client recognizes only six received first-chunk
+status/code pairs as definite no-mutation pauses: the four `503` ledger pairs
 `state_receipts_invalid`, `state_delete_tombstones_invalid`,
 `state_receipt_retention_capacity`, and
-`state_delete_tombstone_retention_capacity`. It retains the local diff in the
-legacy box with `unknownOutcome:false`, so it is visibly refused work rather
-than a possible duplicate, but does not send it again or issue a receipt lookup.
-That distinction is intentionally narrow: an unrecognised code, another status,
-a malformed response, transport loss, session change, and the same pause code
-after any earlier chunk all remain unknown and use the receipt-confirmation-only
-boundary. `clinical-sync` proves every allow-listed code, the no-automatic-
-replay/retry behavior, and those negative controls. This is not an authorized
-recovery workflow or durable client storage; the retained legacy box is still
-unencrypted, best-effort browser storage and every ledger pause remains an
-operator pause.
+`state_delete_tombstone_retention_capacity`; `409 rebuild_refresh_required`,
+which the handler returns before it enters the patch loop when a hierarchy
+rebuild invalidates the base revision; and `413 patch_batch_too_large`, which
+is rejected before any batch prefix can apply. The latter two are backed by the
+isolated state-patch accounting fixture, including a stale non-empty patch that
+leaves the snapshot and revision unchanged. The client retains the local diff
+in the legacy box with `unknownOutcome:false`, so it is visibly refused work
+rather than a possible duplicate, but does not send it again or issue a receipt
+lookup. That distinction is intentionally narrow: an unrecognised code,
+mismatched status, malformed response, transport loss, session change, and the
+same pause code after any earlier chunk all remain unknown and use the
+receipt-confirmation-only boundary. `clinical-sync` proves every allow-listed
+pair, no-automatic-replay/retry behavior, and those negative controls. This is
+not an authorized recovery workflow or durable client storage; the retained
+legacy box is still unencrypted, best-effort browser storage and every pause
+remains an operator pause.
 
 Receipt-only legacy-box cleanup is deliberately narrower than `known:true`.
 The client requires one valid, unique ID per original 1,200-patch chunk, an
