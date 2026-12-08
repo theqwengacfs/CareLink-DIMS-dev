@@ -104,6 +104,10 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   await pc.run('FORMS.mustchange6(new FormData())');
   assert.equal(pc.run('AUTH.mustChange'), false, 'the hosted first-login form must complete through the server');
   assert.equal(pc.run('AUTH.user.mustChange'), false);
+  // The test disables the background debounce; settle the remaining local
+  // post-password-change updates before requesting a destructive refresh.
+  await pc.run('SYNC.push()');
+  assert.equal(pc.run('SYNC.hasPendingLocal()'), false, 'activation starts with no pending local changes');
 
   const pack = await pc.run('PROD_SETUP.activateSystemGlobally({})');
   assert.ok(pack && pack.count > 0, 'global activation must issue a server-backed staff pack');

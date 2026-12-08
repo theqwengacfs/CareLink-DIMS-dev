@@ -36,7 +36,7 @@ ok('No orphan views', unreachable.length===0, unreachable.filter(v=>!navIds.incl
 /* 5. every report type has a document builder branch */
 const types=run(`Object.keys(REPORT_TITLES)`);
 const built=types.filter(t=>{
-  try{ const h=run(`buildReportDoc('${t}',{countyId:'kisumu'},DB.db.users.find(u=>u.username==='kisumu.admin'))`); return typeof h==='string' && h.length>200 && !/not available/.test(h); }
+  try{ const h=run(`buildReportDoc('${t}',{countyId:'kisumu'},DB.db.users.find(u=>u.username==='kisumu.admin'))`); return typeof h==='string' && h.length>200 && !h.includes('This report type is not configured for your role.'); }
   catch(e){ return false; }
 });
 ok('All report types render a document', built.length===types.length, types.filter(t=>!built.includes(t)).join(', '));

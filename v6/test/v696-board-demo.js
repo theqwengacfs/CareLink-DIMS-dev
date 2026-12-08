@@ -23,8 +23,8 @@ ok('Unauthenticated board preview can inspect distinct synthetic role consoles w
 ok('Board preview seeds exactly 4,000 synthetic patients', patients.length===4000 && patients.every(p=>p.demo===true));
 ok('Board preview register is balanced 50/50 between the two county offices',
   patients.filter(p=>p.countyId==='kisumu').length===2000 && patients.filter(p=>p.countyId==='homabay').length===2000);
-ok('Two in five board-preview patients sit in the 60–80 day review window',
-  patients.filter(p=>{const d=run(`PAT.days(DB.db.patients.find(x=>x.id==='${p.id}'))`);return d>=60&&d<=80;}).length===1600);
+ok('At the synthetic dataset anchor, two in five board-preview patients sit in the 60–80 day review window',
+  patients.filter(p=>{const d=run(`CARE_RULES.days(DB.db.patients.find(x=>x.id==='${p.id}'), DB.db.meta.anchor)`);return d>=60&&d<=80;}).length===1600);
 ok('Synthetic reference ages span 5–75 with no out-of-range records', Math.min(...patients.map(p=>p.age))===5 && Math.max(...patients.map(p=>p.age))===75 && patients.every(p=>p.age>=5 && p.age<=75));
 ok('CareLink identifiers are unique and encode ministry area and intake date', new Set(patients.map(p=>p.code)).size===4000 && patients.every(p=>p.code.startsWith('CL-'+p.areaId.toUpperCase()+'-') && p.code.includes(String(p.intake).slice(0,10).replace(/-/g,''))));
 ok('Child and adult clinical profiles include height, weight, BMI and MUAC', patients.filter(p=>p.age<18).length>0 && patients.every(p=>p.clinical.heightCm>0 && p.clinical.weightKg>0 && p.clinical.bmi>0 && p.clinical.muacMm>0));

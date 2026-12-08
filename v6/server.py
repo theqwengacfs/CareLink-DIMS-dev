@@ -880,62 +880,9 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if path in ("/api/ai/probe", "/api/ai/chat"):
-                s = self._session_or_401()
-                if not s:
+                if not self._session_or_401():
                     return
-                import ipaddress
-                import urllib.request as _urlreq
-                explicit_ep = str(body.get("endpoint") or "").strip()
-                if explicit_ep and explicit_ep != "/api/ai":
-                    base = explicit_ep.rstrip("/")
-                    host_part = (urlparse(base).hostname or "").strip().lower()
-                    is_private = host_part == "localhost"
-                    if not is_private:
-                        try:
-                            ip_obj = ipaddress.ip_address(host_part)
-                            is_private = bool(ip_obj.is_loopback or ip_obj.is_private)
-                        except ValueError:
-                            is_private = False
-                    if not is_private:
-                        return self._json(400, {"ok": False, "error": "Private or loopback host endpoint required for local AI."})
-                    if path == "/api/ai/probe":
-                        try:
-                            req = _urlreq.Request(base + "/api/tags", headers={"Accept": "application/json"})
-                            with _urlreq.urlopen(req, timeout=2) as resp:
-                                data = json.loads(resp.read().decode("utf-8", "replace"))
-                            models = [m.get("name") for m in (data.get("models") or []) if m.get("name")]
-                            return self._json(200, {"ok": True, "online": True, "reachable": True, "mode": "host-ollama", "hostEndpoint": base, "models": models})
-                        except Exception as exc:
-                            return self._json(200, {"ok": False, "error": f"No answer from {base}: {exc}"})
-                else:
-                    base = str(os.environ.get("CARELINK_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
-                    if path == "/api/ai/probe":
-                        try:
-                            req = _urlreq.Request(base + "/api/tags", headers={"Accept": "application/json"})
-                            with _urlreq.urlopen(req, timeout=1.5) as resp:
-                                data = json.loads(resp.read().decode("utf-8", "replace"))
-                            models = [m.get("name") for m in (data.get("models") or []) if m.get("name")]
-                            return self._json(200, {"ok": True, "online": True, "reachable": True, "mode": "host-ollama", "hostEndpoint": base, "models": models})
-                        except Exception:
-                            return self._json(200, {"ok": True, "online": True, "reachable": True, "mode": "online-cloud",
-                                                    "models": ["carelink-online-v6.4"], "engine": "CareLink Shared Online Intelligence"})
-                model = str(body.get("model") or "carelink-online-v6.4").strip()
-                messages = body.get("messages")
-                prompt = str(body.get("prompt") or "")[:4000]
-                try:
-                    if isinstance(messages, list) and messages:
-                        payload_b = json.dumps({"model": model, "messages": messages, "stream": False}).encode("utf-8")
-                        req = _urlreq.Request(base + "/api/chat", data=payload_b, headers={"Content-Type": "application/json"})
-                    else:
-                        payload_b = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
-                        req = _urlreq.Request(base + "/api/generate", data=payload_b, headers={"Content-Type": "application/json"})
-                    with _urlreq.urlopen(req, timeout=8) as resp:
-                        data = json.loads(resp.read().decode("utf-8", "replace"))
-                    reply_txt = (data.get("message") or {}).get("content") or data.get("response", "")
-                    return self._json(200, {"ok": True, "reply": reply_txt, "message": {"content": reply_txt}, "model": model, "via": "host-ollama-proxy"})
-                except Exception:
-                    return self._json(200, {"ok": True, "online": True, "engine": "CareLink Shared Online Intelligence",
-                                            "reply": "CareLink Shared Online Intelligence active on unified host database.", "model": "carelink-online-v6.4"})
+                return self._json(503, {"ok": False, "code": "ai_review_paused", "error": "AI processing is paused pending privacy and security review."})
             if path == "/api/admin/silent-override":
                 s = self._session_or_401()
                 if not s:

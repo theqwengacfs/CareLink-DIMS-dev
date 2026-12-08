@@ -214,11 +214,10 @@ def main():
         check("Server audit chain verifies", audit.get("ok") is True, str(audit))
         check("Server audit records the conflict", audit.get("entries", 0) >= 4, str(audit.get("entries")))
 
-        # --- AI endpoint guard ---
-        st, probe = call("/api/ai/probe", "POST", {"endpoint": "http://example.com"})
-        check("AI probe refuses a public endpoint", probe.get("ok") is False and "private" in probe.get("error", "").lower())
-        st, probe2 = call("/api/ai/probe", "POST", {"endpoint": "http://127.0.0.1:1"})
-        check("AI probe reports an unreachable local endpoint honestly", probe2.get("ok") is False and "No answer" in probe2.get("error", ""))
+        # --- AI endpoints are paused, irrespective of endpoint and prompt ---
+        for path in ("/api/ai/probe", "/api/ai/chat"):
+            st, result = call(path, "POST", {"endpoint": "http://127.0.0.1:1", "prompt": "Synthetic private prompt"})
+            check("AI endpoint remains paused: " + path, st == 503 and result.get("code") == "ai_review_paused" and "Synthetic private prompt" not in str(result))
 
         # --- idle expiry, enforced by the host ---
         env_short = dict(env, CARELINK_IDLE_SECONDS="2")

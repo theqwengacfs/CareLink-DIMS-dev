@@ -133,6 +133,15 @@ ROLES.forEach(r=>{
   });
 });
 
+/* Individually provisioned oversight seats. No shared credentials or clinical
+   editing privileges; named occupants must be confirmed before activation. */
+const BOARD_ROLE_IDS=['founder','cofounder','board.member','intl.advisory','intl.finance','intl.legal','intl.data'];
+for(const [id,name,section] of [
+  ['founder','Founder / President / CEO','admin'],['cofounder','Co-Founder','admin'],
+  ['board.member','Board Member','exec'],['intl.advisory','International Advisory Team','exec'],
+  ['intl.finance','International Finance Officer','finance'],['intl.legal','International Legal Officer','exec'],['intl.data','International Data Officer','exec']
+])ROLES.push({id,name,dept:section,accent:'#243c75',consoleTitle:'Foundation Board & Oversight',external:id.startsWith('intl.'),scope:{geo:'county',records:'own',readOnly:true},perms:['gov.oversight','presence.view']});
+
 const EXEC_DEFAULT = ['chief.admin','director','president','program.admin','program.assistant','mcm.kisumu','kisumu.admin','homabay.admin'];
 
 /* ---------------- 4. Programme duration reference ---------------- */
@@ -178,6 +187,8 @@ const OFFICIAL_ROSTER = [
   { name:'President / Board Chair (seat to be confirmed)', username:'president', roleId:'president',   countyId:'kisumu',  areas:[], dept:'exec',     job:'President, LOMAMO Foundation', unconfirmed:true },
   { name:'Irene Atieno Omondi',                   username:'program.admin',       roleId:'program.admin',     countyId:'kisumu',  areas:[], dept:'exec',     job:'Internal Operations Manager' },
   { name:'Programme Office Assistant (seat to be confirmed)', username:'program.assistant', roleId:'program.assistant', countyId:'kisumu', areas:[], dept:'exec', job:'Program Administrator Assistant', unconfirmed:true },
+
+  ...BOARD_ROLE_IDS.map(roleId=>({name:(ROLES.find(r=>r.id===roleId)?.name||roleId)+' (seat to be confirmed)',username:roleId==='intl.data'?'intl.data.oversight':roleId,roleId,countyId:'kisumu',areas:[],dept:['founder','cofounder'].includes(roleId)?'admin':'exec',job:ROLES.find(r=>r.id===roleId)?.name,unconfirmed:true})),
 
   /* Chief system administration and distinct county administration seats */
   { name:'Daniel Naphtaly Ombija',         username:'chief.admin',         roleId:'chief',             countyId:'kisumu',  areas:[], dept:'admin',    job:'Chief System Administrator, LOMAMO Foundation' },
@@ -706,11 +717,10 @@ function enrichV6Collections(db, T){
 }
 
 function seedOfficial(db, now, opts={}){
-  /* Anchored to midnight, not to 09:00. Days in programme are counted from the
-     intake timestamp to now; with a 09:00 anchor a run before nine in the
-     morning made every patient one day shorter than the seed intended, which
-     moved the 45-240 / 241-330 distribution off its stated profile. */
-  const T = new Date(now); T.setUTCHours(0,0,0,0);
+  /* Anchor the generated civil dates to the current Kenyan programme day.
+     CARE_RULES measures programme days in Africa/Nairobi (UTC+03), so using
+     the UTC calendar day here shifts the register by one day after 21:00 UTC. */
+  const T = new Date(new Date(now).getTime() + 3 * 3600000); T.setUTCHours(0,0,0,0);
   const DAY = 86400000;
   const rnd = rng6(Number.isInteger(opts.seed) ? opts.seed : 20261022);
   const pick = a => a[Math.floor(rnd()*a.length)];
@@ -851,13 +861,13 @@ function seedOfficial(db, now, opts={}){
     sofia:['Sofia Estate','Asego','Salama']
   };
   const careObjectives = [
-    ['ART adherence >=95% & viral suppression','Monthly nutrition basket & +3 kg weight recovery','All household children retained in school'],
+    ['ART adherence >=95% & viral suppression','Monthly nutrition basket & +3 kg weight recovery','Dependent-child nutrition and guardian care reviewed'],
     ['Complete specialist hospital review & diagnostics','Stabilise blood pressure / blood glucose within target','Strengthen guardian household income resilience'],
     ['Complete full TB / infection treatment course','Clean wound healing & pain-free mobility','30-day PDCA household hygiene & safe water check'],
     ['Prevent maternal/guardian hospital readmission','Immunisation & MUAC growth catch-up for under-5s','Prepare household graduation & CHU continuity link']
   ];
   const visitSummaries = [
-    'Home visit completed with guardian; ART & medication adherence >=95%, monthly nutrition basket verified, children attending school regularly.',
+    'Home visit completed with guardian; ART & medication adherence >=95%, monthly nutrition basket verified, dependent-child nutrition and guardian care reviewed.',
     'Vitals and weight checked at household; steady clinical improvement noted, safe water & hygiene counselling reinforced.',
     '30-day PDCA household assessment conducted; caregiver reviewed clinic appointment card, nutrition progress and child welfare.',
     'Follow-up after hospital clinic review; prescriptions taken as directed, appetite and functional mobility improving well.'
@@ -1063,7 +1073,7 @@ function seedOfficial(db, now, opts={}){
         notes: 'Enrolled under ' + area.name + ' cluster; 30-day PDCA clinical & household nutrition plan active.'
       },
       carePlan:{
-        needs: diag + ' clinical stabilisation, household food security and child schooling continuity in ' + village,
+        needs: diag + ' clinical stabilisation, household food security and dependent-child wellbeing in ' + village,
         objectives: objSet,
         interventions: 'Bi-weekly caregiver home visits, monthly nutrition support, 30-day PDCA review and hospital clinic linkage.',
         responsible: caregiver,
@@ -1210,9 +1220,9 @@ function seedOfficial(db, now, opts={}){
         dueDay:dueD,
         stage:'Check',
         title:'Day-' + dueD + ' Formal 30-Day Care Plan Review',
-        plan:'Review clinical stability (' + diag + '), weight recovery and child schooling at Day ' + dueD + '.',
+        plan:'Review clinical stability (' + diag + '), weight recovery and household nutrition at Day ' + dueD + '.',
         doNote:'Household visit and guardian review completed on schedule.',
-        checkNote:'Weight ' + currWt + ' kg, adherence ' + pObj.clinical.adherence + '; all children in school.',
+        checkNote:'Weight ' + currWt + ' kg, adherence ' + pObj.clinical.adherence + '; household nutrition and guardian care reviewed.',
         actNote: dueD >= planned ? 'Prepare graduation readiness & continuity referral.' : 'Continue active care plan to next 30-day milestone.',
         due:revDate,
         completedAt:revDate,
@@ -1421,7 +1431,7 @@ function librarySeed(users){
     ['Programme','LOMAMO Constitution and Bylaws (Governance Reference)','governance','22 July 2025','Governing constitution and board accountability framework.'],
     ['Programme','LOMAMO C-DIMS Trial Usage Report, 31 August 2026','research','final','Findings from the field trial and user journey refinements closed in v6.'],
     ['Medical','LOMAMO Adult Patient Assessment Form (LMMK 001)','form','current','Paper form reproduced field for field with National ID returning-patient check first.'],
-    ['Medical','LOMAMO Minor Child Assessment & Orphan Prevention Form (LMMK 004)','form','current','Child health, guardian household capacity and schooling protection form.'],
+    ['Medical','LOMAMO Minor Child Assessment & Orphan Prevention Form (LMMK 004)','form','current','Child health, guardian household capacity and nutrition assessment form.'],
     ['Medical','LOMAMO Outpatient & Inpatient Hospital Visit Forms (LMMK 020)','form','current','Used by Hospital Focal Persons at JOOTRH, Kisumu County Referral and Homa Bay Referral.'],
     ['Medical','Omaha System Care Plan & KBS Rating Reference','reference','v2','Worked HIV/TB, nutrition and chronic care plans used in clinical case management.'],
     ['Finance','County Monthly Budget & Expenditure Controls Workbook FY2026','workbook','October 2026','Configurable expenditure categories, MPESA reference rules and reconciliation checks.'],
@@ -1666,7 +1676,7 @@ function usageScore(user, db){
   const openPdca = c.openPdcaByOwner[user.id] || 0;
   const parts = [
     { k:'Records registered', w:30, v: mineLen ? Math.min(1, mineLen/Math.max(20, mineLen*0.85)) : 0, note:mineLen+' patients in scope' },
-    { k:'Field documentation', w:25, v: mineLen ? documented/mineLen : 0, note:documented+' of '+mineLen+' verified' },
+    { k:'Field documentation', w:25, v: mineLen ? documented/mineLen : 0, note:documented+' of '+mineLen+' marked verified' },
     { k:'Activity recorded', w:20, v: Math.min(1, visitLen/Math.max(12, mineLen*0.35||1)), note:visitLen+' visits' },
     { k:'Identity completeness', w:15, v: mineLen ? withId/mineLen : 0, note:withId+' national IDs captured' },
     { k:'Follow-up discipline', w:10, v: mineLen ? Math.max(0, 1 - openPdca/Math.max(1,mineLen)) : 0, note:openPdca+' open PDCA' }

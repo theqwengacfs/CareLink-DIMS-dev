@@ -37,6 +37,7 @@ const LIVE = {
     if(SYNC.pendingRemote) this.state = 'holding';
     else if(SYNC.state === 'connected' || SYNC.state === 'merge' || SYNC.state === 'saving') this.state = 'live';
     else if(SYNC.state === 'device') this.state = 'device';
+    else if(SYNC.state === 'idle' || SYNC.state === 'probing') this.state = 'connecting';
     else this.state = 'waiting';
     this.paint();
   },
@@ -59,7 +60,7 @@ const LIVE = {
     }
     this.intervalMs = Math.max(1500, Number(pref.liveMs || org.liveMs || 2500));
     this._current = this.intervalMs;
-    this.state = SYNC.available() ? 'waiting' : 'device';
+    this.state = SYNC.available() ? 'connecting' : 'device';
     if(SYNC.available()) this._timer = setInterval(()=>this.tick(), this._current);
     this.paint();
   },
@@ -187,21 +188,35 @@ const LIVE = {
       .filter(x=>x.user);
   },
 
+  /* A live read is not evidence that browser-held edits were received. Keep
+     this presentation independent of the polling state so the refresh logic
+     continues to run while the operator sees the warning. */
+  unconfirmedWork(){
+    return typeof SYNC !== 'undefined' && (typeof SYNC.unconfirmedOutbox === 'function'
+      ? SYNC.unconfirmedOutbox() : true);
+  },
   label(){
+    if(this.unconfirmedWork()) return 'Work unconfirmed';
     return ({
-      off:'Live update off', live:'Live', waiting:'Reconnecting', device:'This device only',
+      off:'Live update off', live:'Live', connecting:'Connecting', waiting:'Reconnecting', device:'This device only',
       holding:'Update waiting', paused:'Live update paused'
-    })[this.state] || 'Live';
+    })[this.state] || 'Live update unavailable';
   },
 
   paint(){
     const el = document.querySelector('[data-live]');
     if(!el) return;
-    const tone = this.state==='live'? 'ok' : this.state==='holding'||this.state==='waiting'? 'warn' : 'neutral';
+    const unconfirmed = this.unconfirmedWork();
+    // The red broadcast marker denotes live updates, not an error; the text
+    // always identifies the state. Unconfirmed work overrides all colours.
+    const tone = unconfirmed ? 'warn' : this.state==='live'? 'broadcast' : this.state==='connecting'? 'ok' : this.state==='holding'||this.state==='waiting'? 'warn' : 'neutral';
     el.className = 'live-pill ' + tone;
-    el.title = this.state==='live'
-      ? `The host is checked every ${(this._current/1000).toFixed(1)} s. Revision ${SYNC.rev||0}.`
-      : this.label();
+    if(el.setAttribute){ el.setAttribute('role','status'); el.setAttribute('aria-label',this.label()); }
+    el.title = unconfirmed
+      ? 'Browser-held or unsaved work is not confirmed on the shared source. See the sync warning.'
+      : this.state==='live'
+        ? `The host is checked every ${(this._current/1000).toFixed(1)} s. Revision ${SYNC.rev||0}.`
+        : this.label();
     el.innerHTML = `<span class="live-dot"></span><span class="live-t">${esc(this.label())}</span>`;
   }
 };

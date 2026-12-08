@@ -19,6 +19,13 @@ function patientOptions(user){
   return repo.patientList(user).slice(0,200).map(p=>({v:p.id,l:`${p.code} · ${p.name.slice(0,28)}`}));
 }
 function openPatientPicker(kind, patientId){
+  /* The picker is opened from a card or a patient row; a volunteer may only
+     ever reach a home visit, and an unregistered one reaches nothing. */
+  const reg=FORMSX.volunteerRegistration(AUTH.user);
+  if(reg.restricted && !reg.kinds.includes(kind))
+    return toast('Not available to this account', reg.registered
+      ? 'A registered CHW enters home-visit forms only.'
+      : reg.msg, 'err');
   const opts=patientOptions(AUTH.user);
   if(!opts.length) return toast('No patients in scope','Your role has no patient in its scope.','err');
   openModal({title:'Choose the patient', sub:FORM_KINDS[kind]?.title||'', narrow:true,
@@ -34,7 +41,9 @@ const FORMS_ACTIONS = {
   /* ---------------- paper forms ---------------- */
   'new-form':(d)=>openPatientPicker(d.kind, d.patient),
   'new-form-for':(d)=>{
-    const kinds=Object.values(FORM_KINDS);
+    const reg=FORMSX.volunteerRegistration(AUTH.user);
+    const kinds=Object.values(FORM_KINDS).filter(k=>!reg.restricted||reg.kinds.includes(k.id));
+    if(!kinds.length) return toast('No form can be entered', reg.msg, 'err');
     openModal({title:'Choose the form', sub:'The patient is already chosen.', narrow:true,
       body:`<div class="col" style="gap:8px">${kinds.map(k=>`<button class="btn btn-ghost btn-block" style="justify-content:flex-start" data-act="choose-form-type" data-kind="${k.id}" data-patient="${esc(d.patient)}">
         ${ic('clipboard',15)}<span style="text-align:left"><b>${esc(k.short)}</b><br><span class="xs muted">${esc(k.code)}</span></span></button>`).join('')}</div>`,
@@ -61,7 +70,7 @@ const FORMS_ACTIONS = {
   'preview-blank-form':(d)=>{
     const meta = FORM_KINDS[d.kind];
     if(!meta) return;
-    const blankRec = { id:'BLANK-'+meta.id.toUpperCase(), kind:meta.id, title:meta.title, status:'template', enteredBy:AUTH.user?.id||'', createdAt:todayISO(), data:{} };
+    const blankRec = { kind:meta.id, status:'template', data:{} };
     printDoc(meta.title+' (Blank Physical Form Template)', formDoc(blankRec));
   },
   'proofread-form':()=>{
@@ -76,7 +85,7 @@ const FORMS_ACTIONS = {
     if(!box){ box = document.createElement('div'); box.id='proofreadBanner'; f.prepend(box); }
     box.innerHTML = `<div class="alert ${v.ok?'ok':'warn'}" style="margin-bottom:12px">
       ${ic(v.ok?'check':'alert',16)}
-      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Calculated BMI: ${esc(data.bmi)} kg/m²`:''}</b>
+      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Recorded BMI: ${esc(data.bmi)} kg/m² (provenance unverified; not classified)`:''}</b>
         <div class="xs" style="margin-top:3px">${v.ok ? 'All required Trial Report fields & skip-logic dependencies pass validation. Ready to submit for County Admin Assistant verification.' : 'Please review before submitting: '+v.errors.map(esc).join(' · ')}</div>
       </div>
     </div>`;
@@ -93,7 +102,7 @@ const FORMS_ACTIONS = {
     const fd=new FormData(f); const kind=fd.get('kind');
     const r=FORMSX.saveDraft(AUTH.user,{kind,id:fd.get('recordId'),patientId:fd.get('patientId'),data:formDataFrom(fd)});
     if(!r.ok) return toast('Not saved',r.msg,'err');
-    closeModal(true); toast('Draft saved',r.msg,'ok'); render();
+    closeModal(true); toast('Draft saved',typeof SYNTHETIC_DRAFT!=='undefined' && SYNTHETIC_DRAFT?'Fictional draft held in this tab only; refreshing will discard it.':r.msg,'ok'); render();
   },
   'submit-form':()=>{
     const f=document.querySelector('#formDoc');
@@ -101,7 +110,7 @@ const FORMS_ACTIONS = {
     const fd=new FormData(f); const kind=fd.get('kind');
     const r=FORMSX.submit(AUTH.user,{kind,id:fd.get('recordId'),patientId:fd.get('patientId'),data:formDataFrom(fd)});
     if(!r.ok) return toast('Not submitted',r.msg,'err');
-    closeModal(true); toast('Submitted',r.msg,'ok'); render();
+    closeModal(true); toast('Submitted',typeof SYNTHETIC_DRAFT!=='undefined' && SYNTHETIC_DRAFT?'Fictional form submitted for verification in this tab only.':r.msg,'ok'); render();
   },
   'verify-form':(d)=>{
     openModal({title:'Verify against the paper copy', narrow:true,
@@ -116,7 +125,7 @@ const FORMS_ACTIONS = {
     const fd=new FormData(document.querySelector('#vfForm'));
     const r=FORMSX.verify(AUTH.user, fd.get('id'), fd.get('note')||'');
     if(!r.ok) return toast('Not verified',r.msg,'err');
-    closeModal(true); toast('Verified',r.msg,'ok'); render();
+    closeModal(true); toast('Verified',typeof SYNTHETIC_DRAFT!=='undefined' && SYNTHETIC_DRAFT?'Fictional verification recorded in this tab only.':r.msg,'ok'); render();
   },
   'return-form':(d)=>{
     openModal({title:'Return for correction', narrow:true,
@@ -137,12 +146,7 @@ const FORMS_ACTIONS = {
     if(!rec) return;
     printDoc(FORM_KINDS[rec.kind]?.title||'Form', formDoc(rec));
   },
-  'do-print':()=>{
-    document.body.classList.add('print-mode');
-    const done=()=>document.body.classList.remove('print-mode');
-    window.addEventListener('afterprint',done,{once:true});
-    setTimeout(()=>{ try{ window.print(); }catch(e){ toast('Printing blocked','Open the file in a browser tab to print.','warn'); } finally { setTimeout(done,800); } },60);
-  },
+  'do-print':()=>PRINT_CONTROL.open('document'),
   'download-forms-csv':()=>{
     const data=FORMSX.csv(AUTH.user);
     download(`form-records-${todayISO()}.csv`, data);
@@ -395,7 +399,7 @@ const FORMS_ACTIONS = {
   'widget-reset':()=>{ DASH.reset(AUTH.user); closeModal(true); toast('Arrangement restored','The default order is back.','ok'); render(); },
 
   /* ---------------- exports ---------------- */
-  'export-report-docx':(d)=>reportExport(DOCEXPORT.report(AUTH.user,{type:d.type,countyId:d.countyId})),
+  'export-report-docx':(d)=>reportExport(DOCEXPORT.report(AUTH.user,{id:d.id,type:d.type,countyId:d.countyId,date:d.date})),
   'export-patients-xlsx':()=>reportExport(DOCEXPORT.patients(AUTH.user)),
   'export-registry-xlsx':()=>reportExport(DOCEXPORT.registry(AUTH.user)),
   'download-leave-week':()=>reportExport(DOCEXPORT.leaveWeek(AUTH.user)),
@@ -483,3 +487,77 @@ const FORMS_FORMS = {
   'apply-leave':()=>ACTIONS['submit-apply-leave']({}),
   'leave-decision':()=>ACTIONS['submit-leave']({})
 };
+
+/* Browser/OS print controller: no direct USB/Bluetooth discovery is claimed. */
+const PRINT_CONTROL = {
+  open(source='workspace'){
+    const active=typeof modalStack!=='undefined'&&modalStack[modalStack.length-1];
+    const visible=source==='document'&&active&&(active.querySelector('.print-area')||active.querySelector('.modal-b'));
+    const report=source==='workspace'&&document.querySelector('#content .report-doc');
+    const documentReady=Boolean((visible&&visible.innerHTML)||report);
+    // Do not substitute a different workspace if the requested document vanished.
+    if(source==='document' && !documentReady){
+      toast('Document unavailable','Open the intended document again before printing. No workspace was selected.','warn');
+      return;
+    }
+    if(source==='workspace'&&typeof APPX!=='undefined'&&APPX.view==='report'&&!report)
+      return toast('Report not available','Open an authorized report before printing.','warn');
+    if(visible&&visible.innerHTML){
+      let host=document.getElementById('printRoot');
+      if(!host){host=document.createElement('div');host.id='printRoot';host.className='print-root';document.body.appendChild(host);}
+      host.innerHTML=visible.innerHTML;
+    }
+    this.source=documentReady?'document':'workspace';
+    this.printDocument=visible||report||null;
+    openModal({title:'Print centre',sub:report?'Report only':documentReady?'Selected document':'Current workspace',narrow:true,stack:true,
+      body:`<form data-form="print-settings" id="print-settings">
+        <div class="field"><label for="print-orientation">Page orientation</label><select class="input" id="print-orientation" name="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape · wide tables</option></select></div>
+        <div class="field"><label for="print-size">Paper size</label><select class="input" id="print-size" name="size"><option>A4</option><option>Letter</option></select></div>
+        <div class="note">${ic('printer',18)}<span>Choose a Wi-Fi or wired printer, or Save as PDF, in your device’s print dialog. CareLink does not scan your network or send records to an external print service.</span></div>
+        <details><summary>Android and Windows printer setup</summary><p>Android: enable the printer manufacturer’s print service or Default Print Service in system settings. For USB, device/adapter support is required. Windows: add the Wi-Fi/network or USB printer in Settings → Printers & scanners. Both devices must be able to reach the printer.</p><p>Review the print preview before printing sensitive records. Choosing Print does not prove that paper was produced.</p></details>
+        <button class="btn btn-primary" type="submit">Open device print dialog</button></form>`,
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button>'});
+  },
+  execute(size,orientation){
+    if(!['A4','Letter'].includes(size)||!['portrait','landscape'].includes(orientation))return;
+    let style=document.getElementById('carelink-print-settings');
+    if(!style){style=document.createElement('style');style.id='carelink-print-settings';document.head.appendChild(style);}
+    style.textContent=`@page { size:${size} ${orientation}; margin:12mm; }`;
+    let printTarget;
+    if(this.source==='document'){
+      if(!this.printDocument||!this.printDocument.isConnected)return toast('Document no longer available','Reopen the report or document before printing.','warn');
+      printTarget=document.getElementById('printRoot');
+      if(!printTarget){printTarget=document.createElement('div');printTarget.id='printRoot';printTarget.className='print-root';document.body.appendChild(printTarget);}
+      const copy=this.printDocument.cloneNode(true);
+      // Closed chart tables and other document details carry real source data;
+      // expand them only in the print copy, never change the on-screen preview.
+      copy.querySelectorAll('details').forEach(detail=>{detail.open=true;});
+      printTarget.replaceChildren(copy);
+    }else printTarget=document.getElementById('content');
+    if(printTarget?.insertAdjacentHTML){
+      const prior=printTarget.querySelector('[data-report-provenance="Print requested"]');if(prior)prior.remove();
+      printTarget.insertAdjacentHTML('afterbegin',reportProvenanceHTML(reportProvenance(),'Print requested'));
+    }
+    const mode=this.source==='document'?'print-mode':'print-workspace';
+    document.body.classList.add(mode);
+    const clean=()=>{
+      window.removeEventListener('afterprint',clean);window.removeEventListener('focus',clean);
+      document.body.classList.remove(mode);
+      if(printTarget?.insertAdjacentHTML){const stamp=printTarget.querySelector('[data-report-provenance="Print requested"]');if(stamp)stamp.remove();}
+      if(mode==='print-mode'&&printTarget?.replaceChildren)printTarget.replaceChildren();
+    };
+    window.addEventListener('afterprint',clean,{once:true});
+    // Some mobile print services do not emit afterprint. Restore screen state
+    // on return to the tab, not a timer that may fire while preview is open.
+    window.addEventListener('focus',clean,{once:true});
+    try{window.print();}catch(error){clean();toast('Print dialog unavailable','Open CareLink directly in a browser tab and use its Print menu.','warn');}
+  }
+};
+Object.assign(FORMS_ACTIONS,{
+  'print':()=>PRINT_CONTROL.open('workspace'),
+  'do-print':()=>PRINT_CONTROL.open('document')
+});
+Object.assign(FORMS_FORMS,{'print-settings':d=>PRINT_CONTROL.execute(String(d.get('size')),String(d.get('orientation')))});
+
+// Prevent stale buttons and open forms from suggesting these actions are available.
+for(const name of ['receive-stock','submit-receive-stock','adjust-stock','submit-adjust-stock','new-prescription','submit-prescription','open-rx','dispense-rx','submit-dispense-note','cancel-rx','submit-cancel-rx','print-rx','download-stock-csv','download-stock-xlsx']) FORMS_ACTIONS[name]=()=>toast('Pharmacy workflow paused','Use the authorised prescription and stock process; do not delay urgent care.','warn');
