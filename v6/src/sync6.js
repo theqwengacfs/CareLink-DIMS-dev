@@ -128,15 +128,40 @@ const SYNC = {
   /* ---- held work ("outbox") -------------------------------------------- */
   /* This legacy browser queue is unencrypted and is not a reliable clinical
      vault. A stored patch is not proof of server receipt or safe replay. */
-  writeOutbox(){
+  /* `expectedRaw` narrows, but cannot close, the shared-key race: inspect the
+     durable value immediately before and after the write. A different tab or a
+     browser extension can still change it between synchronous calls, so this is
+     detection/containment rather than atomic compare-and-swap ownership. */
+  writeOutbox(expectedRaw){
+    this._outboxWriteConflict=false;
     if(typeof Store === 'undefined' || !Store.set) return false;
     const box = this.outbox;
     // An empty in-memory diff is not evidence that an older held box is saved.
     if(!box || !Array.isArray(box.patches) || !box.patches.length) return false;
+    if(arguments.length){
+      const before=this.readOutbox();
+      const expectedStatus=expectedRaw===null ? 'absent' : 'available';
+      if(before.status!==expectedStatus || (expectedStatus==='available' && before.raw!==expectedRaw)){
+        this._outboxWriteConflict=true;
+        return false;
+      }
+    }
     box.savedAt = new Date().toISOString();
     box.rev = this.rev;
-    try{ return Store.set(SYNC_OUTBOX_KEY, JSON.stringify(box)) === true; }
-    catch(e){ return false; }
+    let raw='';
+    try{
+      raw=JSON.stringify(box);
+      if(Store.set(SYNC_OUTBOX_KEY, raw)!==true) return false;
+    }catch(e){ return false; }
+    /* Do not call a reported successful `set` durable until the exact bytes can
+       be read back. This also detects a peer replacement immediately after the
+       write, while retaining the conservative no-overwrite signal for callers. */
+    const after=this.readOutbox();
+    if(after.status!=='available' || after.raw!==raw){
+      this._outboxWriteConflict=true;
+      return false;
+    }
+    return true;
   },
   readOutbox(){
     // Do not fall back to Store.get's memory cache here: a failed persistent
@@ -1067,10 +1092,16 @@ const SYNC = {
        handled below with its weaker name-only compatibility rule. */
     if(userId) this.outbox.userId = userId;
     else delete this.outbox.userId;
-    this._outboxStorageFailed = !this.writeOutbox();
+    this._outboxStorageFailed = !this.writeOutbox(read.status==='available' ? read.raw : null);
     if(this._outboxStorageFailed){
-      this.state = 'error';
-      this.message = 'Changes are not confirmed by the shared source and browser storage failed. They may be lost if this page closes; do not rely on this device to retain them.';
+      if(this._outboxWriteConflict){
+        this._outboxBlocked=true;
+        this.state = 'error';
+        this.message = 'Browser-held work changed while current changes were being retained. To avoid replacing different work, retention was not confirmed; current changes may be lost if this page closes. Keep this browser data and contact an authorized administrator.';
+      }else{
+        this.state = 'error';
+        this.message = 'Changes are not confirmed by the shared source and browser storage failed. They may be lost if this page closes; do not rely on this device to retain them.';
+      }
       this.bump();
     }
     return patches.length;
@@ -1183,6 +1214,7 @@ const SYNC = {
       this._unknownPushOutcome = false;
       this._outboxBlocked = false;
       this._outboxStorageFailed = false;
+      this._outboxWriteConflict = false;
       this.state='connected';
       this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the matching duplicate copy was removed after storage verification. Nothing was resent.`;
       this.bump();
@@ -1669,6 +1701,7 @@ const SYNC = {
        clinic needs to know whether a visit is safely on the shared record or
        waiting here. */
     if(this.outboxReadRisk()) return 'Browser work cannot be checked';
+    if(this._outboxWriteConflict) return 'Browser-held work changed';
     if(this._outboxStorageFailed) return 'Unsaved work at risk';
     if(this.heldOutbox() > 0) return 'Held on this device';
     if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
@@ -1692,6 +1725,7 @@ const SYNC = {
   offline(){ try{ return typeof navigator!=='undefined' && navigator.onLine === false; }catch(e){ return false; } },
   detail(){
     if(this.outboxReadRisk()) return 'Browser-held work cannot be checked. Do not clear browser data; contact an authorized administrator. Current changes may be lost if this page closes.';
+    if(this._outboxWriteConflict) return 'Browser-held work changed while retention was being checked. Current changes were not confirmed retained; do not clear browser data and contact an authorized administrator.';
     if(this._outboxStorageFailed) return 'Browser storage failed to retain all unsaved work; it may be lost if this page closes. Shared receipt is not confirmed.';
     if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page and browser data; contact an authorized administrator. Some changes may already be on the shared source.';
     if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this browser data and contact an authorized administrator; do not assume it was saved.';

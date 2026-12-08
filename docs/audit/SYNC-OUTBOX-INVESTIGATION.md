@@ -78,12 +78,18 @@ with `rejected:0` for every chunk; a known partial/refused, mismatched-ID or
 malformed outcome remains held because the compact receipt does not identify
 which individual patches may be removed. Before deleting, it compares the exact
 stored box bytes again and verifies that the key is absent afterward. A changed,
-unreadable or undeleted box is retained. This detects replacement while receipt
-GETs await, but local storage has no atomic compare-and-delete or multi-tab
-ownership protocol, so it is containment—not tab isolation or durable recovery.
-`v6/test/clinical-sync.js` covers partial/refused receipts, mismatched receipt
-IDs, malformed ID lists, concurrent replacement during the checks and swallowed
-legacy deletion failure.
+unreadable or undeleted box is retained. Newly held boxes likewise recheck the
+persistent key immediately before replacement and read back the exact written
+bytes immediately afterward; a detected competing change makes retention
+visibly unconfirmed and blocks normal sending without exposing either box's
+contents. These checks detect selected replacements while receipt GETs await or
+a hold is running, but local storage has no atomic compare-and-delete/
+compare-and-write or multi-tab ownership protocol, so this is containment—not
+tab isolation or durable recovery. `v6/test/clinical-sync.js` covers
+partial/refused receipts, mismatched receipt IDs, malformed ID lists, concurrent
+replacement during the checks and swallowed legacy deletion failure;
+`v6/test/v6100-sync-outbox.js` covers pre-write and post-write shared-key
+contention.
 
 This is still bounded server-side bookkeeping, not an offline recovery system:
 new receipt-bearing writes pause at 5,000 retained rows until authorized

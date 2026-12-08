@@ -243,6 +243,40 @@ function hostedCtx() {
     check('a duplicate old occurrence cannot be silently collapsed', c.ctx.localStorage.getItem('carelink.sync.outbox')===duplicated && c.run('SYNC._outboxBlocked'));
   }
 
+  /* A synchronous localStorage comparison is not a lock, but it can detect a
+     competing tab before writing or immediately after an apparent write. The
+     current tab must then retain neither a success claim nor a peer overwrite. */
+  {
+    const c=hostedCtx();
+    const competing=JSON.stringify({username:'other.tab',userId:'synthetic-other',patches:[{c:'visits',id:'peer-first',set:{notes:'Synthetic peer work'}}]});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rebase();
+      DB.db.visits.push({id:'current-first',notes:'Synthetic current work'});`);
+    const checked=c.run('Store.getChecked');
+    c.ctx.__competing=competing;
+    c.run(`Store.getChecked=(key)=>{if(key==='carelink.sync.outbox' && ++globalThis.__outboxReads===2)localStorage.setItem(key,__competing);return __checked(key);};`);
+    c.ctx.__checked=checked;c.ctx.__outboxReads=0;
+    c.run('SYNC.holdWork()');
+    check('a peer box seen immediately before local retention is never overwritten',
+      c.ctx.localStorage.getItem('carelink.sync.outbox')===competing && c.run(`SYNC._outboxWriteConflict && SYNC._outboxBlocked && SYNC._outboxStorageFailed`));
+    check('a pre-write contention warning names neither retained work nor an alleged receipt',
+      c.run(`SYNC.label()==='Browser-held work changed' && /changed while retention/.test(SYNC.detail()) && !/Synthetic peer work|Synthetic current work/.test(SYNC.message+' '+SYNC.detail())`));
+  }
+  {
+    const c=hostedCtx();
+    const competing=JSON.stringify({username:'other.tab',userId:'synthetic-other',patches:[{c:'visits',id:'peer-after',set:{notes:'Synthetic peer replacement'}}]});
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rebase();
+      DB.db.visits.push({id:'current-after',notes:'Synthetic current replacement'});`);
+    const storage=c.ctx.localStorage,set=storage.setItem;c.ctx.__competing=competing;
+    storage.setItem=(key,value)=>{set(key,value);if(key==='carelink.sync.outbox')set(key,c.ctx.__competing);};
+    c.run('SYNC.holdWork()');
+    check('a peer replacement immediately after local retention is detected rather than claimed saved',
+      storage.getItem('carelink.sync.outbox')===competing && c.run(`SYNC._outboxWriteConflict && SYNC._outboxBlocked && SYNC._outboxStorageFailed`));
+    c.run(`globalThis.__postContentionSends=0;SYNC._json=async()=>{__postContentionSends++;return {ok:true,status:200,body:{rev:13,rejected:[]}};};`);
+    await c.run('SYNC.push()');
+    check('post-write contention blocks normal sending and reports no private box contents',
+      c.run(`SYNC.unconfirmedOutbox() && __postContentionSends===0 && SYNC.label()==='Browser-held work changed' && !/Synthetic peer replacement|Synthetic current replacement/.test(SYNC.message+' '+SYNC.detail())`));
+  }
+
   /* Synthetic containment checks: none imply idempotent replay or a vault. */
   {
     const c=hostedCtx();
