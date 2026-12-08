@@ -165,6 +165,36 @@ const SYNC = {
     try{ sessionStorage.removeItem(SYNC_TRANSITION_KEY); }catch(_e){}
     this._transitionClearedAt=new Date().toISOString();
   },
+  /* A shared clinic device changes hands. The next person must not be shut out
+     by work an earlier session left here, and that work must not be silently
+     thrown away either: as much as can be is put in the box under the name of
+     the session that typed it, and what cannot be kept is counted and recorded
+     before anything is replaced. Returns what the new session must be told. */
+  prepareHandover(owner){
+    let pending = 0;
+    try{ pending = this.patches().length; }catch(_e){ pending = 0; }
+    let kept = 0;
+    if(pending){
+      try{ this.holdWork(true, owner || null); }catch(_e){}
+      /* Only work the box attributes to this owner counts as kept: another
+         account's box is neither replaced nor claimed as a home for it. */
+      try{
+        const box=this.loadOutbox();
+        const owned=box && Array.isArray(box.patches) && box.username &&
+          (!owner || String(box.username).toLowerCase()===String(owner).toLowerCase());
+        kept = owned ? box.patches.length : 0;
+      }catch(_e){ kept = 0; }
+    }
+    const record = {
+      owner: String(owner || ''),
+      pending,
+      kept,
+      discarded: pending && !kept ? pending : 0,
+      at: new Date().toISOString()
+    };
+    this.handoverRecord = record;
+    return record;
+  },
   /* Whose work this page is holding. Used only to let that same person sign
      back in to finish their own save; never as a claim about anyone else. */
   pageWorkOwner(){
@@ -303,7 +333,10 @@ const SYNC = {
          instead of being told to find an administrator who cannot reach this
          browser. Work that exists only in this page cannot be carried, and the
          sign-in stays paused with the reason stated. */
-      const resumable=this.heldWorkResumable();
+      /* The check step is for the person whose box it is, or for a device with
+         no work of its own in the page. Another account holding both a box and
+         unsaved page work must take the handover instead. */
+      const resumable=this.heldWorkResumable() && (String(username||'').toLowerCase()===String(this.pageWorkOwner()||'').toLowerCase() || !this.hasPendingLocal());
       /* Unsaved work that is still in this page belongs to whoever was signed
          in while it was typed. That person signing back in to finish the save
          is the one case where the work is neither lost nor replaced - the pull
@@ -311,17 +344,23 @@ const SYNC = {
          a browser shut out of its own account. */
       const owner=this.pageWorkOwner();
       const sameAccount=Boolean(owner && String(username||'').toLowerCase()===owner);
-      if(!(opts && opts.resumeHeldWork===true && (resumable || sameAccount))){
+      if(opts && opts.resumeHeldWork===true && (resumable || sameAccount)){
+        this._resumeHeldWork=true;
+      } else if(opts && opts.handover===true){
+        /* The device changes hands. A person may take it, but only as a
+           deliberate act that says what is being left behind. */
+        this._handover=true;
+      } else {
         this.state='error';
         this.message = resumable
           ? 'Sign-in is paused because work from an earlier session is still held in this browser. Nothing is discarded: sign in to have it checked against the shared source.'
           : sameAccount
             ? 'Sign-in is paused because work from an earlier session is still in this page and has not been saved. Nothing is discarded: sign in to the same account to finish it.'
-            : 'Sign-in is paused because work from an earlier session exists only in this page and cannot be carried to another account. Keep this page and this browser data open and contact an authorized administrator; closing or reloading may lose it.';
+            : 'Sign-in is paused because work from an earlier session is still in this page and belongs to another account. Nothing is discarded: that person can sign in to finish it, or this device can be handed over with a recorded acknowledgement.';
         this.bump();
-        return {ok:false,code:'work_recovery_required',error:this.message,status:0,canResume:resumable||sameAccount};
+        return {ok:false,code:'work_recovery_required',error:this.message,status:0,
+          canResume:resumable||sameAccount, canHandover:true, owner:owner||'', held:this.heldOutbox()};
       }
-      this._resumeHeldWork=true;
     }
     clearTimeout(this._timer);
     this.stopPolling();
@@ -363,6 +402,24 @@ const SYNC = {
       return {ok:false, code:'offline', error:this.message, status:0};
     }
     if(r.ok && r.body.token){
+      if(this._handover){
+        this._handover = false;
+        const record = this.prepareHandover(this.pageWorkOwner());
+        /* The previous person's page must not be read as this account's
+           unsaved work. What could be kept is in the box under their name;
+           what could not is counted in the record and in the audit. */
+        try{ if(typeof DB!=='undefined' && DB && DB.blank) DB.db = DB.blank(); }catch(_e){}
+        this._shadow = {};
+        this.outbox = null;
+        this._outboxBlocked = false;
+        this._outboxStorageFailed = false;
+        try{
+          if(typeof AUDIT!=='undefined' && AUDIT.append) AUDIT.append({actor: username, action:'sync.device_handover', entity:'device', entityId:'browser',
+            detail:`Device handed over: ${record.kept} change${record.kept===1?'':'s'} from ${record.owner||'an earlier session'} kept in this browser for that account` +
+              (record.discarded ? `, ${record.discarded} could not be kept and were discarded` : ', nothing discarded')});
+        }catch(_e){}
+        this.clearTransitionReview();
+      }
       this._passwordBeforeWorkspace = false;
       this.storeToken(r.body.token);
       this.rev = r.body.rev || 0;
@@ -1026,11 +1083,11 @@ const SYNC = {
 
   /* Best-effort legacy storage only. An empty current diff must not erase
      previously held work after a pull or failed replay. */
-  holdWork(refused=false){
+  holdWork(refused=false, forOwner=null){
     const patches = this.patches();
     if(!patches.length) return 0;
     let username = null;
-    try{ username = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
+    try{ username = forOwner || (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
     // Retain an unowned, unreadable, different-owner or divergent box. Even
     // for the same username, a refreshed shadow or another tab can yield a
     // different diff. A replacement is safe only when it contains every old

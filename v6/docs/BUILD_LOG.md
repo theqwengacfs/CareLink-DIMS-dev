@@ -14,6 +14,24 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.6 — a shared device can be handed over, so a pause is never a dead end
+
+### Release notes
+
+The first fix (below) let a browser out of a *stale* review and let the person who typed the work back in. It did not cover the case reported next: **work left in the page by one account blocked sign-in for every other account on that machine**, with no action on the screen at all — only advice to "contact an authorized administrator", who is often the person locked out. A clinic tablet where the chief's session ended with unsaved work could not be used by the coordinator, or by anyone, until somebody remembered to sign back in as the chief.
+
+- **The pause now always offers a way forward.** Every refusal carries `canHandover`, and the paused panel shows **Sign in on this device anyway**. It opens a panel that names the earlier account and what is being left: how many changes are already held for that account, what will be kept, what cannot be kept and will be discarded, and that the next session starts from the shared record rather than from the previous person's page. Nothing is replaced until **Sign in and leave it for its owner** is pressed.
+- **What can be kept, is kept.** Before the handover the previous page's unsaved work is written to the browser-held box under **that account's** username, marked as not applied, so it is never attributed to the person who takes over. A box belonging to a different account is never replaced — the work that cannot be kept is counted instead of glossed over.
+- **What cannot be kept is counted and recorded.** The handover writes an audit entry (`sync.device_handover`) with the owner and how much was kept or discarded, and the new session is told once, in a toast, what stayed behind. A handover that discarded anything says so in red.
+- **The check step is not a shortcut for other accounts.** "Sign in and check held work" is offered to the owner of the box, or to a device with no page work of its own; another account with both a box and unsaved page work must take the handover. The handover flag cannot be smuggled in by the check step and vice versa.
+
+### Build notes
+
+- **Evidence.** `v6/test/held-work-signin.js` now **64 checks**: the shared-device pause names the owner, offers `canHandover` and leaks no content; the handover signs the next person in, keeps the chief's work in the box under `chief.synthetic` marked `refused`, records the audit entry with the owner, starts the new session blank (`visits` 0), clears the review, and says "nothing discarded" when it all fitted; a box belonging to somebody else is untouched and one change is recorded as discarded; another account cannot use the check step (`canResume` false, forced call still refused) while the owner still can; the panel renders with the owner and held count, cancel leaves the form as it was, and the confirm step re-posts the same credentials with only `handover:true`.
+- **Negative controls, each run and reverted (all exit 1):** remove the handover route → *"the handover signs the next person in"*; stop preserving the work → *"the chief's work is kept in this browser under the chief's account"*; keep the previous page instead of a clean session → *"the new session starts from the shared record, not the previous page"*; skip the audit entry → *"the handover is written into the audit trail with what was left"*; stop counting discards → *"and the discarded work is counted in the record and the audit"*; remove the button → *"a device whose work belongs to another account offers the handover, not a dead end"*.
+- **Also re-validated.** `v6100-sync-outbox.js` (109), `views.js`, `wiring.js`, `clinical-ui.js` (31), `v61.js` (616/616), `hosted-clients.js`, `one-live-source.js`, `session-and-single-client.js` (86), `offline-signin.js`, `v6103-entry-ui.js`.
+- **Still open.** Held work is not replayed automatically: a box kept for its owner is a record that the work was not applied, not a way to put it back. The owner must re-enter it (or an administrator may inspect the box server-side). The handover does not ask for a typed confirmation, only a two-step panel — a determined person can still discard another account's page work deliberately, which is why it is audited. Synthetic evidence only.
+
 ## v6.11.5ag — the sign-in screen can no longer be left shut by held work
 
 ### Release notes
