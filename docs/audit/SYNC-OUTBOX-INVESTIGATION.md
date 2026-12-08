@@ -30,8 +30,14 @@ outcome receipt in the same cloud save as the processed batch. An exact retry
 receives a receipt-only duplicate acknowledgement; a changed batch or another
 actor using that ID is refused. `GET /api/state/receipt` is actor-bound and
 reveals only known/unknown plus bounded outcome metadata, never patch contents.
-The selected `sync6.js` client uses these IDs only to confirm a genuinely
-unknown earlier send; it does not automatically resend held legacy work.
+The selected `sync6.js` client creates a fresh 128-bit ID with synchronous
+`crypto.getRandomValues` before each request, retains it in-page only for that
+exact request batch, and copies it into a held box only after that request's
+outcome becomes unknown. It never creates an ID after a response is lost. If
+secure randomness is unavailable, it omits a receipt-bearing ID and leaves the
+box unconfirmable rather than fabricating a weak key. These IDs are used only
+to confirm a genuinely unknown earlier send; the client does not automatically
+resend held legacy work.
 
 A present but malformed receipt ledger now fails closed with
 `state_receipts_invalid`; it is retained rather than silently reset. At 5,000

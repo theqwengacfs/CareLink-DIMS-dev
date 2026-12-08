@@ -430,6 +430,32 @@ function hostedCtx() {
     await c.run('SYNC.push()');
     check('removing the stored box cannot clear the in-memory unknown-outcome pause',c.run(`__calls===1 && SYNC.label()==='Save outcome unconfirmed' && SYNC.tone()==='crit'`));
   }
+  /* Generic receipt IDs must be cryptographically random before a request is
+     sent, then carried unchanged into the exact held batch after response loss.
+     An environment without secure randomness stays unconfirmable rather than
+     receiving the old deterministic weak fingerprint. */
+  {
+    const c=hostedCtx();let next=0;
+    c.ctx.crypto={getRandomValues:(bytes)=>{for(let i=0;i<bytes.length;i+=1)bytes[i]=(next++)&255;return bytes;}};
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-strong-id',notes:'Synthetic receipt identity'});APPX.dirty=true;globalThis.__sent=[];
+      SYNC._json=async(_url,opts)=>{__sent.push(JSON.parse(opts.body));throw Error('synthetic response loss');};`);
+    await c.run('SYNC.push()');
+    const sent=c.run('__sent[0].opId'),held=c.run('SYNC.loadOutbox().opIds[0]');
+    check('a secure pre-send operation ID is carried unchanged into the unknown-outcome held box',
+      /^op-[a-f0-9]{32}$/.test(sent) && held===sent && c.run(`SYNC._unknownPushOutcome && SYNC.loadOutbox().unknownOutcome && !SYNC._pendingGenericWrite`));
+    check('the secure operation ID does not derive from the held record content',
+      !sent.includes('synthetic') && !sent.includes('strong'));
+  }
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rebase();
+      DB.db.visits.push({id:'synthetic-no-crypto',notes:'Synthetic unconfirmable'});APPX.dirty=true;globalThis.__sent=[];
+      SYNC._json=async(_url,opts)=>{__sent.push(JSON.parse(opts.body));throw Error('synthetic response loss');};`);
+    await c.run('SYNC.push()');
+    check('without secure randomness the legacy hold is retained but given no invented receipt ID',
+      c.run(`!Object.hasOwn(__sent[0],'opId') && SYNC.loadOutbox().opIds.length===0 && SYNC._unknownPushOutcome`));
+  }
   {
     const c=hostedCtx();let reject;const deferred=new Promise((_resolve,fail)=>{reject=fail;});c.ctx.__request=deferred;
     c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rebase();

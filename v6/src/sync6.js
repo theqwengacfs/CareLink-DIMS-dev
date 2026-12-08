@@ -72,6 +72,10 @@ const SYNC = {
   lastMerged:0, lastPatchAt:null, pendingRemote:false, deviceOnlyOverride:false,
   _timer:null, _inflight:false, _poll:null, _shadow:{}, _retry:0,
   _transitionWorkPending:false,
+  /* In-memory only until an exact uncertain batch is held. It is never
+     persisted separately from the existing legacy box, and is discarded after
+     a normal confirmed save. */
+  _pendingGenericWrite:null,
   /* A hosted client is a view of the shared record. The legacy held-work
      mechanism is not encrypted and cannot guarantee survival across a reload. */
   outbox:{ patches:[], savedAt:null, rev:null, authFailed:false },
@@ -1063,21 +1067,14 @@ const SYNC = {
         return patches.length;
       }
     }
-    /* Record the identifiers this work was sent under, so a lost response can
-       later be *confirmed* rather than resent. Recomputed here from the same
-       synchronous fingerprint the push used, which is why a retry of identical
-       content produces the identical identifier and a receipt can match it. */
-    const opIds = [];
-    try{
-      const chunk = 1200;
-      for(let i = 0; i < patches.length; i += chunk)
-        opIds.push(this._writeIdFor(patches.slice(i, i + chunk), i / chunk));
-    }catch(e){ /* an identifier is optional; a box without them is simply unconfirmable */ }
     /* Only an *unknown* outcome is worth confirming later. Work held after a
        definite refusal (401, 403, quota, validation) is known not to have
        landed; asking the server about it would spend the very quota or link the
-       refusal was caused by, and could never return a receipt anyway. */
+       refusal was caused by, and could never return a receipt anyway. A receipt
+       ID must have been generated before the matching request was sent; never
+       mint one while holding already-uncertain work. */
     const unknownOutcome = Boolean(this._unknownPushOutcome);
+    const opIds = unknownOutcome ? this.pendingWriteIdsFor(patches) : [];
     this.outbox = Object.assign({}, this.outbox, {
       patches,
       rev: this.rev,
@@ -1251,27 +1248,45 @@ const SYNC = {
     return seen.size===count;
   },
 
-  /* A content fingerprint: identical for an identical retry, different for
-     different content. Computed synchronously because an await here would yield
-     a turn before the first request of every push, and that turn is the gap the
-     clinical preflight lock exists to close.
-     This is a 64-bit non-cryptographic hash, not a digest, and it is safe
-     precisely because the server binds a receipt to the actor as well as the
-     identifier: another account presenting a colliding id is refused as a
-     conflict rather than being served this account's outcome. A collision can
-     therefore only affect the same account's own retry, which is the one case
-     where it is harmless. */
-  _writeIdFor(slice, index){
-    const text = `${this.rev || 0}:${index}:${JSON.stringify(slice)}`;
-    let a = 0x811c9dc5, b = 0x01000193;
-    for (let i = 0; i < text.length; i += 1){
-      const c = text.charCodeAt(i);
-      a = ((a ^ c) * 0x01000193) >>> 0;
-      b = ((b + c) * 0x85ebca6b ^ (b >>> 13)) >>> 0;
-    }
-    const hex = a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
-    return `op-${this.rev || 0}-${index}-${hex}`.slice(0, 100);
+  /* Generate secure operation IDs synchronously before any request yields.
+     They remain stable only for the exact current batch/revision in this open
+     page; an uncertain request persists those same IDs in its held box. A
+     runtime without `crypto.getRandomValues` sends no receipt-bearing ID rather
+     than fabricating a weak fingerprint that could collide with another write. */
+  prepareWriteIds(patches){
+    let snapshot='';
+    try{ snapshot=JSON.stringify(patches); }catch(_e){ this._pendingGenericWrite=null; return []; }
+    const chunkCount=Math.ceil(patches.length/1200);
+    const prior=this._pendingGenericWrite;
+    if(prior && prior.rev===this.rev && prior.snapshot===snapshot && Array.isArray(prior.ids) &&
+       prior.ids.length===chunkCount && new Set(prior.ids).size===prior.ids.length &&
+       prior.ids.every(id=>typeof id==='string' && /^op-[a-f0-9]{32}$/.test(id))) return prior.ids.slice();
+    const source=typeof crypto!=='undefined' && crypto && typeof crypto.getRandomValues==='function' ? crypto : null;
+    if(!source){ this._pendingGenericWrite=null; return []; }
+    const ids=[];
+    try{
+      for(let index=0;index<chunkCount;index+=1){
+        const bytes=new Uint8Array(16);source.getRandomValues(bytes);
+        const id='op-'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+        if(ids.includes(id)){ this._pendingGenericWrite=null; return []; }
+        ids.push(id);
+      }
+    }catch(_e){ this._pendingGenericWrite=null; return []; }
+    this._pendingGenericWrite={rev:this.rev,snapshot,ids:ids.slice()};
+    return ids;
   },
+  /* Never mint an identifier after a response is lost. A held box is
+     confirmable only when it preserves the exact pre-send ID set for the exact
+     batch that was sent; changed concurrent edits intentionally stay review-only. */
+  pendingWriteIdsFor(patches){
+    const pending=this._pendingGenericWrite;
+    if(!pending || pending.rev!==this.rev || !Array.isArray(pending.ids)) return [];
+    let snapshot='';try{ snapshot=JSON.stringify(patches); }catch(_e){ return []; }
+    const expected=Math.ceil(patches.length/1200);
+    return pending.snapshot===snapshot && pending.ids.length===expected && new Set(pending.ids).size===expected &&
+      pending.ids.every(id=>typeof id==='string' && /^op-[a-f0-9]{32}$/.test(id)) ? pending.ids.slice() : [];
+  },
+  clearPreparedWriteIds(){ this._pendingGenericWrite=null; },
 
   async _runPush(){
     if(this._inflight || this._pulling || !this.sessionToken) return;
@@ -1297,37 +1312,24 @@ const SYNC = {
     /* A very large first patch is sent whole; the host caps nothing below 64 MB. */
     const chunk = 1200;
     let rev = this.rev, merged = 0;
-    /* One identifier per chunk, derived from the chunk's own content, so a
-       deliberate retry of the same chunk reuses the identifier the server
-       already has a receipt for and is answered as a duplicate. A fresh random
-       id per attempt could never match, which is why an unknown outcome used to
-       be unresolvable.
-       Hashes are computed up front and synchronously consumed: awaiting inside
-       the send loop would open a gap between two chunks and let a clinical
-       command slip between them, which is exactly what the preflight lock
-       exists to prevent. */
-    /* Computed before the send loop and awaited once, so the loop itself never
-       yields between chunks. When the platform has no SubtleCrypto the id is
-       the empty string and no write identifier is sent: the write keeps the
-       older at-least-once behaviour rather than inventing a weak key that could
-       collide across chunks. That path must stay synchronous - awaiting an
-       already-empty list still yields a turn, and a turn here is the gap the
-       clinical preflight lock exists to close. */
-    /* The identifier for each chunk is computed from a *synchronous* digest of
-       the chunk, so the send loop never yields a turn before its first request.
-       A platform without SubtleCrypto sends no identifier and keeps the older
-       at-least-once behaviour, which is the honest state rather than a weak key
-       that could collide across chunks. */
-    const chunkIds = Array.from(
-      { length: Math.ceil(patches.length / chunk) || 1 },
-      (_, index) => this._writeIdFor(patches.slice(index * chunk, (index + 1) * chunk), index));
+    /* Prepare all cryptographically-random chunk identifiers before the send
+       loop. `getRandomValues` is synchronous: there is no await-sized gap
+       before the first request or between chunks. A runtime without secure
+       randomness uses no identifier and retains the intentionally weaker,
+       unconfirmable paused path instead of a weak synthetic key. */
+    const chunkIds = this.prepareWriteIds(patches);
     try{
       for(let i=0;i<patches.length;i+=chunk){
         const slice = patches.slice(i, i+chunk);
+        /* An absent secure-random ID is legacy/no-receipt compatibility. Do
+           not serialize an empty `opId`: the server must correctly reject a
+           malformed supplied identifier instead of silently treating it as no ID. */
+        const requestBody={patches: slice, baseRev: this.rev, ts: new Date().toISOString()};
+        const chunkId=chunkIds[i / chunk];
+        if(chunkId) requestBody.opId=chunkId;
         const r = await this._json('api/state', {
           method:'PUT', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({patches: slice, baseRev: this.rev, opId: chunkIds[i / chunk] || '',
-                                ts: new Date().toISOString()})
+          body: JSON.stringify(requestBody)
         });
         if(this.sessionToken!==pushToken){
           // The request may have committed, but the current workspace and
@@ -1347,6 +1349,7 @@ const SYNC = {
           if(noMutationPause){
             this._unknownPushOutcome=false;
             const held=this.holdWork();
+            this.clearPreparedWriteIds();
             this._queuedWhileInflight=false;
             this.state='error';
             this.message=`${genericWriteNoMutationPauseMessage(noMutationPause)} The shared source reported no mutation for this received request; it was not automatically resent.`+
@@ -1363,6 +1366,7 @@ const SYNC = {
              attempted to hold before ending a 401 session; do not recompute a
              diff after sign-out, when the current account may have changed. */
           const held = r.status === 401 && !this.sessionToken ? this.heldOutbox() : this.holdWork();
+          if(held && !this._outboxStorageFailed) this.clearPreparedWriteIds();
           // Do not immediately resend the whole diff from the finally block.
           // A prior chunk may already have committed without a durable receipt.
           this._queuedWhileInflight=false;
@@ -1382,6 +1386,7 @@ const SYNC = {
         if(!r.body || !Number.isSafeInteger(r.body.rev) || !Array.isArray(r.body.rejected) || !this.validPatchAccounting(r.body,slice.length)){
           this._unknownPushOutcome=true; this.markTransitionReview();
           const held=this.holdWork();
+          if(held && !this._outboxStorageFailed) this.clearPreparedWriteIds();
           this.state='error';
           this.message='The save response was incomplete; some changes may already be on the shared source. '+
             (this._outboxBlocked ? 'Existing browser work was not replaced; current changes may be lost if this page closes.'
@@ -1450,6 +1455,11 @@ const SYNC = {
         : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';
+      /* A fully acknowledged batch has no future receipt-recovery role. If it
+         was refused and safely held, its ID set now lives in that exact box;
+         when retention was blocked, retain the in-memory set for another
+         same-page hold attempt rather than minting a replacement identifier. */
+      if(!rejected.length || (!existingHeld && held && !this._outboxStorageFailed)) this.clearPreparedWriteIds();
       this.bump();
       if(merged){
         const box = document.createElement('div');
@@ -1469,6 +1479,7 @@ const SYNC = {
       // In particular, do not recursively retry due to a concurrent local edit.
       this._queuedWhileInflight=false;
       const held = this.holdWork();
+      if(held && !this._outboxStorageFailed) this.clearPreparedWriteIds();
       this.state='error';
       this.message = held && this._outboxBlocked
         ? 'The shared online source is unreachable. Existing browser work was not replaced; not all current unsaved changes are in the held-work box and they may be lost if this page closes.'
