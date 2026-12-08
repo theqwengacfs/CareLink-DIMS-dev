@@ -152,15 +152,15 @@ const loginOk = (receiptKnown) => `SYNC.pullFull=async()=>true;SYNC._json=async(
     const blocked = await c.run(`SYNC.login('caregiver.other','synthetic-password','device')`);
     check('unsaved work in this page still pauses a sign-in to a different account',
       !blocked.ok && blocked.code === 'work_recovery_required' && blocked.canResume === false, JSON.stringify(blocked.code));
-    check('and says why another account cannot take it',
-      /cannot be carried to another account/.test(blocked.error), blocked.error);
+    check('and says the work belongs to another account, with the handover offered',
+      /belongs to another account/.test(blocked.error) && blocked.canHandover === true, blocked.error);
 
     const refused = await c.run(`SYNC.login('caregiver.other','synthetic-password','device',{resumeHeldWork:true})`);
     check('a different account cannot use the step to take work it did not type',
       !refused.ok && refused.code === 'work_recovery_required', JSON.stringify(refused.code));
     const nonOwnerStep = await c.run(`SYNC.login('caregiver.other','synthetic-password','device')`);
-    check('the pause offers the step to the account the work belongs to',
-      /still in this page/.test(nonOwnerStep.error) === false && nonOwnerStep.canResume === false);
+    check('and no check-held-work step is offered to the account that did not type it',
+      nonOwnerStep.canResume === false && /belongs to another account/.test(nonOwnerStep.error), nonOwnerStep.error);
 
     const same = await c.run(`SYNC.login('caregiver.memory','synthetic-password','device')`);
     check('the same account is told the step exists rather than that it is shut out',
@@ -211,6 +211,85 @@ const loginOk = (receiptKnown) => `SYNC.pullFull=async()=>true;SYNC._json=async(
       cleared === true && !c.values.has(FLAG) && c.run('!SYNC.transitionReviewPending()'));
   }
 
+  /* ---- a shared device changes hands ----------------------------------- */
+  {
+    const c = hostedCtx();
+    c.run(`DB.db=DB.blank();DB.db.meta={snapshotOwner:'chief.synthetic'};DB.db.audit=[];
+      AUTH.user={id:'u-chief',username:'chief.synthetic',roleId:'chief'};AUTH.online=true;
+      SYNC.storeToken('chief-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'v1',patientId:'p1',notes:'SYNTHETIC-CHIEF-WORK'});
+      SYNC._json=async()=>({ok:true,status:200,body:{ok:true}});SYNC.logout();`);
+    c.run('AUTH.user=null;');
+    check('the device is left with unsaved work from the chief and no held copy',
+      c.run(`SYNC.transitionReviewPending() && SYNC.heldOutbox()===0 && SYNC.hasPendingLocal() && SYNC.pageWorkOwner()==='chief.synthetic'`));
+
+    const blocked = await c.run(`SYNC.login('coord.synthetic','synthetic-password','device')`);
+    check('a coordinator on that device is told what is happening, and is offered the handover',
+      !blocked.ok && blocked.code === 'work_recovery_required' && blocked.canResume === false &&
+      blocked.canHandover === true && blocked.owner === 'chief.synthetic', JSON.stringify(blocked).slice(0, 200));
+    check('the pause names the owner rather than an administrator who cannot reach the browser',
+      /belongs to another account/.test(blocked.error) && !/contact an authorized administrator/.test(blocked.error), blocked.error);
+    check('and it does not leak the held content', !/SYNTHETIC-CHIEF-WORK/.test(JSON.stringify(blocked)));
+
+    c.run(`SYNC.pullFull=async()=>true;SYNC._json=async()=>({ok:true,status:200,body:{ok:true,rev:13,token:'coord-token',username:'coord.synthetic',user:{id:'u-coord',username:'coord.synthetic',roleId:'coordinator'}}});`);
+    const handed = await c.run(`SYNC.login('coord.synthetic','synthetic-password','device',{handover:true})`);
+    check('the handover signs the next person in', handed.ok === true, JSON.stringify(handed.code || ''));
+    const box = c.box() || '';
+    check("the chief's work is kept in this browser under the chief's account",
+      /"username":"chief.synthetic"/.test(box) && /SYNTHETIC-CHIEF-WORK/.test(box), box.slice(0, 120));
+    check('and it is recorded as not applied rather than possibly saved',
+      /"refused":true/.test(box));
+    check('the handover is written into the audit trail with what was left',
+      c.run(`JSON.stringify((DB.db.audit||[]).filter(a=>a.action==='sync.device_handover').map(a=>a.detail))`).includes('chief.synthetic'),
+      c.run(`JSON.stringify((DB.db.audit||[]).filter(a=>a.action==='sync.device_handover').map(a=>a.detail))`));
+    check('the new session starts from the shared record, not the previous page',
+      c.run(`(DB.db.visits||[]).length===0 && JSON.stringify(SYNC.handoverRecord).includes('"kept":1')`));
+    check('the review is closed now that the page no longer holds that work',
+      c.run(`!SYNC.transitionReviewPending()`));
+    check('and the summary says nothing was discarded when it was all kept',
+      c.run(`SYNC.handoverRecord.discarded===0 && /nothing discarded/.test((DB.db.audit||[]).filter(a=>a.action==='sync.device_handover')[0].detail)`));
+  }
+
+  /* ---- a box plus page work belonging to somebody else ------------------ */
+  {
+    const c = hostedCtx();
+    c.run(`DB.db=DB.blank();DB.db.meta={snapshotOwner:'chief.synthetic'};
+      AUTH.user={id:'u-chief',username:'chief.synthetic',roleId:'chief'};SYNC.storeToken('chief-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'v1',patientId:'p1'});
+      SYNC._json=async()=>{throw new Error('the response was lost');};`);
+    await c.run('SYNC.push()');
+    await c.run(`SYNC._json=async()=>({ok:true,status:200,body:{ok:true}});SYNC.logout();AUTH.user=null;`);
+    check('an unknown-fate box and page work are both present',
+      c.run(`SYNC.heldOutbox()===1 && SYNC.hasPendingLocal() && SYNC.transitionReviewPending()`));
+    const blocked = await c.run(`SYNC.login('coord.synthetic','synthetic-password','device')`);
+    check('another account cannot use the check step to walk past work it did not type',
+      !blocked.ok && blocked.canResume === false && blocked.canHandover === true, JSON.stringify(blocked).slice(0, 160));
+    const resumedByOther = await c.run(`SYNC.login('coord.synthetic','synthetic-password','device',{resumeHeldWork:true})`);
+    check('and forcing that step does not open the door either',
+      !resumedByOther.ok && resumedByOther.code === 'work_recovery_required');
+    const owner = await c.run(`SYNC.login('chief.synthetic','synthetic-password','device')`);
+    check('the owner is still offered the check step for their own box',
+      owner.canResume === true, JSON.stringify(owner.canResume));
+  }
+
+  /* ---- a handover that cannot keep the page's work says so ------------- */
+  {
+    const c = hostedCtx();
+    c.run(`DB.db=DB.blank();DB.db.meta={snapshotOwner:'chief.synthetic'};DB.db.audit=[];
+      AUTH.user={id:'u-chief',username:'chief.synthetic',roleId:'chief'};SYNC.storeToken('chief-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+      DB.db.visits.push({id:'v1',patientId:'p1'});SYNC._json=async()=>({ok:true,status:200,body:{ok:true}});SYNC.logout();AUTH.user=null;`);
+    /* A box that belongs to somebody else cannot be replaced; the page's work
+       then has nowhere to go, and that must be counted, not glossed. */
+    c.ctx.localStorage.setItem('carelink.sync.outbox', JSON.stringify({ username:'someone.else', patches:[{c:'visits',id:'other'}] }));
+    c.run(`SYNC.pullFull=async()=>true;SYNC._json=async()=>({ok:true,status:200,body:{ok:true,rev:13,token:'coord-token',username:'coord.synthetic',user:{id:'u-coord',username:'coord.synthetic',roleId:'coordinator'}}});`);
+    const handed = await c.run(`SYNC.login('coord.synthetic','synthetic-password','device',{handover:true})`);
+    check('a handover still goes through when the box cannot take the work', handed.ok === true);
+    check('the other account\'s box is untouched', /someone\.else/.test(c.box() || ''));
+    check('and the discarded work is counted in the record and the audit',
+      c.run(`SYNC.handoverRecord.discarded===1 && /could not be kept and were discarded/.test((DB.db.audit||[]).filter(a=>a.action==='sync.device_handover')[0].detail)`),
+      c.run('JSON.stringify(SYNC.handoverRecord)'));
+  }
+
   /* ---- the sign-in screen offers the step ------------------------------ */
   {
     const c = hostedCtx();
@@ -238,6 +317,30 @@ const loginOk = (receiptKnown) => `SYNC.pullFull=async()=>true;SYNC._json=async(
       c.run(`LOGIN6.resumeHeld===false`));
     check('a refusal of that step offers the step again rather than a dead end',
       c.run(`Boolean(LOGIN6.recovery && LOGIN6.recovery.canResume)`));
+    c.run(`LOGIN6.recovery={username:'coord.synthetic',password:'synthetic-password',canResume:false,canHandover:true,owner:'chief.synthetic',held:2};
+      LOGIN6.handover=null;render();`);
+    const paused = c.run(`document.querySelector('#root').innerHTML || ''`);
+    check('a device whose work belongs to another account offers the handover, not a dead end',
+      /data-act="login-handover"/.test(paused) && /Sign in on this device anyway/.test(paused));
+    c.run(`ACTIONS['login-handover']();`);
+    const panel = c.run(`document.querySelector('#root').innerHTML || ''`);
+    check('the panel names the owner and what is held before anything is replaced',
+      /data-act="login-handover-confirm"/.test(panel) && /chief\.synthetic/.test(panel) && /2 changes are already held/.test(panel),
+      String(panel.match(/data-login-handover[\s\S]{0,220}/)));
+    check('and it says the next session starts from the shared record',
+      /starts from the shared record/.test(panel));
+    c.run(`ACTIONS['login-handover-cancel']();`);
+    check('cancelling leaves the sign-in where it was', c.run(`LOGIN6.handover===null && !LOGIN6.handoverFlag`));
+
+    c.run(`globalThis.__handoverOpts=null;
+      AUTH.loginOnline=async(username,password,device,opts)=>{__handoverOpts={username,opts};return {ok:false,code:'work_recovery_required',error:'x',canHandover:true};};
+      LOGIN6.recovery={username:'coord.synthetic',password:'synthetic-password',canResume:false,canHandover:true,owner:'chief.synthetic',held:2};
+      ACTIONS['login-handover']();`);
+    await c.run(`ACTIONS['login-handover-confirm']()`);
+    check('the confirm step re-posts the same credentials with only the handover flag',
+      c.run(`__handoverOpts.username==='coord.synthetic' && __handoverOpts.opts.handover===true && __handoverOpts.opts.resumeHeldWork===false`),
+      c.run('JSON.stringify(__handoverOpts)'));
+    check('the flag does not linger on the form', c.run(`LOGIN6.handoverFlag===false`));
   }
 
   console.log(`held-work-signin: ${passed} checks passed`);

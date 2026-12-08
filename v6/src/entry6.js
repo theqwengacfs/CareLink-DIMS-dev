@@ -31,7 +31,10 @@ const LOGIN6 = {
   /* Set when sign-in was paused by work held in this browser. The held work is
      kept and checked after sign-in; the form offers that as one explicit step
      rather than as advice to find an administrator who cannot reach this tab. */
-  recovery:null, resumeHeld:false
+  recovery:null, resumeHeld:false,
+  /* A shared clinic device changes hands. The panel names what is left behind
+     before anything is replaced, and the handover itself is one deliberate act. */
+  handover:null, handoverFlag:false
 };
 
 const LOGIN_TEAM_SLIDES = [
@@ -672,9 +675,22 @@ function renderLogin6(){
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
           const canResume = Boolean(LOGIN6.recovery && LOGIN6.recovery.canResume);
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${canResume ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-resume-held">${ic('lock',12)} Sign in and check held work</button>` : ''}${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
+          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${canResume ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-resume-held">${ic('lock',12)} Sign in and check held work</button>` : ''}${LOGIN6.recovery && LOGIN6.recovery.canHandover ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-handover" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('users',12)} Sign in on this device anyway</button>` : ''}${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
+        ${LOGIN6.handover?`<div class="alert warn lg6-alert" data-login-handover>${ic('alert',15)}<div style="flex:1">
+          <b>Sign in on this device and leave the earlier work behind?</b>
+          <div class="xs">${LOGIN6.handover.owner
+            ? `Unsaved work from <b>${esc(LOGIN6.handover.owner)}</b> is still in this page and has not been saved.`
+            : 'Unsaved work from an earlier session is still in this page and has not been saved.'}
+            ${LOGIN6.handover.held>0
+              ? `${LOGIN6.handover.held} change${LOGIN6.handover.held===1?'':'s'} are already held in this browser for that account and will stay there.`
+              : 'Anything that can be kept will stay in this browser for that account; anything that cannot be kept is discarded and recorded.'}
+            This session starts from the shared record, so this page will no longer show that work — the person it belongs to must sign in again here to finish it.</div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-xs btn-primary" type="button" data-act="login-handover-confirm">${ic('users',12)} Sign in and leave it for its owner</button>
+            <button class="btn btn-xs btn-ghost" type="button" data-act="login-handover-cancel">Not now — cancel</button>
+          </div></div></div>`:''}
         ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
           <b>This account is open on another browser</b>
           <div class="xs">Only one browser may hold an account at a time. If that window is yours, take the account over here now — the other window is signed out immediately and anything it had typed but not yet saved is held for it.</div>
@@ -1011,6 +1027,25 @@ Object.assign(ACTIONS, {
     } finally { LOGIN6.takeover = false; }
   },
   'login-conflict-dismiss': () => { LOGIN6.conflict = null; LOGIN6.error = ''; render(); },
+  /* Two steps, because this one leaves somebody else's unsaved work behind. */
+  'login-handover': () => {
+    if (!LOGIN6.recovery || !LOGIN6.recovery.canHandover) return;
+    LOGIN6.handover = { ...LOGIN6.recovery };
+    render();
+  },
+  'login-handover-cancel': () => { LOGIN6.handover = null; render(); },
+  'login-handover-confirm': async () => {
+    const c = LOGIN6.handover;
+    if (!c || LOGIN6.busy) return;
+    LOGIN6.handover = null;
+    LOGIN6.error = '';
+    LOGIN6.handoverFlag = true;
+    const btn = $('[data-act="login-handover-confirm"]');
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy','true'); }
+    try {
+      await FORMS.login6({ get: (k) => (k === 'username' ? c.username : k === 'password' ? c.password : '') });
+    } finally { LOGIN6.handoverFlag = false; }
+  },
   /* Sign in with the same credentials, carrying only the held-work flag. The
      held box is not sent, resent or cleared here: the server is asked whether
      each chunk already has a receipt, and only a full confirmation retires it. */
@@ -1256,7 +1291,7 @@ Object.assign(FORMS, {
       // not a label typed at sign-in. Do not require staff to name their device.
       let res = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
         ? AUTH.login(username,password)
-        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover), resumeHeldWork: Boolean(LOGIN6.resumeHeld) });
+        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover), resumeHeldWork: Boolean(LOGIN6.resumeHeld), handover: Boolean(LOGIN6.handoverFlag) });
       if(res.ok && typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) try{sessionStorage.setItem('carelink.development.user',AUTH.user.username);}catch(_e){}
       if(!res.ok){
         // Never fall back to a cached verifier after *any* server refusal.
@@ -1295,6 +1330,13 @@ Object.assign(FORMS, {
         /* A reload can close a review whose work could not be recovered. Say so
            once, after the person is through the door, rather than leaving them
            to believe the earlier edits were saved. */
+        if(typeof SYNC!=='undefined' && SYNC.handoverRecord){
+          const h = SYNC.handoverRecord;
+          SYNC.handoverRecord = null;
+          if(typeof toast==='function') toast('Device handed over',
+            `${h.kept} change${h.kept===1?'':'s'} from ${h.owner||'an earlier session'} ${h.kept===1?'is':'are'} still held in this browser for that account${h.discarded?`; ${h.discarded} could not be kept and were discarded`:''}. This session started from the shared record.`,
+            h.discarded ? 'err' : 'warn');
+        }
         if(typeof SYNC!=='undefined' && SYNC.transitionNotice){
           if(typeof toast==='function') toast('Earlier work was not recovered', SYNC.transitionNotice, 'warn');
           SYNC.transitionNotice='';
@@ -1317,7 +1359,8 @@ Object.assign(FORMS, {
         /* Held work that can cross a sign-in gets a button, not a shrug: the
            box is kept either way and is checked as soon as the session exists. */
         LOGIN6.recovery = res.code==='work_recovery_required'
-          ? { username, password, canResume: Boolean(res.canResume) } : null;
+          ? { username, password, canResume: Boolean(res.canResume), canHandover: Boolean(res.canHandover),
+              owner: res.owner || '', held: Number(res.held) || 0 } : null;
         render();
       }
     }catch(e){
