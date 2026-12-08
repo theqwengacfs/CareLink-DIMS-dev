@@ -388,6 +388,18 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(calls,0,'a differently identified account does not probe receipt identifiers');
   assert.equal(c.run(`Store.get('carelink.sync.outbox')!==null`),true,'the identity-bound held box remains intact');
 
+  /* The same identity rule must govern a later hold as well as receipt lookup.
+     Give the new account the exact prior diff so the old name-only check would
+     otherwise accept it as a safe replacement. */
+  const replacement=hosted();
+  replacement.run(`DB.db.visits[0].notes='Synthetic matching retained edit';APPX.dirty=true;
+    Store.set('carelink.sync.outbox',JSON.stringify({patches:SYNC.patches(),username:'mcm.kisumu',userId:'synthetic-prior-account',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));
+    AUTH.user={id:'synthetic-reassigned-account',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',areaIds:[]};`);
+  const priorBytes=replacement.ctx.localStorage.getItem('carelink.sync.outbox');
+  assert.equal(replacement.run('SYNC.holdWork()'),1,'a different account detects the existing held box');
+  assert.equal(replacement.ctx.localStorage.getItem('carelink.sync.outbox'),priorBytes,'a reused username cannot replace another account’s matching held work');
+  assert.equal(replacement.run('SYNC._outboxBlocked'),true,'the replacement attempt stays visibly blocked');
+
   const malformed=hosted();let malformedCalls=0;
   malformed.ctx.__transport=async()=>{malformedCalls++;return receiptReply('api/state/receipt?opId=op-12-0-0011223344556677',{known:true,applied:1,rejected:0});};
   malformed.run(`SYNC._json=(url,opts)=>__transport(url,opts);Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-malformed-owner',set:{id:'synthetic-malformed-owner'}}],username:'mcm.kisumu',userId:'',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));`);

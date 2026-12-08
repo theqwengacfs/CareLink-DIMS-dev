@@ -1011,7 +1011,14 @@ const SYNC = {
     if(read.status==='available'){
       const previous = read.box;
       let containsPrevious=false;
-      if(previous && username && previous.username===username){
+      /* A new bound box may only ever replace another box held by that same
+         immutable account. Retain a name-only fallback solely for boxes created
+         before the binding existed; a malformed present id is not legacy. */
+      const previousHasBoundId = Boolean(previous && Object.hasOwn(previous,'userId'));
+      const sameOwner = previousHasBoundId
+        ? Boolean(userId && typeof previous.userId==='string' && previous.userId && previous.userId===userId)
+        : Boolean(previous && username && previous.username===username);
+      if(previous && sameOwner){
         try{
           const counts=new Map();
           for(const patch of patches){const key=JSON.stringify(patch);counts.set(key,(counts.get(key)||0)+1);}
