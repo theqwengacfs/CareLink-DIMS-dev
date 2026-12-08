@@ -253,15 +253,26 @@ function hostedCtx() {
     c.run(`DB.db=DB.blank(); AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};
       SYNC.storeToken('synthetic-token'); SYNC.rev=12; SYNC.rebase();
       DB.db.visits.push({id:'synthetic-visit',notes:'Synthetic entry'}); SYNC.holdWork();`);
-    const original=c.ctx.localStorage.getItem('carelink.sync.outbox');
-    c.run(`globalThis.__replayCalls=0;SYNC._json=async()=>{__replayCalls++;throw Error('must not send');};`);
-    check('even an apparently healthy session does not replay the unconfirmed box', await c.run('SYNC.attemptOutbox()')===false && c.run('__replayCalls')===0 && c.ctx.localStorage.getItem('carelink.sync.outbox')===original);
+    let original=c.ctx.localStorage.getItem('carelink.sync.outbox');
+    /* A receipt lookup is a question, not a send: only a PUT counts as replay. */
+    c.run(`globalThis.__replayCalls=0;SYNC._json=async(url,opts)=>{if(opts&&opts.method==='PUT'){__replayCalls++;globalThis.__lastOpId=JSON.parse(opts.body).opId;}throw Error('must not send');};`);
+    /* v6.11.9: held work is offered again *under its stored identifier*, so a
+       write that did land is answered as a duplicate - it is not a blind replay
+       of a new write. When the source does not answer, the copy is kept. */
+    check('held work is offered again under its stored identifier, never as a new write',
+      await c.run('SYNC.attemptOutbox()')===false && c.run('__replayCalls')===1 &&
+      c.run('__lastOpId')===JSON.parse(original).opIds[0] &&
+      c.ctx.localStorage.getItem('carelink.sync.outbox')===original);
     c.run(`DB.db.visits=[];`);
+    /* A box whose fate is unknown says so on the screen and is not resent on a
+       guess: the receipt check comes first. */
+    c.run(`{const b=SYNC.loadOutbox();b.unknownOutcome=true;Store.set('carelink.sync.outbox',JSON.stringify(b));}`);
+    original=c.ctx.localStorage.getItem('carelink.sync.outbox');
     check('a possibly committed older box stays intact with an explicit unknown-outcome warning', await c.run('SYNC.attemptOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`/may already/.test(SYNC.message)`));
     c.run(`AUTH.user={id:'synthetic-other',username:'synthetic.other'}; SYNC.rebase(); DB.db.visits.push({id:'synthetic-other-visit'});`);
     c.run('SYNC.holdWork()');
     check('a different account cannot overwrite an existing box during hold', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run('SYNC._outboxStorageFailed'));
-    c.run(`SYNC._json=async()=>{__replayCalls++;return {ok:true,status:200,body:{rev:13,merged:0,rejected:[]}};};`);
+    c.run(`__replayCalls=0;SYNC._json=async(url,opts)=>{if(opts&&opts.method==='PUT')__replayCalls++;return {ok:true,status:200,body:{rev:13,merged:0,rejected:[]}};};`);
     await c.run('SYNC.push()');
     check('an unrelated normal push is paused and cannot clear held work', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`__replayCalls===0 && SYNC.state==='error' && /paused/.test(SYNC.message)`));
   }
@@ -388,17 +399,29 @@ function hostedCtx() {
       globalThis.__calls=0;SYNC._json=async(url)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++;throw Error('synthetic response lost after commit');};`);
     await c.run('SYNC.push()');
     const before=c.ctx.localStorage.getItem('carelink.sync.outbox');
-    c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic newer work'}); SYNC._json=async(url)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++;return {ok:true,body:{rev:13,rejected:[]}};};`);
+    c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic newer work'}); globalThis.__opIds=[]; SYNC._json=async(url,opts)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++; if(opts&&opts.method==='PUT')__opIds.push(JSON.parse(opts.body).opId); return {ok:true,body:{rev:13,rejected:[]}};};`);
     await c.run('SYNC.push()');await c.run('SYNC.tick()');
+    /* The source answered that it has no record of the batch: that is the one
+       answer on which sending again is both safe and necessary. It is sent
+       once, under its stored identifier, and the later unsaved work is kept. */
     const retried=await c.run('SYNC.retryNow()');
-    check('manual push, automatic poll and reconnect do not resend a possibly committed batch',
-      retried===false && c.run(`__calls===1 && SYNC.patches().length===2 && APPX.dirty && /paused/.test(SYNC.message)`) && c.ctx.localStorage.getItem('carelink.sync.outbox')===before);
+    check('work the source says it never applied is sent again, once, under its own identifier',
+      retried===true && c.run(`SYNC.heldOutbox()===0 && SYNC.patches().length===0 && !APPX.dirty && /Saved/.test(SYNC.message)`) &&
+      c.run('__opIds[0]')===JSON.parse(before).opIds[0] && c.run('__opIds.length')===2);
+    /* A refresh must not replace newer unsaved work while an outcome is
+       unconfirmed - checked in the state where that is still true. */
+    c.run(`DB.db.visits.push({id:'synthetic-newer',notes:'Synthetic newer work'}); SYNC._unknownPushOutcome=true;`);
+    const visitsBefore=c.run('DB.db.visits.length'), patchesBefore=c.run('SYNC.patches().length');
     const refreshed=await c.run(`SYNC.pullFull({inlineState:{db:DB.blank(),rev:13}})`);
     check('a full refresh cannot replace later unsaved in-memory work when the outcome is unconfirmed',
-      refreshed===false && c.run(`SYNC.rev===12 && DB.db.visits.length===2 && SYNC.patches().length===2 && APPX.dirty`));
-    c.run(`Store.del('carelink.sync.outbox');`);
+      refreshed===false && c.run(`DB.db.visits.length===${visitsBefore}`) && c.run(`SYNC.patches().length===${patchesBefore}`));
+    /* An unknown outcome that lives only in memory still stops a send, and
+       deleting the stored box cannot talk it down. */
+    c.run(`Store.del('carelink.sync.outbox'); SYNC._unknownPushOutcome=true;`);
+    const callsNow=c.run('__calls');
     await c.run('SYNC.push()');
-    check('removing the stored box cannot clear the in-memory unknown-outcome pause',c.run(`__calls===1 && SYNC.label()==='Save outcome unconfirmed' && SYNC.tone()==='crit'`));
+    check('an in-memory unknown outcome stops the send even with no stored box',
+      c.run(`__calls===${callsNow}`) && c.run(`SYNC.label()==='Save outcome unconfirmed' && SYNC.tone()==='crit'`));
   }
   {
     const c=hostedCtx();let reject;const deferred=new Promise((_resolve,fail)=>{reject=fail;});c.ctx.__request=deferred;

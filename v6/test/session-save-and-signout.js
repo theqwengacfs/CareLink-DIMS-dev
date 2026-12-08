@@ -37,12 +37,17 @@ const session = `DB.db=DB.blank();
 
 /* A server that acknowledges every push, answers receipts with `known`, and
    releases the session. Counts what the client actually sent. */
-const server = (opts = {}) => `globalThis.__puts=0; globalThis.__resends=0; globalThis.__receipts=0;
+const server = (opts = {}) => `globalThis.__puts=0; globalThis.__resends=0; globalThis.__receipts=0; globalThis.__lastOpId='';
   SYNC._json=async(url,o)=>{ const u=String(url);
-    if(u==='api/state'){ if((o&&o.method)==='PUT'){ globalThis.__puts++; if(globalThis.__armed) globalThis.__resends++; }
+    if(u==='api/state'){
+      if((o&&o.method)==='PUT'){ globalThis.__puts++; if(globalThis.__armed) globalThis.__resends++;
+        try{ globalThis.__lastOpId=(JSON.parse(o.body||'{}').opId)||''; }catch(_e){} }
       if(globalThis.__loseNext){ globalThis.__loseNext=false; globalThis.__puts--; throw new Error('response lost'); }
+      if(globalThis.__duplicateNext){ globalThis.__duplicateNext=false;
+        return {ok:true,status:200,body:{ok:true,duplicate:true,rev:(globalThis.__rev||12),applied:1,rejected:[],patches:[]}}; }
       return {ok:true,status:200,body:{ok:true,rev:(globalThis.__rev=(globalThis.__rev||12)+1),merged:0,rejected:[]}}; }
     if(u.indexOf('state/receipt')>=0){ globalThis.__receipts++;
+      if(globalThis.__receiptsDown) throw new Error('receipt endpoint unreachable');
       return {ok:true,status:200,body:{ok:true,${opts.receiptKnown === false ? 'known:false' : 'known:true'}}}; }
     if(u==='api/auth/logout') return {ok:true,status:200,body:{ok:true}};
     return {ok:true,status:200,body:{ok:true,rev:13,token:'t2',username:'caregiver.synthetic',
@@ -59,6 +64,7 @@ function mk(env = {}) {
       setItem: (k, v) => values.set(k, String(v)),
       removeItem: (k) => values.delete(k),
     },
+    ...env,
   });
   c.run(session);
   return c;
@@ -154,6 +160,47 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       c.run(`SYNC.heldOutbox()===0 && SYNC.label()==='Online · all saved'`), c.run('SYNC.label()'));
   }
 
+  /* ---- 2d. a session that ended mid-save finishes the save on sign-in -- */
+  {
+    /* The tablet slept, the host ended the session, the save met a real 401.
+       That is a *known* fate - nothing was applied - so the box needs no
+       receipt and no decision: signing in sends it. Driven through the real
+       _json/fetch path so the 401 handler itself is exercised. */
+    const calls = [];
+    let sessionExpired = true;
+    const respond = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+    const c = mk({
+      fetch: async (url, opts) => {
+        const u = String(url);
+        calls.push(u);
+        if (u === 'api/state' && opts && opts.method === 'PUT') {
+          if (sessionExpired) { sessionExpired = false; return respond(401, { ok: false, code: 'session_expired', error: 'The session ended.' }); }
+          return respond(200, { ok: true, rev: 13, merged: 0, rejected: [] });
+        }
+        if (u.indexOf('state/receipt') >= 0) return respond(200, { ok: true, known: false });
+        if (u === 'api/auth/logout') return respond(200, { ok: true });
+        return respond(200, { ok: true, rev: 13, token: 't2', username: 'caregiver.synthetic',
+          user: { id: 'u-care-1', username: 'caregiver.synthetic', roleId: 'caregiver' } });
+      },
+    });
+    c.run(edit);
+    await c.run('SYNC.push()');
+    check('a save that met an ended session is kept, not lost',
+      c.run('SYNC.heldOutbox()===1'), `held=${c.run('SYNC.heldOutbox()')}`);
+    check('and the box records that the session ended, not that the row was wrong',
+      c.run('(SYNC.loadOutbox()||{}).authFailed===true && (SYNC.loadOutbox()||{}).unknownOutcome===false'),
+      c.run('JSON.stringify(SYNC.loadOutbox())'));
+    const back = await c.run(`SYNC.login('caregiver.synthetic','synthetic','device',{resumeHeldWork:true})`);
+    check('signing in sends it and accepts the session', back && back.ok === true,
+      JSON.stringify(back && { ok: back.ok, code: back.code, error: back.error }));
+    /* The harness has no real snapshot to adopt, so the chip's exact wording
+       depends on its stubbed pull; what must hold is that nothing is held and
+       nothing is paused. */
+    check('so the session opens with the work sent, not paused',
+      c.run(`SYNC.heldOutbox()===0 && SYNC.transitionReviewPending()===false && !/unconfirmed/i.test(SYNC.label())`),
+      c.run('SYNC.label()'));
+  }
+
   /* ---- 3. a lost answer is confirmed by receipt instead of resending --- */
   {
     const c = mk();
@@ -173,43 +220,73 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
     check('the console says all saved', c.run(`SYNC.label()==='Online · all saved'`), c.run('SYNC.label()'));
   }
 
-  /* ---- 4. work the server cannot confirm blocks the claim, never the person */
+  /* ---- 4. no receipt is not a dead end: the work is sent again -------- */
   {
+    /* The shared source kept no receipt for this write, which is the honest
+       answer "I never applied it". The identifier travels with the batch, so
+       sending it again cannot apply it twice - and it is the person's own
+       remedy, not an administrator's. */
     const c = mk();
     c.run(server({ receiptKnown: false }));
     c.run(edit);
     c.run('globalThis.__loseNext=true;');
     await c.run('SYNC.push()');
+    const held = JSON.parse(c.run('JSON.stringify(SYNC.loadOutbox())'));
+    /* Another client committed in the meantime, so a *recomputed* identifier
+       would differ from the stored one - which is exactly why the stored one
+       has to be used. */
+    c.run('SYNC.rev=15;');
     const r = await c.run('SYNC.settleBeforeLeaving()');
-    check('an unconfirmable change is reported as unsaved, not as saved',
+    check('work the shared source has no receipt for is sent again, not left behind',
+      r.ok === true && r.pending === 0 && r.held === 0, JSON.stringify(r));
+    check('and it is sent under the identifier it was first written with',
+      c.run('__lastOpId') === held.opIds[0], `${c.run('__lastOpId')} vs ${held.opIds[0]}`);
+    check('the held copy goes because the work is on the shared source',
+      c.run(`SYNC.heldOutbox()===0 && SYNC.label()==='Online · all saved'`), c.run('SYNC.label()'));
+  }
+
+  /* ---- 4b. when the receipt cannot be checked, nothing is claimed ----- */
+  {
+    /* The receipt lookup itself is unreachable. Then the fate is genuinely
+       unknown: the box stays, the word "saved" is refused, and the sign-out is
+       not silent about it. */
+    const c = mk();
+    c.run(server({ receiptKnown: false }));
+    c.run(edit);
+    c.run('globalThis.__loseNext=true;');
+    await c.run('SYNC.push()');
+    c.run('globalThis.__receiptsDown=true;');
+    const r = await c.run('SYNC.settleBeforeLeaving()');
+    check('an uncheckable change is reported as unsaved, not as saved',
       r.ok === false && r.held === 1, JSON.stringify(r));
     check('the message says what is left and where it is',
       /held in this browser/.test(r.message) && /not confirmed/.test(r.message), r.message);
     check('nothing was discarded by the attempt', c.run('SYNC.heldOutbox()===1'));
     check('the person is offered a next step of their own, not an administrator',
       c.run(`typeof ACTIONS['logout-save-retry']==='function' && typeof ACTIONS['logout-anyway']==='function' && typeof ACTIONS['logout-stay']==='function'`));
+    check('the sync panel offers to send the held work again',
+      c.run(`(()=>{openSyncModal();return true;})()`) === true);
+    const panel = c.nodes.map((n) => n.innerHTML || '').join('\n');
+    check('and that button says what it does', /data-act="sync-resend-held"/.test(panel), panel.replace(/\s+/g, ' ').slice(-160));
     check('the sign-out panel offers every choice', c.run(`(()=>{ACTIONS['logout']();return true;})()`) === true);
     await new Promise((r2) => setImmediate(r2));
-    const panel = c.nodes.map((n) => n.innerHTML || '').join('\n');
+    const leaving = c.nodes.map((n) => n.innerHTML || '').join('\n');
     check('the panel names the unsaved work and does not sign out silently',
-      panel.includes('data-act="logout-anyway"') && panel.includes('data-act="logout-save-retry"') &&
-      panel.includes('data-act="logout-stay"') && /not on the shared source yet/.test(panel),
-      panel.replace(/\s+/g, ' ').slice(0, 160));
+      leaving.includes('data-act="logout-anyway"') && leaving.includes('data-act="logout-save-retry"') &&
+      leaving.includes('data-act="logout-stay"') && /not on the shared source yet/.test(leaving),
+      leaving.replace(/\s+/g, ' ').slice(0, 160));
     check('the session is still open while that choice is pending',
       c.run('Boolean(AUTH.user)===true'));
   }
 
-  /* ---- 4b. a held box on its own is enough to stop the word "saved" ---- */
+  /* ---- 4b2. a held box on its own is enough to stop the word "saved" -- */
   {
-    /* The page diff is gone (the tab was reloaded, or the snapshot was taken)
-       but the box is still there and its fate is unknown. Nothing is pending
-       in the page; the box alone must still block the claim. */
     const c = mk();
     c.run(server({ receiptKnown: false }));
     c.run(edit);
     c.run('globalThis.__loseNext=true;');
     await c.run('SYNC.push()');
-    c.run('SYNC.rebase(); APPX.dirty=false;');
+    c.run('SYNC.rebase(); APPX.dirty=false; globalThis.__receiptsDown=true;');
     check('a reload can leave a held box with nothing in the page diff',
       c.run('SYNC.patches().length===0 && SYNC.heldOutbox()===1'),
       `pending=${c.run('SYNC.patches().length')} held=${c.run('SYNC.heldOutbox()')}`);
@@ -218,6 +295,45 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       r.ok === false && r.held === 1 && r.pending === 0, JSON.stringify(r));
     check('while the sign-out still does not discard it',
       c.run('SYNC.heldOutbox()===1'));
+  }
+
+  /* ---- 4c. the person's own remedy: send the held work again ---------- */
+  {
+    const c = mk();
+    c.run(server({ receiptKnown: false }));
+    c.run(edit);
+    c.run('globalThis.__loseNext=true;');
+    await c.run('SYNC.push()');
+    c.run('globalThis.__receiptsDown=true;');
+    const stuck = await c.run('SYNC.settleBeforeLeaving()');
+    check('the work is stuck only while the source cannot be asked', stuck.ok === false);
+    c.run('globalThis.__receiptsDown=false; SYNC.clearTransitionReview(); globalThis.__puts=0;');
+    await c.run(`ACTIONS['sync-resend-held']()`);
+    await new Promise((r) => setImmediate(r));
+    check('pressing "send held work again" actually sends it', c.run('__puts>=1'), `puts=${c.run('__puts')}`);
+    check('and then the held copy is gone', c.run('SYNC.heldOutbox()===0'), c.run('SYNC.label()'));
+    check('and it is recorded in the audit trail',
+      c.run(`(DB.db.audit||[]).some(a=>a.action==='sync.held_resent')`),
+      c.run(`JSON.stringify((DB.db.audit||[]).filter(a=>/held/.test(a.action)).map(a=>a.action))`));
+    check('the console then says the work is saved',
+      c.run(`SYNC.label()==='Online · all saved'`), c.run('SYNC.label()'));
+
+    /* The same press, when the write did land after all: the server answers
+       with the outcome it recorded, and nothing is applied twice. */
+    const d = mk();
+    d.run(server({ receiptKnown: false }));
+    d.run(edit);
+    d.run('globalThis.__loseNext=true;');
+    await d.run('SYNC.push()');
+    d.run('globalThis.__receiptsDown=true;');
+    await d.run('SYNC.settleBeforeLeaving()');
+    d.run('globalThis.__receiptsDown=false; globalThis.__duplicateNext=true; globalThis.__puts=0;');
+    const again = await d.run('SYNC.resendHeldWork()');
+    check('a repeat of a write that did land is answered, not applied twice',
+      again.ok === true && again.duplicate === 1 && again.sent === 0, JSON.stringify(again));
+    check('and the person is told it was already saved',
+      /already on the shared source/.test(again.message), again.message);
+    check('while the held copy is still cleared', d.run('SYNC.heldOutbox()===0'));
   }
 
   /* ---- 5. no network is a reason, not a dead end ----------------------- */
@@ -296,11 +412,25 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       c.run(`JSON.stringify((DB.db.audit||[]).filter(a=>/session/.test(a.action)).map(a=>a.action))`));
     check('and the person ends up signed out', c.run('!AUTH.user'));
 
+    /* A held box the shared source has no receipt for needs no decision at
+       all: the sign-out sends it again and leaves. */
+    const e = mk();
+    e.run(server({ receiptKnown: false }));
+    e.run(edit);
+    e.run('globalThis.__loseNext=true;');
+    await e.run('SYNC.push()');
+    await e.run('ACTIONS.logout()');
+    await new Promise((r) => setImmediate(r));
+    check('a sign-out whose held work can be sent again just saves it and leaves',
+      e.run('!AUTH.user') && e.run(`(DB.db.audit||[]).some(a=>a.action==='sync.session_saved')`),
+      e.run(`JSON.stringify((DB.db.audit||[]).filter(a=>/session_saved|leave_unsaved/.test(a.action)).map(a=>a.action))`));
+
     const d = mk();
     d.run(server({ receiptKnown: false }));
     d.run(edit);
     d.run('globalThis.__loseNext=true;');
     await d.run('SYNC.push()');
+    d.run('globalThis.__receiptsDown=true;');
     await d.run('ACTIONS.logout()');
     await new Promise((r) => setImmediate(r));
     check('an unsaved sign-out does not sign out on its own',

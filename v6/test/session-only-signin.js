@@ -44,6 +44,37 @@ function blockedCtx() {
   return c;
 }
 
+/* The stronger case: nothing at all can be kept - not even for this tab. That
+   is the browser that must be told the page is the only copy. */
+function denyAllCtx() {
+  const deny = () => { throw new Error('storage blocked'); };
+  const c = makeCtx({
+    location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
+    navigator: { userAgent: 'sandboxed preview', onLine: true },
+    performance: { now: () => Date.now() },
+    localStorage: { getItem: deny, setItem: deny, removeItem: deny },
+    sessionStorage: { getItem: deny, setItem: deny, removeItem: deny },
+  });
+  return c;
+}
+
+/* The same tab, reloaded: a fresh page with the tab's own storage still there.
+   This is the accident that actually loses a visit, so it is worth proving. */
+function reloadOf(source) {
+  const c = makeCtx({
+    location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
+    navigator: { userAgent: 'locked webview', onLine: true },
+    performance: { now: () => Date.now() },
+    localStorage: { getItem: () => { throw new Error('storage blocked'); }, setItem: () => { throw new Error('storage blocked'); }, removeItem: () => { throw new Error('storage blocked'); } },
+    sessionStorage: {
+      getItem: (k) => (source.has(k) ? source.get(k) : null),
+      setItem: (k, v) => source.set(k, String(v)),
+      removeItem: (k) => source.delete(k),
+    },
+  });
+  return c;
+}
+
 const signIn = `DB.db=DB.blank();AUTH.user={id:'u-care-1',username:'caregiver.synthetic',roleId:'caregiver'};
   SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;`;
 const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalThis.__puts=(globalThis.__puts||0)+1; }
@@ -52,7 +83,7 @@ const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalT
 (async () => {
   /* ---- the state itself ------------------------------------------------ */
   {
-    const c = blockedCtx();
+    const c = denyAllCtx();
     c.run(`${signIn}`);
     check('a browser that cannot keep a copy is not reported as an unreadable box',
       c.run(`Store.durable===false && SYNC.readOutbox().status==='nopersist'`), c.run('SYNC.readOutbox().status'));
@@ -65,31 +96,46 @@ const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalT
       c.run('SYNC.detail()'));
   }
 
-  /* ---- a save whose outcome is lost is still a save that can be retried -- */
+  /* ---- a browser that keeps nothing durable still keeps the tab -------- */
   {
     const c = blockedCtx();
     c.run(`${signIn}DB.db.visits.push({id:'v1',patientId:'p1',notes:'SYNTHETIC-SESSION-ONLY'});
       SYNC._json=async()=>{throw new Error('the response was lost');};`);
     await c.run('SYNC.push()');
-    check('a lost response leaves the work in the page, not in a phantom box',
-      c.run(`SYNC.patches().length===1 && SYNC.heldOutbox()===0 && !SYNC.transitionReviewPending()===false || SYNC.transitionReviewPending()===true`));
-    check('the chip says the page is the only copy',
-      c.run(`SYNC.label()==='Unsaved — this page only' && SYNC.tone()==='crit'`), c.run('SYNC.label()'));
-    check('and it never sends the person to an administrator',
-      c.run(`!/authorized administrator/i.test(SYNC.message) && !/authorized administrator/i.test(SYNC.detail())`), c.run('SYNC.message'));
+    /* v6.11.9: this browser refuses persistent storage, so the copy is kept in
+       the tab. A reload keeps it; closing the tab does not. Saying "the page is
+       the only copy" was true of the machinery, not of the browser. */
+    check('work that cannot be persisted is still kept for this tab',
+      c.run(`SYNC.heldOutbox()===1 && SYNC.tabOnlyHeld()===true`), c.run('SYNC.label()'));
+    check('the chip says where it is, not that it is unconfirmed',
+      c.run(`SYNC.label()==='Held in this tab'`), c.run('SYNC.label()'));
+    check('and the explanation promises a reload, not a lasting copy',
+      c.run(`/reload keeps it/.test(SYNC.message) && !/authorized administrator/i.test(SYNC.message + SYNC.detail())`),
+      c.run('SYNC.message'));
+    const reopened = reloadOf(c.values);
+    reopened.run(`${signIn}`);
+    check('a reload of that tab still has the work',
+      reopened.run(`SYNC.heldOutbox()===1 && (SYNC.loadOutbox()||{}).username==='caregiver.synthetic'`),
+      reopened.run('SYNC.label()'));
+    check('and it is still attributed to the person who typed it',
+      reopened.run(`(SYNC.loadOutbox()||{}).username==='caregiver.synthetic'`));
     c.run(goodAck);
-    await c.run('SYNC.push()');
+    /* The remedy for a held box is to send it, not to press retry on a page
+       diff that is no longer the thing that needs saving. */
+    const sent = await c.run('SYNC.resendHeldWork()');
+    check('sending the held work again saves it', sent.ok === true, JSON.stringify(sent));
     /* v6.11.8: once the save is confirmed, the chip says so. "Session-only
        saving" described a state, not an outcome, and left the person unsure
        whether their work had landed - the complaint that started this work. */
     check('the retry actually saves it, and the chip says the work is saved',
       c.run(`SYNC.patches().length===0 && SYNC.label()==='Saved · this page only' && SYNC.tone()==='ok' && !APPX.dirty`), c.run('SYNC.label()'));
     check('exactly one write reached the shared source', c.run('(__puts||0)===1'), String(c.run('__puts')));
+    check('and the tab copy is gone with it', c.run('SYNC.heldOutbox()===0'));
   }
 
   /* ---- holding is not pretended ---------------------------------------- */
   {
-    const c = blockedCtx();
+    const c = denyAllCtx();
     c.run(`${signIn}DB.db.visits.push({id:'v2',patientId:'p1'});`);
     const kept = c.run('SYNC.holdWork(true)');
     check('holding in a browser that cannot hold keeps nothing and claims nothing',
@@ -132,8 +178,11 @@ const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalT
       !/authorized administrator/i.test(other.error), other.error);
     c.run(`SYNC.pullFull=async()=>{globalThis.__pulls=(globalThis.__pulls||0)+1;return true;};
       SYNC._json=async(url)=>{
-        if(String(url)==='api/state'){ globalThis.__puts=(globalThis.__puts||0)+1;
+        const u=String(url);
+        if(u==='api/state'){ globalThis.__puts=(globalThis.__puts||0)+1;
           return {ok:true,status:200,body:{ok:true,rev:13,merged:0,rejected:[]}}; }
+        /* A modern shared source answers about a write it has no record of. */
+        if(u.indexOf('state/receipt')>=0) return {ok:true,status:200,body:{ok:true,known:false}};
         return {ok:true,status:200,body:{ok:true,rev:13,token:'synthetic-token-2',username:'caregiver.synthetic',
           user:{id:'u-care-1',username:'caregiver.synthetic',roleId:'caregiver'}}};
       };`);
@@ -170,7 +219,8 @@ const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalT
     await c.run('SYNC.push()');
     try { c.run('openSyncModal()'); } catch (_e) {}
     const html = c.nodes.map(n => n && n._html || '').join('\n');
-    check('the sync panel renders with the honest label', /Session-only saving|Unsaved — this page only/.test(html), html.slice(0, 80));
+    check('the sync panel renders with the honest label',
+      /Held in this tab|Session-only saving|Unsaved — this page only/.test(html), html.slice(0, 120));
     check('the panel offers the save that can actually fix it',
       /sync-save-now/.test(html) && /Save this page's changes again/.test(html));
     check('and no administrator is offered as the remedy',

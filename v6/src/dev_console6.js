@@ -1256,6 +1256,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.9', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Held work is no longer a dead end. Work the shared source says it never received is sent again under the identifier it was first written with, so a save finishes without a duplicate row; a session that ended mid-save is finished by signing in, not by an administrator; a browser that refuses lasting storage still keeps the work for its own tab, across a reload; and the sync panel offers "Send held work again" wherever a held copy exists.'},
     { tag:'v6.11.8', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'A session ends saved, or it does not end. Signing out - by button, by inactivity, or by switching account - saves first and tells you the result; a save whose answer was lost is confirmed by server receipt instead of being left as an unexplained warning; a box left by an earlier session clears itself within twenty seconds; and the chip now finally says "Online - all saved" when that is true, including "Saved - this page only" where the browser keeps no copy.'},
     { tag:'v6.11.7', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',

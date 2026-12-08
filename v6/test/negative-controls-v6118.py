@@ -32,7 +32,7 @@ CASES = [
     ('sign-out claims saved while work is held', SYNC,
      "    out.ok = !out.pending && !out.held && !out.unconfirmed;",
      "    out.ok = !out.pending;", NEW,
-     'an unconfirmable change is reported as unsaved, not as saved'),
+     'and that box alone refuses the saved claim'),
 
     ('a confirmed receipt leaves the review flag open', SYNC,
      "      this.clearTransitionReview();\n      /* Connected, not merely \"ok\"",

@@ -95,14 +95,34 @@ const SYNC = {
   /* This legacy browser queue is unencrypted and is not a reliable clinical
      vault. A stored patch is not proof of server receipt or safe replay. */
   writeOutbox(){
-    if(typeof Store === 'undefined' || !Store.set) return false;
     const box = this.outbox;
     // An empty in-memory diff is not evidence that an older held box is saved.
     if(!box || !Array.isArray(box.patches) || !box.patches.length) return false;
     box.savedAt = new Date().toISOString();
     box.rev = this.rev;
-    try{ return Store.set(SYNC_OUTBOX_KEY, JSON.stringify(box)) === true; }
-    catch(e){ return false; }
+    const serialise = () => { try{ return JSON.stringify(box); }catch(_e){ return null; } };
+    /* A browser that refuses persistent storage is not a browser that cannot
+       keep a copy at all: this-tab storage survives a reload, which is the
+       accident that actually loses a visit. Prefer the durable copy, fall back
+       to the tab, and record which one holds it (box.tabOnly). */
+    if(typeof Store !== 'undefined' && Store.set){
+      box.tabOnly = false;
+      const durableText = serialise();
+      if(durableText !== null){
+        try{ if(Store.set(SYNC_OUTBOX_KEY, durableText) === true) return true; }catch(_e){}
+      }
+    }
+    box.tabOnly = true;
+    const tabText = serialise();
+    if(tabText === null) return false;
+    /* Read it back: a stub, a private-mode quota or a locked-down webview can
+       accept the call and keep nothing. Claiming a tab copy that cannot be
+       read again would be the same lie as claiming a device copy. */
+    try{
+      sessionStorage.setItem(SYNC_OUTBOX_KEY, tabText);
+      if(sessionStorage.getItem(SYNC_OUTBOX_KEY) !== tabText){ box.tabOnly = false; return false; }
+      return true;
+    }catch(_e){ box.tabOnly = false; return false; }
   },
   readOutbox(){
     // Do not fall back to Store.get's memory cache here: a failed persistent
@@ -119,8 +139,13 @@ const SYNC = {
       const peeked = typeof Store.peek === 'function' ? Store.peek(SYNC_OUTBOX_KEY) : {ok:false};
       /* A blocked write does not prove the read is blocked: a box still
          readable from before is preserved and checked exactly as before. */
-      if(!peeked || peeked.ok !== true || peeked.value == null) return {status:'nopersist'};
-      return this.parseOutbox(peeked.value);
+      if(peeked && peeked.ok === true && peeked.value != null) return this.parseOutbox(peeked.value);
+      /* Then the copy this tab kept: it survives a reload even where the
+         browser refuses to persist anything. */
+      let tab=null;
+      try{ tab=sessionStorage.getItem(SYNC_OUTBOX_KEY); }catch(_e){ tab=null; }
+      if(tab != null) return this.parseOutbox(tab);
+      return {status:'nopersist'};
     }
     let result;
     try{ result=Store.getChecked(SYNC_OUTBOX_KEY); }catch(e){ return {status:'unavailable'}; }
@@ -144,6 +169,25 @@ const SYNC = {
   },
   sessionOnly(){ return this.persistenceBlocked() && this.readOutbox().status === 'nopersist'; },
   loadOutbox(){ return this.readOutbox().box || null; },
+  /* Held only for as long as this tab lives: this browser refuses persistent
+     storage, so the copy is kept in the tab, not on the device. */
+  tabOnlyHeld(){ const box=this.loadOutbox(); return Boolean(box && box.tabOnly); },
+  /* One way of saying where held work is, so no screen promises a lasting copy
+     this browser cannot keep - or hides one it can. */
+  heldPhrase(n){
+    const one = Number(n)===1;
+    return this.tabOnlyHeld()
+      ? `${n} change${one?' is':'s are'} held in this tab (a reload keeps it, closing the tab does not)`
+      : `${n} change${one?' is':'s are'} held in browser storage`;
+  },
+  /* Forget the held box in every place it may have been kept. Clearing only
+     one of them is how a browser would find its own work again after a
+     confirmed save. */
+  dropOutbox(){
+    try{ if(typeof Store!=='undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(_e){}
+    try{ sessionStorage.removeItem(SYNC_OUTBOX_KEY); }catch(_e){}
+    this.outbox=null;
+  },
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
   outboxReadRisk(){ const status=this.readOutbox().status; return status==='unavailable' || status==='invalid'; },
   unconfirmedOutbox(){
@@ -449,7 +493,7 @@ const SYNC = {
          the save. A superseded window says so, because "signed out" with no reason
          looks like a fault to the person sitting in front of it. */
       const superseded = Boolean(body && body.code === 'session_superseded');
-      try{ if(url !== 'api/auth/logout') this.holdWork(true); }catch(_e){}
+      try{ if(url !== 'api/auth/logout') this.holdWork(true, null, true); }catch(_e){}
       this.storeToken(null);
       if(typeof SESSION !== 'undefined' && AUTH.user) SESSION.serverExpired(superseded ? 'superseded' : 'server');
     }
@@ -1275,7 +1319,7 @@ const SYNC = {
 
   /* Best-effort legacy storage only. An empty current diff must not erase
      previously held work after a pull or failed replay. */
-  holdWork(refused=false, forOwner=null){
+  holdWork(refused=false, forOwner=null, authFailed=false){
     const patches = this.patches();
     if(!patches.length) return 0;
     let username = null;
@@ -1286,9 +1330,36 @@ const SYNC = {
     // patch unchanged (including duplicate occurrences). This check/write is
     // not atomic across tabs and does not prove account ownership or receipt.
     this._outboxBlocked = false;
+    /* Record the identifiers this work was sent under, so a lost response can
+       later be *confirmed* rather than resent. Recomputed here from the same
+       synchronous fingerprint the push used, which is why a retry of identical
+       content produces the identical identifier and a receipt can match it. */
+    const opIds = [];
+    try{
+      const chunk = 1200;
+      for(let i = 0; i < patches.length; i += chunk)
+        opIds.push(this._writeIdFor(patches.slice(i, i + chunk), i / chunk));
+    }catch(e){ /* an identifier is optional; a box without them is simply unconfirmable */ }
     const read = this.readOutbox();
     if(read.status==='nopersist'){
-      /* Holding is not an option here, and pretending it is turned a webview
+      /* This browser will not persist anything - but the tab itself may still
+         keep a copy, and a reload (the accident that actually loses a visit) is
+         survived by that copy. Try it before saying the page is the only one. */
+      this.outbox = Object.assign({}, this.outbox, {
+        patches, rev:this.rev, savedAt:new Date().toISOString(), username,
+        opIds: opIds.filter(id => typeof id === 'string' && id),
+        unknownOutcome: Boolean(this._unknownPushOutcome),
+        authFailed: Boolean(authFailed) || Boolean(this.outbox && this.outbox.authFailed),
+        refused: Boolean(refused && !this._unknownPushOutcome)
+      });
+      if(this.writeOutbox()){
+        this._outboxStorageFailed=false; this._outboxBlocked=false;
+        this.state='error';
+        this.message=`${patches.length} change${patches.length===1?' is':'s are'} held in this tab. This browser keeps no lasting copy, so they survive a reload of this tab but not closing it. Retry now to save them to the shared source.`;
+        this.bump();
+        return patches.length;
+      }
+      /* Nothing can hold them at all, and pretending otherwise turned a webview
          into a permanently unconfirmable session that also stopped saving.
          The honest state: the work is in this page only and must reach the
          shared source before the page closes. */
@@ -1331,16 +1402,6 @@ const SYNC = {
         return patches.length;
       }
     }
-    /* Record the identifiers this work was sent under, so a lost response can
-       later be *confirmed* rather than resent. Recomputed here from the same
-       synchronous fingerprint the push used, which is why a retry of identical
-       content produces the identical identifier and a receipt can match it. */
-    const opIds = [];
-    try{
-      const chunk = 1200;
-      for(let i = 0; i < patches.length; i += chunk)
-        opIds.push(this._writeIdFor(patches.slice(i, i + chunk), i / chunk));
-    }catch(e){ /* an identifier is optional; a box without them is simply unconfirmable */ }
     /* Only an *unknown* outcome is worth confirming later. Work held after a
        definite refusal (401, 403, quota, validation) is known not to have
        landed; asking the server about it would spend the very quota or link the
@@ -1350,7 +1411,11 @@ const SYNC = {
       patches,
       rev: this.rev,
       savedAt: new Date().toISOString(),
-      authFailed: false,
+      /* A session that ended is a refusal of the *session*, not of the work:
+         the rows are fine and only need to be sent under a new sign-in. A later
+         hold must not erase that fact, or the box becomes a content refusal it
+         never was. */
+      authFailed: Boolean(authFailed) || Boolean(this.outbox && this.outbox.authFailed),
       username,
       opIds: opIds.filter(id => typeof id === 'string' && id),
       unknownOutcome,
@@ -1405,7 +1470,7 @@ const SYNC = {
     /* Confirm only work whose fate is genuinely unknown. A box held from a
        definite refusal - or one written before identifiers existed - has
        nothing a server could confirm, and asking would waste a request. */
-    if(box.refused === true && ownedByCurrentUser){
+    if(box.refused === true && ownedByCurrentUser && box.authFailed !== true){
       /* The server already answered about this work: it was refused. No receipt
          can exist, so this is not a recovery problem - the work is held until
          it is corrected and saved again, and the review it raised is closed. */
@@ -1415,11 +1480,18 @@ const SYNC = {
       this.bump();
       return false;
     }
-    if(!ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
+    if(!ids.length || !ownedByCurrentUser){
       this.state='error';
       this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and retry now - retrying never overwrites it. New work may not be retained until it is confirmed.';
       this.bump();
       return false;
+    }
+    if(box.unknownOutcome !== true || box.authFailed === true){
+      /* The shared source answered about this work: a refusal or an ended
+         session means it was never applied. There is nothing to confirm, so
+         send it - the write identifier makes the send safe if it did land. */
+      const sent=await this.resendHeldWork(actor);
+      return sent.ok === true;
     }
     /* A box that predates receipt identifiers cannot be confirmed either, and
        guessing would be worse than saying so. */
@@ -1444,7 +1516,7 @@ const SYNC = {
          work already on the shared source. Clearing it removes the block that
          was stopping later edits from being retained, which is the real cost of
          leaving it. Nothing is sent. */
-      try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
+      try{ this.dropOutbox(); }catch(_e){}
       /* The page is still showing the work that was just proven to be on the
          shared source. Leaving its own diff pending would ask the person to
          save a duplicate - and, worse, block the snapshot behind it. */
@@ -1471,10 +1543,104 @@ const SYNC = {
       this.bump();
       return true;
     }
+    /* The shared source has no receipt for these writes. Sending the same
+       chunks again is safe - the identifier travels inside the batch, so a
+       write that did land is answered as a duplicate - and it is the person's
+       own way to finish the save. */
+    const resent=await this.resendHeldWork(actor);
+    return resent.ok === true;
+  },
+
+  /* Work is still held after an attempted send: say what happened, keep the
+     copy, and never claim it was saved. */
+  _heldResendKept(message){
     this.state='error';
-    this.message=`Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and retry now; the receipt trail is recorded so a review can follow.`;
+    /* Say the whole truth: the copy is still here, and it may also be on the
+       shared source already. Neither half may be dropped from this screen. */
+    const maybeSent=Boolean(this._unknownPushOutcome || (this.outbox && this.outbox.unknownOutcome));
+    this.message = maybeSent
+      ? `${message} Some of it may already be on the shared source; none of it is claimed as saved until the source answers.`
+      : message;
     this.bump();
-    return false;
+    return {ok:false, reason:'kept', message};
+  },
+
+  /* Work the shared source has no receipt for is not a dead end.
+     The write identifier travels inside the batch and is derived from the
+     chunk's own content, so sending the same chunk again is answered with the
+     outcome already recorded instead of being applied a second time. That is
+     what lets a person finish their own save: no administrator, no guess, and
+     no duplicate row. */
+  async resendHeldWork(actor){
+    const box=this.loadOutbox();
+    if(!box) return {ok:true, sent:0, duplicate:0, message:'There is no held work to send.'};
+    if(!this.sessionToken) return {ok:false, reason:'no_session', message:'Sign in to send this work again.'};
+    if(box.refused===true && box.authFailed!==true)
+      return {ok:false, reason:'refused', message:'The shared source refused this work. Nothing was sent; correct the row and save it again.'};
+    let who=''; try{ who=(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.username)||''; }catch(_e){}
+    who=who || (actor ? String(actor).toLowerCase() : '');
+    if(!who || !box.username || String(box.username).toLowerCase()!==String(who).toLowerCase())
+      return {ok:false, reason:'other_account', message:'This held work belongs to another account, so it is not sent from this session. That person can sign in to finish it.'};
+    const patches=Array.isArray(box.patches) ? box.patches : [];
+    const ids=Array.isArray(box.opIds) ? box.opIds.filter(id => typeof id==='string' && id.length>=12) : [];
+    if(!patches.length) return {ok:true, sent:0, duplicate:0, message:'There is no held work to send.'};
+    if(!ids.length)
+      return {ok:false, reason:'no_write_id', message:'This work was stored before the shared source kept write receipts, so sending it again could apply it twice. It has not been sent; keep this browser data.'};
+    const chunk=1200, token=this.sessionToken;
+    const baseRev=Number.isSafeInteger(box.rev) ? box.rev : this.rev;
+    let sent=0, duplicate=0;
+    for(let i=0;i<patches.length;i+=chunk){
+      const slice=patches.slice(i,i+chunk);
+      const opId=ids[i/chunk] || ids[ids.length-1];
+      let r=null;
+      try{
+        r=await this._json('api/state', {method:'PUT', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({patches:slice, baseRev, opId, ts:new Date().toISOString()})});
+      }catch(_e){
+        return this._heldResendKept('The shared source could not be reached while sending, so this work is still only in this browser. Try again when the connection allows.');
+      }
+      if(this.sessionToken!==token)
+        return this._heldResendKept('The session ended while sending. Nothing further was sent, and this work is still held in this browser.');
+      const body=(r && r.body) || {};
+      if(!r || r.ok!==true){
+        return this._heldResendKept((body && body.error) || `The shared source refused this work (HTTP ${(r && r.status) || 0}); nothing in this request was applied.`);
+      }
+      if(body.duplicate===true){ duplicate+=1; continue; }
+      if(Array.isArray(body.rejected) && body.rejected.length){
+        /* Part of the batch was refused. Keep the whole held copy: re-sending
+           the accepted rows later is answered as a duplicate, so keeping them
+           costs nothing and losing them could cost a record. */
+        try{ this.outbox=Object.assign({}, box, {refused:true, unknownOutcome:false}); this.writeOutbox(); }catch(_e){}
+        return this._heldResendKept(`${body.rejected.length} change${body.rejected.length===1?' was':'s were'} refused by the shared source; the rest of the held copy is kept. Correct the row and save it again.`);
+      }
+      if(!Number.isSafeInteger(body.rev) || !Array.isArray(body.rejected) || !this.validPatchAccounting(body,slice.length)){
+        return this._heldResendKept('The answer from the shared source was incomplete, so this work stays held rather than being claimed as saved.');
+      }
+      sent+=1;
+      if(Number.isSafeInteger(body.rev)) this.rev=Math.max(this.rev, body.rev);
+    }
+    /* Every chunk was either applied now or answered as a duplicate of a write
+       that already landed. The held copy is a duplicate and can go. */
+    this.dropOutbox();
+    this._unknownPushOutcome=false;
+    this._outboxBlocked=false;
+    this._outboxStorageFailed=false;
+    this._refusedRows=0;
+    this.clearTransitionReview();
+    try{
+      const current=this.patches();
+      if(current.length && JSON.stringify(current)===JSON.stringify(patches)){
+        this.rebase();
+        if(typeof APPX!=='undefined') APPX.dirty=false;
+      }
+    }catch(_e){}
+    this.state='connected';
+    this.message = duplicate && !sent
+      ? 'That work was already on the shared source; the held copy has been cleared without sending it twice.'
+      : 'The held work has now been saved to the shared source.';
+    this.saved=new Date().toISOString();
+    this.bump();
+    return {ok:true, sent, duplicate, message:this.message};
   },
 
   /* Newer hosts return one indexed processing result for every patch. This is
@@ -1617,7 +1783,7 @@ const SYNC = {
               ? ' Existing browser work was not replaced; not all current unsaved changes are in the held-work box and they may be lost if this page closes.'
               : this._outboxStorageFailed
                 ? ' Browser storage failed; unsaved changes may be lost if this page closes.'
-                : ` ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`)
+                : ` ${this.heldPhrase(held)}, not confirmed on the shared source.`)
               : this._outboxStorageFailed ? ' Browser retention is not confirmed; unsaved changes may be lost if this page closes.' : '');
           if(!held || this._outboxStorageFailed || this._outboxBlocked){
             this._unknownPushOutcome=true; this.markTransitionReview();
@@ -1734,7 +1900,7 @@ const SYNC = {
         : held && this._outboxStorageFailed
         ? 'The shared online source is unreachable and browser storage failed. Unsaved changes may be lost if this page closes.'
         : held
-          ? `The shared online source is unreachable — ${held} change${held===1?' is':'s are'} held in browser storage, not confirmed on the shared source.`
+          ? `The shared online source is unreachable — ${this.heldPhrase(held)}, not confirmed on the shared source.`
           : 'The shared online source is unreachable. No shared save is confirmed; do not rely on this device to retain unsaved changes.';
       this.bump();
     }finally{
@@ -1994,7 +2160,7 @@ const SYNC = {
       /* Page-only and nothing outstanding: the save really did succeed, so say
          so - and keep saying why the page is the only copy. */
       : this.settled() ? 'Saved · this page only' : 'Session-only saving';
-    if(this.heldOutbox() > 0) return 'Held on this device';
+    if(this.heldOutbox() > 0) return this.tabOnlyHeld() ? 'Held in this tab' : 'Held on this device';
     if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
     if(this.transitionReviewPending()) return 'Session work unconfirmed';
     if(this.settled()) return 'Online · all saved';
@@ -2028,7 +2194,9 @@ const SYNC = {
     if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page open and retry now; if it still cannot be confirmed, save the changes again. Some may already be on the shared source.';
     if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this page open and retry now; do not assume it was saved.';
     if(this.offline()) return 'No network. Secure offline clinical access is not available; do not rely on this device to retain or sync clinical work.';
-    if(this.heldOutbox() > 0 && this.state!=='error') return 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and retry now; some changes may already be on the shared source.';
+    if(this.heldOutbox() > 0 && this.state!=='error') return this.tabOnlyHeld()
+      ? 'Work held in this tab only: a reload keeps it, closing the tab does not. Retry now to put it on the shared source.'
+      : 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and retry now; some changes may already be on the shared source.';
     if(this.settled()) return `Revision ${this.rev} · everything this session changed is confirmed on the shared source`;
     if(this.state==='connected') return `Revision ${this.rev} · live`;
     if(this.state==='merge') return `Revision ${this.rev} · ${this.lastMerged} field(s) reconciled`;
@@ -2099,6 +2267,14 @@ function openSyncModal(){
       <span class="small">No shared save is claimed while the online source is unavailable. Reconnect and retry before treating a browser change as confirmed.</span></div></div>
       <button class="btn btn-primary btn-sm" style="margin-top:10px" data-act="sync-retry">Retry now</button>
       ${s.hasPendingLocal()?`<button class="btn btn-ghost btn-sm" style="margin-top:10px;margin-left:8px" data-act="sync-save-now">Save this page's changes again</button>`:''}`;
+  }
+  /* Held work is offered the same remedy as pending work: send it. The write
+     identifier makes a repeat safe, so this cannot duplicate a record. */
+  const heldBox = s.loadOutbox();
+  if(s.heldOutbox()>0 && !(heldBox && heldBox.refused===true)) {
+    body += `<div class="alert warn" style="margin-top:12px">${ic('sync2',16)}<div><b>${s.heldOutbox()} change${s.heldOutbox()===1?' is':'s are'} held in this browser</b>
+      <span class="small">The shared source can be asked to take them again: a repeat of the same write is answered from its own record, not applied twice. If the shared source is unreachable, the copy stays here.</span></div></div>
+      <button class="btn btn-primary btn-sm" style="margin-top:10px" data-act="sync-resend-held">Send held work again</button>`;
   }
   openModal({title:'Shared online source', narrow:true, body,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>

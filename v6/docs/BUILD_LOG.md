@@ -14,6 +14,78 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.9 — held work can be sent again, so a pause is not a dead end
+
+### Release notes
+
+v6.11.8 made a session end saved. It did not make a *held* save finish. Work
+that the shared source had never received stayed in the browser while the chip
+said *Held on this device* and the only remaining action was to wait for a
+receipt that would never exist — because the write had never landed, not
+because the answer was lost. The same screen appeared for a session that ended
+mid-save: correct that nothing had been applied, wrong that nothing could be
+done about it without an administrator.
+
+- **No receipt is an answer, and it means "send it".** `attemptOutbox()` now
+  reads `known:false` from the receipt endpoint as the server saying it has no
+  record of that write. The held chunks are re-sent under the identifier they
+  were first written with (`opIds`), so a chunk that did land is answered
+  `duplicate` and the register does not gain a second row. Only silence - an
+  unreachable or unparseable answer - keeps the box untouched.
+- **A refusal is still a refusal.** A content refusal (`refused`, and not an
+  ended session) is never auto-sent: the source answered about that work, and
+  the row must be corrected. An ended session (`authFailed`) is known *not* to
+  have been applied, so signing in sends it instead of pausing on it.
+- **The identifier is carried, never recomputed.** `resendHeldWork()` sends each
+  chunk with its stored `opId`; a chunk without one is not sent at all, because
+  sending it again could apply it twice.
+- **A partial answer keeps the whole copy.** If some rows are refused or the
+  answer is incomplete, the box remains, says so, and does not claim a save.
+- **The sync panel offers the remedy.** Wherever a held box exists the panel
+  shows **Send held work again**, which calls `resendHeldWork()`, records
+  `sync.held_resent` / `sync.held_resend_failed` in the audit trail, and pushes
+  any remaining page diff afterwards.
+- **A browser that keeps no lasting copy still keeps the tab.** `writeOutbox()`
+  falls back to `sessionStorage` and reads the value back before claiming it;
+  the box records `tabOnly`, the chip reads **Held in this tab**, and the
+  explanation says the work survives a reload of this tab but not closing it.
+  Only when both stores refuse is the honest *this page only* state used.
+- **Where the work is is one phrase.** `heldPhrase()` is used by every message
+  that reports held work, so no screen promises a lasting copy the browser
+  cannot keep, or hides one it can.
+
+### Build notes
+
+- **Evidence.** `v6/test/session-save-and-signout.js` **70 checks** (a lost
+  answer confirmed by receipt, a 401 held and then finished by signing in with
+  `resumeHeldWork`, a box re-sent under its stored identifier, a duplicate
+  answered rather than applied, the audit row, and the panel button);
+  `v6/test/session-only-signin.js` **35 checks** (blocked storage keeps a tab
+  copy across a reload of that tab, the chip distinguishes it from a device
+  copy, the reload wording, and sending the held work actually saves it);
+  `v6/test/v6100-sync-outbox.js` **109** (held work offered again only under its
+  stored identifier; an unknown outcome still pauses; an in-memory unknown
+  outcome survives the deletion of the stored box); `clinical-sync` 33 policy
+  groups (a preflight still refuses while work is unsettled, and a box the
+  source has no record of is re-sent rather than abandoned); `held-work-signin`
+  64; `v6110-signin-latency`, `offline-signin`, `session-and-single-client`
+  clean. `node tools/sync-lovable.mjs` rebuilt (v6.11.9); `npm run test:all`
+  EXIT=0.
+- **Negative controls** (`v6/test/negative-controls-hold-and-resend.py`, 10
+  cases, each applied alone and reverted, every one caught by its own named
+  check): no resend when the source has no receipt; a fresh identifier instead
+  of the stored one; a duplicate treated as a new application; the resend not
+  recorded; the panel button removed; an ended session recorded as a content
+  refusal; a session refusal treated like a content refusal; nothing kept for
+  the tab; the tab copy unreadable after a reload; the chip no longer
+  distinguishing a tab copy.
+- **Still open.** The tab copy is bounded by the tab itself; a browser that
+  keeps nothing at all still depends on the shared source being reachable
+  before the page closes. Receipt lookups are one GET per held chunk, which a
+  server that does not implement `state/receipt` answers as silence - such a
+  deployment is still paused rather than guessed at. All evidence is synthetic;
+  no production device or account was used.
+
 ## v6.11.8 — a session ends saved, or it does not end
 
 ### What was reported
