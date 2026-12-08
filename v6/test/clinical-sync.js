@@ -378,6 +378,23 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
       {c:'patients',id:'synthetic-p1',set:{careCycleId:'synthetic-next-cycle',clinical:{chiefComplaints:'Synthetic actual new-cycle complaint'}}}]);`);
   assert.equal(c.run('DB.db.careReviews[0].status'),'submitted');assert.equal(c.run('DB.db.patients[0].clinical.chiefComplaints'),'Synthetic actual new-cycle complaint');assert.equal(c.run('SYNC.patches().length'),0);
  });
+ await check('new held work is bound to an immutable account identity',async()=>{
+  const c=hosted();let calls=0;
+  c.run(`DB.db.visits[0].notes='Synthetic identity-bound held edit';APPX.dirty=true;SYNC._unknownPushOutcome=true;SYNC.holdWork();`);
+  assert.equal(c.run(`SYNC.loadOutbox().userId`),'synthetic-mcm','a newly held box records the authenticated account id');
+  c.ctx.__transport=async()=>{calls++;return receiptReply('api/state/receipt?opId=op-12-0-0011223344556677',{known:true,applied:1,rejected:0});};
+  c.run(`SYNC._json=(url,opts)=>__transport(url,opts);AUTH.user={id:'synthetic-reassigned-account',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',areaIds:[]};`);
+  assert.equal(await c.run('SYNC.attemptOutbox()'),false,'a reused username cannot consume another account’s held work');
+  assert.equal(calls,0,'a differently identified account does not probe receipt identifiers');
+  assert.equal(c.run(`Store.get('carelink.sync.outbox')!==null`),true,'the identity-bound held box remains intact');
+
+  const malformed=hosted();let malformedCalls=0;
+  malformed.ctx.__transport=async()=>{malformedCalls++;return receiptReply('api/state/receipt?opId=op-12-0-0011223344556677',{known:true,applied:1,rejected:0});};
+  malformed.run(`SYNC._json=(url,opts)=>__transport(url,opts);Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-malformed-owner',set:{id:'synthetic-malformed-owner'}}],username:'mcm.kisumu',userId:'',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));`);
+  assert.equal(await malformed.run('SYNC.attemptOutbox()'),false,'a malformed immutable binding does not fall back to its mutable username');
+  assert.equal(malformedCalls,0,'a malformed bound box spends no receipt request');
+  assert.equal(malformed.run(`Store.get('carelink.sync.outbox')!==null`),true,'the malformed bound box is retained for review');
+ });
  await check('held work is confirmed or escalated, never resent',async()=>{
   /* A box whose chunks all have server receipts is a duplicate of work already
      applied. It can be cleared on that evidence alone - and clearing it matters,

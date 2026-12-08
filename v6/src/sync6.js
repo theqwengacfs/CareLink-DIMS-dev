@@ -983,8 +983,16 @@ const SYNC = {
   holdWork(){
     const patches = this.patches();
     if(!patches.length) return 0;
-    let username = null;
-    try{ username = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
+    let username = null, userId = null;
+    try{
+      const current = typeof AUTH !== 'undefined' && AUTH.user;
+      username = (current && current.username) || null;
+      /* The receipt service binds an operation to the immutable account id, not
+         the mutable login name. Keep that same binding in every newly held box:
+         a later username rename or reuse must not let a different account even
+         probe, let alone clear, the former account's held work. */
+      userId = current && typeof current.id === 'string' && current.id ? current.id : null;
+    }catch(e){}
     // Retain an unowned, unreadable, different-owner or divergent box. Even
     // for the same username, a refreshed shadow or another tab can yield a
     // different diff. A replacement is safe only when it contains every old
@@ -1047,6 +1055,11 @@ const SYNC = {
       opIds: opIds.filter(id => typeof id === 'string' && id),
       unknownOutcome
     });
+    /* Do not inherit an old account binding if an incomplete/stale AUTH object
+       is ever present. A legacy box deliberately has no `userId` field and is
+       handled below with its weaker name-only compatibility rule. */
+    if(userId) this.outbox.userId = userId;
+    else delete this.outbox.userId;
     this._outboxStorageFailed = !this.writeOutbox();
     if(this._outboxStorageFailed){
       this.state = 'error';
@@ -1084,9 +1097,20 @@ const SYNC = {
        another account has no business asking the server about this one's
        writes. Their session would get nothing back - the lookup is actor-bound -
        but it should not be sent at all. */
-    let currentUser = null;
-    try{ currentUser = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
-    const ownedByCurrentUser = Boolean(currentUser && box.username && box.username === currentUser);
+    let currentUser = null, currentUserId = null;
+    try{
+      const current = typeof AUTH !== 'undefined' && AUTH.user;
+      currentUser = (current && current.username) || null;
+      currentUserId = current && typeof current.id === 'string' && current.id ? current.id : null;
+    }catch(e){}
+    /* New boxes are bound to the immutable account id used by server receipts.
+       Preserve a narrow legacy fallback for pre-binding boxes, but a malformed
+       or mismatched `userId` must fail closed rather than falling back to a
+       reused username. */
+    const ownsBoundBox = Object.hasOwn(box,'userId');
+    const ownedByCurrentUser = ownsBoundBox
+      ? Boolean(currentUserId && typeof box.userId === 'string' && box.userId && box.userId === currentUserId)
+      : Boolean(currentUser && box.username && box.username === currentUser);
     /* Confirm only work whose fate is genuinely unknown. A box held from a
        definite refusal - or one written before identifiers existed - has
        nothing a server could confirm, and asking would waste a request. The
