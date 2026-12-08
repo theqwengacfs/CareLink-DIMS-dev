@@ -146,9 +146,11 @@ const SESSION = {
   shouldWarn(idle){ return idle>=this.WARN_AT && idle<this.END_AT; },
   shouldEnd(idle){ return idle>=this.END_AT; },
   tick(){
-    if(!AUTH.user) return;
+    if(!AUTH.user || this._expiring) return;
     const idle = this.idleSeconds();
-    if(this.shouldEnd(idle)) return this.expire('inactivity');
+    /* One expiry at a time: the inactivity sign-out now saves first, and the
+       timer keeps ticking while it does. */
+    if(this.shouldEnd(idle)){ this._expiring=true; return this.expire('inactivity'); }
     if(this.shouldWarn(idle)) this.warn();
   },
   warn(){
@@ -190,8 +192,15 @@ const SESSION = {
     }finally{ this._beating = false; }
   },
   serverExpired(reason){ this.expire(reason || 'server'); },
-  expire(reason){
+  async expire(reason){
     if(!AUTH.user) return;
+    /* Inactivity is a local decision taken while the session is still valid,
+       so it gets the same promise as the Sign out button: save first, then
+       leave. A server-ended or superseded session cannot be saved here (the
+       token is already gone) - that work is held by the 401 handler instead. */
+    if(reason==='inactivity' && AUTH.online && typeof SYNC!=='undefined' && typeof SYNC.settleBeforeLeaving==='function'){
+      try{ await SYNC.settleBeforeLeaving({timeoutMs:6000}); }catch(_e){}
+    }
     // Mark pending workspace work before logout/audit writes change the dirty
     // state. The session still ends; this memory-only guard prevents the next
     // sign-in from replacing the current in-memory work in this tab.
@@ -219,10 +228,11 @@ const SESSION = {
     render();
     toast(reason==='superseded' ? 'Signed in elsewhere' : 'Signed out',
       transitionRisk
-        ? 'The session ended, but some work may be unconfirmed. Keep this page and browser data; closing or reloading may lose work. Contact an authorized administrator.'
+        ? 'The session ended before some work could be confirmed. It stays in this browser; sign in as the same account to finish saving it.'
         : reason==='superseded'
           ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
           : 'Your session ended. Sign in again to continue.', 'warn');
+    this._expiring=false;
   }
 };
 
@@ -1273,6 +1283,53 @@ function hostedAnnouncements(){
   try { return Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()); } catch(_e) { return false; }
 }
 
+/* Signing out is one act, and it must never silently drop work. `settle`
+   offers everything this page holds to the shared source first; the person is
+   told the outcome, and a departure with unsaved work is recorded rather than
+   left as an "unconfirmed" chip in the next session. */
+async function settleThenLeave(){
+  if(typeof SYNC==='undefined' || !SYNC.sessionToken || typeof SYNC.settleBeforeLeaving!=='function') return {ok:true, settled:false};
+  const r = await SYNC.settleBeforeLeaving();
+  try{
+    AUDIT.append({actor:(AUTH.user&&AUTH.user.id)||null,
+      action: r.ok ? 'sync.session_saved' : 'session.leave_unsaved',
+      entity:'session', entityId:'browser',
+      detail: r.ok
+        ? `Signed out after the shared source confirmed this session: ${r.saved||0} change group(s) saved, nothing outstanding.`
+        : `Sign-out attempted with ${r.pending} change(s) still unsaved and ${r.held} held in this browser (${r.reason}). Nothing was discarded.`});
+  }catch(_e){}
+  return r;
+}
+/* Leaving. The server is told, the session is released, and the console
+   returns to the public front page. Called only after the save in
+   settleThenLeave() has either succeeded or been explicitly overridden. */
+async function completeSignOut(){
+  const hosted=Boolean(AUTH.online);
+  if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout())
+    return toast('Sign-out not confirmed','The server could not release this session. Stay connected and retry before signing in on another client.','warn');
+  SESSION.stop();
+  closeAllModals();
+  AUTH.logout({persist:!hosted});
+  if(DEVELOPMENT_WORKSPACE) try{sessionStorage.removeItem('carelink.development.user');}catch(_e){}
+  APPX.aiOpen=false; APPX.showUserMenu=false; APPX.navOpen=false;
+  const dock=document.querySelector('.ai-dock'); if(dock) dock.remove();
+  /* Return to the public front page, never straight into another sign-in panel. */
+  NAVH.reset(); APPX.screen='landing'; APPX.view='home'; APPX.params={};
+  try{ history.replaceState(null,'','#/'); }catch(e){}
+  render();
+}
+
+function unsavedSignOutPanel(r){
+  const pending=Number(r.pending)||0, held=Number(r.held)||0;
+  openModal({title:'Work is not on the shared source yet',
+    body:`<div class="alert crit">${ic('alert',16)}<div><b>${pending} change${pending===1?' is':'s are'} still unsaved${held?`, ${held} held in this browser`:''}.</b>
+      <span class="small">${esc(r.message||'')} Signing out now leaves them in this browser only. Nothing is discarded, but nothing is saved either.</span></div></div>
+      <p class="small muted" style="margin:10px 0 0">Choose <b>Save and sign out</b> to try again first. If the shared source is unreachable, <b>Sign out anyway</b> records the fact in the audit trail so an administrator can follow it up.</p>`,
+    footer:`<button class="btn btn-ghost" data-act="logout-stay">Stay signed in</button>
+      <button class="btn btn-ghost" data-act="logout-anyway">Sign out anyway</button>
+      <button class="btn btn-primary" data-act="logout-save-retry">Save and sign out</button>`});
+}
+
 const ACTIONS = {
   'workspace-tips':()=>{
     if(!AUTH.user)return;
@@ -1854,21 +1911,25 @@ const ACTIONS = {
   },
   'toggle-user-menu':()=>{ userMenu(); },
   logout:async ()=>{
-    const hosted=Boolean(AUTH.online);
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout()) return toast('Sign-out not confirmed','The server could not release this session. Stay connected and retry before signing in on another client.','warn');
-    SESSION.stop();
-    closeAllModals();
-    AUTH.logout({persist:!hosted});
-    if(DEVELOPMENT_WORKSPACE) try{sessionStorage.removeItem('carelink.development.user');}catch(_e){}
-    APPX.aiOpen=false; APPX.showUserMenu=false; APPX.navOpen=false;
-    const d=document.querySelector('.ai-dock'); if(d) d.remove();
-    /* Return to the public front page, never straight into another sign-in panel. */
-    NAVH.reset(); APPX.screen='landing'; APPX.view='home'; APPX.params={};
-    try{ history.replaceState(null,'','#/'); }catch(e){}
-    render();
-    if(typeof SYNC!=='undefined' && SYNC._transitionWorkPending)
-      toast('Work may be unconfirmed','Keep this page and browser data; closing or reloading may lose work. Sign-in is paused in this tab pending authorized review.','warn');
+    /* Save first. This is the whole point: a session ends with either a
+       confirmed save or an explicit, recorded decision to leave work behind. */
+    const settled=await settleThenLeave();
+    if(!settled.ok){ unsavedSignOutPanel(settled); return; }
+    await completeSignOut();
   },
+  'logout-save-retry':async ()=>{
+    const btn=$('[data-act="logout-save-retry"]');
+    if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+    const settled=await settleThenLeave();
+    if(!settled.ok){ if(btn){ btn.disabled=false; btn.textContent='Save and sign out'; } unsavedSignOutPanel(settled); return; }
+    closeAllModals(); await completeSignOut();
+  },
+  'logout-anyway':async ()=>{
+    try{ AUDIT.append({actor:(AUTH.user&&AUTH.user.id)||null, action:'auth.logout_unsaved', entity:'session', entityId:'browser',
+      detail:`Signed out deliberately with ${SYNC.patches().length} change(s) unsaved and ${SYNC.heldOutbox()} held in this browser; nothing was discarded.`}); }catch(_e){}
+    closeAllModals(); await completeSignOut();
+  },
+  'logout-stay':()=>{ closeAllModals(); toast('Still signed in','Nothing was signed out. Retry the save from the sync panel when the connection allows.','warn'); },
   print:()=>PRINT_CONTROL.open('workspace'),
   'toggle-pw':(d, el)=>{
     const wrap = el && el.closest ? el.closest('.pw-wrap') : null;

@@ -1256,6 +1256,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.8', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A session ends saved, or it does not end. Signing out - by button, by inactivity, or by switching account - saves first and tells you the result; a save whose answer was lost is confirmed by server receipt instead of being left as an unexplained warning; a box left by an earlier session clears itself within twenty seconds; and the chip now finally says "Online - all saved" when that is true, including "Saved - this page only" where the browser keeps no copy.'},
     { tag:'v6.11.7', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'A browser that will not keep a copy is no longer confused with a browser holding an unreadable box. In an in-app preview, a private window or a locked-down webview, saving, the sync chip and sign-in now say what is true - the shared source is the only record - instead of pausing everything until an administrator appears. Signing in also finishes a save the person came back for, and a sign-in no longer retires unsaved page work.'},
     { tag:'v6.11.6', date:'2026-12-08', channel:'Production', schema:6, author:'CareLink OS Core Engineering',

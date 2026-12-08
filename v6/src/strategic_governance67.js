@@ -1090,8 +1090,12 @@ const ACCOUNT_SWITCHER = {
 
     const online = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
     if(online){
-      if(SYNC._transitionWorkPending || (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()))
-        return toast('Switch paused','The current workspace has unconfirmed work. Save or arrange authorized review before switching; keep this page and browser data.','warn');
+      if(SYNC._transitionWorkPending || (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk())){
+        /* Nothing is switched while the account's own work is unsaved: try to
+           save it now, and say exactly what is left if it cannot be. */
+        const settled = typeof SYNC.settleBeforeLeaving==='function' ? await SYNC.settleBeforeLeaving() : {ok:true};
+        if(!settled.ok) return toast('Switch paused', settled.message + ' Save, then switch; nothing was discarded.', 'warn');
+      }
       if(!await SYNC.logout())return toast('Switch refused','The current online session could not be released.','warn');
       if(SYNC._transitionWorkPending){await ACTIONS.logout();return;}
       const res = await AUTH.loginOnline(u, p);

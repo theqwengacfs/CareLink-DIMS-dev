@@ -96,8 +96,12 @@ function hostedCtx() {
     check('the live-update indicator also warns if browser retention failed', reloaded.run(`
       localStorage.removeItem('carelink.sync.outbox'); SYNC._outboxStorageFailed=true;
       LIVE.syncFromHost(); LIVE.state==='live' && LIVE.label()==='Work unconfirmed'`));
+    /* v6.11.8: with nothing outstanding and the console connected, the live
+       pill now says the session is saved rather than merely "Live". */
     check('the live-update indicator can show live when no held or failed work is known', reloaded.run(`
-      SYNC._outboxStorageFailed=false; LIVE.syncFromHost(); LIVE.state==='live' && LIVE.label()==='Live'`));
+      SYNC._outboxStorageFailed=false; SYNC._unknownPushOutcome=false; SYNC.clearTransitionReview();
+      SYNC.state='connected'; LIVE.syncFromHost();
+      LIVE.state==='live' && LIVE.label()==='Live · all saved'`), reloaded.run('LIVE.label()'));
   }
 
   /* 3. Held work is never published under a colleague's name. */
@@ -381,10 +385,10 @@ function hostedCtx() {
     const c=hostedCtx();
     c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db.visits.push({id:'synthetic-uncertain',notes:'Synthetic response loss'});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async()=>{__calls++;throw Error('synthetic response lost after commit');};`);
+      globalThis.__calls=0;SYNC._json=async(url)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++;throw Error('synthetic response lost after commit');};`);
     await c.run('SYNC.push()');
     const before=c.ctx.localStorage.getItem('carelink.sync.outbox');
-    c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic newer work'}); SYNC._json=async()=>{__calls++;return {ok:true,body:{rev:13,rejected:[]}};};`);
+    c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic newer work'}); SYNC._json=async(url)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++;return {ok:true,body:{rev:13,rejected:[]}};};`);
     await c.run('SYNC.push()');await c.run('SYNC.tick()');
     const retried=await c.run('SYNC.retryNow()');
     check('manual push, automatic poll and reconnect do not resend a possibly committed batch',
@@ -543,10 +547,10 @@ function hostedCtx() {
     const c=hostedCtx();
     c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rebase();APPX.dirty=false;
       DB.db.visits.push({id:'synthetic-idle-pending'});globalThis.__alerts=[];toast=(...args)=>__alerts.push(args);render=()=>{};`);
-    c.run(`SESSION.expire('inactivity')`);
+    await c.run(`SESSION.expire('inactivity')`);
     const login=await c.run(`SYNC.login('synthetic.other','synthetic-password','synthetic-device')`);
     check('inactivity still signs out while preserving pending workspace and blocking unsafe replacement',
-      !login.ok && login.code==='work_recovery_required' && c.run(`!AUTH.user && !SYNC.sessionToken && SYNC._transitionWorkPending && DB.db.visits[0].id==='synthetic-idle-pending' && /may be unconfirmed/.test(__alerts[0][1])`));
+      !login.ok && login.code==='work_recovery_required' && c.run(`!AUTH.user && !SYNC.sessionToken && SYNC._transitionWorkPending && DB.db.visits[0].id==='synthetic-idle-pending' && /could be confirmed/.test(__alerts[0][1]) && /same account/.test(__alerts[0][1])`));
   }
   {
     const c=hostedCtx();
@@ -600,7 +604,7 @@ function hostedCtx() {
     const c=hostedCtx();
     c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};AUTH.online=true;SYNC.storeToken('token');SYNC.rebase();APPX.dirty=false;
       DB.db.visits.push({id:'private-synthetic'});globalThis.__persist=0;DB.persistState=()=>{__persist++;};render=()=>{};toast=()=>{};`);
-    c.run(`SESSION.expire('inactivity')`);
+    await c.run(`SESSION.expire('inactivity')`);
     check('hosted expiry does not persist a whole workspace after ending the session',c.run(`__persist===0 && DB.db.visits[0].id==='private-synthetic' && SYNC._transitionWorkPending`));
   }
   for(const fails of [false,true]){

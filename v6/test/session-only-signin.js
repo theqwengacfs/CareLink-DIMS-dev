@@ -79,8 +79,11 @@ const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalT
       c.run(`!/authorized administrator/i.test(SYNC.message) && !/authorized administrator/i.test(SYNC.detail())`), c.run('SYNC.message'));
     c.run(goodAck);
     await c.run('SYNC.push()');
-    check('the retry actually saves it, and the page stops claiming an unconfirmed save',
-      c.run(`SYNC.patches().length===0 && SYNC.label()==='Session-only saving' && !APPX.dirty`), c.run('SYNC.label()'));
+    /* v6.11.8: once the save is confirmed, the chip says so. "Session-only
+       saving" described a state, not an outcome, and left the person unsure
+       whether their work had landed - the complaint that started this work. */
+    check('the retry actually saves it, and the chip says the work is saved',
+      c.run(`SYNC.patches().length===0 && SYNC.label()==='Saved · this page only' && SYNC.tone()==='ok' && !APPX.dirty`), c.run('SYNC.label()'));
     check('exactly one write reached the shared source', c.run('(__puts||0)===1'), String(c.run('__puts')));
   }
 
