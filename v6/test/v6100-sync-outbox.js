@@ -510,8 +510,11 @@ function hostedCtx() {
     const set=storage.setItem;storage.setItem=(key,value)=>{if(key==='another-key')throw Error('synthetic quota');return set(key,value);};
     c.run(`Store.set('another-key','synthetic'); DB.db=DB.blank(); AUTH.user={username:'synthetic.owner'};
       SYNC.rebase(); DB.db.visits.push({id:'new-synthetic'}); SYNC.holdWork();`);
+    /* A failed write proves the browser will not persist, but it does not
+       prove the box is unreadable: the older box is still read, preserved and
+       never replaced by the memory copy. */
     check('a prior storage failure prevents a memory fallback from replacing old persistent work',
-      storage.getItem('carelink.sync.outbox')===raw && c.run(`SYNC.readOutbox().status==='unavailable' && SYNC.unconfirmedOutbox() && SYNC._outboxBlocked`));
+      storage.getItem('carelink.sync.outbox')===raw && c.run(`SYNC.readOutbox().status==='available' && SYNC.readOutbox().box.username==='synthetic.owner' && SYNC.unconfirmedOutbox() && SYNC._outboxBlocked`));
   }
   {
     const c=hostedCtx();

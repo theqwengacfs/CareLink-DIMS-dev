@@ -232,9 +232,13 @@ const SESSION = {
    the idle window and still refuses an expired token. */
 async function tryResumeSession(){
   if(typeof SYNC==='undefined' || !SYNC.available()) return false;
-  if(SYNC.transitionReviewPending()){
+  /* A review flag protects work, it does not own the browser. Settle it when it
+     protects nothing; when it does protect work, the sign-in screen offers the
+     person the two honest ways forward (finish their own save, or hand the
+     device over) rather than closing the tab for the whole clinic. */
+  if(SYNC.transitionReviewPending() && !SYNC.resolveStaleTransition()){
     SYNC.state='error';
-    SYNC.message='Session resume is paused because earlier work may be unconfirmed. Keep this page and browser data and contact an authorized administrator; reloading may have lost work.';
+    SYNC.message='Session resume is paused because this page still holds work the shared source has not confirmed. Sign in to finish saving it, or hand this device over.';
     SYNC.bump();
     return false;
   }
@@ -330,7 +334,12 @@ async function boot(){
         const unconfirmed = typeof SYNC.unconfirmedOutbox !== 'function' || SYNC.unconfirmedOutbox();
         if(typeof toast === 'function'){
           if(unconfirmed){
-            toast('Network Connection Restored', 'Browser work is unconfirmed or cannot be checked. Keep this browser data and contact an authorized administrator; storage is not a secure clinical vault.', 'warn');
+            toast('Network Connection Restored',
+            (SYNC.outboxReadRisk && SYNC.outboxReadRisk())
+              ? 'Browser-held work cannot be checked and has been left untouched. Do not clear browser data; retry now.'
+              : (SYNC.sessionOnly && SYNC.sessionOnly())
+                ? 'This browser will not keep a copy. Retry now to save the changes in this page to the shared source; storage is not a secure clinical vault.'
+                : 'Browser work is unconfirmed. Keep this page open and retry now; storage is not a secure clinical vault.', 'warn');
           } else {
             toast('Network Connection Restored', 'Network connection resumed. Check the sync status before relying on a shared save.', 'warn');
           }
@@ -848,8 +857,8 @@ function renderShell(){
       <nav class="cb-quick console-shortcuts no-print" role="navigation" aria-label="Quick console shortcuts">
         ${quickBarItems.map(qi=>`<button class="cb-qbtn ${here(qi.id)?'on':''}" data-act="go" data-v="${esc(qi.id)}" title="${esc(qi.label)}">${ic(qi.icon,14)}<span>${esc(qi.id==='home'?'Home':qi.id==='smartflow'?'Smart QA':qi.id==='monday'?'Monday':qi.id==='messages'?'Messages':qi.label)}</span></button>`).join('')}
       </nav>
-      ${!Store.durable?`<div class="alert warn no-print" style="margin-bottom:16px">${ic('info',18)}<div><b>Preview session</b>
-        <span class="small">This browser has blocked persistent storage, so changes are held for this session only. Download the file and open it directly in Chrome or Edge for a persistent installation.</span></div></div>`:''}
+      ${!Store.durable?`<div class="alert warn no-print" style="margin-bottom:16px">${ic('info',18)}<div><b>This browser will not keep a copy</b>
+        <span class="small">Persistent storage is blocked here (an in-app preview, a private window or a locked-down webview), so nothing typed survives the page closing and the shared online source is the only lasting record. Saving to the shared source still works: keep this page open until the chip confirms the save. For a persistent installation, open the downloaded file in Chrome or Edge.</span></div></div>`:''}
       <div class="workspace-view" id="workspaceView" tabindex="-1" data-landing>${contentFor(view=APPX.view, APPX.params, user, {omitHomeHeader:Boolean(roleHero), bannerOwnsTabs:Boolean(roleHero)})}</div>
       ${PAGER.bar(user, here)}</main>
     ${(typeof CALLING!=='undefined' && CALLING.incomingBanner) ? CALLING.incomingBanner() : ''}
@@ -1666,6 +1675,13 @@ const ACTIONS = {
   'ai-probe':()=>probeAI(),
   'sync-merge':()=>{ closeModal(); go('mergejournal'); },
   'sync-retry':()=>{ closeModal(); SYNC.start(); },
+  /* The remedy for unconfirmed work is to save it, not to wait or to find
+     somebody. Offered from the sync panel whenever the page holds changes. */
+  'sync-save-now':async()=>{ closeModal(); try{
+      if(typeof SYNC==='undefined') return;
+      if(SYNC.hasPendingLocal && SYNC.hasPendingLocal()) await SYNC.push();
+      else await SYNC.retryNow();
+    }catch(e){} },
   'sync-auth':()=>{
     const f=document.querySelector('#syncAuthForm'); if(!f) return;
     const pw=new FormData(f).get('password')||'';

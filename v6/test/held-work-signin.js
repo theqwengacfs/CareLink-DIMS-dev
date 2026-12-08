@@ -166,7 +166,10 @@ const loginOk = (receiptKnown) => `SYNC.pullFull=async()=>true;SYNC._json=async(
     check('the same account is told the step exists rather than that it is shut out',
       same.canResume === true && /still in this page/.test(same.error), same.error);
 
-    c.run(`SYNC.pullFull=async()=>true;SYNC._json=async()=>({ok:true,status:200,body:{ok:true,rev:13,token:'t2',username:'caregiver.memory',user:{id:'u-care-2',username:'caregiver.memory',roleId:'caregiver'}}});`);
+    /* The sign-in now finishes the save itself, so the stub must answer like
+       the real host: a PUT carries an acknowledgement with an (empty) refusal
+       list. */
+    c.run(`SYNC.pullFull=async()=>true;SYNC._json=async()=>({ok:true,status:200,body:{ok:true,rev:13,merged:0,rejected:[],token:'t2',username:'caregiver.memory',user:{id:'u-care-2',username:'caregiver.memory',roleId:'caregiver'}}});`);
     const resumed = await c.run(`SYNC.login('caregiver.memory','synthetic-password','device',{resumeHeldWork:true})`);
     check('the same account can sign in and finish its own save',
       resumed.ok === true && c.run(`!SYNC.transitionReviewPending() && DB.db.visits[0].id==='v-memory'`),

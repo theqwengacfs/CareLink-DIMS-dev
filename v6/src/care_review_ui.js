@@ -78,10 +78,10 @@ const CARE_REVIEW = (()=>{
     // polling tick must not slip into the preflight-save / command gap.
     SYNC._clinicalBusy=true;
     try{
-      if(SYNC.unconfirmedOutbox())return {ok:false,msg:'Browser work is unconfirmed or cannot be checked. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
+      if(SYNC.unconfirmedOutbox())return {ok:false,msg:'Changes in this browser are unconfirmed by the shared source. Keep this form open and retry the save from the sync panel before an office decision is recorded.'};
       await SYNC.push({clinicalPreflight:true});
       if(!sameSession())return {ok:false,code:'session_changed',msg:'The session changed before this action was sent. Review the current session before continuing.'};
-      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.unconfirmedOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
+      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.unconfirmedOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Keep this form open and retry the save from the sync panel before an office decision is recorded.'};
       const previousRev=SYNC.rev;
       const pending={token:commandToken,session:commandSession,scope:commandScopeAtSend,signature:commandSignature,body:commandBody};
       if(kind==='devotion'){if(!pendingDevotion)pendingDevotion=pending;}

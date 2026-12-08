@@ -509,6 +509,12 @@ function renderLogin6(){
   const host = APPX.host;
   const pCount = (DB.db && DB.db.patients) ? DB.db.patients.length : 0;
   const uCount = (DB.db && DB.db.users) ? DB.db.users.length : 0;
+  /* The sign-in screen must say the one fact this browser can prove about
+     itself: it will not keep a copy. Signing in still works, and saving to the
+     shared source is the only lasting record. */
+  const storageLine = (typeof Store!=='undefined' && Store.durable===false)
+    ? `<div class="lg-host warn">${ic('info',13)}<span>This browser will not keep a copy of your work. Signing in and saving to the shared source still works; nothing typed here survives the page closing.</span></div>`
+    : '';
   const hostLine = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
     ? `<div class="lg-host ok">${ic('database',13)}<span>Development workspace · ${num(pCount)} patients · provisional accounts</span></div>`
     : trialEntryActive()
@@ -519,7 +525,7 @@ function renderLogin6(){
       ? `<div class="lg-host warn">${ic('key',13)}<span>4-Step Online Setup complete — sign in as Chief System Administrator to change password &amp; <b>Activate System Globally</b></span></div>`
       : (host
         ? `<div class="lg-host ok">${ic('database',13)}<span>Shared online source active · rev ${host.rev} · ${num(pCount)} patients &amp; ${num(uCount)} accounts loaded</span></div>`
-        : `<div class="lg-host ${hostedEntryPending()?'warn':'ok'}">${ic(hostedEntryPending()?'refresh':'check',13)}<span>${hostedEntryPending()?'Checking the shared online source — demo and setup remain closed until it answers':`Active dataset ready · ${num(pCount)} patients, ${num(uCount)} staff accounts &amp; 10 ministry areas`}</span></div>`));
+        : `<div class="lg-host ${hostedEntryPending()?'warn':'ok'}">${ic(hostedEntryPending()?'refresh':'check',13)}<span>${hostedEntryPending()?'Checking the shared online source — demo and setup remain closed until it answers':`Active dataset ready · ${num(pCount)} patients, ${num(uCount)} staff accounts &amp; 10 ministry areas`}</span></div>`)) + storageLine;
 
   const slideIdx = ((LOGIN6.slide % LOGIN_TEAM_SLIDES.length) + LOGIN_TEAM_SLIDES.length) % LOGIN_TEAM_SLIDES.length;
   const curSlide = LOGIN_TEAM_SLIDES[slideIdx];
