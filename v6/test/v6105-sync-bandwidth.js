@@ -152,18 +152,18 @@ function hosted() {
       reloaded.requests.push({url,init});return answer({ok:true,rev:13,rejected:[]});
     };
     const original=reloaded.ctx.localStorage.getItem('carelink.sync.outbox');
-    assert.equal(await reloaded.run('SYNC.attemptOutbox()'),false);
-    /* The assertion that matters is that nothing is *resent*. A read-only
-       receipt check is allowed and is the whole point of the lookup; a write is
-       not, because the earlier chunk may already have landed. This host answers
-       without a `known` flag, so the check cannot confirm anything and the box
-       must survive untouched. */
-    assert.equal(reloaded.requests.some(r => r.init && r.init.method === 'PUT'), false,
-      'legacy work cannot be replayed without per-operation receipts');
-    assert.equal(reloaded.run('SYNC.heldOutbox()'),2);
-    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original,
-      'an unconfirmable box is preserved byte for byte');
-    assert.match(reloaded.run('SYNC.message'),/recovery is paused/);
+    /* v6.11.9: work the source refused is offered again when its owner retries,
+       once, under the identifier it was first written with - so a write that
+       did land is answered as a duplicate rather than applied twice - and the
+       copy is only cleared because this host acknowledged it. What must not
+       happen is a cascade of uploads. */
+    assert.equal(await reloaded.run('SYNC.attemptOutbox()'),true);
+    const resends=reloaded.requests.filter(r => r.init && r.init.method === 'PUT');
+    assert.equal(resends.length,1,'one write, not a cascade');
+    assert.equal(JSON.parse(resends[0].init.body).opId,JSON.parse(original).opIds[0],
+      'it is sent under the identifier it was first written with');
+    assert.equal(reloaded.run('SYNC.heldOutbox()'),0,'the acknowledged copy is cleared');
+    assert.match(reloaded.run('SYNC.message'),/saved to the shared source/);
   });
   await check('an explicit KV retry can probe recovery; cooldown expiry alone never claims the provider quota reset',async()=>{
     const c=hosted();

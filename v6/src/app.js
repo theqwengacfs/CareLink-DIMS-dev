@@ -1739,6 +1739,35 @@ const ACTIONS = {
       if(SYNC.hasPendingLocal && SYNC.hasPendingLocal()) await SYNC.push();
       else await SYNC.retryNow();
     }catch(e){} },
+  /* Held work whose fate the shared source could not confirm is sent again
+     with the identifier it was first written under: the server answers a
+     repeat as the recorded outcome, so this cannot apply it twice. The person
+     finishes their own save here instead of waiting for somebody else. */
+  'sync-resend-held':async()=>{
+    if(typeof SYNC==='undefined' || typeof SYNC.resendHeldWork!=='function') return;
+    const btn=$('[data-act="sync-resend-held"]');
+    if(btn){ btn.disabled=true; btn.textContent='Sending…'; }
+    let r={ok:false, reason:'', message:'Nothing was sent.'};
+    try{ r=await SYNC.resendHeldWork(); }catch(_e){}
+    try{
+      AUDIT.append({actor:(AUTH.user&&AUTH.user.id)||null,
+        action: r.ok ? 'sync.held_resent' : 'sync.held_resend_failed',
+        entity:'sync', entityId:'held-work',
+        detail: r.ok
+          ? `Held work sent again: ${r.sent||0} group(s) applied, ${r.duplicate||0} already on the shared source.`
+          : `Held work was not sent again (${r.reason||'unknown'}): ${r.message||''}`});
+    }catch(_e){}
+    /* The audit row this action just wrote is itself a change; save it now so
+       the console settles on "all saved" rather than opening a new pending
+       change in front of the person. */
+    if(r.ok && typeof SYNC!=='undefined' && typeof SYNC.hasPendingLocal==='function' && SYNC.hasPendingLocal()){
+      try{ await SYNC.push(); }catch(_e){}
+    }
+    if(r.ok){ closeAllModals(); toast('Held work saved', r.message||'The held work is now on the shared source.','ok'); }
+    else if(btn){ btn.disabled=false; btn.textContent='Send held work again'; toast('Work still held', r.message||'It has not been sent.','warn'); }
+    try{ render(); }catch(_e){}
+    if(!r.ok && btn) openSyncModal();
+  },
   'sync-auth':()=>{
     const f=document.querySelector('#syncAuthForm'); if(!f) return;
     const pw=new FormData(f).get('password')||'';
