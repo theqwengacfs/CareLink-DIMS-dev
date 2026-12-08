@@ -196,6 +196,8 @@ const LIVE = {
       ? SYNC.unconfirmedOutbox() : true);
   },
   label(){
+    /* Only a session with nothing outstanding may say it is saved. */
+    if(typeof SYNC!=='undefined' && typeof SYNC.settled==='function' && SYNC.settled()) return 'Live · all saved';
     if(this.unconfirmedWork()){
       /* A refused row is a definite answer, not an unknown one: the clinic has
          to be told to correct it, not to wait for a receipt. */

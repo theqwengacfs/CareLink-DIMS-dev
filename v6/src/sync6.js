@@ -299,6 +299,83 @@ const SYNC = {
     this.bump();
   },
 
+  /* Nothing is outstanding: no diff in this page, no box, no unknown outcome,
+     no review, and the shared source is reachable. This is the only state in
+     which the console may say the work is saved - and it is the state a clean
+     session should reach and then stay in. */
+  settled(){
+    const status=this.readOutbox().status;
+    if(status!=='absent' && status!=='nopersist') return false;
+    return this.state==='connected' && !this.hasPendingLocal() &&
+      !this._outboxStorageFailed && !this._unknownPushOutcome && !this.transitionReviewPending();
+  },
+  /* A session must not end leaving work behind that nobody knows about.
+     Before the token is thrown away, everything this page holds is offered to
+     the shared source once: what is only in the page is sent, what is held is
+     confirmed by receipt (never resent), and what could not be saved is
+     reported with counts - so it is a fact the person leaving can see and an
+     auditor can read, not an "unconfirmed" chip in somebody else's session. */
+  async settleBeforeLeaving(opts={}){
+    const out={ok:true, pending:0, held:0, unconfirmed:false, saved:0, reason:'', message:'', ms:0};
+    const t0=Date.now();
+    if(!this.sessionToken){ out.reason='no_session'; out.message='No open session: nothing to save.'; return out; }
+    if(typeof navigator!=='undefined' && navigator && navigator.onLine===false){
+      out.ok=false; out.reason='offline';
+      out.pending=this.patches().length; out.held=this.heldOutbox();
+      out.message='This device has no network, so nothing more can be saved now.';
+      return out;
+    }
+    /* No deadline by default: signing out waits for the save, because that is
+       the whole promise. A caller that cannot wait (an inactivity timer) passes
+       a budget and gets an honest "still saving" answer instead. */
+    const budget=Math.max(0, Number(opts.timeoutMs)||0);
+    const work=(async()=>{
+      if(this.patches().length || (typeof APPX!=='undefined' && APPX.dirty)){
+        try{ await this.push({resumeSave:true}); }catch(_e){}
+      }
+      if(this.heldOutbox()>0){
+        let actor=null;
+        try{ actor=(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.username)||null; }catch(_e){}
+        try{ await this.attemptOutbox(actor); }catch(_e){}
+      }
+    })();
+    let timer=null, timedOut=false;
+    try{
+      if(budget>0){
+        await Promise.race([work, new Promise(done=>{ timer=setTimeout(()=>{ timedOut=true; done(); }, budget); })]);
+      }else{
+        await work;
+      }
+    }catch(_e){}finally{ if(timer) clearTimeout(timer); }
+    if(timedOut){
+      out.ms=Date.now()-t0;
+      out.pending=this.patches().length; out.held=this.heldOutbox(); out.unconfirmed=Boolean(this._unknownPushOutcome);
+      out.ok=false; out.reason='timeout';
+      out.message='The save is still running. Give it a moment and try again, or sign out anyway to leave it in this browser.';
+      return out;
+    }
+    out.pending=this.patches().length;
+    out.held=this.heldOutbox();
+    out.unconfirmed=Boolean(this._unknownPushOutcome);
+    out.saved=Math.max(0, (this._lastPushCount||0));
+    out.ok = !out.pending && !out.held && !out.unconfirmed;
+    if(out.ok){
+      this.clearTransitionReview();
+      this.state='connected';
+      this.message='All changes are confirmed on the shared source.';
+      this.saved=new Date().toISOString();
+      this.bump();
+      out.message='All changes are confirmed on the shared source.';
+    }else{
+      out.reason = out.held ? 'held' : out.unconfirmed ? 'unconfirmed' : 'pending';
+      out.message = this.sessionOnly()
+        ? `${out.pending} change${out.pending===1?' is':'s are'} still only in this page, and this browser will not keep a copy.`
+        : `${out.pending} change${out.pending===1?' is':'s are'} still unsaved${out.held?` and ${out.held} held in this browser`:''}; the shared source has not confirmed them.`;
+    }
+    out.ms=Date.now()-t0;
+    return out;
+  },
+
   /* A provider quota cannot recover through a fast-pack/page/write retry.
      Keep failures (never data or authorization) during a short retry window.
      An explicit KV retry clears it; its expiry is NOT a quota-reset promise. */
@@ -500,6 +577,7 @@ const SYNC = {
          replace what is still only in this page. */
       let confirmNotice='';
       this._acting={ id:(r.body.user&&r.body.user.id)||null, username:r.body.username||username };
+      const wasResume=Boolean(this._resumeHeldWork);
       if(this._resumeHeldWork){
         this._resumeHeldWork=false;
         await this.attemptOutbox(r.body.username || username);
@@ -515,6 +593,17 @@ const SYNC = {
         if(/confirmed on the shared source/.test(this.message||'')) confirmNotice=this.message;
       } else if(this.transitionReviewPending()){
         this.resolveStaleTransition();
+      }
+      /* A box this account left behind is checked now, by receipt, so the
+         session opens saved rather than "unconfirmed". */
+      if(!wasResume && this.heldOutbox()>0){
+        let box=null;
+        try{ box=this.loadOutbox(); }catch(_e){}
+        if(box && box.username && String(box.username).toLowerCase()===signingIn){
+          try{ await this.attemptOutbox(signingIn); }catch(_e){}
+          if(!this.heldOutbox() && !this.hasPendingLocal()) this.clearTransitionReview();
+          if(/confirmed on the shared source/.test(this.message||'')) confirmNotice=this.message;
+        }
       }
       if(this.sessionToken!==loginToken)return {ok:false,code:'session_changed',error:'The session changed before sign-in finished.',status:0};
       /* A snapshot is adopted only when it cannot replace work the shared
@@ -1215,7 +1304,7 @@ const SYNC = {
       this._outboxStorageFailed=true;
       this._outboxBlocked=true;
       this.state='error';
-      this.message='Browser-held work cannot be checked safely and was not replaced. Current changes may be lost if this page closes. Keep this browser data and contact an authorized administrator.';
+      this.message='Browser-held work cannot be checked safely and was not replaced. Current changes may be lost if this page closes. Keep this browser data and retry now; if it still cannot be read, a review can follow from the recorded trail.';
       this.bump();
       return patches.length;
     }
@@ -1328,7 +1417,7 @@ const SYNC = {
     }
     if(!ids.length || box.unknownOutcome !== true || !ownedByCurrentUser){
       this.state='error';
-      this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and contact an authorized administrator for review. New work may not be retained.';
+      this.message='Browser-held work has not been confirmed. Automatic recovery is paused; some changes may already be on the shared source. Keep this browser data and retry now - retrying never overwrites it. New work may not be retained until it is confirmed.';
       this.bump();
       return false;
     }
@@ -1375,13 +1464,15 @@ const SYNC = {
          closed here. Leaving the flag behind is what used to keep the sign-in
          screen shut after a successful recovery. */
       this.clearTransitionReview();
-      this.state='ok';
+      /* Connected, not merely "ok": the server answered a moment ago and
+         nothing is outstanding, so the chip may say all is saved. */
+      this.state='connected';
       this.message=`Browser-held work was confirmed on the shared source (${confirmed} change group${confirmed===1?'':'s'}); the duplicate copy has been cleared. Nothing was resent.`;
       this.bump();
       return true;
     }
     this.state='error';
-    this.message=`Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and ask an authorized administrator to review it.`;
+    this.message=`Automatic recovery is paused. Browser-held work may already be on the shared source and is still unconfirmed (${unconfirmed} group${unconfirmed===1?'':'s'} without a receipt). It has not been resent and has not been cleared. Keep this browser data and retry now; the receipt trail is recorded so a review can follow.`;
     this.bump();
     return false;
   },
@@ -1581,6 +1672,7 @@ const SYNC = {
         else delete map[p.id];
       }
       this.rev = rev;
+      this._lastPushCount = patches.length;
       this.saved = new Date().toISOString();
       DB.db.meta = Object.assign({}, DB.db.meta, {serverRev:rev, serverSaved:this.saved});
       if(typeof DB.persistState === 'function') DB.persistState();
@@ -1614,7 +1706,7 @@ const SYNC = {
         : reason).join(', ');
       this.message = rejected.length
         ? `${rejected.length} change${rejected.length===1?' was':'s were'} refused by the shared source and ${rejected.length===1?'remains':'remain'} unsaved (${reasonText}).${existingHeld?' Existing held work was not removed; newer unsaved changes may not be in that box.':this._outboxStorageFailed?' Browser retention failed; unsaved changes may be lost if this page closes.':held?' Browser storage is not a secure vault and does not prove receipt.':''}`
-        : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Review with an authorized administrator.'
+        : held ? 'The current changes were sent, but existing browser work has not been confirmed or removed. Retry now to check it; nothing has been discarded.'
         : merged ? `Saved · ${merged} overlapping field${merged===1?'':'s'} reconciled automatically`
         : 'Saved to the shared online source';
       this.bump();
@@ -1673,11 +1765,29 @@ const SYNC = {
     if(this._poll && this._pollErrStreak !== prevStreak) this.startPolling();
   },
 
+  /* A box left by an earlier session is reconciled by receipt - at most once
+     every twenty seconds, and only for the account that owns it - so a session
+     can begin and stay "saved" instead of waiting for somebody to press Retry. */
+  reconcileDue(){ return Date.now() - (this._lastReconcile || 0) > 20000; },
+  boxBelongsToCurrentAccount(){
+    let who=''; try{ who=(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.username)||''; }catch(_e){}
+    const box=this.loadOutbox();
+    if(!box || !box.username || !who) return false;
+    return String(box.username).toLowerCase()===String(who).toLowerCase();
+  },
+
   async tick(){
     if(!this.sessionToken || this._inflight || this._pulling || this._clinicalBusy || this._ticking || document.hidden || this.kvBlocked()) return;
     this._ticking = true;
     const readToken=this.sessionToken;
     try{
+      /* Held work from an earlier session of this account is confirmed by
+         receipt before the poll, so the chip settles by itself. */
+      if(this.heldOutbox()>0 && this.reconcileDue() && this.boxBelongsToCurrentAccount()){
+        this._lastReconcile=Date.now();
+        try{ await this.attemptOutbox(); }catch(_e){}
+        if(this.sessionToken!==readToken) return;
+      }
       /* A resume-save is the person finishing the very work the review was
          raised for. The chunk identifier makes an identical resend idempotent,
          so with nothing held there is nothing to duplicate and saving is the
@@ -1880,16 +1990,21 @@ const SYNC = {
        true - saving to the shared source still works, and until it does the
        page is the only copy. */
     if(this.sessionOnly()) return this.hasPendingLocal() ? 'Unsaved — this page only'
-      : this._unknownPushOutcome ? 'Save not confirmed — retry' : 'Session-only saving';
+      : this._unknownPushOutcome ? 'Save not confirmed — retry'
+      /* Page-only and nothing outstanding: the save really did succeed, so say
+         so - and keep saying why the page is the only copy. */
+      : this.settled() ? 'Saved · this page only' : 'Session-only saving';
     if(this.heldOutbox() > 0) return 'Held on this device';
     if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
     if(this.transitionReviewPending()) return 'Session work unconfirmed';
+    if(this.settled()) return 'Online · all saved';
     if(this.offline()) return 'Offline on this device';
     if(this.state==='device') return 'Offline/static mode';
     return ({ idle:'Connecting', probing:'Connecting', connected:'Shared online source', device:'Offline/static mode',
       saving:'Saving', merge:'Reconciled', error:'Online save unconfirmed' })[this.state] || 'Unknown';
   },
   tone(){
+    if(this.settled()) return 'ok';
     if(this.sessionOnly()) return (this.hasPendingLocal() || this._unknownPushOutcome) ? 'crit' : 'warn';
     if(this.unconfirmedOutbox()) return 'crit';
     if(this.offline()) return 'warn';
@@ -1914,6 +2029,7 @@ const SYNC = {
     if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this page open and retry now; do not assume it was saved.';
     if(this.offline()) return 'No network. Secure offline clinical access is not available; do not rely on this device to retain or sync clinical work.';
     if(this.heldOutbox() > 0 && this.state!=='error') return 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and retry now; some changes may already be on the shared source.';
+    if(this.settled()) return `Revision ${this.rev} · everything this session changed is confirmed on the shared source`;
     if(this.state==='connected') return `Revision ${this.rev} · live`;
     if(this.state==='merge') return `Revision ${this.rev} · ${this.lastMerged} field(s) reconciled`;
     if(this.state==='saving') return 'Writing to the online source';

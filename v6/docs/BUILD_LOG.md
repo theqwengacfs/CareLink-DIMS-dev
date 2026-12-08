@@ -14,6 +14,66 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.8 — a session ends saved, or it does not end
+
+### What was reported
+
+After v6.11.7 shipped, sign-in was reachable again, but the console reported
+**"Work unconfirmed"** and **"Save outcome unconfirmed"** and never once said
+online or saved. The two warnings were not the cause of the problem; they were
+the visible end of a loop the safety machinery had built around itself.
+
+### The loop
+
+1. A save whose answer never arrived set the unknown-outcome flag, raised a
+   transition review and moved the work into the held box - correctly.
+2. Signing out did not settle either flag, so both outlived the session.
+3. The next sign-in of the *same* account found its own unconfirmed work,
+   refused the snapshot, and answered `ok:false, canResume:true`. The person
+   was told to hand over or resume - and resuming led back to step 1.
+
+Nothing could say "saved", because no settled state existed. The chip's
+vocabulary had "saving", "reconciled", "error" and "unconfirmed" - but no word
+for the ordinary case where everything really was on the shared source.
+
+### What changed
+
+- **A settled state exists.** `SYNC.settled()` is true only when there is no
+  page diff, no held box, no unknown outcome, no review flag and the console is
+  connected. It is the *only* condition under which the chip reads
+  "Online · all saved" (or "Saved · this page only" where the browser keeps no
+  copy). The live chip reads "Live · all saved" under the same condition.
+- **Sign-out saves first.** Every route out - the Sign out button, the
+  inactivity timer, an account switch - now calls `settleBeforeLeaving()`: send
+  the page's outstanding work, confirm any held box by server receipt (never by
+  resending), then report. If it cannot be saved the person is offered Stay,
+  Save and sign out, or Sign out anyway - and "anyway" is recorded in the audit
+  trail (`auth.logout_unsaved`) rather than done quietly. A confirmed sign-out
+  records `sync.session_saved`.
+- **Leftovers clear themselves.** `tick()` reconciles a held box belonging to
+  the signed-in account at most once every twenty seconds, and `login()`
+  reconciles its own box before deciding whether to accept the snapshot. That
+  breaks the loop at step 3: the account no longer finds its own work
+  unconfirmed after a successful recovery.
+- **No administrator-only advice on any of these paths.** The idle-expiry toast
+  and the account-switch refusal now name an action the person can take.
+
+### Evidence
+
+`v6/test/session-save-and-signout.js` - 40 checks through the real `SYNC`,
+`LIVE`, `ACTIONS` and `SESSION.expire`: the settled labels and tone; a lost
+answer confirmed by receipt without a resend; an unconfirmable change reported
+as unsaved with the work kept; offline as a reason rather than a dead end; the
+inactivity path saving while a server-ended session does not pretend to; the
+next sign-in of the same account accepted and settled; the audit rows for both
+outcomes; and another account never being sent after this one's held work.
+Nine reverted negative controls confirm each check fails without its fix.
+
+**Still open:** a page-only browser still loses unsaved work on reload once the
+shared source is unreachable; a genuinely unreadable box still needs a person
+or the recorded handover; all evidence is synthetic, not from a production
+device.
+
 ## v6.11.7 — a browser that will not keep a copy is not a browser with an unreadable box
 
 ### Release notes
