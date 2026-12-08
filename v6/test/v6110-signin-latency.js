@@ -90,7 +90,13 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   ok('a refused sign-in never returns a token', !wrong.body.token);
 
   /* ---- 3. scope changes take precedence over cached-sign-in latency ---- */
-  ok('sign-in always adopts a fresh scoped snapshot', /const pulled = await this\.pullFull\(\{ minRev: r\.body\.rev \|\| 0, inlineState: r\.body\.inlineState \|\| null \}\)/.test(sync));
+  ok('sign-in always adopts a fresh scoped snapshot',
+    /await this\.pullFull\(\{ minRev: r\.body\.rev \|\| 0, inlineState: r\.body\.inlineState \|\| null \}\)/.test(sync));
+  /* The one exception is work the shared source has not confirmed: adopting a
+     snapshot over it would discard it. Nothing else may skip the pull. */
+  ok('and the only thing that may skip that snapshot is unconfirmed work in this page',
+    /const blockedByOwnWork = this\.transitionReviewPending\(\) \|\| this\.riskySnapshotReplacement\(\);/.test(sync) &&
+    /if\(!blockedByOwnWork\)\{\s*pulled = await this\.pullFull/.test(sync));
   ok('matching owner and revision cannot skip scope projection', !/api\/state\?since=\$\{localRev\}&deltaOnly=1/.test(sync));
   ok('the device records whose document it holds', /meta\.snapshotOwner = signingIn/.test(sync));
 

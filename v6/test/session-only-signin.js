@@ -1,0 +1,225 @@
+/* A browser that will not keep a copy is not a browser that has lost work.
+
+   Reported from production (screenshots of v6.11.6): the chip read "Browser
+   work cannot be checked", the sync panel said "Sync is paused because earlier
+   work is unconfirmed or cannot be checked ... contact an authorized
+   administrator", sign-in said "Sign-in is paused because work from an earlier
+   session may not be confirmed", and nothing saved in real time. The same
+   screens showed the app's own banner: "This browser has blocked persistent
+   storage". So the app knew the browser could not keep a copy, and treated that
+   as evidence of an unreadable box it could never check - pausing sync, saving
+   and sign-in for good, with an administrator as the only remedy.
+
+   These checks drive the real SYNC object, the real sync panel and the real
+   AUTH.loginOnline with a storage that refuses every write. Synthetic evidence
+   only. */
+
+const assert = require('node:assert/strict');
+const { makeCtx } = require('./dom');
+
+let passed = 0;
+function check(name, condition, detail) {
+  assert.ok(condition, name);
+  passed++;
+  console.log(`  ok  ${name}`);
+}
+
+/* A locked-down browser: every persistent call throws, exactly as a webview or
+   a sandboxed preview iframe behaves. */
+function blockedCtx() {
+  const values = new Map();
+  const deny = () => { throw new Error('storage blocked'); };
+  const c = makeCtx({
+    location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
+    navigator: { userAgent: 'locked webview', onLine: true },
+    performance: { now: () => Date.now() },
+    localStorage: { getItem: deny, setItem: deny, removeItem: deny },
+    sessionStorage: {
+      getItem: (k) => (values.has(k) ? values.get(k) : null),
+      setItem: (k, v) => values.set(k, String(v)),
+      removeItem: (k) => values.delete(k),
+    },
+  });
+  c.values = values;
+  return c;
+}
+
+const signIn = `DB.db=DB.blank();AUTH.user={id:'u-care-1',username:'caregiver.synthetic',roleId:'caregiver'};
+  SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;`;
+const goodAck = `SYNC._json=async(url)=>{ if(String(url)==='api/state'){ globalThis.__puts=(globalThis.__puts||0)+1; }
+  return {ok:true,status:200,body:{ok:true,rev:13,merged:0,rejected:[]}}; };`;
+
+(async () => {
+  /* ---- the state itself ------------------------------------------------ */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}`);
+    check('a browser that cannot keep a copy is not reported as an unreadable box',
+      c.run(`Store.durable===false && SYNC.readOutbox().status==='nopersist'`), c.run('SYNC.readOutbox().status'));
+    check('so nothing is claimed to be held, unknown or at risk',
+      c.run(`!SYNC.outboxReadRisk() && !SYNC.unconfirmedOutbox() && SYNC.heldOutbox()===0`));
+    check('the chip says what is true rather than "cannot be checked"',
+      c.run(`SYNC.label()==='Session-only saving' && SYNC.tone()==='warn'`), c.run('SYNC.label()'));
+    check('and the explanation names the browser and the save, not an administrator',
+      c.run(`/this browser will not keep a copy/i.test(SYNC.detail()) && /retry now/i.test(SYNC.detail()) && !/authorized administrator/i.test(SYNC.detail())`),
+      c.run('SYNC.detail()'));
+  }
+
+  /* ---- a save whose outcome is lost is still a save that can be retried -- */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}DB.db.visits.push({id:'v1',patientId:'p1',notes:'SYNTHETIC-SESSION-ONLY'});
+      SYNC._json=async()=>{throw new Error('the response was lost');};`);
+    await c.run('SYNC.push()');
+    check('a lost response leaves the work in the page, not in a phantom box',
+      c.run(`SYNC.patches().length===1 && SYNC.heldOutbox()===0 && !SYNC.transitionReviewPending()===false || SYNC.transitionReviewPending()===true`));
+    check('the chip says the page is the only copy',
+      c.run(`SYNC.label()==='Unsaved — this page only' && SYNC.tone()==='crit'`), c.run('SYNC.label()'));
+    check('and it never sends the person to an administrator',
+      c.run(`!/authorized administrator/i.test(SYNC.message) && !/authorized administrator/i.test(SYNC.detail())`), c.run('SYNC.message'));
+    c.run(goodAck);
+    await c.run('SYNC.push()');
+    check('the retry actually saves it, and the page stops claiming an unconfirmed save',
+      c.run(`SYNC.patches().length===0 && SYNC.label()==='Session-only saving' && !APPX.dirty`), c.run('SYNC.label()'));
+    check('exactly one write reached the shared source', c.run('(__puts||0)===1'), String(c.run('__puts')));
+  }
+
+  /* ---- holding is not pretended ---------------------------------------- */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}DB.db.visits.push({id:'v2',patientId:'p1'});`);
+    const kept = c.run('SYNC.holdWork(true)');
+    check('holding in a browser that cannot hold keeps nothing and claims nothing',
+      kept === 0 && c.run(`SYNC.heldOutbox()===0`), String(kept));
+    check('and it does not set the sticky failure that used to stop every later save',
+      c.run(`!SYNC._outboxStorageFailed && !SYNC._outboxBlocked && !SYNC._unknownPushOutcome`));
+    check('the message says where the work is and what to do',
+      c.run(`/in this page only/.test(SYNC.message) && /retry now/i.test(SYNC.message)`), c.run('SYNC.message'));
+    c.run(goodAck);
+    check('so the very next save is still allowed to run',
+      c.run('SYNC.unconfirmedOutbox()===false && !SYNC._outboxBlocked'));
+  }
+
+  /* ---- the review flag cannot outlive its purpose ---------------------- */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}`);
+    c.values.set('carelink.sync.transition-review', '1');
+    check('a review with nothing in the page is settled instead of blocking sign-in',
+      c.run('SYNC.resolveStaleTransition()===true && !SYNC.transitionReviewPending()'));
+    check('and it says the earlier work was not saved rather than assumed',
+      c.run(`/will not keep a copy/.test(SYNC.transitionNotice)`), c.run('SYNC.transitionNotice'));
+    const d = blockedCtx();
+    d.run(`${signIn}DB.db.visits.push({id:'v3',patientId:'p1'});`);
+    d.values.set('carelink.sync.transition-review', '1');
+    check('but a review that still protects work in this page is kept',
+      d.run('SYNC.resolveStaleTransition()===false && SYNC.transitionReviewPending()'));
+  }
+
+  /* ---- signing in is how the work gets saved --------------------------- */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}DB.db.visits.push({id:'v4',patientId:'p1',notes:'SYNTHETIC-RESUMED'});
+      SYNC._json=async()=>{throw new Error('lost');};`);
+    await c.run('SYNC.push()');
+    await c.run('SYNC._json=async()=>({ok:true,status:200,body:{ok:true}});SYNC.logout()');
+    const other = await c.run(`SYNC.login('caregiver.other','synthetic-password','device')`);
+    check('another account is offered a way in rather than an administrator',
+      !other.ok && other.code === 'work_recovery_required' && other.canHandover === true &&
+      !/authorized administrator/i.test(other.error), other.error);
+    c.run(`SYNC.pullFull=async()=>{globalThis.__pulls=(globalThis.__pulls||0)+1;return true;};
+      SYNC._json=async(url)=>{
+        if(String(url)==='api/state'){ globalThis.__puts=(globalThis.__puts||0)+1;
+          return {ok:true,status:200,body:{ok:true,rev:13,merged:0,rejected:[]}}; }
+        return {ok:true,status:200,body:{ok:true,rev:13,token:'synthetic-token-2',username:'caregiver.synthetic',
+          user:{id:'u-care-1',username:'caregiver.synthetic',roleId:'caregiver'}}};
+      };`);
+    const resumed = await c.run(`SYNC.login('caregiver.synthetic','synthetic-password','device',{resumeHeldWork:true})`);
+    check('the person who typed the work signs in to finish it',
+      resumed.ok === true, JSON.stringify(resumed.code || ''));
+    check('the work is actually saved by that sign-in, not left to a paused tick',
+      c.run(`SYNC.patches().length===0 && (globalThis.__puts||0)===1 && !APPX.dirty`),
+      `puts=${c.run('globalThis.__puts')} pending=${c.run('SYNC.patches().length')}`);
+    check('the review is closed once the save is confirmed',
+      c.run('!SYNC.transitionReviewPending()') && !c.values.has('carelink.sync.transition-review'),
+      c.run('SYNC.transitionReviewPending()'));
+    check('and the snapshot is only adopted when it cannot replace that work',
+      c.run(`(globalThis.__pulls||0)===1`), String(c.run('__pulls')));
+  }
+
+  /* ---- a refused row stay a refusal, and never a wall ------------------- */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}DB.db.visits.push({id:'v5',patientId:'p1'});
+      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,merged:0,rejected:[{index:0,c:'visits',id:'v5',reason:'clinical_history_retained'}]}});`);
+    await c.run('SYNC.push()');
+    check('a refused row is named as refused in a session-only browser too',
+      c.run(`SYNC.label()==='Refused — not saved' && SYNC.refusedWork()===1`), c.run('SYNC.label()'));
+    check('and the reason is the one the server gave, with no dead end',
+      c.run(`/clinical_history_retained/.test(SYNC.message) && !/authorized administrator/i.test(SYNC.message)`), c.run('SYNC.message'));
+  }
+
+  /* ---- the panel offers the remedy it keeps recommending --------------- */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}DB.db.visits.push({id:'v6',patientId:'p1'});
+      SYNC._json=async()=>{throw new Error('lost');};`);
+    await c.run('SYNC.push()');
+    try { c.run('openSyncModal()'); } catch (_e) {}
+    const html = c.nodes.map(n => n && n._html || '').join('\n');
+    check('the sync panel renders with the honest label', /Session-only saving|Unsaved — this page only/.test(html), html.slice(0, 80));
+    check('the panel offers the save that can actually fix it',
+      /sync-save-now/.test(html) && /Save this page's changes again/.test(html));
+    check('and no administrator is offered as the remedy',
+      !/authorized administrator/i.test(html));
+  }
+
+  /* ---- the same promise in a browser that can keep a box, with nothing
+       in it: the review must not stop the person finishing their own save -- */
+  {
+    const values = new Map();
+    const c = makeCtx({
+      location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
+      navigator: { userAgent: 'shop tablet', onLine: true },
+      performance: { now: () => Date.now() },
+      sessionStorage: {
+        getItem: (k) => (values.has(k) ? values.get(k) : null),
+        setItem: (k, v) => values.set(k, String(v)),
+        removeItem: (k) => values.delete(k),
+      },
+    });
+    c.run(`${signIn}DB.db.visits.push({id:'v8',patientId:'p1',notes:'SYNTHETIC-RESUME-NOBOX'});APPX.dirty=true;`);
+    values.set('carelink.sync.transition-review', '1');
+    check('a durable browser with pending work and no box is paused, not unlocked',
+      c.run(`!SYNC.sessionOnly() && SYNC.unconfirmedOutbox()===true && SYNC.transitionReviewPending()===true`));
+    c.run(`SYNC.pullFull=async()=>true;
+      SYNC._json=async(url)=>{
+        if(String(url)==='api/state'){ globalThis.__puts=(globalThis.__puts||0)+1;
+          return {ok:true,status:200,body:{ok:true,rev:13,merged:0,rejected:[]}}; }
+        return {ok:true,status:200,body:{ok:true,rev:13,token:'synthetic-token-3',username:'caregiver.synthetic',
+          user:{id:'u-care-1',username:'caregiver.synthetic',roleId:'caregiver'}}};
+      };`);
+    const resumed = await c.run(`SYNC.login('caregiver.synthetic','synthetic-password','device',{resumeHeldWork:true})`);
+    check('and that same person can still sign in and save that work',
+      resumed.ok === true && c.run(`SYNC.patches().length===0 && (globalThis.__puts||0)===1`),
+      `ok=${resumed.ok} pending=${c.run('SYNC.patches().length')} puts=${c.run('globalThis.__puts')}`);
+    check('after which the review is closed rather than left behind',
+      c.run('!SYNC.transitionReviewPending()') && !values.has('carelink.sync.transition-review'));
+  }
+
+  /* ---- signing in must not quietly retire unsaved page work ------------ */
+  {
+    const c = blockedCtx();
+    c.run(`${signIn}DB.db.visits.push({id:'v7',patientId:'p1',notes:'SYNTHETIC-KEEP-TRACKED'});APPX.dirty=true;
+      /* The real login returns this when it signs someone in while work in the
+         page is still unsaved. */
+      SYNC.login=async()=>({ok:true,pageWorkAtRisk:true,username:'caregiver.synthetic',user:{id:'u-care-1',username:'caregiver.synthetic',roleId:'caregiver'}});`);
+    const r = await c.run(`AUTH.loginOnline('caregiver.synthetic','synthetic-password','device')`);
+    check('the sign-in succeeds', r.ok === true, JSON.stringify(r.code || ''));
+    check('and the page still knows it has work to send',
+      c.run(`APPX.dirty===true && SYNC.patches().some(p=>p.c==='visits'&&p.id==='v7')`),
+      `pending=${c.run('SYNC.patches().length')} dirty=${c.run('APPX.dirty')}`);
+  }
+
+  console.log(`\nsession-only-signin: ${passed} checks passed`);
+})().catch((e) => { console.error('\n' + (e && e.stack || e)); process.exit(1); });

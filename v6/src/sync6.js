@@ -108,21 +108,55 @@ const SYNC = {
     // Do not fall back to Store.get's memory cache here: a failed persistent
     // read is not evidence that the browser has no older work to preserve.
     if(typeof Store === 'undefined' || typeof Store.getChecked !== 'function') return {status:'unavailable'};
+    /* Two different facts were read alike here, and the confusion shut every
+       such browser out for good: "there may be an older box I cannot read"
+       (unavailable) and "this browser will not keep a copy at all"
+       (nopersist - the in-app preview iframe, a locked-down webview, private
+       mode). Reported as the first, the second made sync, saving and sign-in
+       permanently unconfirmable in a browser that had nothing to confirm.
+       Nothing can be held in a browser that cannot hold. */
+    if(this.persistenceBlocked()){
+      const peeked = typeof Store.peek === 'function' ? Store.peek(SYNC_OUTBOX_KEY) : {ok:false};
+      /* A blocked write does not prove the read is blocked: a box still
+         readable from before is preserved and checked exactly as before. */
+      if(!peeked || peeked.ok !== true || peeked.value == null) return {status:'nopersist'};
+      return this.parseOutbox(peeked.value);
+    }
     let result;
     try{ result=Store.getChecked(SYNC_OUTBOX_KEY); }catch(e){ return {status:'unavailable'}; }
     if(!result || result.ok!==true) return {status:'unavailable'};
     if(result.value===null) return {status:'absent'};
+    return this.parseOutbox(result.value);
+  },
+  parseOutbox(value){
     try{
-      const parsed=JSON.parse(result.value);
+      const parsed=JSON.parse(value);
       if(!parsed || typeof parsed!=='object' || Array.isArray(parsed) || !Array.isArray(parsed.patches) || !parsed.patches.length)
         return {status:'invalid'};
       return {status:'available',box:parsed};
     }catch(e){ return {status:'invalid'}; }
   },
+  /* True when this browser has proved it will not keep anything. It is a fact
+     about the machine, not a fault in the work, and it must never be answered
+     with a wall: the shared source is still reachable and is the only record. */
+  persistenceBlocked(){
+    try{ return typeof Store !== 'undefined' && Store.durable === false; }catch(_e){ return false; }
+  },
+  sessionOnly(){ return this.persistenceBlocked() && this.readOutbox().status === 'nopersist'; },
   loadOutbox(){ return this.readOutbox().box || null; },
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
   outboxReadRisk(){ const status=this.readOutbox().status; return status==='unavailable' || status==='invalid'; },
-  unconfirmedOutbox(){ return Boolean(this._outboxStorageFailed || this._unknownPushOutcome) || this.transitionReviewPending() || this.readOutbox().status!=='absent'; },
+  unconfirmedOutbox(){
+    const status = this.readOutbox().status;
+    if(status==='nopersist'){
+      /* Nothing can be kept, so nothing can be checked later. There is no
+         unknown outcome to wait on: the work is either refused (correct it) or
+         not confirmed (send it again). Reading this as "unconfirmed" is what
+         stopped every later save for the life of the tab. */
+      return false;
+    }
+    return Boolean(this._outboxStorageFailed || this._unknownPushOutcome) || this.transitionReviewPending() || status!=='absent';
+  },
   /* Refused rows are a definite answer from the server: they were not applied.
      They are unsaved work, not an unknown outcome, and the two must not read
      alike - one is fixed by correcting the row, the other by checking a receipt. */
@@ -140,6 +174,10 @@ const SYNC = {
     // work can already be dirty before a read starts, without a legacy box.
     // Initial sign-in with an uninitialized shadow remains a separate problem;
     // this guard does not establish that cached work is safe across sign-out.
+    /* Work that lives only in this page cannot be recovered from anywhere
+       else, so a pull must not replace it even when no box exists - which is
+       exactly the case in a browser that cannot keep one. */
+    if(this.hasPendingLocal() && this.sessionOnly()) return true;
     return this.hasPendingLocal() && (activeWorkspace || this.unconfirmedOutbox() || (this._pulling && this._pullStartedClean));
   },
   transitionWorkAtRisk(){
@@ -199,6 +237,7 @@ const SYNC = {
      back in to finish their own save; never as a claim about anyone else. */
   pageWorkOwner(){
     try{ if(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.username) return String(AUTH.user.username).toLowerCase(); }catch(_e){}
+    if(this._pageOwner) return String(this._pageOwner).toLowerCase();
     try{ if(typeof DB!=='undefined' && DB.db && DB.db.meta && DB.db.meta.snapshotOwner) return String(DB.db.meta.snapshotOwner).toLowerCase(); }catch(_e){}
     return '';
   },
@@ -215,6 +254,17 @@ const SYNC = {
      this tab for as long as the tab lives - which is what happened. */
   resolveStaleTransition(){
     if(!this.transitionReviewPending()) return false;
+    /* A browser that will not keep a copy has nothing to carry across a session
+       change. While work is still only in this page the flag keeps its one
+       honest job - stopping a snapshot from replacing it, and making the
+       sign-in screen offer resume/handover - so it is not cleared here. Once
+       there is nothing in the page, it protects nothing and must go. */
+    if(this.readOutbox().status==='nopersist'){
+      if(this.hasPendingLocal()) return false;
+      this.clearTransitionReview();
+      this.transitionNotice='Earlier unsaved changes were in this page and this browser will not keep a copy of them. Nothing was saved on their behalf; check the records you were editing.';
+      return true;
+    }
     if(this._inflight || this._outboxStorageFailed || this._outboxBlocked) return false;
     const box=this.loadOutbox();
     const held=box && Array.isArray(box.patches) ? box.patches.length : 0;
@@ -241,7 +291,11 @@ const SYNC = {
   },
   pauseUnconfirmedSync(){
     this.state='error';
-    this.message='Sync is paused because earlier work is unconfirmed or cannot be checked. Some changes may already be on the shared source. Keep this page and browser data; newer changes may be lost if this page closes. Contact an authorized administrator.';
+    this.message = this.sessionOnly()
+      ? 'Sync is paused for this page, not for the clinic: this browser will not keep a copy of changes. Retry now to save them to the shared source, and keep the page open until the save is confirmed.'
+      : this.heldOutbox() > 0
+        ? 'Sync is paused because earlier work could not be confirmed and is held in this browser. Some changes may already be on the shared source; retry now to check it, and keep this page open because unsaved changes may be lost if it closes.'
+        : 'Sync is paused because earlier work could not be confirmed. Some changes may already be on the shared source. Retry now; if it still cannot be confirmed, save the changes again or have the person who typed them sign in.';
     this.bump();
   },
 
@@ -441,7 +495,38 @@ const SYNC = {
          to overwrite unconfirmed local work. */
       const signingIn = String(r.body.username || username || '').toLowerCase();
       const loginToken=this.sessionToken;
-      const pulled = await this.pullFull({ minRev: r.body.rev || 0, inlineState: r.body.inlineState || null });
+      /* Finish the save this person signed in to finish, by *confirming* what
+         is held (receipts only, never a resend) - before any snapshot can
+         replace what is still only in this page. */
+      let confirmNotice='';
+      this._acting={ id:(r.body.user&&r.body.user.id)||null, username:r.body.username||username };
+      if(this._resumeHeldWork){
+        this._resumeHeldWork=false;
+        await this.attemptOutbox(r.body.username || username);
+        /* What is still only in this page is this account's own work, typed
+           under this account. Signing in is the moment it can be saved, so it
+           is saved - not left to a later tick that a paused review would stop. */
+        if(!this.heldOutbox() && this.hasPendingLocal()){
+          try{ await this.push({resumeSave:true}); }catch(_e){}
+        }
+        if(!this.heldOutbox() && !this.hasPendingLocal()) this.clearTransitionReview();
+        /* Adopting the snapshot rewrites the status line; the one fact the
+           person signed in to learn must not be overwritten by it. */
+        if(/confirmed on the shared source/.test(this.message||'')) confirmNotice=this.message;
+      } else if(this.transitionReviewPending()){
+        this.resolveStaleTransition();
+      }
+      if(this.sessionToken!==loginToken)return {ok:false,code:'session_changed',error:'The session changed before sign-in finished.',status:0};
+      /* A snapshot is adopted only when it cannot replace work the shared
+         source has not confirmed. Signing in still succeeds when it cannot:
+         the page keeps its own copy, and the person is told to retry - the only
+         remedy that can actually save it. Logging them out again is how "check
+         the held work" became a locked door. */
+      const blockedByOwnWork = this.transitionReviewPending() || this.riskySnapshotReplacement();
+      let pulled = null;
+      if(!blockedByOwnWork){
+        pulled = await this.pullFull({ minRev: r.body.rev || 0, inlineState: r.body.inlineState || null });
+      }
       if(this.sessionToken!==loginToken)return {ok:false,code:'session_changed',error:'The session changed before sign-in finished.',status:0};
       /* Remember whose document this device is holding, and at which revision,
          so the next sign-in can take the fast path above instead of downloading
@@ -450,7 +535,19 @@ const SYNC = {
         DB.db.meta.snapshotOwner = signingIn;
         try { if (typeof DB.persistState === 'function') DB.persistState(); } catch (_e) {}
       }
+      this._acting=null;
+      if(confirmNotice){ this.message=confirmNotice; this.bump(); }
+      if(blockedByOwnWork){
+        this.state='error';
+        this.message = this.sessionOnly()
+          ? 'Signed in. This page still holds changes the shared source has not confirmed, and this browser will not keep a copy: retry now to save them before the page closes.'
+          : 'Signed in. This page still holds changes the shared source has not confirmed, so the shared snapshot was not loaded over them. Retry now; nothing was discarded.';
+        this.bump();
+        this._acting=null;
+        return {ok:true, user:r.body.user, username:r.body.username, warned:true, pageWorkAtRisk:true, idleSeconds:r.body.idleSeconds};
+      }
       if(!pulled){
+        this._acting=null;
         const detail = this.message && !/Sign-in succeeded/i.test(this.message) ? ` (${this.message})` : '';
         await this.logout();
         this.state = 'error';
@@ -460,13 +557,7 @@ const SYNC = {
       }
       if(this._resumeHeldWork){
         this._resumeHeldWork=false;
-        /* Checked, never resent: a receipt proves a held chunk already landed,
-           and only then is the duplicate box cleared and the review closed.
-           Work still in this page is now under a live session of the account
-           that typed it, so the review has nothing left to protect and the
-           normal save can finish. */
-        await this.attemptOutbox();
-        if(!this.heldOutbox()) this.clearTransitionReview();
+        this.clearTransitionReview();
       } else if(this.transitionReviewPending()){
         this.resolveStaleTransition();
       }
@@ -996,6 +1087,15 @@ const SYNC = {
   rebase(){
     this._shadow = this.captureShadow();
     this.lastPatchAt = new Date().toISOString();
+    /* Remember whose page this is while the identity is certain. An expired
+       session clears AUTH.user, and the person coming back to finish their own
+       save then looked like "another account" to the sign-in screen. */
+    try{
+      if(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.username){
+        this._pageOwner=String(AUTH.user.username).toLowerCase();
+        if(DB.db && DB.db.meta && !DB.db.meta.snapshotOwner) DB.db.meta.snapshotOwner=this._pageOwner;
+      }
+    }catch(_e){}
   },
 
   patches(){
@@ -1038,7 +1138,10 @@ const SYNC = {
     }
     /* personalPrefs syncs each user's own theme, font, studio, scale & pack choices */
     const pShadow = this._shadow.__personalPrefs || {};
-    const curUser = typeof AUTH !== 'undefined' && AUTH.user ? AUTH.user : null;
+    /* During sign-in the server has already identified the account, but the
+       caller sets AUTH.user afterwards. The acting identity keeps the personal
+       preference diff scoped to that account instead of to everybody. */
+    const curUser = (typeof AUTH !== 'undefined' && AUTH.user) || this._acting || null;
     const canManageUsers = curUser && typeof RBAC !== 'undefined' && RBAC.has && RBAC.has(curUser, 'users.manage');
     for(const [uidKey, pVal] of Object.entries(db.personalPrefs || {})){
       if(!uidKey || !pVal || typeof pVal !== 'object') continue;
@@ -1076,7 +1179,7 @@ const SYNC = {
       this._queuedWhileInflight = true;
       return this._pushPromise || undefined;
     }
-    this._pushPromise = this._runPush();
+    this._pushPromise = this._runPush(opts);
     try{ return await this._pushPromise; }
     finally{ if(!this._inflight) this._pushPromise = null; }
   },
@@ -1095,6 +1198,19 @@ const SYNC = {
     // not atomic across tabs and does not prove account ownership or receipt.
     this._outboxBlocked = false;
     const read = this.readOutbox();
+    if(read.status==='nopersist'){
+      /* Holding is not an option here, and pretending it is turned a webview
+         into a permanently unconfirmable session that also stopped saving.
+         The honest state: the work is in this page only and must reach the
+         shared source before the page closes. */
+      this._outboxStorageFailed=false; this._outboxBlocked=false; this._unknownPushOutcome=false;
+      if(username) this._pageOwner=String(username).toLowerCase();
+      this.outbox = Object.assign({}, this.outbox, {patches, rev:this.rev, savedAt:new Date().toISOString(), username, sessionOnly:true});
+      this.state='error';
+      this.message=`${patches.length} change${patches.length===1?' is':'s are'} in this page only: this browser will not keep a copy, so nothing survives the page closing. Retry now to save them to the shared source, or sign in and save again.`;
+      this.bump();
+      return 0;
+    }
     if(read.status==='unavailable' || read.status==='invalid'){
       this._outboxStorageFailed=true;
       this._outboxBlocked=true;
@@ -1174,7 +1290,7 @@ const SYNC = {
      the cases that can actually be proven, and never converts unknown into a
      write. A box written before identifiers existed has nothing to confirm and
      is left exactly as it was. */
-  async attemptOutbox(){
+  async attemptOutbox(actor){
     const box = this.loadOutbox();
     if(!box){
       /* Nothing held: a review flag protects nothing, so it must not outlive
@@ -1191,6 +1307,11 @@ const SYNC = {
        but it should not be sent at all. */
     let currentUser = null;
     try{ currentUser = (typeof AUTH !== 'undefined' && AUTH.user && AUTH.user.username) || null; }catch(e){}
+    /* During sign-in the account has been verified by the server but AUTH.user
+       is set by the caller afterwards, so the account that just signed in is
+       passed in explicitly. Without this the check could not run at all at the
+       one moment it exists for. */
+    if(!currentUser && actor) currentUser = String(actor).toLowerCase();
     const ownedByCurrentUser = Boolean(currentUser && box.username && box.username === currentUser);
     /* Confirm only work whose fate is genuinely unknown. A box held from a
        definite refusal - or one written before identifiers existed - has
@@ -1235,6 +1356,17 @@ const SYNC = {
          was stopping later edits from being retained, which is the real cost of
          leaving it. Nothing is sent. */
       try{ if(typeof Store !== 'undefined' && Store.del) Store.del(SYNC_OUTBOX_KEY); }catch(e){}
+      /* The page is still showing the work that was just proven to be on the
+         shared source. Leaving its own diff pending would ask the person to
+         save a duplicate - and, worse, block the snapshot behind it. */
+      try{
+        const heldPatches=Array.isArray(box.patches)?box.patches:[];
+        const current=this.patches();
+        if(current.length && JSON.stringify(current)===JSON.stringify(heldPatches)){
+          this.rebase();
+          if(typeof APPX!=='undefined') APPX.dirty=false;
+        }
+      }catch(_e){}
       this.outbox = null;
       this._unknownPushOutcome = false;
       this._outboxBlocked = false;
@@ -1299,7 +1431,7 @@ const SYNC = {
     return `op-${this.rev || 0}-${index}-${hex}`.slice(0, 100);
   },
 
-  async _runPush(){
+  async _runPush(opts={}){
     if(this._inflight || this._pulling || !this.sessionToken) return;
     if(typeof REFERENCE_MASTER !== 'undefined' && (REFERENCE_MASTER.phase === 'uploading' || REFERENCE_MASTER.phase === 'loading')) return;
     const pushToken=this.sessionToken;
@@ -1307,7 +1439,7 @@ const SYNC = {
     const sentShadow = this.captureShadow();
     const rejected = [];
     const patches = this.patches();
-    if(this.unconfirmedOutbox()){
+    if(this.unconfirmedOutbox() && !(opts.resumeSave && !this.heldOutbox())){
       // A fresh opId cannot safely retry an earlier unknown outcome. Do not
       // transmit or overwrite the existing box; later edits may remain only
       // in memory and must be reported as such.
@@ -1408,7 +1540,8 @@ const SYNC = {
           const held=this.holdWork();
           this.state='error';
           this.message='The save response was incomplete; some changes may already be on the shared source. '+
-            (this._outboxBlocked ? 'Existing browser work was not replaced; current changes may be lost if this page closes.'
+            (this.sessionOnly() ? 'They are still in this page, and this browser will not keep a copy: retry now to save them.'
+              : this._outboxBlocked ? 'Existing browser work was not replaced; current changes may be lost if this page closes.'
               : held && !this._outboxStorageFailed ? 'Current changes were put in browser storage but are not confirmed.'
               : 'Browser retention is not confirmed; current changes may be lost if this page closes.');
           this._queuedWhileInflight=false;
@@ -1465,6 +1598,10 @@ const SYNC = {
       // holdWork itself also refuses to replace unreadable/unowned boxes.
       const existingHeld=this.heldOutbox();
       if(rejected.length && remaining.length && !existingHeld) this.holdWork(true);
+      /* The review exists to protect unconfirmed work. Once the save that
+         carried it is confirmed and nothing is held or pending, it protects
+         nothing and must not outlive the save and shut the next sign-in. */
+      if(!this.heldOutbox() && !this.hasPendingLocal() && !this._unknownPushOutcome) this.clearTransitionReview();
       const held = this.heldOutbox();
       this.state = rejected.length || held ? 'error' : merged ? 'merge' : 'connected';
       /* Reasons reach the operator as codes. One of them means the opposite of
@@ -1541,6 +1678,10 @@ const SYNC = {
     this._ticking = true;
     const readToken=this.sessionToken;
     try{
+      /* A resume-save is the person finishing the very work the review was
+         raised for. The chunk identifier makes an identical resend idempotent,
+         so with nothing held there is nothing to duplicate and saving is the
+         only remedy; refusing it here is what left work unsavable. */
       if(this.unconfirmedOutbox()){ this.pauseUnconfirmedSync(); return; }
       if(APPX.dirty){ await this.push(); }
       if(this.sessionToken!==readToken)return;
@@ -1735,6 +1876,11 @@ const SYNC = {
     /* A refused row is the actionable fact, even when a copy is also held: the
        person has to correct the row, not wait for a receipt. */
     if(this._refusedRows) return 'Refused — not saved';
+    /* A browser that cannot keep a copy is not a fault in the work: say what is
+       true - saving to the shared source still works, and until it does the
+       page is the only copy. */
+    if(this.sessionOnly()) return this.hasPendingLocal() ? 'Unsaved — this page only'
+      : this._unknownPushOutcome ? 'Save not confirmed — retry' : 'Session-only saving';
     if(this.heldOutbox() > 0) return 'Held on this device';
     if(this._unknownPushOutcome) return 'Save outcome unconfirmed';
     if(this.transitionReviewPending()) return 'Session work unconfirmed';
@@ -1744,6 +1890,7 @@ const SYNC = {
       saving:'Saving', merge:'Reconciled', error:'Online save unconfirmed' })[this.state] || 'Unknown';
   },
   tone(){
+    if(this.sessionOnly()) return (this.hasPendingLocal() || this._unknownPushOutcome) ? 'crit' : 'warn';
     if(this.unconfirmedOutbox()) return 'crit';
     if(this.offline()) return 'warn';
     if(this.state==='connected'||this.state==='merge') return 'ok';
@@ -1756,13 +1903,17 @@ const SYNC = {
      point of this flag is that nothing is claimed as shared until it is. */
   offline(){ try{ return typeof navigator!=='undefined' && navigator.onLine === false; }catch(e){ return false; } },
   detail(){
-    if(this.outboxReadRisk()) return 'Browser-held work cannot be checked. Do not clear browser data; contact an authorized administrator. Current changes may be lost if this page closes.';
+    if(this.outboxReadRisk()) return 'Browser-held work cannot be checked right now. Do not clear browser data; retry now. Current changes may be lost if this page closes.';
     if(this._outboxStorageFailed) return 'Browser storage failed to retain all unsaved work; it may be lost if this page closes. Shared receipt is not confirmed.';
     if(this._refusedRows) return this.message || `${this._refusedRows} change${this._refusedRows===1?'':'s'} were refused by the shared source and are not saved. Nothing was discarded; correct the row and save again.`;
-    if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page and browser data; contact an authorized administrator. Some changes may already be on the shared source.';
-    if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this browser data and contact an authorized administrator; do not assume it was saved.';
+    if(this.sessionOnly()) return (this.hasPendingLocal()
+      ? 'Changes in this page have not been confirmed by the shared source, and this browser will not keep a copy of them. '
+      : 'This browser will not keep a copy of anything, so the shared source is the only lasting record. ')
+      + 'Saving to the shared source still works: retry now, and keep the page open until the save is confirmed.';
+    if(this._unknownPushOutcome && !this.heldOutbox()) return 'The previous save outcome is unconfirmed and sync is paused. Keep this page open and retry now; if it still cannot be confirmed, save the changes again. Some may already be on the shared source.';
+    if(this.transitionReviewPending() && !this.heldOutbox()) return 'Work during a session change may not be confirmed. Keep this page open and retry now; do not assume it was saved.';
     if(this.offline()) return 'No network. Secure offline clinical access is not available; do not rely on this device to retain or sync clinical work.';
-    if(this.heldOutbox() > 0 && this.state!=='error') return 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and contact an authorized administrator; some changes may already be on the shared source.';
+    if(this.heldOutbox() > 0 && this.state!=='error') return 'Browser-held work is unconfirmed and automatic recovery is paused. Keep this browser data and retry now; some changes may already be on the shared source.';
     if(this.state==='connected') return `Revision ${this.rev} · live`;
     if(this.state==='merge') return `Revision ${this.rev} · ${this.lastMerged} field(s) reconciled`;
     if(this.state==='saving') return 'Writing to the online source';
@@ -1813,9 +1964,9 @@ const SYNC = {
 function openSyncModal(){
   const s = SYNC;
   const cls = s.tone()==='ok'?'b-ok':s.tone()==='warn'?'b-warn':s.tone()==='crit'?'b-crit':'b-neutral';
-  let body = `<div class="spread" style="margin-bottom:12px">
+  let body = `<div style="margin-bottom:12px">
       <span class="badge ${cls}">${esc(s.label())}</span>
-      <span class="small muted">${esc(s.detail())}</span></div>`;
+      <div class="small muted" style="margin-top:8px;line-height:1.5">${esc(s.detail())}</div></div>`;
   body += `<div class="sync-row"><span>Shared revision</span><b class="mono">${s.rev}</b></div>
     <div class="sync-row"><span>Round trip</span><b>${s.latency!=null? s.latency+' ms':'—'}</b></div>
     <div class="sync-row"><span>Last confirmed save</span><b>${esc((s.saved||'not yet').replace('T',' ').slice(0,19))}</b></div>
@@ -1830,7 +1981,8 @@ function openSyncModal(){
   if(s.state==='error'){
     body += `<div class="alert crit" style="margin-top:12px">${ic('alert',16)}<div><b>${esc(s.message)}</b>
       <span class="small">No shared save is claimed while the online source is unavailable. Reconnect and retry before treating a browser change as confirmed.</span></div></div>
-      <button class="btn btn-primary btn-sm" style="margin-top:10px" data-act="sync-retry">Retry now</button>`;
+      <button class="btn btn-primary btn-sm" style="margin-top:10px" data-act="sync-retry">Retry now</button>
+      ${s.hasPendingLocal()?`<button class="btn btn-ghost btn-sm" style="margin-top:10px;margin-left:8px" data-act="sync-save-now">Save this page's changes again</button>`:''}`;
   }
   openModal({title:'Shared online source', narrow:true, body,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>

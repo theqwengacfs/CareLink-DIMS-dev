@@ -165,6 +165,10 @@ const Store = (()=>{
       try{ return {ok:true, value:localStorage.getItem(k)}; }
       catch(e){ return {ok:false}; }
     },
+    // A browser can refuse writes and still allow reads (a full quota, or a
+    // policy that blocks persistence after the first probe). Ask directly
+    // instead of treating "cannot write" as "cannot know".
+    peek(k){ try{ return {ok:true, value:localStorage.getItem(k)}; }catch(e){ return {ok:false}; } },
     set(k,v){ if(durable){ try{ localStorage.setItem(k,v); return true; }catch(e){ durable=false; } } mem[k]=v; return false; },
     del(k){ if(durable){ try{ localStorage.removeItem(k); }catch(e){} } delete mem[k]; },
     bytes(){ try{ return new Blob([JSON.stringify(mem)]).size; }catch(e){ return 0; } }
@@ -660,8 +664,13 @@ const AUTH = {
       AUDIT.append({actor:u.id, action:'auth.login', entity:'user', entityId:u.id,
         detail:'Signed in — password verified on the shared online source', meta:{role:u.roleId, mustChange:this.mustChange}});
       if(typeof DB.persistState === 'function') DB.persistState(); else DB.saveLocalPrefs();
-      if(typeof SYNC !== 'undefined' && typeof SYNC.rebase === 'function') SYNC.rebase();
-      if(typeof APPX !== 'undefined') APPX.dirty = false;
+      /* Rebase and "clean" would retire changes this page still holds before
+         they were ever sent. That is only true when the sign-in itself says the
+         work is still unsaved; otherwise the snapshot it adopted is the truth,
+         and leaving the old shadow in place would invent a phantom diff. */
+      const pageWorkKept = Boolean(r && r.pageWorkAtRisk);
+      if(!pageWorkKept && typeof SYNC !== 'undefined' && typeof SYNC.rebase === 'function') SYNC.rebase();
+      if(!pageWorkKept && typeof APPX !== 'undefined') APPX.dirty = false;
     } else {
       DB.saveLocalPrefs();
     }
