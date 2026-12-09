@@ -1260,7 +1260,10 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
-    { tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+        { tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'Where the work waits, an honest forecast, and a blind copy that stays blind',
+      notes:'W6 performance index: timeliness, completion and capture, each with its definition, denominator and record count. It holds no per-person field and no combined score, and the suite checks that mechanically. W17 budget projection: burn rate and month end from recorded spend, refusing to project under three elapsed days or with no registered amount. W16 inbox: To, CC and BCC stored apart, so a CC cannot read what a BCC was sent; attachments by reference, read through the document store. 98 checks.'},
+{ tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       notes:'Completeness is checked per condition, attributed to the record that should hold the value and never scored against a person; caregivers can write attributed notes on the area register; the clinical review queue is ordered by submission with only the oldest actionable.'},
     { tag:'v6.11.12', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       notes:'Hospital attendance is reported only from records that prove a visit; a clinic date (TCA) is recorded once and read by every desk; caregiver reminders are built from those dates and never invented.'},

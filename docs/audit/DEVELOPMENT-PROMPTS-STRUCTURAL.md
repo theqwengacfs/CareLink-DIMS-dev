@@ -211,6 +211,7 @@ undisturbed.
 | 2 | W3 attendance report · W4 TCA tagging · W5 visit reminders | v6.11.12 | **implemented**, 59 checks, `test:all` EXIT=0 |
 | 3 | W10 completeness rules · W11 caregiver notes · W13 review queue | v6.11.13 | **implemented**, 64 checks, `test:all` EXIT=0 |
 | 3b | W9 home-visit medicine list · W12 12-month repeat | — | **held**: W9 on Q5, W12 on Q3 |
+| 4 | W6 performance index · W16 inbox as mail · W17 budget projection | v6.11.14 | **implemented**, 104 checks, `test:all` EXIT=0 |
 
 Batch 3 keeps the guards the prompts implied. W10 reports where a record waits and
 who should have captured it; it never scores a person and never blocks a record.
@@ -222,3 +223,21 @@ the report.
 The two remaining capture items are held rather than guessed: W9 needs the agreed
 home-visit medicine list (Q5), and W12's classification rule is already fixed in
 `CARE_RULES.classify` but the repeat boundary is unsigned (Q3).
+
+**Portion 2 is now closed** — W6 was waiting on W10's completeness data, which
+batch 3 delivered. Portion 5 (W16) and portion 6 (W17) joined it in batch 4
+because all three rest on one rule: a figure that cannot be computed is absent
+with its reason, never a zero.
+
+W6 needed a guard that outlives the release, so it is enforced rather than
+documented. The index has no per-person field, no combined score, and no account
+id anywhere in its output; `PERFORMANCE_INDEX.scoringViolations()` walks the
+payload for forbidden keys, and the suite plants a score to prove the checker
+works. This is the W6 caution applied literally: it reports where work waits and
+never scores staff.
+
+W17 refuses to project under three elapsed days, with no registered amount, or
+for a period that has not started — and a closed period is reported as a
+recorded total rather than dressed up as a projection. W16 stores BCC apart from
+To and CC, so a CC recipient is told how many recipients are hidden and never
+who; an administrator is granted no read access by role.

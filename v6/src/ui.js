@@ -133,6 +133,7 @@ function navModel(user){
       { id:'attention', label:'Requiring attention', icon:'alert', show:isFieldOrClinical && user.roleId!=='me' && user.roleId!=='chief', count:s.openConcerns, tone:'crit' },
       { id:'dualcheck', label:'Admin / Intl Co-Work Lock', icon:'shield', show:showDualCheck },
       { id:'messages', label:'Messages & chat', icon:'send', show:canMsg },
+      { id:'mail', label:'Inbox & mail', icon:'send', show:canMsg },
       { id:'drafts', label:'Workspace drafts', icon:'file', show:!((role.scope||{}).readOnly), count:typeof WORKSPACE_DRAFTS!=='undefined'?WORKSPACE_DRAFTS.countFor(user):0 },
       { id:'calendar', label:'Calendar', icon:'calendar', show:true },
       { id:'leave', label:'Leave & off-days', icon:'calendar', show:!isStaffOps && !isExternal },
@@ -191,7 +192,8 @@ function navModel(user){
         show:has('report.targets.view')||has('report.targets.manage')||(typeof ACCESS!=='undefined' && ACCESS.targetLevels(user).length>0) },
       { id:'conditions', label:'Condition register', icon:'clipboard', show:has('condition.aggregate')||has('condition.sensitive') },
       { id:'donor', label:'Donor summary', icon:'heart', show:has('report.executive')||has('report.patient_figures')||has('media.publish') },
-      { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') }
+      { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') },
+      { id:'performance', label:'Performance index — where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
     ]},
     { label:'Finance & procurement', show:has('finance.view')||has('procurement.view')||has('admin.ops'), items:[
       { id:'adminops', label:'Admin ops & 9th statutory', icon:'calendar', show:has('admin.ops')||has('finance.view') },
@@ -288,7 +290,7 @@ function navModel(user){
     visitplan:['visit.create','pdca.create'], forms:['form.view'], pdca:['pdca.create','pdca.review'],
     households:['household.view'], repeat:['pmi.check'], cccdesk:['ccc.desk'], govdashboard:['gov.oversight'],
     teams:['team.view'], clinicalmcm:['clinical.mcm'], intlmedical:['intl.medical'], pharmacy:['pharmacy.view'],
-    tbcare:['tb.view'], careplans:['careplan.view'], reviewqueue:['pdca.review','clinical.mcm','pdca.create'], requests:['hosp.request.create','hosp.request.review'],
+    tbcare:['tb.view'], careplans:['careplan.view'], reviewqueue:['pdca.review','clinical.mcm','pdca.create'], mail:['message.use'], performance:['report.executive','report.departmental','clinical.mcm','cost.view'], requests:['hosp.request.create','hosp.request.review'],
     liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], appointments:['hosp.request.create','hosp.request.review','hosp.visit.record','patient.list'], urgent:['urgent.view'], care:['care.view'],
     'care-incidents':['care.incident'], reports:['report.patient_days','report.patient_figures','report.expenditure','report.executive','report.departmental'],
     referral:['report.referral'], archive:['report.executive','report.patient_figures'], targets:['report.targets.view','report.targets.manage'],

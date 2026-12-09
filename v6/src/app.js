@@ -1051,6 +1051,9 @@ function contentFor(view, params, user, options = {}){
         return renderRequests(user,params);
       case 'reviewqueue': return (RBAC.has(user,'pdca.review')||RBAC.has(user,'clinical.mcm')||RBAC.has(user,'intl.medical')||RBAC.has(user,'pdca.create'))
         ? renderReviewQueue(user) : deniedPanel('pdca.review');
+      case 'mail': return RBAC.has(user,'message.use') ? renderMail(user) : deniedPanel('message.use');
+      case 'performance': return (RBAC.has(user,'report.executive')||RBAC.has(user,'report.departmental')||RBAC.has(user,'clinical.mcm')||RBAC.has(user,'cost.view'))
+        ? renderPerformanceIndex(user) : deniedPanel('report.executive');
       case 'appointments': return (RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')||RBAC.has(user,'hosp.visit.record')||RBAC.has(user,'patient.list'))
         ? renderAppointments(user) : deniedPanel('hosp.request.review');
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
@@ -2611,6 +2614,29 @@ const ACTIONS = {
   'open-hosp-followup':(d)=>{ HOSP_FOLLOWUP.openModal(d.id, AUTH.user); },
   'open-tca':(d)=>{ CLINIC_APPT_UI.openModal(d.id); },
   'open-note':(d)=>{ CARE_NOTES.openModal(d.id); },
+  'perf-ledger':()=>{
+    if(typeof PERFORMANCE_INDEX==='undefined') return;
+    const rows = PERFORMANCE_INDEX.ledgerOf(AUTH.user,{});
+    modal({ title:'Performance index — method ledger',
+      body:`<p class="small muted" style="margin-top:0">Every figure on the index, with its definition, its denominator and the number of records behind it. This is the whole method; there is no other formula anywhere in the code.</p>
+        ${table([
+          {label:'Metric',render:r=>`<b class="small">${esc(r.metric)}</b>${r.available?'':'<span class="xs" style="display:block;color:#92400e">not computable: '+esc(r.reason||'')+'</span>'}`},
+          {label:'Value',cls:'num',render:r=>r.available?`<span class="mono">${esc(String(r.value))}</span>`:'<span class="xs muted">—</span>'},
+          {label:'Counted from',render:r=>`<span class="xs">${esc(r.denominator)} · ${r.n} in view</span>`},
+          {label:'Definition',render:r=>`<span class="xs">${esc(r.definition)}</span>`},
+          {label:'Cannot see',render:r=>`<span class="xs" style="color:#92400e">${esc(r.caution)}</span>`}
+        ], rows, {compact:true})}
+        <div class="alert info" style="margin-top:12px"><div><b>No score exists</b><span class="small">${esc(PERFORMANCE_INDEX.forbidScoring().statement)}</span></div></div>`,
+      footer:`${button('close-modal','Close')}` });
+  },
+  'budget-export':()=>{
+    if(typeof BUDGET_FORECAST==='undefined') return;
+    const f = BUDGET_FORECAST.build(AUTH.user,{countyId:AUTH.user.countyId, period:todayISO().slice(0,7)});
+    if(!f.ok){ toast(f.msg,'warn'); return; }
+    const head = ['line','budget','paid','committed','daily_rate','projected','variance','elapsed_days','days_in_month','projection_available','reason'];
+    const csv = [head.join(',')].concat(f.rows.map(r=>[r.line,r.budget,r.paid,r.committed,r.dailyRate??'',r.projected??'',r.variance??'',r.elapsedDays??'',r.daysInMonth??'',r.projectionAvailable?'yes':'no',JSON.stringify(r.reason||'')].join(','))).join('\n');
+    downloadText(`budget-projection-${f.countyId}-${f.period}.csv`, csv);
+  },
   /* The queue page's primary button is the same review the report list opens —
      one report modal, not a second path with its own rules. */
   'mcm-review':(d)=>{

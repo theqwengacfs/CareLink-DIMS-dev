@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.13 |
+| Application | CareLink DIMS v6.11.14 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-12-09 |
 | Database schema | 6 |
@@ -13,6 +13,79 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.14 — batch 4: where the work waits, an honest forecast, mail
+
+Portion 2 closes here. W6 was held because it needed W10's data completeness;
+batch 3 delivered that, so the director's index can now be built on a real
+scanner instead of a second one. Portion 6 (W17) and portion 5 (W16) are single
+items and independent of the clinical chain, so the three travel together.
+
+They share one rule, which is why they are one batch: **a figure that cannot be
+computed is absent with its reason, never a zero.** An empty register is not a
+good month. An unprojectable line is not on budget. A message with no visible
+recipients is not confidential — it is broken.
+
+### W6 — performance index, built so it cannot score a person
+
+The prompt asked for efficiency, timeliness and completion "per team and per
+ministry area". Built literally that is a staff scoreboard, and a scoreboard
+against a thin register punishes everyone at once. So the index measures
+queues, records and steps instead, and three properties are enforced rather
+than promised:
+
+- **No per-person field exists.** No account id appears anywhere in the output,
+  and the suite asserts that against every user in the database.
+- **No combined score exists.** The area table carries a literal
+  "not computed, by design" column, because adding a queue age to a cycle count
+  would produce a number nobody could defend in a meeting.
+- **An unavailable figure is null with its reason**, never zero. A zero reads as
+  "all clear", which is the opposite of "the register cannot answer this".
+
+`scoringViolations()` walks the payload for forbidden keys and the test plants a
+score to prove the checker works. Capture findings are read from `DQ_RULES`
+rather than recomputed — one definition of a gap.
+
+### W17 — budget projection that refuses when it cannot be defended
+
+`special_budgets.js` deliberately does not forecast; that is right for a ledger
+and useless in week three of a month. The projection composes from the county
+administrator's own `budgets` register, sums spend from the same transaction
+records the ledger uses, and refuses in three cases: fewer than three elapsed
+days, no registered amount for the line, or a period that has not started.
+Every projection states its elapsed days, its daily rate, its month length and
+how much is left to spend per remaining day. The one-way / two-way transport
+distinction is a declared reading with a warning when the wrong declaration
+would overstate.
+
+The suite caught one real defect here: a reader with no finance capability was
+being handed an **empty** projection, which reads as a county that has
+registered nothing. It is now a capability refusal.
+
+### W16 — mail, where a blind copy stays blind
+
+`bcc` is stored apart from `to` and `cc` and filtered on every read, because if a
+blind recipient is in the stored `to` list then any CC can reveal them. A CC
+recipient sees "1 recipient is hidden from you" rather than a silently trimmed
+list; a blind recipient sees only themselves; nobody unaddressed sees the
+message at all, **including an administrator**, since administering mail is not
+reading it. The visible recipient list is computed before send. Attachments are
+references, opened through the document store's own patient scoping — a pointer
+is not a permission.
+
+The suite caught a second real defect: an address on two lists was dropped from
+both and reported twice. Resolution is now decided once per address, most
+hidden list wins, with the override reported.
+
+### Verification
+
+`npm run test:all` **EXIT=0**; `v6118-index-budget-and-mail.js` **98 checks**;
+version audit 16/16 at 6.11.14; bundle rebuilt.
+
+Also seeded: November 2026 budget lines for both counties, labelled
+`synthetic:true`, because the current-month register held nothing and the
+projection had nothing to compose against. October keeps its single closed
+version.
 
 ## v6.11.13 — batch 3: completeness, caregiver notes, review queue
 

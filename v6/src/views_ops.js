@@ -268,7 +268,8 @@ function renderBudget(user){
       {label:'Set by',render:b=>`<span class="small">${esc(userName(b.setBy).replace(/^Demo - /,''))}</span>`}
     ], rows),
     {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'})
-  + (typeof SPECIAL_BUDGETS!=='undefined' ? SPECIAL_BUDGETS_UI.section(user) : '');
+  + (typeof SPECIAL_BUDGETS!=='undefined' ? SPECIAL_BUDGETS_UI.section(user) : '')
+  + (typeof BUDGET_FORECAST!=='undefined' ? `<div style="margin-top:16px">${BUDGET_FORECAST.panel(user, {countyId:user.countyId, period:todayISO().slice(0,7)})}</div>` : '');
 }
 
 const SPECIAL_BUDGETS_UI = {
@@ -1047,4 +1048,25 @@ function renderReviewQueue(user){
       <span class="small">Everything waiting is visible with its position and its age. A report behind the head can be opened only after the head is released with a recorded reason — a safety valve, not a shortcut. A safeguarding note is surfaced separately and never moves anyone up this queue.</span>
     </div></div>`
   + REVIEW_QUEUE.panel(user);
+}
+
+/* W6 — the director's index. Reads as a statement about queues, records and
+   steps; there is no per-person figure in it by construction. */
+function renderPerformanceIndex(user){
+  if(typeof PERFORMANCE_INDEX==='undefined') return deniedPanel('report.executive');
+  const mayView = RBAC.has(user,'report.executive') || RBAC.has(user,'report.departmental') || RBAC.has(user,'clinical.mcm') || RBAC.has(user,'cost.view');
+  if(!mayView) return deniedPanel('report.executive');
+  return pageHead('Performance index — where the work waits',
+    'Timeliness, completion and capture, per ministry area and per team. Every figure carries its definition and its denominator; nothing here ranks a person.',
+    `<button class="btn btn-sm btn-ghost" data-act="perf-ledger">${ic('file',14)} Method ledger</button>`)
+    + PERFORMANCE_INDEX.panel(user);
+}
+
+/* W16 — the inbox as a mail handler. */
+function renderMail(user){
+  if(typeof MAIL==='undefined') return deniedPanel('message.use');
+  return pageHead('Inbox',
+    'Mail with To, CC and BCC handled separately, threads, and attachments by reference. A CC cannot read what a BCC was sent.',
+    `<button class="btn btn-sm btn-primary" data-act="compose-message">${ic('plus',14)} Compose</button>`)
+    + MAIL.panel(user);
 }
