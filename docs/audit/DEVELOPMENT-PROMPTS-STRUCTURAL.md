@@ -283,3 +283,41 @@ returns `repeat` at exactly twelve months inclusive, `returning` one day past,
 and clamps a 29-February anniversary to 28 February; `renderRepeatCheck` already
 renders it. Only the programme *default* length (Q3) is open, which is a
 decision, not code. It is recorded as satisfied rather than rebuilt.
+
+---
+
+## Status at v6.11.16 — what is still open from the 25 prompts
+
+Fourteen of the seventeen work items are built. Three are open, and **all three
+are held on a decision or a missing programme, not on work.**
+
+| Open item | Prompt | Why it is still open | What it needs |
+|---|---|---|---|
+| **W18** Android + Windows + web | 8 | The Capacitor Android project exists and is contained; web is the live target. The Windows installer, code signing and update channel do not exist — they need a signing identity and a release channel, which is procurement, not code. | A Windows code-signing certificate, and a decision on the update channel |
+| **W19** offline sign-in key | 17 ≡ 18 ≡ 24 | Design only, deliberately. The team's own safety register pauses it: a key that unlocks an *encrypted* local store is safe; a key that unlocks a *plaintext* one is a liability. Building it before the vault would create the exact risk the register guards against. | The encrypted scoped vault |
+| **Prompt 1** donor confidentiality | 1 | Partly built, honestly partial. `api/public-statistics.mjs` enforces a floor of five people with complementary suppression and has its own tests. But the **donor report** (`views_ops.js` → `renderDonor`) applies no small-cell suppression, and its own text states "no patient is identifiable" while enforcing no threshold. **That is a defect against Q1, not a finished item.** | **Q1**: the aggregate threshold, what may never be shared, and the Kenyan-law basis to cite |
+
+### Defects found while writing this status
+
+- **Donor report vs Q1 (open).** The donor summary aggregates but does not
+  suppress. It renders whatever the reader's scope holds, so a reader scoped to
+  one ministry area gets a single 286-patient cell — a number describing a small,
+  identifiable community. The report's limitation paragraph claims otherwise.
+  This is the one place among the fourteen built items where the page says more
+  than the code does.
+- **Identification section (fixed, `f046c64`).** The evidence bundle filtered
+  documents on `classification || type || kind`, which short-circuits at the
+  first truthy value; a `ccc_card` classified `hospital` was never matched, and
+  the section reported "absent — no ID-card or clinic-card copy is attached" for
+  patients whose card was in the register. Now checked across 60 of 60
+  card-holding patients.
+
+### Questions still unanswered — none of them guessed
+
+Q1 donor disclosure rule · Q3 programme default cycle length · Q4 official TB
+regimen lengths · Q5 home-visit medicine set beyond Septrin and Pyridoxine.
+
+Q2 is answered in practice: `CLINIC_APPT.TYPES` carries MOPC, SOPC, POPC and
+GOPC alongside physiotherapy, specialist review, referral and home recovery, and
+the four clinics the prompts named are confirmed inside it. Q6 is answered by the
+installation — KV and Redis, no object store, no scanner.
