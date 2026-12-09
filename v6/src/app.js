@@ -90,6 +90,9 @@ const DEMO_PREVIEW = {
   },
   switchRole(userId){
     if(!this.active) return false;
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()){
+      toast('Finish the open form','Submit it or deliberately close it before switching roles.','warn'); return false;
+    }
     const user=(DB.db.users||[]).find(u=>u.id===userId&&u.demo===true&&u.status==='active');
     if(!user) return false;
     AUTH.user=user; AUTH.session={started:todayISO(),last:Date.now(),token:'local-read-only-demo'};
@@ -150,7 +153,7 @@ const SESSION = {
     const idle = this.idleSeconds();
     /* One expiry at a time: the inactivity sign-out now saves first, and the
        timer keeps ticking while it does. */
-    if(this.shouldEnd(idle)){ this._expiring=true; return this.expire('inactivity'); }
+    if(this.shouldEnd(idle)) return this.expire('inactivity');
     if(this.shouldWarn(idle)) this.warn();
   },
   warn(){
@@ -191,35 +194,51 @@ const SESSION = {
       }
     }finally{ this._beating = false; }
   },
-  serverExpired(reason){ this.expire(reason || 'server'); },
-  async expire(reason){
-    if(!AUTH.user) return;
-    /* Inactivity is a local decision taken while the session is still valid,
-       so it gets the same promise as the Sign out button: save first, then
-       leave. A server-ended or superseded session cannot be saved here (the
-       token is already gone) - that work is held by the 401 handler instead. */
-    if(reason==='inactivity' && AUTH.online && typeof SYNC!=='undefined' && typeof SYNC.settleBeforeLeaving==='function'){
-      try{ await SYNC.settleBeforeLeaving({timeoutMs:6000}); }catch(_e){}
+  serverExpired(reason, opts={}){ return this.expire(reason || 'server', opts); },
+  async expire(reason, opts={}){
+    if(this._expiring || !AUTH.user) return;
+    this._expiring=true;
+    const expiredUser=AUTH.user, expiredSession=AUTH.session;
+    try{
+    const formAtRisk=typeof unsubmittedFormPending==='function' && unsubmittedFormPending();
+    /* Try the same host save and control before the local inactivity deadline.
+       The host can already have expired/revoked the token or be unreachable;
+       never claim those involuntary endings saved anything. */
+    if(reason==='inactivity' && AUTH.online && typeof SYNC!=='undefined'){
+      try{
+        const saved=await settleThenLeave({timeoutMs:6000});
+        if(saved.ok && AUTH.user===expiredUser && AUTH.session===expiredSession && SYNC.sessionToken) await SYNC.logout();
+      }catch(_e){}
     }
-    // Mark pending workspace work before logout/audit writes change the dirty
-    // state. The session still ends; this memory-only guard prevents the next
-    // sign-in from replacing the current in-memory work in this tab.
+    /* A delayed inactivity save must not close a replacement session. The
+       original account may have been signed out while the network was slow. */
+    if(AUTH.user!==expiredUser || AUTH.session!==expiredSession) return;
+    /* If a security expiry must close the workspace, preserve pending work
+       before removing its identity. Retention is best effort, not guaranteed. */
+    if(typeof SYNC!=='undefined' && SYNC._inflight && !opts.firstPushRejected){ SYNC._unknownPushOutcome=true; SYNC.markTransitionReview(); }
     const transitionRisk=typeof SYNC!=='undefined' && typeof SYNC.protectSessionTransition==='function' && SYNC.protectSessionTransition();
+    if(transitionRisk && typeof SYNC!=='undefined'){
+      try{ SYNC.holdWork(); }catch(_e){}
+    }
     const who = AUTH.user.id;
     const hosted=Boolean(AUTH.online);
     try{
-      AUDIT.append({actor:who,action:'session.expired',entity:'session',entityId:who,
-        detail: reason==='inactivity' ? 'Ended after 900 seconds without activity'
-          : reason==='superseded' ? 'Ended because this account signed in on another browser'
-          : 'Ended because the host session expired'});
-      if(!hosted)DB.save();
+      /* A local row after a hosted token expires is not a server audit, and
+         would create a phantom unsent patch during the next sign-in. */
+      if(!hosted){
+        AUDIT.append({actor:who,action:'session.expired',entity:'session',entityId:who,
+          detail: reason==='inactivity' ? 'Ended after 900 seconds without activity'
+            : reason==='superseded' ? 'Ended because this account signed in on another browser'
+            : 'Ended because the host session expired'});
+        DB.save();
+      }
     }catch(e){}
     this.stop();
     closeAllModals(true);
     const box=$('#idleWarn'); if(box) box.remove();
     /* The host has already ended this session (that is why we are here), so do not
        post a second sign-out; just forget the token locally. */
-    if(typeof SYNC!=='undefined') SYNC.storeToken(null);
+    if(typeof SYNC!=='undefined' && !(SYNC.unopenedLoginPending && SYNC.unopenedLoginPending() && !SYNC.sessionToken)) SYNC.storeToken(null);
     AI.history = [];
     try{ sessionStorage.removeItem('carelink.lastUser'); }catch(e){}
     AUTH.logout({persist:!hosted});
@@ -227,12 +246,14 @@ const SESSION = {
     try{ history.replaceState(null,'',location.pathname+'#/'); }catch(e){}
     render();
     toast(reason==='superseded' ? 'Signed in elsewhere' : 'Signed out',
-      transitionRisk
-        ? 'The session ended before some work could be confirmed. It stays in this browser; sign in as the same account to finish saving it.'
+      formAtRisk
+        ? 'The session ended with an unfinished form. Its entries were not submitted and may not have been retained; sign in and check the affected records.'
+        : transitionRisk
+        ? 'The session ended before some work could be confirmed. A browser copy was attempted but is not guaranteed; sign in as the same account to check it.'
         : reason==='superseded'
           ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
           : 'Your session ended. Sign in again to continue.', 'warn');
-    this._expiring=false;
+    }finally{ this._expiring=false; }
   }
 };
 
@@ -242,13 +263,14 @@ const SESSION = {
    the idle window and still refuses an expired token. */
 async function tryResumeSession(){
   if(typeof SYNC==='undefined' || !SYNC.available()) return false;
+  /* A token retained solely to retry release was never an open workspace. */
+  if(SYNC.unopenedLoginPending && SYNC.unopenedLoginPending()) return false;
   /* A review flag protects work, it does not own the browser. Settle it when it
      protects nothing; when it does protect work, the sign-in screen offers the
-     person the two honest ways forward (finish their own save, or hand the
-     device over) rather than closing the tab for the whole clinic. */
+     owner a way to check it without replacing the pending page. */
   if(SYNC.transitionReviewPending() && !SYNC.resolveStaleTransition()){
     SYNC.state='error';
-    SYNC.message='Session resume is paused because this page still holds work the shared source has not confirmed. Sign in to finish saving it, or hand this device over.';
+    SYNC.message='Session resume is paused because this page still holds work the shared source has not confirmed. Sign in as its owner to check it; nothing will be discarded.';
     SYNC.bump();
     return false;
   }
@@ -256,27 +278,68 @@ async function tryResumeSession(){
   if(!SYNC.sessionToken) return false;
   let uname = null;
   try{ uname = sessionStorage.getItem('carelink.lastUser'); }catch(e){}
-  if(!uname){
-    SYNC.storeToken(null);
+  const resumeToken=SYNC.sessionToken;
+  /* A saved token is not an opened workspace. Mark it before the first await,
+     so concurrent retry/poll/file paths cannot use it while whoami or the
+     scoped read is outstanding. A reload during this interval may only retry
+     release, never silently resume the half-verified token. */
+  SYNC.beginUnopenedLogin(resumeToken);
+  const rejectIdentity=async()=>{
+    try{ sessionStorage.removeItem('carelink.lastUser'); }catch(_e){}
+    if(SYNC.sessionToken===resumeToken) await SYNC.abandonUnopenedLogin(resumeToken);
+    SYNC.state='error'; SYNC.message='The saved tab identity did not match the authenticated session. No workspace was opened; sign in again while connected.'; SYNC.bump();
+    return false;
+  };
+  if(!uname) return rejectIdentity();
+  /* A browser-stored username is not evidence of the token's principal. Ask
+     the host before adopting state, and bind the resulting user to its ID. */
+  let who=null;
+  if(APPX.host) try{ who=await SYNC._json('api/session/whoami',{openingRequest:true,preserveTokenOn401:true,timeoutMs:8000}); }catch(_e){}
+  if(SYNC.sessionToken!==resumeToken) return false;
+  if(!who || !who.ok){
+    if(who && who.status===401){ SYNC.storeToken(null); try{sessionStorage.removeItem('carelink.lastUser');}catch(_e){} }
+    else {
+      const released=await SYNC.abandonUnopenedLogin(resumeToken);
+      SYNC.state='error'; SYNC.message='The online session could not be verified. No workspace was opened; retry while connected.'+
+        (released?'':' The online session release is unconfirmed and will be retried before sign-in.'); SYNC.bump();
+    }
     return false;
   }
-  if(!APPX.host) return false;
-  const ok = await SYNC.pullFull();
+  const principal=who.body && who.body.ok===true && who.body.session;
+  if(!principal || typeof principal.username!=='string' || !principal.username ||
+     typeof principal.userId!=='string' || !principal.userId || typeof principal.roleId!=='string' || !principal.roleId ||
+     principal.username.toLowerCase()!==String(uname).toLowerCase()) return rejectIdentity();
+  const ok = await SYNC.pullFull({openingWorkspace:true});
+  if(SYNC.sessionToken!==resumeToken) return false;
   if(!ok){
-    if(!SYNC.sessionToken){ try{ sessionStorage.removeItem('carelink.lastUser'); }catch(e){} }
+    const released=await SYNC.abandonUnopenedLogin(resumeToken);
+    SYNC.state='error'; SYNC.message='The current scoped workspace could not be loaded. No workspace was opened; retry while connected.'+
+      (released?'':' The online session release is unconfirmed and will be retried before sign-in.'); SYNC.bump();
     return false;
   }
-  const lower = uname.toLowerCase();
-  const u = (DB.db.users||[]).find(x=>String(x.username).toLowerCase()===lower)
-    || ((lower==='system.admin' || lower==='chief.admin') ? (DB.db.users||[]).find(x=>x && x.roleId==='chief') : null);
-  if(!u){
-    SYNC.storeToken(null);
-    try{ sessionStorage.removeItem('carelink.lastUser'); }catch(e){}
+  let u = (DB.db.users||[]).find(x=>x && String(x.username||'').toLowerCase()===principal.username.toLowerCase());
+  if(!SYNC.scopedIdentityMatches(principal)) return rejectIdentity();
+  if(!u && who.body.user && SYNC.sessionIdentityMatches(principal,who.body.user)){
+    /* The host can identify a migrated credential-only account even if the
+       scoped staff directory has no row. Do not manufacture a user from the
+       tab's saved username; use only the authenticated host response. */
+    u=Object.assign({},who.body.user);
+    DB.db.users=Array.isArray(DB.db.users)?DB.db.users:[]; DB.db.users.unshift(u);
+  }
+  if(!u || !SYNC.sessionIdentityMatches(principal,u)) return rejectIdentity();
+  if(!SYNC.finishUnopenedLogin(resumeToken)){
+    await SYNC.abandonUnopenedLogin(resumeToken);
+    SYNC.state='error'; SYNC.message='The session could not be safely resumed in this tab. No workspace was opened; retry while connected.'; SYNC.bump();
     return false;
   }
   AUTH.user = u; AUTH.online = true;
+  if(DB.db && DB.db.meta) DB.db.meta.snapshotOwner=principal.username.toLowerCase();
+  /* Record the verified owner for later in-page recovery. The scoped pull
+     rebased before AUTH.user was available and could not record that ID. */
+  if(typeof SYNC.rebase==='function') SYNC.rebase();
   AUTH.mustChange = Boolean(u.mustChange || u.mustChangePassword);
   AUTH.session = {started:todayISO(), last:Date.now(), token:'resumed', mustChange:AUTH.mustChange};
+  try{if(typeof HOSTED_REFERRALS!=='undefined')void HOSTED_REFERRALS.watchSession();}catch(_e){}
   APPX.screen = 'app';
   if(!AUTH.mustChange){
     SESSION.start();
@@ -288,6 +351,25 @@ async function tryResumeSession(){
 function releaseSessionOnPageHide(event){
   if(event && event.persisted) return;
   if(typeof SYNC!=='undefined' && AUTH.user) SYNC.releaseOnExit();
+}
+
+/* Capacitor's Back event follows the same guarded sheet and history paths as
+   the web controls. It must never dismiss a lower sheet or navigate through
+   an unfinished form just because an Android gesture was used. */
+function handleNativeBack(){
+  try{
+    if(typeof modalStack!=='undefined' && modalStack.length){ closeModal(); return; }
+    const dialog=document.querySelector('.modal-back:not(.is-closing), .modal-backdrop, .dialog-backdrop, [role="dialog"]');
+    if(dialog){
+      const close=dialog.querySelector('[data-act="close-modal"], [data-act="modal-close"], .modal-close, [data-act="close"], .btn-close');
+      if(close && typeof close.click==='function') close.click();
+      return;
+    }
+    if(formNavigationBlocked()) return;
+    if(typeof NAVH!=='undefined' && NAVH.canBack && NAVH.canBack()){ NAVH.back(); return; }
+    const app=window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if(app && typeof app.minimizeApp==='function') app.minimizeApp();
+  }catch(_e){}
 }
 
 let _booted = false;
@@ -304,10 +386,22 @@ async function boot(){
      BEFORE the first render() or network probe so clicking Sign-In or
      submitting a form works immediately even while /api/health is loading. */
   AUTH.listeners.push(()=>render());
-  window.addEventListener('hashchange', ()=>{ parseHash(); render(); const land=landingTarget(APPX.view); if(AUTH.user){ if(land) revealLanding(land); revealWorkspace(APPX.view, land); } });
-  // pagehide also fires when the browser puts a page in the back/forward
-  // cache. Do not revoke a session on a preserved page. Other exits are
-  // best-effort only; browsers may never deliver a close callback.
+  window.addEventListener('hashchange', ()=>{
+    if(formNavigationBlocked()){
+      const q=Object.keys(APPX.params||{}).length ? '?'+Object.entries(APPX.params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&') : '';
+      try{ history.replaceState(history.state,'',`#/${APPX.view}${q}`); }catch(_e){}
+      return;
+    }
+    parseHash(); render(); const land=landingTarget(APPX.view); if(AUTH.user){ if(land) revealLanding(land); revealWorkspace(APPX.view, land); }
+  });
+  // Reload/close cannot await an online save. Warn while work is outstanding;
+  // pagehide only attempts local retention and never pretends it signed out.
+  window.addEventListener('beforeunload', e=>{
+    if(!AUTH.user) return;
+    const openForm=typeof unsubmittedFormPending==='function' && unsubmittedFormPending();
+    const syncRisk=AUTH.online && typeof SYNC!=='undefined' && (SYNC.transitionWorkAtRisk() || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal());
+    if(openForm || syncRisk){ e.preventDefault(); e.returnValue=''; }
+  });
   window.addEventListener('pagehide', releaseSessionOnPageHide);
   document.addEventListener('visibilitychange', ()=>{
     if(document.visibilityState!=='hidden') return;
@@ -366,26 +460,7 @@ async function boot(){
 
   /* Native Android Hardware Back Button / Gesture Navigation Integration */
   if(typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App){
-    try{
-      window.Capacitor.Plugins.App.addListener('backButton', ()=>{
-        try{
-          const activeModal = document.querySelector('.modal-backdrop, .dialog-backdrop, [role="dialog"]');
-          if(activeModal){
-            const closeBtn = activeModal.querySelector('.modal-close, [data-act="close"], .btn-close');
-            if(closeBtn && typeof closeBtn.click === 'function'){
-              closeBtn.click();
-              return;
-            }
-          }
-          if(typeof NAVH !== 'undefined' && NAVH.canGoBack && NAVH.canGoBack()){
-            NAVH.pop();
-            render();
-            return;
-          }
-          window.Capacitor.Plugins.App.minimizeApp();
-        }catch(_e){}
-      });
-    }catch(_e){}
+    try{ window.Capacitor.Plugins.App.addListener('backButton', handleNativeBack); }catch(_e){}
   }
 
   /* Respect explicit #/setup, #/onboard, #/login or #/architecture deep links at 0 ms */
@@ -442,13 +517,23 @@ function viewTransitionAllowed(){
     return calm !== 'on';
   }catch(e){ return false; }
 }
+function formNavigationBlocked(){
+  if(AUTH.user && typeof unsubmittedFormPending==='function' && unsubmittedFormPending()){
+    toast('Finish the open form','Submit it or deliberately close it before changing pages.','warn');
+    return true;
+  }
+  return false;
+}
 function go(view, params={}){
+  if(formNavigationBlocked()) return false;
   const sameView = APPX.view === view;
   // Capture this before an asynchronous view-transition callback runs. A
   // temporarily expanded rail stays open across routes until workspace scroll.
   const keepPaneOpen = typeof NAVP!=='undefined' && !NAVP.narrow() &&
     (NAVP._keepOpenOnNavigation || NAVP._tempOpen);
-  if(!sameView && viewTransitionAllowed()){
+  /* History movement needs a synchronous result: a delayed transition could
+     otherwise advance the history index after a new form blocks the repaint. */
+  if(!sameView && !(typeof NAVH!=='undefined' && NAVH._moving) && viewTransitionAllowed()){
     try{
       const root = document.documentElement;
       if(root && root.setAttribute) root.setAttribute('data-view-transition','on');
@@ -457,12 +542,14 @@ function go(view, params={}){
       if(t && t.finished && typeof t.finished.then==='function') t.finished.then(mark, mark);
       else if(t && t.updateCallbackDone && typeof t.updateCallbackDone.then==='function') t.updateCallbackDone.then(mark, mark);
       else mark();
-      return;
+      return true;
     }catch(e){ /* fall through to the ordinary render */ }
   }
-  goRender(view, params, keepPaneOpen);
+  return goRender(view, params, keepPaneOpen);
 }
 function goRender(view, params={}, keepPaneOpen=false){
+  /* The view-transition callback can run after the user starts another form. */
+  if(formNavigationBlocked()) return false;
   APPX.view = view; APPX.params = params;
   if(typeof NAVP!=='undefined'){
     // Programmatic page reveal and route changes must not end a held expansion.
@@ -472,10 +559,11 @@ function goRender(view, params={}, keepPaneOpen=false){
   if(typeof SILENT_OVERRIDE!=='undefined' && SILENT_OVERRIDE.isActive()) SILENT_OVERRIDE.recordView(view);
   const q = Object.keys(params).length? '?'+Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&'):'';
   const target = `#/${view}${q}`;
+  /* Store the destination's index, not the index of the page being left. */
+  NAVH.push(view, params);
   if(AUTH.user) NAVH.mirror(target);
   else { try{ if(location.hash !== target) history.replaceState(null,'',target); } catch(e){} }
   APPX.navOpen=false;
-  NAVH.push(view, params);
   if(view==='messages' && AUTH.user){
     const th = messageThreads(AUTH.user); const id = params.thread || (th[0]&&th[0].thread);
     if(id) MESSAGING.markRead(AUTH.user, id);
@@ -484,6 +572,7 @@ function goRender(view, params={}, keepPaneOpen=false){
   const land = view==='patient' && params.tab ? 'patient-section-content' : landingTarget(view);
   if(land) revealLanding(land);
   revealWorkspace(view, land);
+  return true;
 }
 
 /* Click-through into the workspace must land on the content, not on the banner
@@ -1202,51 +1291,363 @@ function onChange(e){
    page. A draft is held on this device only, is never sent to the central
    database as a record, and is applied only when the same person reopens the
    same form. Submitting is still the only way a record is created. */
-function draftKey(formId){ return (AUTH.user? AUTH.user.id:'anon')+':'+formId; }
-function saveDraft(formId, formEl){
-  if(!formId || !formEl) return false;
-  const o = {};
-  let captured = false;
+const DRAFT_IDENTITY_FIELD=/^(?:id|patient|patientId|recordId|caseId|visitId|requestId|planId|formId|thread|entityId|userId|ownerId|targetId|lotId|itemId|fileId|cycleId|reviewId|kind|operation)$/i;
+const DRAFT_SECRET_FIELD=/(?:password|passphrase|secret|token|credential|recovery.?code|one.?time.?code|\botp\b)/i;
+/* Unknown hidden fields can carry record identity, version or command context.
+   Bind them all (other than secrets and ink) rather than maintaining a
+   supposedly exhaustive list. Visible camel-case IDs/references also identify
+   context; for example residentId, assetId and pdcaId. */
+function draftIdentityControl(el){
+  const name=String(el.name||''), type=String(el.type||'').toLowerCase();
+  return type==='hidden' || DRAFT_IDENTITY_FIELD.test(name) || /(?:Id|ID|_id|Ref|Reference|_ref|Key|_key)$/.test(name);
+}
+/* An attestation is a fresh human decision, not a draft value. A changed
+   confirmation must remain on screen until it is removed or discarded. */
+function draftAttestationControl(el){
+  const name=String(el.name||'');
+  return /(?:^confirm$|confirm(?:ed|ation)$|attest(?:ed|ation)?$|certif(?:y|ied|ication)$|acknowledg(?:e|ed|ment)$|^agree$)/i.test(name) ||
+    (String(el.type||'').toLowerCase()==='checkbox' && /^consent$/i.test(name));
+}
+/* The hosted workspace is replaced by a fresh scoped snapshot on sign-in.
+   Keep a draft independently so that replacement cannot silently erase the
+   copy just read back to the user. These records are still unencrypted and
+   best effort; a per-form key also avoids replacing another form's draft. */
+const DRAFT_STORAGE_PREFIX='carelink.form-draft.v1.';
+const DRAFT_ACCOUNT_BINDING='user-id-and-username-v1';
+function draftOwnerName(user=AUTH.user){
+  return user && typeof user.username==='string' ? user.username.trim().toLowerCase() : '';
+}
+function draftOwnerMatches(d,user=AUTH.user){
+  return Boolean(user && typeof user.id==='string' && user.id && draftOwnerName(user) && d &&
+    d.ownerBinding===DRAFT_ACCOUNT_BINDING && d.ownerId===user.id && d.ownerUsername===draftOwnerName(user));
+}
+function draftFields(formEl, includeUnnamed=false){
   try{
-    new FormData(formEl).forEach((v,k)=>{ if(String(k).startsWith('purpose_')) return; o[k]=v; captured=true; });
-  }catch(e){
-    if(formEl.querySelectorAll){
-      formEl.querySelectorAll('input[name],select[name],textarea[name]').forEach(el=>{
-        if(String(el.name).startsWith('purpose_')) return;
-        if(el.type==='checkbox') o[el.name] = el.checked ? 'on' : '';
-        else if(el.type==='radio'){ if(el.checked) o[el.name] = el.value; }
-        else o[el.name] = el.value;
-        captured = true;
-      });
+    /* form.elements includes controls associated with the form from outside
+       its subtree. Do not silently claim those entries were retained either. */
+    const fields=formEl && formEl.elements ? Array.from(formEl.elements)
+      : formEl && formEl.querySelectorAll ? Array.from(formEl.querySelectorAll('input,select,textarea')) : [];
+    return fields.filter(el=>/^(INPUT|SELECT|TEXTAREA)$/i.test(String(el.tagName||'')) && (includeUnnamed || el.name));
+  }catch(_e){ return []; }
+}
+function draftSecretControl(el){
+  const type=String(el.type||'').toLowerCase(), name=String(el.name||'');
+  const autocomplete=String(el.autocomplete||'').toLowerCase();
+  return ['password','file'].includes(type) || DRAFT_SECRET_FIELD.test(name) || /(?:^|\s)(?:current|new)-password(?:\s|$)/.test(autocomplete) ||
+    Boolean(el.closest && el.closest('.pw-wrap'));
+}
+function draftHasUnretainableChanges(formEl){
+  try{
+    // Device drafts cannot reconstruct rich text, arbitrary canvases or a
+    // signature still in the pad's memory, even before a hidden field updates.
+    if(formEl?.querySelector?.('[contenteditable]:not([contenteditable="false"])'))return true;
+    for(const canvas of Array.from(formEl?.querySelectorAll?.('canvas')||[])){
+      const id=canvas.getAttribute('data-ink-id');
+      if(!id || typeof INK_PAD==='undefined' || INK_PAD.error(id) || !INK_PAD.isEmpty(id))return true;
     }
+  }catch(_e){return true;}
+  return draftFields(formEl,true).some(el=>{
+    const type=String(el.type||'').toLowerCase();
+    const ink=Boolean(el.hasAttribute && el.hasAttribute('data-ink-record'));
+    const changed=type==='hidden' ? String(el.value||'')!==String(el.defaultValue||'') : formFieldDirty(el);
+    /* A selected file, credential, drawn mark, changed disabled/unnamed
+       control, attestation or record identity cannot be safely restored. */
+    return changed && (formControlDisabled(el) || ink || draftIdentityControl(el) || !el.name ||
+      draftSecretControl(el) || draftAttestationControl(el));
+  });
+}
+function draftControlFields(formEl){
+  return draftFields(formEl).filter(el=>{
+    const type=String(el.type||'').toLowerCase();
+    return !formControlDisabled(el) && !['button','submit','reset','image'].includes(type) &&
+      !draftIdentityControl(el) && !draftSecretControl(el) && !draftAttestationControl(el) &&
+      !(el.hasAttribute && el.hasAttribute('data-ink-record'));
+  });
+}
+function draftControlSnapshot(el){
+  const tag=String(el.tagName||'').toUpperCase(), type=String(el.type||'').toLowerCase();
+  const out={name:String(el.name),tag,type};
+  if(type==='checkbox'||type==='radio'){
+    out.choice=String(el.value); out.checked=Boolean(el.checked);
+  }else if(tag==='SELECT'){
+    out.options=Array.from(el.options||[],o=>String(o.value));
+    out.selected=Array.from(el.options||[],o=>Boolean(o.selected));
+  }else out.value=String(el.value||'');
+  return out;
+}
+/* Compare the complete control structure before applying anything or replacing
+   an existing draft. Changed choices/order are not evidence of equivalence. */
+function draftRestorePlan(d,formEl){
+  if(!d || d.controlVersion!==2 || !Array.isArray(d.controls)) return null;
+  const fields=draftControlFields(formEl);
+  if(fields.length!==d.controls.length) return null;
+  for(let i=0;i<fields.length;i++){
+    const now=draftControlSnapshot(fields[i]), saved=d.controls[i];
+    if(!saved || saved.name!==now.name || saved.tag!==now.tag || saved.type!==now.type) return null;
+    if(now.type==='checkbox'||now.type==='radio'){
+      if(saved.choice!==now.choice || typeof saved.checked!=='boolean') return null;
+    }else if(now.tag==='SELECT'){
+      if(!Array.isArray(saved.options) || !Array.isArray(saved.selected) ||
+         JSON.stringify(saved.options)!==JSON.stringify(now.options) || saved.selected.length!==now.options.length ||
+         saved.selected.some(v=>typeof v!=='boolean') || (now.type!=='select-multiple' && saved.selected.filter(Boolean).length>1)) return null;
+    }else if(typeof saved.value!=='string') return null;
   }
-  if(!captured && !Object.keys(o).length) return false;
+  return fields;
+}
+function draftContext(formEl){
+  const fields=draftFields(formEl).filter(el=>draftIdentityControl(el) && !draftSecretControl(el) &&
+      !(el.hasAttribute && el.hasAttribute('data-ink-record')))
+    .map(el=>{
+      const type=String(el.type||'').toLowerCase();
+      let value=String(el.value||'');
+      if(type==='checkbox'||type==='radio') value=JSON.stringify([value,Boolean(el.checked)]);
+      else if(type==='select-multiple') value=JSON.stringify(Array.from(el.options||[]).filter(o=>o.selected).map(o=>String(o.value)));
+      return [String(el.name),value];
+    });
+  /* Any non-secret data attribute may select a record or operation. A new
+     attribute must not make two unrelated forms share the same draft. */
+  const data=Object.entries((formEl && formEl.dataset)||{}).filter(([name])=>name!=='form' && !DRAFT_SECRET_FIELD.test(name))
+    .map(([name,value])=>['@data:'+name,String(value||'')]);
+  return [...fields,...data].sort((a,b)=>a[0].localeCompare(b[0])||a[1].localeCompare(b[1]));
+}
+function legacyDraftKeyFromContext(ownerId,formId,context){
+  const base=String(ownerId)+':'+String(formId);
+  return context.length ? base+':context:'+encodeURIComponent(JSON.stringify(context)) : base;
+}
+function draftKeyFromContext(ownerId,ownerUsername,formId,context){
+  /* Length-safe account tuple avoids treating an ID as another username. */
+  return 'account:'+encodeURIComponent(JSON.stringify([String(ownerId),String(ownerUsername)]))+':'+String(formId)+
+    (context.length ? ':context:'+encodeURIComponent(JSON.stringify(context)) : '');
+}
+function draftKey(formId, formEl){
+  return draftKeyFromContext(AUTH.user ? AUTH.user.id : 'anon',draftOwnerName(),formId,draftContext(formEl));
+}
+function legacyDraftKey(formId,formEl){
+  return legacyDraftKeyFromContext(AUTH.user ? AUTH.user.id : 'anon',formId,draftContext(formEl));
+}
+/* Discover the independent copies without exposing values belonging to a
+   different account. Enumeration/read failures mean the list may be incomplete;
+   the unencrypted keys are not an authorization or storage guarantee. */
+function deviceDraftsFor(user){
+  if(!user || !AUTH.user || user.id!==AUTH.user.id || !draftOwnerName(user) || draftOwnerName(user)!==draftOwnerName()) return {ok:true,entries:[]};
+  const entries=[]; let ok=true, legacyHeld=false;
+  try{
+    if(typeof localStorage.key!=='function' || !Number.isSafeInteger(localStorage.length)) return {ok:false,entries:[]};
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(typeof key!=='string' || !key.startsWith(DRAFT_STORAGE_PREFIX)) continue;
+      const raw=localStorage.getItem(key);
+      let value=null;
+      try{ value=JSON.parse(raw); }catch(_e){ok=false;continue;}
+      if(!value || typeof value!=='object' || Array.isArray(value) || !Array.isArray(value.context) ||
+         value.context.some(p=>!Array.isArray(p) || p.length!==2 || p.some(x=>typeof x!=='string')) ||
+         typeof value.form!=='string' || !value.form || typeof value.ownerId!=='string' ||
+         !value.values || typeof value.values!=='object' || Array.isArray(value.values)){ok=false;continue;}
+      if(value.ownerBinding!==DRAFT_ACCOUNT_BINDING || typeof value.ownerUsername!=='string' || !value.ownerUsername){
+        /* An old ID-only copy could belong to a different, recreated account.
+           Keep it without exposing or claiming its contents. */
+        if(key===DRAFT_STORAGE_PREFIX+sha256Hex(legacyDraftKeyFromContext(value.ownerId,value.form,value.context))) legacyHeld=true;
+        else ok=false;
+        continue;
+      }
+      const rawKey=draftKeyFromContext(value.ownerId,value.ownerUsername,value.form,value.context);
+      if(key!==DRAFT_STORAGE_PREFIX+sha256Hex(rawKey)){ok=false;continue;}
+      if(draftOwnerMatches(value,user)) entries.push({key:rawKey,value});
+    }
+  }catch(_e){ return {ok:false,entries:[]}; }
+  return {ok,entries,legacyHeld};
+}
+/* The dashboard has no open form from which to derive a key. Verify the owner
+   and both readable local locations before claiming that a discard completed. */
+function discardDraftByKey(rawKey,expectedDevice,expectedWorkspace){
+  if(!AUTH.user || !draftOwnerName() || !String(rawKey).startsWith('account:'+encodeURIComponent(JSON.stringify([String(AUTH.user.id),draftOwnerName()]))+':')) return false;
+  const key=DRAFT_STORAGE_PREFIX+sha256Hex(rawKey);
+  try{
+    const before=Store.peek(key);
+    if(!before || before.ok!==true || before.value!==expectedDevice ||
+       JSON.stringify((DB.db && DB.db.drafts && DB.db.drafts[rawKey])||null)!==expectedWorkspace) return false;
+    if(before.value!==null){
+      const d=JSON.parse(before.value);
+      if(!draftOwnerMatches(d) || typeof d.form!=='string' || !Array.isArray(d.context) ||
+         d.context.some(p=>!Array.isArray(p) || p.length!==2 || p.some(x=>typeof x!=='string')) ||
+         draftKeyFromContext(d.ownerId,d.ownerUsername,d.form,d.context)!==rawKey) return false;
+      Store.del(key);
+      const after=Store.peek(key);
+      if(!after || after.ok!==true || after.value!==null) return false;
+    }
+    const drafts=DB.db && DB.db.drafts;
+    if(drafts && Object.hasOwn(drafts,rawKey)){
+      if(!draftOwnerMatches(drafts[rawKey])) return false;
+      delete drafts[rawKey]; DB.save();
+      const stored=Store.peek(DB.KEY);
+      if(!stored || stored.ok!==true) return false;
+      if(stored.value!==null && Object.hasOwn(JSON.parse(stored.value)?.drafts||{},rawKey)) return false;
+    }
+    return true;
+  }catch(_e){ return false; }
+}
+function draftMatchesForm(d,formEl){
+  if(!d || !d.values || typeof d.values!=='object') return false;
+  const context=draftContext(formEl);
+  if(Array.isArray(d.context)) return JSON.stringify(d.context)===JSON.stringify(context);
+  return context.every(([name,value])=>!name.startsWith('@data:') && Object.hasOwn(d.values,name) && String(d.values[name]||'')===value);
+}
+function draftFormIn(root,formId){
+  if(!root || !root.querySelector) return null;
+  const safe=String(formId).replace(/[^a-z0-9_-]/gi,'');
+  if(!safe || safe!==String(formId)) return null;
+  if(String(root.tagName||'').toUpperCase()==='FORM' && (root.dataset?.form||root.id)===safe) return root;
+  return root.querySelector('form[data-form="'+safe+'"]') || root.querySelector('form[id="'+safe+'"]');
+}
+function activeDraftForm(formId){
+  try{
+    const top=typeof modalStack!=='undefined' && modalStack[modalStack.length-1];
+    return draftFormIn(top,formId) || draftFormIn(document,formId);
+  }catch(_e){ return null; }
+}
+function deviceDraftKey(formId,formEl){
+  if(!AUTH.user || typeof AUTH.user.id!=='string' || !AUTH.user.id || !draftOwnerName() || !formId) return '';
+  return DRAFT_STORAGE_PREFIX+sha256Hex(draftKey(formId,formEl));
+}
+function readDeviceDraft(formId,formEl){
+  const key=deviceDraftKey(formId,formEl);
+  if(!key) return {ok:false};
+  try{
+    const read=Store.peek(key);
+    if(!read || read.ok!==true) return {ok:false};
+    if(read.value===null){
+      /* Never overwrite an older ID-only copy or hide that its ownership is
+         ambiguous. A scoped legacy key and the original unscoped key may both
+         exist; neither is automatically restored or discarded. */
+      const legacyKeys=[legacyDraftKey(formId,formEl),legacyDraftKey(formId)];
+      const old=legacyKeys.map(k=>Store.peek(DRAFT_STORAGE_PREFIX+sha256Hex(k)));
+      if(old.some(r=>!r || r.ok!==true)) return {ok:false,key};
+      const drafts=(DB.db && DB.db.drafts)||{};
+      const legacyHeld=old.some(r=>r.value!==null)||legacyKeys.some(k=>Object.hasOwn(drafts,k));
+      return {ok:true,key,raw:null,value:null,legacyHeld};
+    }
+    const value=JSON.parse(read.value);
+    if(!value || typeof value!=='object' || Array.isArray(value) || !draftOwnerMatches(value) ||
+       value.form!==formId || !draftMatchesForm(value,formEl)) return {ok:false, key};
+    return {ok:true, key, raw:read.value, value};
+  }catch(_e){ return {ok:false, key}; }
+}
+function saveDraft(formId, formEl){
+  if(!formId || !formEl || !AUTH.user || !AUTH.user.id || !draftOwnerName() || draftHasUnretainableChanges(formEl)) return false;
+  /* Do not replace an unreadable, structurally different, or concurrently
+     changed draft. This comparison is best effort, not an atomic tab lock. */
+  const existing=readDeviceDraft(formId,formEl);
+  if(!existing.ok) return false;
+  const sheet=formEl.closest && formEl.closest('.modal-back');
+  if(sheet && sheet.__draftBaseline && (sheet.__draftBaseline.key!==existing.key || sheet.__draftBaseline.raw!==existing.raw)) return false;
+  if(existing.legacyHeld) return false;
+  const previous=existing.value || loadDraft(formId,formEl);
+  if(previous && !draftRestorePlan(previous,formEl)) return false;
+  const fields=draftControlFields(formEl), values=Object.create(null);
+  let controls=fields.map(draftControlSnapshot);
+  controls.forEach(c=>{
+    if(c.type==='checkbox'||c.type==='radio'){
+      if(c.checked) values[c.name]=c.choice;
+      else if(!Object.hasOwn(values,c.name)) values[c.name]='';
+    }else if(c.tag==='SELECT') values[c.name]=c.options[c.selected.indexOf(true)]||'';
+    else values[c.name]=c.value;
+  });
+  /* The minimal non-browser test harness has no form.elements. FormData is a
+     compatibility fallback there; actual forms use the lossless control list. */
+  if(!formEl.elements && !fields.length){
+    try{new FormData(formEl).forEach((v,k)=>{if(!DRAFT_SECRET_FIELD.test(String(k)) && typeof v==='string') values[k]=v;});}catch(_e){}
+  }
+  if(!fields.length && !Object.keys(values).length) return false;
+  const key=draftKey(formId,formEl), draft={at:new Date().toISOString(),values,controlVersion:2,controls,form:formId,
+    ownerId:String(AUTH.user.id),ownerUsername:draftOwnerName(),ownerBinding:DRAFT_ACCOUNT_BINDING,context:draftContext(formEl)};
+  let raw='';
+  try{
+    raw=JSON.stringify(draft);
+    if(Store.set(existing.key,raw)!==true) return false;
+    const read=Store.peek(existing.key);
+    if(!read || read.ok!==true || read.value!==raw) return false;
+  }catch(_e){ return false; }
+  if(sheet && sheet.__draftBaseline) sheet.__draftBaseline={key:existing.key,raw};
   DB.db.drafts = DB.db.drafts||{};
-  DB.db.drafts[draftKey(formId)] = { at:new Date().toISOString(), values:o, form:formId };
+  DB.db.drafts[key]=draft;
   DB.save();
   return true;
 }
-function loadDraft(formId){ return (DB.db.drafts||{})[draftKey(formId)]||null; }
-function clearDraft(formId){
-  if(DB.db.drafts && DB.db.drafts[draftKey(formId)]){ delete DB.db.drafts[draftKey(formId)]; DB.save(); }
+function loadDraft(formId, formEl=activeDraftForm(formId)){
+  const read=readDeviceDraft(formId,formEl);
+  if(read.ok && read.value) return read.value;
+  /* An inaccessible dedicated copy is not evidence it is absent. */
+  if(!read.ok) return null;
+  const drafts=(DB.db && DB.db.drafts)||{}, key=draftKey(formId,formEl);
+  const scoped=drafts[key];
+  if(scoped && draftOwnerMatches(scoped) && draftMatchesForm(scoped,formEl)) return scoped;
+  /* ID-only legacy copies cannot establish the account that created them.
+     Retain them for review, but do not reveal or restore their values. */
+  return null;
 }
-function applyDraft(formId, root){
-  const d = loadDraft(formId);
-  const form = root.querySelector('form[data-form="'+formId+'"]') || root.querySelector('form');
-  if(!d || !form) return false;
-  Object.entries(d.values).forEach(([k,v])=>{
-    const el = form.querySelector('[name="'+k+'"]');
-    if(!el) return;
-    if(el.type==='checkbox') el.checked = (v==='on'||v==='true');
-    else el.value = v;
-  });
+function clearDraft(formId, formEl=activeDraftForm(formId)){
+  const read=readDeviceDraft(formId,formEl);
+  if(!read.ok || read.legacyHeld) return false;
+  const sheet=formEl && formEl.closest && formEl.closest('.modal-back');
+  if(sheet && sheet.__draftBaseline && (sheet.__draftBaseline.key!==read.key || sheet.__draftBaseline.raw!==read.raw)) return false;
+  try{
+    Store.del(read.key);
+    const after=Store.peek(read.key);
+    if(!after || after.ok!==true || after.value!==null) return false;
+  }catch(_e){ return false; }
+  if(sheet && sheet.__draftBaseline) sheet.__draftBaseline={key:read.key,raw:null};
+  const drafts=DB.db && DB.db.drafts; if(!drafts) return true;
+  const key=draftKey(formId,formEl), removed=[];
+  if(drafts[key]){
+    if(!draftOwnerMatches(drafts[key])) return false;
+    delete drafts[key];removed.push(key);
+  }
+  if(removed.length){
+    DB.save();
+    /* An older workspace snapshot may also hold the draft. Do not claim it was
+       discarded if that snapshot could not be updated or removed. */
+    try{
+      const stored=Store.peek(DB.KEY);
+      if(!stored || stored.ok!==true) return false;
+      if(stored.value!==null){
+        const snapshot=JSON.parse(stored.value);
+        if(removed.some(k=>snapshot?.drafts && Object.hasOwn(snapshot.drafts,k))) return false;
+      }
+    }catch(_e){ return false; }
+  }
   return true;
 }
-function draftBanner(formId){
-  const d = loadDraft(formId);
+function applyDraft(formId, root){
+  const form=draftFormIn(root,formId);
+  const d=form && loadDraft(formId,form);
+  if(!d || !form) return false;
+  const fields=draftRestorePlan(d,form);
+  if(!fields){
+    /* Legacy drafts lacked enough information to reconstruct unchecked and
+       repeated controls. Do not guess or overwrite their retained copy. */
+    return false;
+  }
+  try{
+    fields.forEach((el,i)=>{
+      const c=d.controls[i];
+      if(c.type==='checkbox'||c.type==='radio') el.checked=c.checked;
+      else if(c.tag==='SELECT'){
+        if(c.type==='select-multiple') Array.from(el.options).forEach((option,j)=>{option.selected=c.selected[j];});
+        else el.selectedIndex=c.selected.indexOf(true);
+      }else el.value=c.value;
+    });
+    /* Restore dependent visibility without generating change events or
+       submitting anything. The entered values still need human review. */
+    if(form.id==='formDoc' && typeof refreshFormVisibility==='function') refreshFormVisibility(form);
+    return true;
+  }catch(_e){ return false; }
+}
+function draftBanner(formId, formEl=activeDraftForm(formId)){
+  const d = loadDraft(formId,formEl);
   if(!d) return '';
-  return `<div class="alert warn" style="margin-bottom:12px">${ic('save',17)}<div style="flex:1"><b>Unsent draft restored</b>
-    <span class="small">Saved on this device at ${fmtDateTime(d.at)}. Nothing has been submitted. Check every field before you continue.</span></div>
+  const compatible=Boolean(formEl && draftRestorePlan(d,formEl));
+  return `<div class="alert warn" style="margin-bottom:12px">${ic('save',17)}<div style="flex:1"><b>${compatible?'Device draft restored':'Device draft could not be restored'}</b>
+    <span class="small">${compatible ? `Draft from ${fmtDateTime(d.at)}. It may be out of date or already submitted. Check every field before continuing.` : 'The retained copy is incompatible with this form and was not replaced. Review the original record before discarding it.'}</span></div>
     <button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(formId)}">Discard</button></div>`;
 }
 
@@ -1287,28 +1688,52 @@ function hostedAnnouncements(){
    offers everything this page holds to the shared source first; the person is
    told the outcome, and a departure with unsaved work is recorded rather than
    left as an "unconfirmed" chip in the next session. */
-async function settleThenLeave(){
-  if(typeof SYNC==='undefined' || !SYNC.sessionToken || typeof SYNC.settleBeforeLeaving!=='function') return {ok:true, settled:false};
-  const r = await SYNC.settleBeforeLeaving();
-  try{
-    AUDIT.append({actor:(AUTH.user&&AUTH.user.id)||null,
-      action: r.ok ? 'sync.session_saved' : 'session.leave_unsaved',
-      entity:'session', entityId:'browser',
-      detail: r.ok
-        ? `Signed out after the shared source confirmed this session: ${r.saved||0} change group(s) saved, nothing outstanding.`
-        : `Sign-out attempted with ${r.pending} change(s) still unsaved and ${r.held} held in this browser (${r.reason}). Nothing was discarded.`});
-  }catch(_e){}
-  return r;
+async function settleThenLeave(opts={}){
+  if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+    return {ok:false,reason:'form_open',message:'An open form has unsubmitted entries. Submit it or deliberately close it before signing out.'};
+  if(typeof SYNC==='undefined' || typeof SYNC.settleBeforeLeaving!=='function') return {ok:!AUTH.online, settled:false, reason:'sync_unavailable', message:'The online save control is unavailable; stay signed in and retry.'};
+  if(!SYNC.sessionToken) return {ok:!AUTH.online, settled:false, reason:'no_session', message:'The online session is no longer available to confirm a save.'};
+  const token=SYNC.sessionToken, actor=AUTH.user && AUTH.user.id, context=SYNC.readContext();
+  /* A prior logout may have committed before its answer was lost. Retry that
+     release, rather than trying to write a second control on a revoked token. */
+  if(SYNC._logoutReleasePending && SYNC._saveControl?.confirmed && SYNC.sameReadContext(SYNC._saveControl.context) && SYNC._saveControl.token===token && SYNC._saveControl.rev===SYNC.rev && SYNC.noOutstandingWork() && !SYNC.transitionWorkAtRisk())
+    return {ok:true, auditConfirmed:true, releaseRetry:true};
+  const r = await SYNC.settleBeforeLeaving(opts);
+  if(!r.ok) return r;
+  if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+    return {ok:false,reason:'form_open',message:'An open form has unsubmitted entries. Submit it or deliberately close it before signing out.'};
+  if(!SYNC.sameReadContext(context) || SYNC.sessionToken!==token || !AUTH.user || AUTH.user.id!==actor)
+    return {ok:false, pending:0, held:SYNC.heldOutbox(), reason:'session_changed', message:'The session changed before the save control was recorded.'};
+  /* The host records an authenticated report, not proof of what may exist in
+     some other tab. Do not remove the token until that control is acknowledged. */
+  if(typeof SYNC.recordSessionSave!=='function')
+    return {ok:false, pending:0, held:SYNC.heldOutbox(), reason:'audit_unavailable', message:'The session-save control is unavailable. Stay signed in and retry.'};
+  const control=await SYNC.recordSessionSave(opts);
+  if(!control.ok || !SYNC.sameReadContext(context) || SYNC.sessionToken!==token || !AUTH.user || AUTH.user.id!==actor){
+    return {ok:false, pending:SYNC.patches().length, held:SYNC.heldOutbox(), reason:control.reason||'audit_unconfirmed',
+      message:control.message||'The session-save control has not been confirmed. Stay signed in and retry.'};
+  }
+  if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+    return {ok:false,reason:'form_open',message:'An open form has unsubmitted entries. Submit it or deliberately close it before signing out.'};
+  return Object.assign({}, r, {auditConfirmed:true});
 }
 /* Leaving. The server is told, the session is released, and the console
    returns to the public front page. Called only after the save in
    settleThenLeave() has either succeeded or been explicitly overridden. */
 async function completeSignOut(){
   const hosted=Boolean(AUTH.online);
-  if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout())
+  if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout()){
+    if(!SYNC.sessionToken)
+      return toast('Session ended with work to check','The server released the session while new work was being entered. Keep this page open; save any open form as a draft, then sign out and sign in as the same account to check the work.','warn');
     return toast('Sign-out not confirmed','The server could not release this session. Stay connected and retry before signing in on another client.','warn');
+  }
+  /* Credentials are intentionally excluded from the unsubmitted-work guard.
+     After an acknowledged release, remove their dialogs too; never leave a
+     password-bearing sheet on top of the public signed-out screen. */
+  if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+    return toast('Session ended with an open form','Keep the page open and save or deliberately close the form before continuing.','warn');
   SESSION.stop();
-  closeAllModals();
+  closeAllModals(true);
   AUTH.logout({persist:!hosted});
   if(DEVELOPMENT_WORKSPACE) try{sessionStorage.removeItem('carelink.development.user');}catch(_e){}
   APPX.aiOpen=false; APPX.showUserMenu=false; APPX.navOpen=false;
@@ -1321,12 +1746,12 @@ async function completeSignOut(){
 
 function unsavedSignOutPanel(r){
   const pending=Number(r.pending)||0, held=Number(r.held)||0;
-  openModal({title:'Work is not on the shared source yet',
-    body:`<div class="alert crit">${ic('alert',16)}<div><b>${pending} change${pending===1?' is':'s are'} still unsaved${held?`, ${held} held in this browser`:''}.</b>
-      <span class="small">${esc(r.message||'')} Signing out now leaves them in this browser only. Nothing is discarded, but nothing is saved either.</span></div></div>
-      <p class="small muted" style="margin:10px 0 0">Choose <b>Save and sign out</b> to try again first. If the shared source is unreachable, <b>Sign out anyway</b> records the fact in the audit trail so an administrator can follow it up.</p>`,
+  const summary=r.reason==='external_action_unconfirmed'?'An action or recovery check needs attention.':`${pending} change${pending===1?' is':'s are'} not yet confirmed${held?`, ${held} held in this browser`:''}.`;
+  openModal({title:'Work is not yet confirmed',
+    body:`<div class="alert crit">${ic('alert',16)}<div><b>${esc(summary)}</b>
+      <span class="small">${esc(r.message||'')} Some changes may already be on the shared source. Sign-out is paused until both the work and the session-save control are confirmed.</span></div></div>
+      <p class="small muted" style="margin:10px 0 0">Choose <b>Save and sign out</b> to retry, or stay signed in while you check the affected records. Keep this page open; browser storage is not a guaranteed copy.</p>`,
     footer:`<button class="btn btn-ghost" data-act="logout-stay">Stay signed in</button>
-      <button class="btn btn-ghost" data-act="logout-anyway">Sign out anyway</button>
       <button class="btn btn-primary" data-act="logout-save-retry">Save and sign out</button>`});
 }
 
@@ -1365,16 +1790,21 @@ const ACTIONS = {
   'demo-preview-exit':()=>{ if(SYNTHETIC_DRAFT) location.reload(); else DEMO_PREVIEW.exit(); },
   'demo-draft-reset':()=>{ if(SYNTHETIC_DRAFT) (window.confirm('Reset this fictional draft? All exercise changes in this tab will be lost.') && location.reload()); },
   'page':(d)=>{ if(d.skip) return; go('patients',{...APPX.params,page:d.page}); },
-  'save-draft':(d)=>{ const fid=d.draftid||d.form; const f=document.querySelector('form[data-form="'+fid+'"]'); if(!f) return;
-    saveDraft(fid, f); toast('Draft saved','Held on this device only. It has not been submitted.','ok'); },
+  'save-draft':(d)=>{ const fid=d.draftid||d.form; const f=activeDraftForm(fid); if(!f) return;
+    if(saveDraft(fid,f)) toast('Draft saved','An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.','ok');
+    else toast('Draft not retained','Some entries cannot be restored, an existing draft changed, or device storage could not be confirmed. Keep the form open.','warn'); },
   'draft-save-close':(d)=>{
     const fid=d.draftid||d.form;
-    const f=document.querySelector('form[data-form="'+fid+'"]') || document.querySelector('.modal-b form');
-    if(fid && f) saveDraft(fid, f);
+    const f=activeDraftForm(fid);
+    if(!fid || !f || !saveDraft(fid,f)) return toast('Draft not retained','Some entries cannot be restored, an existing draft changed, or device storage could not be confirmed. Keep the form open.','warn');
     closeModal(true);
-    toast('Draft saved','Stored on this device. Returned cleanly to your console.','ok');
+    toast('Draft saved','An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.','ok');
   },
-  'discard-draft':(d)=>{ const fid=d.draftid||d.form; clearDraft(fid); closeModal(true); toast('Draft discarded','It will not be restored.','warn'); },
+  'discard-draft':(d)=>{
+    const fid=d.draftid||d.form;
+    if(!clearDraft(fid)) return toast('Draft not discarded','The device copy could not be removed and verified. Keep the form open and retry.','warn');
+    closeModal(true); toast('Draft discarded','The checked device copy was removed; storage failures and other copies are not ruled out.','warn');
+  },
   'set-landing-theme':async(d)=>{
     try{ await ENTRY_THEME.apply(d.id); closeModal(true); render(); toast('Entry theme applied','Landing and sign-in now use the shared, audited setting.','ok'); }
     catch(error){ toast('Theme not changed',error.message,'err'); }
@@ -1655,7 +2085,11 @@ const ACTIONS = {
   'care-incident-close':(d)=>openCareIncidentClose(d.id),
   'condition-record':(d)=>openConditionRecord(d.id),
   'condition-confirm':(d)=>{ const r=COND.confirm(AUTH.user,d.id); toast(r.ok?'Diagnosis confirmed':'Cannot confirm', r.ok?'The confirmation is recorded against your name.':r.msg, r.ok?'ok':'err'); render(); },
-  'delegation-issue':()=>{ try{ closeAllModals(true); }catch(_e){} go('handover'); },
+  'delegation-issue':()=>{
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()) return toast('Finish the open form','Submit it or deliberately close it before changing pages.','warn');
+    if(closeAllModals()===false) return;
+    go('handover');
+  },
   'delegation-new':()=>{
     if(!RBAC.can(AUTH.user,'handover.use').ok) return toast('Not permitted','Your role may not arrange a handover.','err');
     const people=(DB.db.users||[]).filter(u=>u && u.status==='active');
@@ -1731,42 +2165,88 @@ const ACTIONS = {
   'pdca-extension':(d)=>openPdcaExtension(d.id),
   'ai-probe':()=>probeAI(),
   'sync-merge':()=>{ closeModal(); go('mergejournal'); },
-  'sync-retry':()=>{ closeModal(); SYNC.start(); },
+  'sync-retry':async()=>{ closeModal(); if(SYNC.sessionToken) await SYNC.retryNow(); else await SYNC.start(); },
   /* The remedy for unconfirmed work is to save it, not to wait or to find
      somebody. Offered from the sync panel whenever the page holds changes. */
   'sync-save-now':async()=>{ closeModal(); try{
-      if(typeof SYNC==='undefined') return;
-      if(SYNC.hasPendingLocal && SYNC.hasPendingLocal()) await SYNC.push();
-      else await SYNC.retryNow();
+      if(typeof SYNC!=='undefined') await SYNC.retryNow();
     }catch(e){} },
-  /* Held work whose fate the shared source could not confirm is sent again
-     with the identifier it was first written under: the server answers a
-     repeat as the recorded outcome, so this cannot apply it twice. The person
-     finishes their own save here instead of waiting for somebody else. */
+  /* Check each receipt and only retry when the host can establish that doing
+     so is safe. A browser-only audit row is not a server control. */
   'sync-resend-held':async()=>{
     if(typeof SYNC==='undefined' || typeof SYNC.resendHeldWork!=='function') return;
-    const btn=$('[data-act="sync-resend-held"]');
-    if(btn){ btn.disabled=true; btn.textContent='Sending…'; }
+    const context=SYNC.readContext(),btn=$('[data-act="sync-resend-held"]');
+    const sheet=btn && btn.closest ? btn.closest('.modal-back') : null;
+    const surfaces=modalStack.slice();
+    if(btn){ btn.disabled=true; btn.textContent='Checking…'; }
     let r={ok:false, reason:'', message:'Nothing was sent.'};
     try{ r=await SYNC.resendHeldWork(); }catch(_e){}
-    try{
-      AUDIT.append({actor:(AUTH.user&&AUTH.user.id)||null,
-        action: r.ok ? 'sync.held_resent' : 'sync.held_resend_failed',
-        entity:'sync', entityId:'held-work',
-        detail: r.ok
-          ? `Held work sent again: ${r.sent||0} group(s) applied, ${r.duplicate||0} already on the shared source.`
-          : `Held work was not sent again (${r.reason||'unknown'}): ${r.message||''}`});
-    }catch(_e){}
-    /* The audit row this action just wrote is itself a change; save it now so
-       the console settles on "all saved" rather than opening a new pending
-       change in front of the person. */
-    if(r.ok && typeof SYNC!=='undefined' && typeof SYNC.hasPendingLocal==='function' && SYNC.hasPendingLocal()){
-      try{ await SYNC.push(); }catch(_e){}
+    if(btn){btn.disabled=false;btn.textContent='Check held work';}
+    if(!SYNC.sameReadContext(context))return;
+    const sameSurfaces=surfaces.length===modalStack.length && surfaces.every((s,i)=>s===modalStack[i]);
+    if(r.ok){ if(sheet && sameSurfaces) dismissModal(sheet); toast('Held work checked', r.message||'The shared source confirmed the held work.','ok'); }
+    else if(btn) toast('Work still held', r.message||'It has not been confirmed.','warn');
+    if(sameSurfaces && !unsubmittedFormPending()){
+      try{ render(); }catch(_e){}
+      if(!r.ok && btn) openSyncModal();
+    }else SYNC.pendingRemote=true;
+  },
+  'sync-review-held':async()=>{
+    if(typeof SYNC==='undefined' || typeof SYNC.reviewHeldWork!=='function') return;
+    const context=SYNC.readContext(),surfaces=modalStack.slice();
+    const btn=$('[data-act="sync-review-held"]'); if(btn){btn.disabled=true;btn.textContent='Comparing…';}
+    let r=null; try{r=await SYNC.reviewHeldWork();}catch(_e){}
+    if(btn){btn.disabled=false;btn.textContent='Compare with shared records';}
+    if(!SYNC.sameReadContext(context))return;
+    const sameSurfaces=surfaces.length===modalStack.length && surfaces.every((s,i)=>s===modalStack[i]);
+    if(!sameSurfaces || unsubmittedFormPending()){
+      SYNC.pendingRemote=true;
+      return toast('Comparison retained','Finish the other entries, then compare the held work again.','warn');
     }
-    if(r.ok){ closeAllModals(); toast('Held work saved', r.message||'The held work is now on the shared source.','ok'); }
-    else if(btn){ btn.disabled=false; btn.textContent='Send held work again'; toast('Work still held', r.message||'It has not been sent.','warn'); }
-    try{ render(); }catch(_e){}
-    if(!r.ok && btn) openSyncModal();
+    if(r && r.ok) openHeldReview(r.comparison);
+    else { toast('Comparison not complete',(r && r.message)||'Reconnect and try again; nothing was cleared.','warn'); openSyncModal(); }
+  },
+  'sync-review-apply':async()=>{
+    const checked=$('#sync-review-apply-confirm');
+    if(!checked || !checked.checked) return toast('Review confirmation needed','Review the current and proposed values and check the statement before applying.','warn');
+    const context=SYNC.readContext(),surfaces=modalStack.slice();
+    const btn=$('[data-act="sync-review-apply"]'); if(btn){btn.disabled=true;btn.textContent='Applying…';}
+    let r=null; try{r=await SYNC.applyReviewedHeld();}catch(_e){}
+    if(btn){btn.disabled=false;btn.textContent='Apply reviewed values as a new change';}
+    if(!SYNC.sameReadContext(context))return;
+    const sameSurfaces=surfaces.length===modalStack.length && surfaces.every((s,i)=>s===modalStack[i]);
+    if(!sameSurfaces || unsubmittedFormPending()){
+      SYNC.pendingRemote=true;
+      return toast(r?.ok?'Reviewed update accepted':'Update not confirmed',r?.message||'Keep the other entries and compare again.','warn');
+    }
+    if(r && r.ok){ toast('Reviewed update accepted',r.message,'warn'); await ACTIONS['sync-review-held'](); }
+    else {toast('Update not confirmed',(r && r.message)||'Compare again before deciding; the original copy remains.','warn');openSyncModal();}
+  },
+  'sync-review-confirm':async()=>{
+    const checked=$('#sync-review-confirm');
+    if(!checked || !checked.checked) return toast('Review confirmation needed','Check the statement before accepting the matching shared records.','warn');
+    const context=SYNC.readContext(),surfaces=modalStack.slice();
+    const btn=$('[data-act="sync-review-confirm"]'); if(btn){btn.disabled=true;btn.textContent='Recording…';}
+    const sheet=btn && btn.closest ? btn.closest('.modal-back') : null;
+    let r=null; try{r=await SYNC.confirmHeldMatches();}catch(_e){}
+    if(btn){btn.disabled=false;btn.textContent='Accept matching shared records';}
+    if(!SYNC.sameReadContext(context))return;
+    const sameSurfaces=surfaces.length===modalStack.length && surfaces.every((s,i)=>s===modalStack[i]);
+    if(!sameSurfaces || unsubmittedFormPending()){
+      SYNC.pendingRemote=true;
+      return toast(r?.ok?'Comparison recorded':'Work still held',r?.message||'Keep the other entries and compare again.','warn');
+    }
+    if(r && r.ok){ if(sheet) dismissModal(sheet); toast('Comparison recorded',r.message,'ok'); try{await SYNC.retryNow();}catch(_e){} }
+    else {toast('Work still held',(r && r.message)||'The comparison was not confirmed.','warn');openSyncModal();}
+  },
+  'sync-open-held-record':(d)=>{
+    const c=SYNC._heldComparison, i=Number(d && d.index);
+    if(!c || !SYNC.sameReadContext(c.context) || !Number.isSafeInteger(i) || !c.reviewable[i] || !c.patches[i]) return;
+    const p=c.patches[i];
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()) return toast('Finish the open form','Submit it or deliberately close it before changing pages.','warn');
+    if(closeAllModals()===false) return;
+    if(p.c==='patients') go('patient',{id:p.id});
+    else if(p.c==='visits' || p.c==='requests') go(p.c,{q:p.id});
   },
   'sync-auth':()=>{
     const f=document.querySelector('#syncAuthForm'); if(!f) return;
@@ -1777,8 +2257,10 @@ const ACTIONS = {
     });
   },
   go:(d)=>{
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before changing pages.','warn');
     APPX.showUserMenu=false;
-    closeAllModals();
+    if(closeAllModals()===false) return;
     const params={};
     Object.keys(d||{}).forEach(k=>{ if(k!=='act'&&k!=='v'&&k!=='skip'&&d[k]!==undefined) params[k]=d[k]; });
     go(d.v, params);
@@ -1866,7 +2348,11 @@ const ACTIONS = {
   'wtheme-open':(d={})=>{ openThemePicker(d.tab||'themes'); },
   'wtheme-open-packs':()=>{ openThemePicker('packs'); },
   'wtheme-tab':(d={})=>{ closeModal(true); openThemePicker(d.tab||'themes'); },
-  'wtheme-more':()=>{ closeAllModals(); go('settings',{section:'appearance'}); },
+  'wtheme-more':()=>{
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()) return toast('Finish the open form','Submit it or deliberately close it before changing pages.','warn');
+    if(closeAllModals()===false) return;
+    go('settings',{section:'appearance'});
+  },
   'studio-set':(d)=>{
     const r=WTHEME.setStudio(AUTH.user, d.key, d.value);
     if(!r.ok) return toast('Not changed', r.msg, 'err');
@@ -1927,6 +2413,7 @@ const ACTIONS = {
     toast('Studio reset','Your colours and shapes are back to the theme.','ok');
   },
   'set-wtheme':(d)=>{
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()) return toast('Finish the open form','Submit it or deliberately close it before changing the workspace theme.','warn');
     const r = WTHEME.choose(AUTH.user, d.id);
     if(!r.ok){ toast('Theme not changed', r.msg, 'err'); return; }
     closeAllModals(); render();
@@ -1940,25 +2427,45 @@ const ACTIONS = {
   },
   'toggle-user-menu':()=>{ userMenu(); },
   logout:async ()=>{
-    /* Save first. This is the whole point: a session ends with either a
-       confirmed save or an explicit, recorded decision to leave work behind. */
+    /* A failed switch may retain only a different, unopened token for release.
+       Never discard that retry token while handling the previous page. */
+    if(typeof SYNC!=='undefined' && SYNC.unopenedLoginPending && SYNC.unopenedLoginPending() && !SYNC._openingLoginToken){
+      if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+        return toast('Finish the open form','Save a draft or deliberately close it before returning to sign-in.','warn');
+      if(!await SYNC.retryUnopenedLoginRelease())
+        return toast('Session release unconfirmed','Keep this page open and retry while connected before switching accounts.','warn');
+    }
+    /* If the host released this session while a later edit appeared, there is
+       no token left to save it. Preserve that work through the expiry path
+       once any open form has been deliberately handled. */
+    if(AUTH.online && typeof SYNC!=='undefined' && !SYNC.sessionToken){
+      if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+        return toast('Finish the open form','Save a draft or deliberately close it before returning to sign-in.','warn');
+      return SESSION.expire('server');
+    }
+    /* Explicit hosted sign-out requires a confirmed save and host control. */
     const settled=await settleThenLeave();
-    if(!settled.ok){ unsavedSignOutPanel(settled); return; }
+    if(!settled.ok){
+      if(settled.reason==='form_open') return toast('Finish the open form',settled.message,'warn');
+      unsavedSignOutPanel(settled); return;
+    }
     await completeSignOut();
   },
   'logout-save-retry':async ()=>{
     const btn=$('[data-act="logout-save-retry"]');
     if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
     const settled=await settleThenLeave();
-    if(!settled.ok){ if(btn){ btn.disabled=false; btn.textContent='Save and sign out'; } unsavedSignOutPanel(settled); return; }
+    if(!settled.ok){
+      if(btn){ btn.disabled=false; btn.textContent='Save and sign out'; }
+      if(settled.reason==='form_open') return toast('Finish the open form',settled.message,'warn');
+      unsavedSignOutPanel(settled); return;
+    }
     closeAllModals(); await completeSignOut();
   },
-  'logout-anyway':async ()=>{
-    try{ AUDIT.append({actor:(AUTH.user&&AUTH.user.id)||null, action:'auth.logout_unsaved', entity:'session', entityId:'browser',
-      detail:`Signed out deliberately with ${SYNC.patches().length} change(s) unsaved and ${SYNC.heldOutbox()} held in this browser; nothing was discarded.`}); }catch(_e){}
-    closeAllModals(); await completeSignOut();
-  },
-  'logout-stay':()=>{ closeAllModals(); toast('Still signed in','Nothing was signed out. Retry the save from the sync panel when the connection allows.','warn'); },
+  /* Retired action: older markup or a stale event must not bypass the mandatory
+     save. A local audit row cannot record an offline departure on the host. */
+  'logout-anyway':()=>toast('Sign-out paused','Save and sign out, or stay signed in and retry when the shared source is reachable.','warn'),
+  'logout-stay':()=>{ closeModal(true); toast('Still signed in','Nothing was signed out. Retry the save from the sync panel when the connection allows.','warn'); },
   print:()=>PRINT_CONTROL.open('workspace'),
   'toggle-pw':(d, el)=>{
     const wrap = el && el.closest ? el.closest('.pw-wrap') : null;
@@ -2114,6 +2621,8 @@ const ACTIONS = {
     DEMO_SWITCH.openPrompt(d.u, d.v||'home', d.asset||'Authorised Console');
   },
   'confirm-switch-account':(d)=>{
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
     if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
       closeAllModals(true);
       return toast('Demonstration locked', 'Demo account switching is disabled after global activation.', 'warn');
@@ -2228,30 +2737,39 @@ function workflowActionsUI(){ return {
         <button class="btn ${t.a==='reject'?'btn-danger':'btn-primary'}" data-act="submit-wf">${esc(t.label)}</button>`});
   },
   'submit-wf':async()=>{
-    const f=$('#wfForm'); const d=new FormData(f);
+    const f=$('#wfForm');
+    if(!f||f.dataset?.saving||!canSubmitUnconfirmedForm(f)||f.reportValidity&&!f.reportValidity())return;
+    const d=new FormData(f),submitted=captureSubmittedForm(f);
     const kind=d.get('kind'), recId=d.get('id'), tr=d.get('t');
     const payload = { reason:d.get('reason'), evidence:d.get('evidence'), note:d.get('note'),
       assignee:d.get('assignee'), report:d.get('report'), expenses:d.get('expense')?[{amount:+d.get('expense'), category:'service', budgetLine:d.get('budgetLine')}]:[],
       needs:d.get('needs'), expectedDays:d.get('expectedDays'), rationale:d.get('rationale'),
       objectives:d.get('objectives'), interventions:d.get('interventions'), responsible:d.get('responsible'),officeConfirmed:!!d.get('officeConfirmed') };
-    const r = (kind==='patient'&&['enrol','approve_discharge'].includes(tr)&&SYNC.sessionToken)
-      ? await CARE_REVIEW.command(tr==='enrol'?'enrol_fresh':'discharge_cycle',{...payload,patientId:recId},d.get('requestId'))
-      : transition(kind, recId, tr, AUTH.user, payload);
+    let r;
+    if(f.dataset)f.dataset.saving='true';
+    try{
+      r = (kind==='patient'&&['enrol','approve_discharge'].includes(tr)&&SYNC.sessionToken)
+        ? await CARE_REVIEW.command(tr==='enrol'?'enrol_fresh':'discharge_cycle',{...payload,patientId:recId},d.get('requestId'))
+        : transition(kind, recId, tr, AUTH.user, payload);
+    }finally{if(f.dataset)delete f.dataset.saving;}
+    if(!submittedFormSameSession(submitted))return;
     if(!r.ok) return toast('Action not confirmed', r.msg,'err');
-    if(r.duplicate){closeModal(true);toast('Earlier action recognized',r.msg,'warn');render();return;}
-    if(kind==='patient' && typeof PAT_DISCHARGE!=='undefined'){
-      const pRec = DB.db.patients.find(x=>x.id===recId);
-      if(pRec && tr==='recommend_discharge'){ PAT_DISCHARGE.captureReferralFromForm(pRec, d, AUTH.user); DB.save(); }
-      if(pRec && tr==='approve_discharge'){
-        PAT_DISCHARGE.stampOnDischarge(pRec, AUTH.user);
-        DB.save();
-        closeModal(true);
-        toast('MCM discharge decision recorded', 'The report uses saved evaluations and recorded referral facts only. Missing findings and physical signatures remain unrecorded.', 'ok');
-        go('patient', { id:pRec.id, tab:'discharge' });
-        return;
-      }
+    // These are part of the original transition, not UI cleanup. Preserve the
+    // submitted referral facts and synthetic discharge stamp even if a newer
+    // edit or another form prevents closing this sheet. A receipt-only
+    // duplicate cannot establish that a local side effect should run again.
+    const pRec=!r.duplicate && kind==='patient' && typeof PAT_DISCHARGE!=='undefined'
+      ? DB.db.patients.find(x=>x.id===recId) : null;
+    if(pRec && tr==='recommend_discharge'){ PAT_DISCHARGE.captureReferralFromForm(pRec, d, AUTH.user); DB.save(); }
+    if(pRec && tr==='approve_discharge'){ PAT_DISCHARGE.stampOnDischarge(pRec, AUTH.user); DB.save(); }
+    if(!completeSubmittedForm(submitted))return;
+    if(r.duplicate){toast('Earlier action recognized',r.msg,'warn');render();return;}
+    if(pRec && tr==='approve_discharge'){
+      toast('MCM discharge decision recorded', 'The report uses saved evaluations and recorded referral facts only. Missing findings and physical signatures remain unrecorded.', 'ok');
+      go('patient', { id:pRec.id, tab:'discharge' });
+      return;
     }
-    closeModal(); toast('Recorded', r.msg,'ok'); render();
+    toast('Recorded', r.msg,'ok'); render();
   },
   'resolve-concern':(d)=>{
     const c = DB.db.concerns.find(x=>x.id===d.id);
@@ -3613,12 +4131,11 @@ const FORMS = {
     toast('Welcome', r.user.name,'ok');
   },
   unlock: async (d)=>{
-    const pw = d.get('password');
-    let r = AUTH.unlock(pw);
-    if(!r.ok && typeof AUTH.unlockOnline === 'function' && typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()){
-      r = await AUTH.unlockOnline(pw);
-    }
-    if(!r.ok) return toast('Incorrect password', r.msg || '', 'err');
+    const pw = d.get('password'), context=SYNC.readContext();
+    const r = AUTH.online && typeof AUTH.unlockOnline === 'function'
+      ? await AUTH.unlockOnline(pw) : AUTH.unlock(pw);
+    if(!SYNC.sameReadContext(context))return;
+    if(!r.ok) return toast('Unlock not confirmed', r.msg || '', 'err');
     render();
   },
   'create-chief':(d)=>{
@@ -3966,7 +4483,7 @@ const DEV_REFERRALS = {
       ],available,{emptyMsg:'No referrals visible for this role.'}));
   },
   open(){openModal({title:'CCC / PSC referral workflow',sub:'Referral desk, MCM permission and county authorisation',wide:true,body:this.render(AUTH.user),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
-  refresh(){closeAllModals(true);this.open();},
+  refresh(){if(closeAllModals()===false)return;this.open();},
 };
 const DEV_REPORTS = {
   rows(){DB.db.developmentReports=DB.db.developmentReports||[];return DB.db.developmentReports;},
@@ -4013,7 +4530,7 @@ Object.assign(ACTIONS,{
     {label:'Current state',render:r=>esc(r.item[2])},
     {label:'Explore',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-roadmap-open" data-v="${esc(r.item[1])}">Open</button>`}
   ],DEVELOPMENT_REQUESTS.map((item,index)=>({item,index}))),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
-  'dev-roadmap-open':d=>{if(!DEVELOPMENT_WORKSPACE)return;closeAllModals(true);if(d.v==='referral-workflow')DEV_REFERRALS.open();else go(d.v);},
+  'dev-roadmap-open':d=>{if(!DEVELOPMENT_WORKSPACE)return;if(unsubmittedFormPending() || closeAllModals()===false)return toast('Finish the open form','Submit it or deliberately close it before changing pages.','warn');if(d.v==='referral-workflow')DEV_REFERRALS.open();else go(d.v);},
   'dev-report-edit':d=>{
     if(!DEVELOPMENT_WORKSPACE)return;const rec=d.id?DEV_REPORTS.rows().find(r=>r.id===d.id&&r.ownerId===AUTH.user.id):null;if(d.id&&!rec)return;
     const people=(DB.db.users||[]).filter(u=>u.status==='active'&&u.id!==AUTH.user.id);
@@ -4025,7 +4542,10 @@ Object.assign(ACTIONS,{
     if(!DEVELOPMENT_WORKSPACE)return;const f=document.querySelector('#devReportForm');if(!f||!f.reportValidity())return;const d=new FormData(f);
     let r=d.get('id')?DEV_REPORTS.rows().find(x=>x.id===d.get('id')&&x.ownerId===AUTH.user.id):null;if(d.get('id')&&!r)return;
     if(!r){r={id:uid('dreport'),ownerId:AUTH.user.id,version:0,publications:[]};DEV_REPORTS.rows().unshift(r);}
-    r.title=String(d.get('title'));r.body=String(d.get('body'));r.recipientId=String(d.get('recipientId')||'');r.version++;r.updatedAt=todayISO();DB.save();closeAllModals(true);go('reports');toast('Draft saved','Report draft recorded in the development workspace.','ok');
+    r.title=String(d.get('title'));r.body=String(d.get('body'));r.recipientId=String(d.get('recipientId')||'');r.version++;r.updatedAt=todayISO();DB.save();
+    const sheet=f.closest && f.closest('.modal-back'); if(sheet) dismissModal(sheet);
+    if(!unsubmittedFormPending()) go('reports');
+    toast('Draft saved','Report draft recorded in the development workspace.','ok');
   },
   'dev-report-open':d=>{
     if(!DEVELOPMENT_WORKSPACE)return;const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&DEV_REPORTS.canSeeDraft(AUTH.user,x));if(!r)return;
@@ -4033,9 +4553,11 @@ Object.assign(ACTIONS,{
       footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${r.ownerId===AUTH.user.id?`<button class="btn btn-ghost" data-act="dev-report-edit" data-id="${esc(r.id)}">Edit</button><button class="btn btn-primary" data-act="dev-report-publish" data-id="${esc(r.id)}">Publish snapshot</button>`:''}`});
   },
   'dev-report-publish':d=>{
-    if(!DEVELOPMENT_WORKSPACE)return;const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!r)return;
+    if(!DEVELOPMENT_WORKSPACE)return;
+    if(unsubmittedFormPending())return toast('Finish the open form','Submit it or deliberately close it before publishing.','warn');
+    const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!r)return;
     if(!r.recipientId)return toast('Choose a recipient','Edit the draft and choose the recipient before publishing.','warn');
-    r.publications=r.publications||[];r.publications.unshift({id:uid('dpub'),ownerId:r.ownerId,recipientId:r.recipientId,title:r.title,body:r.body,version:r.version,publishedAt:todayISO()});DB.save();closeAllModals(true);go('reports');toast('Snapshot published','A separate copy was recorded for the named recipient.','ok');
+    r.publications=r.publications||[];r.publications.unshift({id:uid('dpub'),ownerId:r.ownerId,recipientId:r.recipientId,title:r.title,body:r.body,version:r.version,publishedAt:todayISO()});DB.save();closeAllModals();go('reports');toast('Snapshot published','A separate copy was recorded for the named recipient.','ok');
   },
   'dev-report-snapshot':d=>{
     if(!DEVELOPMENT_WORKSPACE)return;const p=DEV_REPORTS.rows().flatMap(r=>r.publications||[]).find(x=>x.id===d.id&&(x.ownerId===AUTH.user.id||x.recipientId===AUTH.user.id));if(!p)return;
@@ -4071,7 +4593,7 @@ Object.assign(ACTIONS,{
     const f=document.querySelector('#devReferralForm');if(!f||!f.reportValidity())return;const data=new FormData(f);
     const p=DB.db.patients.find(x=>x.id===data.get('patientId')&&x.countyId===AUTH.user.countyId);if(!p)return;
     DEV_REFERRALS.rows().unshift({id:uid('dref'),patientId:p.id,countyId:p.countyId,areaId:p.areaId,facility:String(data.get('facility')),notes:String(data.get('notes')),createdBy:AUTH.user.id,createdAt:todayISO(),status:'submitted'});
-    DB.save();closeAllModals(true);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
+    DB.save();const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
   },
   'dev-referral-approve':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;

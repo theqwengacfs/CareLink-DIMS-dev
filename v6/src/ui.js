@@ -455,11 +455,90 @@ function alertBox(kind, title, body){
 
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
+/* Async submissions may finish after another sheet was stacked, the original
+   fields were edited, or the session/scope changed. Capture only in memory;
+   never close or redraw a different/currently edited form on an old reply. */
+function captureSubmittedForm(form){
+  let context=null;
+  try{
+    context=typeof SYNC!=='undefined' && SYNC.readContext ? SYNC.readContext() : null;
+    const sheet=form?.closest?.('.modal-back'),surface=sheet||form;
+    const fields=Array.from(form?.elements||[]).filter(el=>/^(INPUT|SELECT|TEXTAREA)$/i.test(String(el.tagName||'')));
+    const values=fields.map(el=>JSON.stringify([el.name,el.type,el.value,Boolean(el.checked),Boolean(el.disabled),
+      el.options?Array.from(el.options,o=>Boolean(o.selected)):null,
+      el.files?Array.from(el.files,f=>[f.name,f.size,f.type,f.lastModified]):null]));
+    const files=fields.map(el=>el.files?Array.from(el.files):null);
+    // Acknowledging the submitted fields must not close a sheet containing a
+    // newer contenteditable edit, widget, canvas or live signature stroke.
+    const markup=surface && typeof surface.outerHTML==='string' ? surface.outerHTML : null;
+    const canvases=surface?.querySelectorAll?Array.from(surface.querySelectorAll('canvas')):[];
+    const pixels=canvases.map(el=>{if(typeof el.toDataURL!=='function')throw Error('Canvas cannot be checked');return el.toDataURL();});
+    const inkNodes=surface?.querySelectorAll?Array.from(surface.querySelectorAll('[data-ink-id],[data-ink-record]')):[];
+    const inkIds=Array.from(new Set(inkNodes.map(el=>el.getAttribute('data-ink-id')||el.getAttribute('data-ink-record')).filter(Boolean)));
+    const inkVersions=inkIds.map(id=>{
+      if(typeof INK_PAD==='undefined' || typeof INK_PAD.version!=='function')throw Error('Signature cannot be checked');
+      const v=INK_PAD.version(id);if(!Number.isSafeInteger(v))throw Error('Signature belongs to another session');return v;
+    });
+    return {form,sheet,context,fields,values,files,markup,canvases,pixels,inkIds,inkVersions};
+  }catch(_e){return {form,context,captureFailed:true};}
+}
+function submittedFormSameSession(c){
+  return Boolean(c && c.context && typeof SYNC!=='undefined' && SYNC.sameReadContext(c.context));
+}
+function submittedFormUnchanged(c){
+  if(!submittedFormSameSession(c) || c.captureFailed || !c.form || c.form.isConnected===false) return false;
+  if(c.sheet){
+    if(c.sheet.isConnected===false || modalStack[modalStack.length-1]!==c.sheet ||
+       !modalStack.includes(c.sheet) || c.form.closest?.('.modal-back')!==c.sheet)return false;
+  }else if(c.form.closest?.('.modal-back') || modalStack.length)return false;
+  try{
+    const now=captureSubmittedForm(c.form);
+    if(!now || now.fields.length!==c.fields.length || now.markup!==c.markup ||
+       now.canvases.length!==c.canvases.length || now.inkIds.length!==c.inkIds.length ||
+       !now.canvases.every((el,i)=>el===c.canvases[i] && now.pixels[i]===c.pixels[i]) ||
+       !now.inkIds.every((id,i)=>id===c.inkIds[i] && now.inkVersions[i]===c.inkVersions[i])) return false;
+    return now.fields.every((el,i)=>el===c.fields[i] && now.values[i]===c.values[i] &&
+      (now.files[i]===null && c.files[i]===null || now.files[i] && c.files[i] &&
+        now.files[i].length===c.files[i].length && now.files[i].every((f,n)=>f===c.files[i][n])));
+  }catch(_e){return false;}
+}
+/* A saved action can leave its original form visible when newer edits or a
+   stacked sheet need protection. Do not turn another click into a fresh action
+   after a receipt is evicted or the server is restored. Keep the newer entries
+   available to copy/review instead. This marker is page-only, not recovery. */
+function canSubmitUnconfirmedForm(form){
+  if(form?.dataset?.actionConfirmed==='true'){
+    toast('Earlier action already confirmed','The entries were kept for review. Do not submit this form again; copy or review any newer work before opening a fresh form.','warn');
+    return false;
+  }
+  return true;
+}
+function markRequestFormsConfirmed(requestId){
+  if(!requestId)return;
+  try{for(const form of document.querySelectorAll('form')){
+    const fields=form.elements?Array.from(form.elements):[];
+    if(fields.some(el=>el.name==='requestId' && el.value===requestId) && form.dataset)form.dataset.actionConfirmed='true';
+  }}catch(_e){}
+}
+function completeSubmittedForm(c){
+  if(!submittedFormSameSession(c))return false;
+  // An unrelated dirty form must not be lost by a follow-up render either.
+  if(!submittedFormUnchanged(c) || unsubmittedFormPending(c.form)){
+    if(c.form?.dataset)c.form.dataset.actionConfirmed='true';
+    if(typeof SYNC!=='undefined')SYNC.pendingRemote=true;
+    toast('Earlier action confirmed','The submitted action was saved, but newer or other entries were kept. Do not submit this form again; review the entries before opening a fresh form.','warn');
+    return false;
+  }
+  if(c.sheet)closeModal(true);
+  return true;
+}
 function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false}){
-  /* A dismissed sheet plays a closing frame before it leaves the DOM, so a
-     caller that closes one sheet and immediately opens another can briefly have
-     two dialogs on screen. Remove any closing frame first: only one sheet may
-     ever be open, and no stale one may intercept a click or be read as current. */
+  /* A new informational sheet is not permission to discard an unfinished
+     form underneath it. Keep that form in the stack even when the caller did
+     not explicitly request a stacked sheet. */
+  if(!stack && modalStack.some(hasDirtyModalForm)) stack=true;
+  /* Remove closing frames only when replacing, never while stacking over a
+     live form. */
   if(!stack || !modalStack.length) $$('.modal-back').forEach(el=>{ try{ el.remove(); }catch(e){} });
   if(!stack && modalStack.length) closeAllModals();
   const back = document.createElement('div');
@@ -467,7 +546,11 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
   back.__initial = '';
   back.__allowDraft = allowDraft;
   const formMatch = String(body||'').match(/data-form="([^"]+)"/);
-  const autoFormId = formMatch ? formMatch[1] : '';
+  let draftForm=null;
+  if(allowDraft && typeof loadDraft==='function'){
+    try{ const probe=document.createElement('div'); probe.innerHTML=String(body||''); draftForm=probe.querySelector('form[data-form]')||probe.querySelector('form[id]'); }catch(_e){}
+  }
+  const autoFormId=(draftForm && (draftForm.dataset?.form||draftForm.id)) || (formMatch ? formMatch[1] : '');
   let resolvedFooter = footer || '';
   if(allowDraft && autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
     resolvedFooter = resolvedFooter.replace(
@@ -475,10 +558,14 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
       `$1<button type="button" class="btn btn-ghost" data-act="draft-save-close" data-draftid="${esc(autoFormId)}">Save draft</button>`
     );
   }
-  const hasSavedDraft = allowDraft && autoFormId && typeof loadDraft === 'function' && loadDraft(autoFormId);
+  const openedDraft=draftForm && typeof readDeviceDraft==='function' ? readDeviceDraft(autoFormId,draftForm) : null;
+  const hasSavedDraft = draftForm && loadDraft(autoFormId,draftForm);
+  if(openedDraft) back.__draftBaseline=openedDraft.ok ? {key:openedDraft.key,raw:openedDraft.raw} : {key:null,raw:null};
   const restoredNote = hasSavedDraft
-    ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b>Saved draft restored</b><span class="small"> Automatically restored from this device. Review fields before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
-    : '';
+    ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b data-draft-title>Device draft restored</b><span class="small" data-draft-note> It may be out of date or already submitted. Review every field before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
+    : openedDraft?.legacyHeld
+      ? `<div class="alert warn" style="margin-bottom:12px"><div><b>Older device draft retained</b><span class="small">Its account ownership cannot be verified from the old copy. It was not opened, replaced or discarded. Preserve browser data and arrange authorised review.</span></div></div>`
+      : '';
   back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''} ${documentPreview?'document-preview':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="modal-h"><div><h3>${esc(title)}</h3>${sub?`<div class="sub">${sub}</div>`:''}</div>
     <button type="button" class="x" data-act="close-modal" aria-label="Close">${ic('x',18)}</button></div>
@@ -487,34 +574,100 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
   document.body.appendChild(back);
   modalStack.push(back);
   if(hasSavedDraft && typeof applyDraft === 'function'){
-    try{ applyDraft(autoFormId, back); }catch(e){}
+    let restored=false;
+    try{ restored=applyDraft(autoFormId, back)===true; }catch(_e){}
+    if(!restored){
+      back.__draftRestorationIncomplete=true;
+      const title=back.querySelector('[data-draft-title]'), note=back.querySelector('[data-draft-note]');
+      if(title) title.textContent='Device draft could not be restored';
+      if(note) note.textContent=' The form or its choices changed, or this is an older incomplete draft. The retained copy was not replaced. Review the original record and discard the device copy only if appropriate.';
+    }
   }
   back.addEventListener('mousedown', e=>{ if(e.target===back) closeModal(); });
+  back.addEventListener('input',e=>{if(e.target?.isContentEditable)back.__nonFieldDirty=true;});
   if(onMount) setTimeout(()=>onMount(back),0);
   const f = back.querySelector('input,select,textarea,button'); if(f) f.focus();
   setTimeout(()=>{ const b=back.querySelector('.modal-b'); back.__initial = b? b.innerHTML : ''; },0);
   return back;
 }
+// An arbitrary canvas cannot be serialized as a form draft; an in-progress
+// signature must count as work even before its hidden control is updated.
+function dirtyFormCanvases(root){
+  try{
+    for(const canvas of Array.from(root?.querySelectorAll?.('canvas')||[])){
+      const id=canvas.getAttribute('data-ink-id');
+      if(!id || typeof INK_PAD==='undefined' || INK_PAD.error(id) || !INK_PAD.isEmpty(id))return true;
+    }
+    return false;
+  }catch(_e){return true;}
+}
 /* True when the open form differs from the state it was opened in. */
-function modalDirty(){
-  const back = modalStack[modalStack.length-1];
+function modalDirty(back=modalStack[modalStack.length-1]){
   if(!back) return false;
   const b = back.querySelector('.modal-b') || back;
   if(!b) return false;
+  if(back.__nonFieldDirty || dirtyFormCanvases(b))return true;
   if(back.__initial && b.innerHTML !== back.__initial) return true;
   const fields = [...b.querySelectorAll('input,select,textarea')];
-  return fields.some(el=>{
-    if(el.type==='checkbox'||el.type==='radio') return el.checked !== el.defaultChecked;
-    return el.value !== el.defaultValue;
-  });
+  /* A control can be associated using form="..." even when it is outside
+     the form or dialog. Treat its entries as unfinished work as well. */
+  for(const form of b.querySelectorAll('form')) if(form.elements) fields.push(...Array.from(form.elements));
+  return fields.some(formFieldDirty);
+}
+function hasDirtyModalForm(back){
+  return Boolean(back && back.querySelector && back.querySelector('form') && modalDirty(back));
+}
+function formControlDisabled(el){
+  try{ return Boolean(el.disabled || (el.matches && el.matches(':disabled'))); }catch(_e){ return Boolean(el.disabled); }
+}
+function formFieldDirty(el){
+  const type=String(el.type||'').toLowerCase();
+  /* A person can enter data before a script disables the control (including a
+     disabled fieldset). Disabling it does not make those entries disappear. */
+  if(['button','submit','reset','image'].includes(type)) return false;
+  if(type==='hidden') return Boolean(el.hasAttribute && el.hasAttribute('data-ink-record') && el.value!==el.defaultValue);
+  if(type==='checkbox'||type==='radio') return el.checked!==el.defaultChecked;
+  if(type==='file') return Boolean(el.files && el.files.length);
+  if(String(el.tagName||'').toUpperCase()==='SELECT' && el.options){
+    const options=Array.from(el.options), defaults=options.map((o,i)=>o.defaultSelected?i:-1).filter(i=>i>=0);
+    if(el.multiple) return options.some(o=>o.selected!==o.defaultSelected);
+    return el.selectedIndex!==(defaults.length?defaults[defaults.length-1]:(options.length?0:-1));
+  }
+  return typeof el.defaultValue==='string' && el.value!==el.defaultValue;
+}
+/* An unsent form is not a DB patch. Do not call a session saved, discard a
+   sheet on sign-out, or permit an unguarded reload just because SYNC is clean.
+   Search/filter and credential-only forms do not constitute submitted work. */
+function unsubmittedFormPending(exceptForm=null){
+  const ignored=name=>/^(?:login6|mustchange6|live-switch-account|sync-auth)$/.test(name)||/(?:^|[-_])(search|filter)$/.test(name);
+  for(const back of modalStack){
+    const forms=back && back.querySelectorAll ? Array.from(back.querySelectorAll('form')) : [];
+    if(forms.some(form=>form!==exceptForm && !ignored(String(form.dataset && form.dataset.form || form.id || ''))) && modalDirty(back)) return true;
+  }
+  try{
+    // Dynamically inserted forms may not have a routing id. Unidentified work
+    // is not evidence of an empty form; protect it as conservatively as any
+    // other non-search form.
+    for(const form of document.querySelectorAll('form')){
+      if(form===exceptForm || form.closest && form.closest('.modal-back')) continue;
+      const name=String(form.dataset && form.dataset.form || form.id || '');
+      const fields=form.elements ? Array.from(form.elements) : Array.from(form.querySelectorAll('input,select,textarea'));
+      // Inline rich-text controls have no reliable default value to compare;
+      // keep them until deliberately finished rather than guessing they are empty.
+      if(!ignored(name) && (fields.some(formFieldDirty) || dirtyFormCanvases(form) ||
+        form.querySelector?.('[contenteditable]:not([contenteditable="false"])'))) return true;
+    }
+  }catch(_e){}
+  return false;
 }
 function closeModal(force){
   const back = modalStack[modalStack.length-1];
   if(back && !force && back.__allowDraft===false && modalDirty()){
     if(typeof window.confirm!=='function' || !window.confirm('Close this form without submitting? Your unsent entries will be lost.')) return;
-    closeAllModals();
+    if(modalStack[modalStack.length-1]===back){ modalStack.pop(); dismissSheet(back); }
     return;
   }
+  let shouldClose=true;
   try{
     if(back && !force && modalDirty()){
       const uidPref = (DB.db && DB.db.personalPrefs && AUTH.user && DB.db.personalPrefs[AUTH.user.id]) || {};
@@ -523,17 +676,29 @@ function closeModal(force){
       const htmlMatch = String(back.innerHTML || back._html || '').match(/data-form="([^"]+)"/);
       const fid = (formEl && formEl.dataset && (formEl.dataset.form || formEl.id)) || (htmlMatch ? htmlMatch[1] : '');
       if(mode === 'autodiscard'){
-        if(fid && typeof clearDraft === 'function') clearDraft(fid);
-        toast('Entry discarded', 'Cancelled and returned to your workspace.', 'info');
+        if(fid && typeof clearDraft === 'function' && !clearDraft(fid,formEl)){
+          toast('Draft not discarded','The existing device copy could not be checked or removed. The form remains open.','warn');
+          shouldClose=false;
+        }else toast('Entry discarded', 'Cancelled and returned to your workspace.', 'info');
       } else if(fid && typeof saveDraft === 'function'){
         const saved = saveDraft(fid, formEl || back);
-        if(saved) toast('Saved as draft', 'Stored on this device and returned to your workspace.', 'ok');
+        if(saved) toast('Saved as draft', 'An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.', 'ok');
+        else {
+          toast('Draft not retained', 'Some entries cannot be restored, an existing draft changed, or device storage could not be confirmed. The form is still open.', 'warn');
+          shouldClose=typeof window.confirm==='function' && window.confirm('This draft could not be safely retained. Close and discard the unsent entries anyway?');
+        }
+      }else{
+        toast('Draft not retained','This form cannot be reopened as a draft. The entries remain open.','warn');
+        shouldClose=typeof window.confirm==='function' && window.confirm('This form cannot be saved as a device draft. Close and discard the unsent entries anyway?');
       }
     }
   }catch(e){
-    /* Never trap the user inside an open sheet if draft serialization fails */
+    toast('Draft not retained', 'The form could not be saved as a draft and remains open.', 'warn');
+    shouldClose=typeof window.confirm==='function' && window.confirm('The draft could not be retained. Close and discard the unsent entries anyway?');
   }finally{
-    closeAllModals();
+    /* A stacked confirmation/print/call sheet is not permission to discard a
+       dirty form underneath it. Close only the sheet the person dismissed. */
+    if(shouldClose && modalStack[modalStack.length-1]===back){ modalStack.pop(); dismissSheet(back); }
   }
 }
 /* A dismissed sheet plays its closing frame before it is removed. The class is
@@ -556,9 +721,20 @@ function dismissSheet(back){
     setTimeout(once, SHEET_CLOSE_MS + 60);
   }catch(e){ once(); }
 }
-function closeAllModals(){
+/* Close a specific incidental sheet without touching another sheet's work. */
+function dismissModal(back){
+  const index=modalStack.indexOf(back);
+  if(index<0) return false;
+  modalStack.splice(index,1); dismissSheet(back); return true;
+}
+function closeAllModals(force=false){
+  if(!force && modalStack.some(hasDirtyModalForm)){
+    toast('Finish the open form','Submit it or deliberately close it before leaving the form.','warn');
+    return false;
+  }
   while(modalStack.length){ dismissSheet(modalStack.pop()); }
   $$('.modal-back').forEach(dismissSheet);
+  return true;
 }
 function toast(title, msg='', kind='ok'){
   const normKind = (kind==='err' || kind==='crit' || kind==='error' || kind==='danger') ? 'err' : (kind==='warn' || kind==='warning') ? 'warn' : 'ok';
@@ -575,5 +751,5 @@ function confirmDialog(title, msg, onYes, yesLabel='Confirm', danger=false){
   openModal({ title, narrow:true, stack:true, body:`<p style="color:var(--ink-2);font-size:13.6px">${msg}</p>`,
     footer:`<button type="button" class="btn btn-ghost" data-act="close-modal">Cancel</button>
       <button type="button" class="btn ${danger?'btn-danger':'btn-primary'}" data-act="confirm-yes">${esc(yesLabel)}</button>`});
-  window.__confirmYes = ()=>{ closeAllModals(); onYes&&onYes(); };
+  window.__confirmYes = ()=>{ closeModal(true); onYes&&onYes(); };
 }

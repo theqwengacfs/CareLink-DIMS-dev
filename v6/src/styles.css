@@ -1226,7 +1226,7 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
 
 @media(max-width:700px){
   .modal-f{flex-wrap:nowrap!important}
-  .modal-f .btn{flex:1 1 0;min-width:0;justify-content:center;padding-inline:12px}
+  .modal-f .btn{flex:1 1 0;min-width:0;justify-content:center;padding-inline:12px;white-space:normal;overflow-wrap:anywhere;text-align:center}
 }
 
 .cmap-i .tcount{background:#E4E7EC;color:#344054;margin-left:auto}

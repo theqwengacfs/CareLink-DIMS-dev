@@ -900,18 +900,23 @@ function formEditor(kind, patientId, recordId){
     ${body}
   </form>`;
 }
+/* Recompute dependent visibility separately so a device-draft restoration can
+   reveal the right controls without firing submissions or overwriting values. */
+function refreshFormVisibility(form){
+  form.querySelectorAll('[data-show-when]').forEach(wrap=>{
+    const expr = wrap.getAttribute('data-show-when')||'';
+    const values={},fd=new FormData(form);for(const field of formFields(form.elements.kind.value))values[field.k]=field.t==='checks'?fd.getAll(field.k):String(fd.get(field.k)||'');
+    const shown=formFieldVisible(expr,values);
+    wrap.style.display=shown?'':'none';
+    wrap.querySelectorAll('input,select,textarea').forEach(ctrl=>{ctrl.required=shown&&wrap.getAttribute('data-form-required')==='1';});
+  });
+}
 if(typeof document!=='undefined' && !window.__formLiveWired){
   window.__formLiveWired = true;
   const syncFormDoc = e => {
     const form = e.target && e.target.closest && e.target.closest('#formDoc');
     if(!form) return;
-    form.querySelectorAll('[data-show-when]').forEach(wrap=>{
-      const expr = wrap.getAttribute('data-show-when')||'';
-      const values={},fd=new FormData(form);for(const field of formFields(form.elements.kind.value))values[field.k]=field.t==='checks'?fd.getAll(field.k):String(fd.get(field.k)||'');
-      const shown=formFieldVisible(expr,values);
-      wrap.style.display=shown?'':'none';
-      wrap.querySelectorAll('input,select,textarea').forEach(ctrl=>{ctrl.required=shown&&wrap.getAttribute('data-form-required')==='1';});
-    });
+    refreshFormVisibility(form);
     const change=form.elements['changeFromLastVisit'];if(change)change.value=homeHouseholdChange(form.elements.patientId.value,form.elements.visitDate.value,form.elements.personsSharing.value);
     const bEl = form.elements['bmi'], badgeHost = form.querySelector('#ff_bmi_badge');
     if(bEl && badgeHost && typeof BMI_CLINICAL!=='undefined')

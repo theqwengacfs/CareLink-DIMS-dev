@@ -980,7 +980,9 @@ const PROD_SETUP = {
     if(!actor || actor.roleId !== 'chief' || !SYNC.available() || !SYNC.sessionToken) return toast('Chief online session required', '', 'err');
     if(this._reactivating) return;
     const sessionToken=SYNC.sessionToken, epoch=ENTRY_ADMIN.epoch, actorId=actor.id, actorUsername=actor.username;
-    const password = String(document.querySelector('#reactivationPassword')?.value || '');
+    const passwordField=document.querySelector('#reactivationPassword');
+    const reactivationSheet=passwordField?.closest?.('.modal-back');
+    const password = String(passwordField?.value || '');
     const confirmation = String(document.querySelector('#reactivationConfirm')?.value || '');
     if(!password || (!recover && confirmation !== 'REBUILD')) return toast('Confirmation required', 'Enter your password and, when rebuilding, type REBUILD.', 'warn');
     if(!recover && (SYNC._inflight || APPX.dirty)) return toast('Save pending work first', 'Wait for the current save to finish, then retry the rebuild.', 'warn');
@@ -1006,7 +1008,9 @@ const PROD_SETUP = {
         count:rows.length, rows, expiresAt:r.body.expiresAt };
       this.lastWhatsappSheet = '';
       const issuedPack=this.lastPack;
-      closeAllModals();
+      /* Close only the credential sheet; an unrelated unfinished form can be
+         underneath it and must not be dismissed by this response. */
+      if(reactivationSheet) dismissModal(reactivationSheet);
       /* Never discard edits made while the rebuild request was in flight. */
       const hasPending = APPX.dirty || SYNC._inflight;
       const refreshed = !hasPending && await SYNC.pullFull({minRev:r.body.rev});
@@ -1256,6 +1260,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.10', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A save that is still being sent can no longer be claimed twice. Every push carries the identity of the workspace it started from, so an answer that arrives after the account, session, token, role, geography or scope changed is kept as a warning instead of being written into someone else\'s session. A read that is refused part-way now leaves the register exactly as it was, a heartbeat cannot carry an old token into a new session, and a screen that was left mid-action can be signed out of honestly once its work is saved. An account activated across the whole foundation now receives the clinical records it was granted, instead of an empty area list that denied every one of them.'},
     { tag:'v6.11.9', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'Held work is no longer a dead end. Work the shared source says it never received is sent again under the identifier it was first written with, so a save finishes without a duplicate row; a session that ended mid-save is finished by signing in, not by an administrator; a browser that refuses lasting storage still keeps the work for its own tab, across a reload; and the sync panel offers "Send held work again" wherever a held copy exists.'},
     { tag:'v6.11.8', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',

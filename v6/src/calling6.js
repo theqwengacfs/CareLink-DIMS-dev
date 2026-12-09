@@ -481,7 +481,7 @@ const CALLING = {
     if(this._peer){ try{ this._peer.close(); }catch(e){} }
     this._peer = null; this._local = null; this._callId = null; this._startedAt = 0;
     this._muted = false; this._camOff = false; this._applied = ''; this._seenIce = {};
-    if(this._window){ try{ closeAllModals(); }catch(e){} this._window = null; }
+    if(this._window){ try{ dismissModal(this._window); }catch(e){} this._window = null; }
   },
 
   /* Turn a logged call into a line the chat can show. */

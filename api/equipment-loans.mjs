@@ -5,6 +5,8 @@ const STAFF = new Set(['chief','director','program.admin','program.assistant','c
 const GLOBAL_VIEW = new Set(['chief','director','program.admin','program.assistant','mediahead']);
 const COUNTIES = new Set(['kisumu','homabay']);
 const text = (v,n) => typeof v === 'string' && v.trim().length <= n ? v.trim() : '';
+const RECEIPT_BINDING='user-id-and-username-v1';
+const username=u=>typeof u?.username==='string'?u.username.trim().toLowerCase():'';
 const bad = (code,msg,status=400) => ({ok:false,code,msg,status});
 const initial = () => ({version:1,approvers:[],assets:[],loans:[],receipts:[]});
 // Reject damaged ledgers instead of treating malformed quantities, duplicate
@@ -53,6 +55,8 @@ function valid(l){
   if(!r || !/^[A-Za-z0-9_-]{12,100}$/.test(r.id||'') || receipts.has(r.id) || !nonempty(r.actor) ||
      !['appoint','revoke','register','recount','request','approve','decline','issue','return','cancel'].includes(r.command) ||
      typeof r.digest!=='string' || !/^[0-9a-f]{64}$/.test(r.digest) || !nonempty(r.at,64))return false;
+  if((r.actorBinding!==undefined || r.actorUsername!==undefined) &&
+     (r.actorBinding!==RECEIPT_BINDING || !nonempty(r.actorUsername) || r.actorUsername!==r.actorUsername.toLowerCase()))return false;
   receipts.add(r.id);
  }
  return true;
@@ -78,6 +82,7 @@ export function readEquipmentLoans(value,user){
 export function equipmentLoanCommand(value,user,command,payload,ctx){
  const existing=safeLedger(value); if(!existing)return bad('ledger_invalid','Loan ledger requires administrator recovery.',503);
  if(!staff(user))return bad('staff_required','This account is not authorized for equipment loans.',403);
+ if(!username(user))return bad('account_identity_required','The account identity must be confirmed before an action.',403);
  if(!ctx || !/^[A-Za-z0-9_-]{12,100}$/.test(ctx.requestId||''))return bad('request_id_required','A unique request identifier is required.');
  const commands=['appoint','revoke','register','recount','request','approve','decline','issue','return','cancel'];
  if(!commands.includes(command))return bad('unknown_command','Unknown equipment-loan action.');
@@ -93,9 +98,13 @@ export function equipmentLoanCommand(value,user,command,payload,ctx){
  if(command==='cancel' && (!foundLoan || foundLoan.requestedBy!==user.userId))return bad('request_owner_required','Only the requester can cancel this request.',403);
  const prior=existing.receipts.find(r=>r.id===ctx.requestId);
  if(prior){
-  if(prior.actor!==user.userId || prior.command!==command || prior.digest!==ctx.digest)return bad('request_id_conflict','This request identifier has already been used.',409);
+  if(prior.actor!==user.userId || prior.actorBinding!==RECEIPT_BINDING || prior.actorUsername!==username(user) ||
+     prior.command!==command || prior.digest!==ctx.digest)return bad('request_id_conflict','This request identifier has already been used or requires authorized review.',409);
   return {ok:true,duplicate:true};
  }
+ // A restored or otherwise missing receipt does not prove an earlier request
+ // was never applied. A confirmation-only retry must not create a new loan.
+ if(ctx.confirmOnly===true)return bad('receipt_unavailable','The earlier action could not be confirmed. Keep the original work and arrange authorized review.',409);
  const l=structuredClone(existing), now=ctx.now;
  let result;
  if(adminCommand){
@@ -138,7 +147,7 @@ export function equipmentLoanCommand(value,user,command,payload,ctx){
   if(command==='approve' && (!asset || loan.quantity>asset.count-reserved(l,asset.id)))return bad('unavailable','The requested quantity is no longer available.',409);
   loan.status=to;loan.version++;loan.events.push({action:to,at:now,by:user.userId});result=loan;
  }
- l.receipts.push({id:ctx.requestId,actor:user.userId,command,digest:ctx.digest,at:now});
+ l.receipts.push({id:ctx.requestId,actor:user.userId,actorBinding:RECEIPT_BINDING,actorUsername:username(user),command,digest:ctx.digest,at:now});
  // The caller commits only a completely valid result; e.g. an ID collision
  // must not turn a valid ledger into an ambiguous one.
  if(!valid(l))return bad('ledger_invalid','Loan ledger requires administrator recovery.',503);

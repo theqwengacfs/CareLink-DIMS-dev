@@ -20,6 +20,10 @@ const INK_PAD = (() => {
   const pads = Object.create(null);   /* id -> pad (see INK) */
   const live = Object.create(null);   /* id -> { drawing, points, rect, drawn } */
   const owners = Object.create(null); /* in-memory UI guard, not authentication */
+  // Non-sensitive in-page change counters let async form acknowledgements
+  // notice a new or unfinished stroke without serializing the signature.
+  const versions = Object.create(null);
+  const bumpVersion=id=>{versions[id]=(versions[id]||0)+1;};
   const blocked = 'This mark belongs to an earlier session. It was not cleared, but cannot be used in this session; keep this page open and seek authorized review.';
 
   function currentOwner(){
@@ -49,8 +53,9 @@ const INK_PAD = (() => {
 
   function reset(id) {
     if(!canAccess(id))return false;
-    pads[id] = INK.empty(); delete live[id]; return true;
+    pads[id] = INK.empty(); delete live[id]; bumpVersion(id); return true;
   }
+  function version(id){ return canAccess(id) ? (versions[id]||0) : null; }
 
   /* The markup. A real <canvas> is used when the browser has one; when it does
      not (the test DOM, or an old kiosk) the control degrades to the typed-name box
@@ -110,7 +115,7 @@ const INK_PAD = (() => {
         !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return false;
     live[id] = { drawing: true, points: [toCanvasSpace(ev, canvas)], kind: INK.kindOf(ev), pointerId:ev.pointerId == null ? null : ev.pointerId };
     pads[id] = { ...pad, startedAt: pad.startedAt || new Date().toISOString() };
-    return true;
+    bumpVersion(id);return true;
   }
 
   function move(id, ev, canvas) {
@@ -122,7 +127,7 @@ const INK_PAD = (() => {
     // An overflow invalidates the mark rather than saving a partial stroke.
     if(st.points.length >= 5000) return cancel(id,ev,canvas);
     st.points.push(toCanvasSpace(ev, canvas));
-    return true;
+    bumpVersion(id);return true;
   }
 
   function up(id, ev, canvas) {
@@ -140,7 +145,7 @@ const INK_PAD = (() => {
       height: canvasEl ? canvasEl.height : 180,
     });
     delete live[id];
-    repaint(id, canvasEl);
+    bumpVersion(id);repaint(id, canvasEl);
     return true;
   }
 
@@ -152,7 +157,7 @@ const INK_PAD = (() => {
     if(!st || !st.drawing || !samePointer(st,ev)) return false;
     delete live[id];
     pads[id]={...padFor(id),captureError:'The mark was interrupted and was not fully captured. Clear it and draw again.'};
-    repaint(id,canvas);
+    bumpVersion(id);repaint(id,canvas);
     return true;
   }
 
@@ -208,6 +213,6 @@ const INK_PAD = (() => {
 
   function svg(id, opts) { return error(id) ? '' : INK.svg(pads[id], opts); }
 
-  return { field, down, move, up, cancel, repaint, reset, isEmpty, points, method, error, record, caption, svg, padFor, toCanvasSpace };
+  return { field, down, move, up, cancel, repaint, reset, version, isEmpty, points, method, error, record, caption, svg, padFor, toCanvasSpace };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = INK_PAD;
