@@ -127,8 +127,11 @@ ok('the global click handler exists and is attached before the first render',
   onClickStart > 0 && app.indexOf('AUTH.listeners.push(()=>render())') < onClickStart);
 ok('navigating between workspaces asks for the reveal',
   /revealLanding\(|revealWorkspace\(/.test(app) && (app.match(/revealLanding\(/g) || []).length >= 2);
+/* The listener must also refuse to repaint over an unfinished page form before
+   it reveals. That guard is worth its lines, so the window is generous; the
+   point is that the reveal is inside the same listener. */
 ok('the hash listener re-reveals after a deep link',
-  /addEventListener\('hashchange'[\s\S]{0,400}revealLanding/.test(app));
+  /addEventListener\('hashchange'[\s\S]{0,1200}revealLanding/.test(app));
 
 
 /* ---- the navigation rail: a click lands with content in view ---------- */

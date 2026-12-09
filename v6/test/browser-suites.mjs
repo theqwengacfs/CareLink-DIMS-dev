@@ -21,12 +21,19 @@ const suites=[
   'v6/test/report-print-browser.mjs',
   'v6/test/referral-hosted-browser.mjs',
   'v6/test/referral-recovery-browser.mjs',
+  'v6/test/async-form-safety-browser.mjs',
+  'v6/test/form-transition-browser.mjs',
+  'v6/test/session-geography-browser.mjs',
+  'v6/test/session-boundary-browser.mjs',
+  'v6/test/sync-recovery-browser.mjs',
+  'v6/test/held-review-browser.mjs',
+  'v6/test/referral-session-safety-browser.mjs',
   'v6/test/team-preview-browser.mjs',
 ];
 const needsRulesLab='v6/test/synthetic-rules-lab-browser.mjs';
 if(!process.env.CHROMIUM_PATH && !process.env.RULES_LAB_BROWSER_MODULES){
-  console.error('Browser suites skipped: set CHROMIUM_PATH (and, for the referral suites, RULES_LAB_BROWSER_MODULES) — no browser is installed by this repository.');
-  process.exit(0);
+  console.error('Browser suites skipped: set CHROMIUM_PATH or RULES_LAB_BROWSER_MODULES; this repository does not install a browser. Set REQUIRE_BROWSER=1 to make this a failure.');
+  process.exit(process.env.REQUIRE_BROWSER==='1'?1:0);
 }
 let failed=0;
 for(const suite of suites){

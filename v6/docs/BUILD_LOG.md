@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.4 |
+| Application | CareLink DIMS v6.11.10 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-11-27 |
+| Build date | 2026-12-09 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,80 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.10 — a save is proved against the context it started in
+
+### What was reported
+
+Two things kept coming back from the field. An account activated across the
+whole foundation was granted clinical work but opened a register with nothing
+in it, because activation stored an empty area list. And a save that had been
+sent could still be re-sent, or applied on top of a session that was no longer
+the one that began it — the receipt named the work, but not the workspace.
+
+### What changed
+
+- **A refused read leaves nothing behind.** `applyPatchList()` records a
+  reference snapshot of exactly the rows it is about to write, so a directory
+  row refused part-way through a list rolls back the rows and shadow entries
+  already applied — including the authenticated principal — instead of leaving
+  a half-applied workspace. Only rows named by the list are copied, so a
+  4,000-row scoped register still refuses in well under half a second.
+- **A push belongs to the read that began it.** `_runPush()` freezes the
+  attempt and binds the whole initiating read context — account, session,
+  token, role, geography, status, online state, acting principal, scope flag
+  and opening-login token. An answer that arrives after any of those changed is
+  kept as a warning in the page that made it, never written into the
+  replacement workspace. Multi-group retries stop before the next group, and a
+  lost answer after the first group is retained as uncertain rather than resent.
+- **A heartbeat is bound to the same context.** `SYNC.beat()` carries the full
+  twelve-kind read context, so a rotated token from an old context is not
+  installed into a session that happens to still hold the token.
+- **Sign-out and session saves are bound too.** `settleBeforeLeaving()`,
+  `logout()` and `recordSessionSave()` resolve against the context they were
+  raised in; a save that settles everything the host holds clears a stale
+  page-exit review flag, while the flag keeps refusing sign-out while any work
+  may remain unconfirmed.
+- **Receipts are typed.** Generic receipts bind the credential ID and canonical
+  username to a SHA-256 fingerprint of the frozen attempt and are committed
+  with the state under a compare-and-set. An absent, evicted, legacy-untyped or
+  mismatched receipt does **not** prove the write failed and does not authorise
+  replay; only a copy independently marked definitely unsent may be retried.
+- **Activation grants the area it says it grants.** `setup` and both
+  `setup/activate-global` paths write the seat's `areas`, so an account
+  activated across the foundation receives the clinical records it was granted
+  instead of an empty list that denied every one of them.
+- **Self rows are projected to the effective intersection.**
+  `accountGeography()` intersects credential and directory `areaIds` and an
+  empty intersection means no area scope, rather than silently meaning "all".
+  `credentialIdentityConsistent()` refuses a self row whose role or geography
+  disagrees with the verified principal.
+
+### Build notes
+
+- **Evidence.** `sync-recovery-safety.js` (changed-context single-group pushes,
+  additional in-page attempts, multi-group stop-before-next-group, multi-group
+  lost answer, stale heartbeats across twelve context changes, held receipt
+  checks under a scope flag, the opening-login exemption and stale review-flag
+  resolution), `scope-read-races.js` (atomic refusal of a partly applied
+  directory read, including 4,000 rows), `clinical-sync.js` (40 groups),
+  `equipment-recovery-safety.mjs`, `referral-session-safety.js`,
+  `session-and-single-client.js` (90 checks), `session-save-and-signout.js`
+  (73 checks), `v6100-sync-outbox.js` (110 checks) and `first-password-races.js`
+  all pass.
+- **Full suite.** `npm run test:all` ran to completion on this exact patch:
+  every command passed, ending at `accessibility-audit: 17 checks passed`.
+  `npm run test:safety` exits 0. `node tools/sync-lovable.mjs` and
+  `python3 v6/build.py` rebuilt both bundles and `cmp` reports
+  `public/carelink-v6.html` and `v6/LOMAMO-CareLink-DIMS-v6.0.html`
+  byte-identical; `npm run build` passes; `npm run test:version` reports 16
+  checks agreeing on 6.11.10.
+- **Still open.** These guarantees require the new client and server together;
+  older cached clients, older servers and legacy untyped receipts do not
+  acquire the protocol. A detached attempt from a changed-context push lives
+  only in the page and a reload can lose it. The generic receipt register keeps
+  5,000 entries. Rollout ordering, offline caches, version skew, real accounts,
+  production data, Android devices and printers remain unvalidated.
 
 ## v6.11.9 — held work can be sent again, so a pause is not a dead end
 

@@ -2,6 +2,8 @@
 
 This is uncommitted development work using an isolated synthetic authenticated fixture, not a production release or approval of the provisional devotion rules or minutes format.
 
+**Later local-source clarification:** uncertain devotion and clinical actions now use typed confirmation-only receipt checks rather than the payload resend described in the historical increment below. Missing or old untyped receipts do not authorize a repeat. Pending actions remain page-only, and old clients or servers may follow their prior contract. See [the sync and session working note](SYNC-SESSION-SAFETY-WORKING-NOTE.md).
+
 The hosted devotion command checks collection and receipt structure, duplicate identifiers and duplicate natural keys, and stages a proposed result before applying it. It refuses ambiguous storage or a generated ID that would overwrite a different record; it never silently repairs the problematic collection. It permits missing collections for older empty installations, but malformed or legacy-shaped populated data can block commands until authorized investigation. The checks do **not** establish historical authorship, correctness of the records, a complete correspondence between every receipt and its outcome, or that an attacker has not changed both.
 
 New compressed/sharded recovery heads bind the roster, devotion meetings, Monday minutes and command receipts together with a digest. When recovering shards against such a head, a mismatched candidate is refused instead of being promoted to the head's revision. Historical heads without this digest remain unprotected; rolling back the whole manifest and shards together is not detectable, and a digest is not a separately verified or independently retained backup.

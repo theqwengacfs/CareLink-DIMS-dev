@@ -36,5 +36,25 @@ const {run}=makeCtx();
  assert.equal(badReceipt.ok,false);assert.match(badReceipt.msg,/outcome is unknown/);
  run(`fetch=async()=>({ok:true,json:async()=>({ok:true,id:'synthetic-file',bytes:4,sha256:'a'.repeat(64)})});`);
  const goodReceipt=await run('FILEVAULT.store(mockFile)');assert.equal(goodReceipt.ok,true);
- console.log('Document safety passed: legacy warnings, scoped metadata, no false access audit, confirmed receipts and no fake records.');
+ // File preparation yields to the event loop. A switch there must not send the
+ // original person's file under the replacement person's token.
+ run(`globalThis.__docUser=AUTH.user;globalThis.__fileCalls=0;
+  FILEVAULT.read=()=>new Promise(resolve=>{globalThis.__finishFileRead=resolve;});
+  fetch=async()=>{__fileCalls++;throw Error('must not upload');};`);
+ const preparing=run('FILEVAULT.store(mockFile)');
+ run(`AUTH.user={id:'synthetic-other',username:'synthetic.other'};SYNC.sessionToken='other-token';
+  __finishFileRead({ok:true,bytes:new Uint8Array(4),name:'synthetic.pdf',mime:'application/pdf'});`);
+ const unsent=await preparing;assert.equal(unsent.ok,false);assert.match(unsent.msg,/before the file was sent/i);assert.equal(run('__fileCalls'),0);
+ // If the session changes after the upload was sent, its response cannot be
+ // credited to the new account or used to create local document metadata.
+ run(`AUTH.user=__docUser;SYNC.sessionToken='synthetic-session';
+  FILEVAULT.read=async()=>({ok:true,bytes:new Uint8Array(4),name:'synthetic.pdf',mime:'application/pdf'});
+  fetch=()=>new Promise(resolve=>{globalThis.__finishUpload=resolve;});`);
+ const sending=run('FILEVAULT.store(mockFile)');
+ for(let i=0;i<10&&!run(`typeof __finishUpload==='function'`);i++)await Promise.resolve();
+ assert.equal(run(`typeof __finishUpload`),'function');
+ run(`AUTH.user={id:'synthetic-other',username:'synthetic.other'};SYNC.sessionToken='other-token';
+  __finishUpload({ok:true,json:async()=>({ok:true,id:'synthetic-file',bytes:4,sha256:'a'.repeat(64)})});`);
+ const uncertain=await sending;assert.equal(uncertain.ok,false);assert.match(uncertain.msg,/outcome is unconfirmed/i);
+ console.log('Document safety passed: legacy warnings, scoped metadata, session races, confirmed receipts and no fake records.');
 })().catch(e=>{console.error(e);process.exitCode=1});

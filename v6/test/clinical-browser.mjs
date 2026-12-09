@@ -74,9 +74,13 @@ try{
   // The modal must fit and remain independently scrollable; the underlying
   // pre-existing dashboard may retain its own horizontal table scroll.
   assert.ok(metrics.modalLeft>=-1&&metrics.modalRight<=width+1,JSON.stringify(metrics));assert.ok(metrics.modal<=metrics.client+2,JSON.stringify(metrics));assert.ok(metrics.buttonTop>=0&&metrics.buttonBottom<=height+1,JSON.stringify(metrics));
-  await cg.screenshot({path:path.join(dir,`editor-${label}.png`)});evidence.push({viewport:label,...metrics});
+  await cg.screenshot({path:path.join(dir,`editor-${label}.png`),caret:'initial'});evidence.push({viewport:label,...metrics});
  }
- await cg.setViewportSize({width:1366,height:900});await cg.evaluate(()=>closeAllModals());
+ await cg.setViewportSize({width:1366,height:900});
+ // Screenshot capture must not mutate the original form and make it appear
+ // dirty; the following action should replace the untouched editor normally.
+ assert.equal(await cg.evaluate(()=>modalDirty(modalStack[modalStack.length-1])),false);
+ await cg.evaluate(()=>closeAllModals());
  // Repeat assessment is an actual form and county-MCM office workflow, not
  // a second field enrollment or a different patient identity.
  const patientCount=f.state().db.patients.length;
@@ -119,7 +123,11 @@ try{
  await step(mcm,long,'review_report',{comment:'Synthetic MCM comments: correct next-step duration',hospitalizationChecked:true});await open(cg,long);
  await cg.locator('[data-act="care-review-edit"]').click();await cg.locator('[name="nextSteps"]').fill('Synthetic corrected next action for fourteen days');await cg.locator('[name="correctionNote"]').fill('Synthetic correction in response to MCM comments');
  assert.equal(await cg.locator('#careEditorForm [name="evaluatedAt"]').getAttribute('type'),'hidden','corrections preserve original actual evaluation');
- let saved=cg.waitForResponse(r=>r.url().endsWith('/api/care/command')&&r.request().method()==='POST');await cg.locator('[data-act="care-review-save"]').click();assert.equal((await saved).status(),200);await cg.locator('#careEditorForm').waitFor({state:'detached'});
+ let saved=cg.waitForResponse(r=>r.url().endsWith('/api/care/command')&&r.request().method()==='POST');await cg.locator('[data-act="care-review-save"]').click();
+ try{assert.equal((await saved).status(),200);}catch(error){
+  console.error('Synthetic correction preflight diagnostic',await cg.evaluate(()=>({text:document.body.innerText.slice(-2200),dirty:APPX.dirty,patches:SYNC.patches().map(p=>p.c),scope:SYNC._scopeRefreshRequired,commandPending:SYNC.commandActionPending(),busy:SYNC._clinicalBusy,pulling:SYNC._pulling,ticking:SYNC._ticking,message:SYNC.message,formPending:unsubmittedFormPending()})));throw error;
+ }
+ await cg.locator('#careEditorForm').waitFor({state:'detached'});
  await step(cg,long,'resubmit_review');await open(mcm,long);await step(mcm,long,'authorize_review',{comment:'Synthetic MCM authorization for exact corrected report'});assert.equal(f.state().db.intlPdcaDossiers.length,0);
  await step(mcm,long,'share_review');assert.equal(f.state().db.intlPdcaDossiers.length,1);
  // Exercise the real download and print entrypoints, not a parallel renderer.

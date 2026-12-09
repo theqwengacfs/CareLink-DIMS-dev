@@ -98,6 +98,18 @@ assert.equal(recovered.body.record,undefined,'duplicate response requires a scop
 assert.deepEqual(f.state().equipmentLoanLedger,committed,'the authorized retry must not create another request');
 assert.equal((await command(caregiver,'request',{...request,quantity:2},'synthetic-lost-response')).body.code,'request_id_conflict');
 assert.equal((await command(finance,'request',request,'synthetic-lost-response')).body.code,'request_id_conflict');
+// A receipt binds both account ID and canonical username. A historical ID-only
+// receipt and a recreated account with the old ID cannot confirm the action.
+{
+ const ledger=structuredClone(committed),receipt=ledger.receipts.find(x=>x.id==='synthetic-lost-response');
+ const ctx={requestId:receipt.id,digest:receipt.digest,confirmOnly:true,now:'2030-01-01',today:'2030-01-01',id:()=> 'unused'};
+ const user={userId:'fx-caregiver',username:caregiver,roleId:'caregiver',countyId:'kisumu'};
+ assert.equal(equipmentLoanCommand(ledger,user,'request',request,ctx).duplicate,true);
+ assert.equal(equipmentLoanCommand(ledger,{...user,username:'synthetic.recreated'},'request',request,ctx).code,'request_id_conflict');
+ delete receipt.actorBinding;delete receipt.actorUsername;const original=JSON.stringify(ledger);
+ assert.equal(equipmentLoanCommand(ledger,user,'request',request,ctx).code,'request_id_conflict');
+ assert.equal(JSON.stringify(ledger),original,'an untyped legacy receipt is preserved');
+}
 f.onCommit(()=>f.change(s=>{s.db.meta.syntheticConcurrentChange='kept';}));
 const competing=await command(finance,'request',request,'synthetic-conflict-request');
 assert.equal(competing.status,409);assert.equal(f.state().db.meta.syntheticConcurrentChange,'kept');
@@ -162,7 +174,7 @@ assert.equal(JSON.parse(liveRoot).head.equipmentLoanRecoveryDigest,digest,'the a
 const collisionInput=structuredClone(newer.equipmentLoanLedger),collisionBefore=JSON.stringify(collisionInput);
 const syntheticCtx={requestId:'synthetic-collision-001',digest:'a'.repeat(64),now:'2029-01-01T00:00:00.000Z',today:'2029-01-01',
  id:()=>collisionInput.assets[0].id,activeStaff:()=>true,existingInventoryItem:()=>true};
-const collision=equipmentLoanCommand(collisionInput,{userId:'fx-finance',roleId:'finance',countyId:'kisumu'},'register',
+const collision=equipmentLoanCommand(collisionInput,{userId:'fx-finance',username:'synthetic.finance',roleId:'finance',countyId:'kisumu'},'register',
  {countyId:'kisumu',name:'Synthetic extra',count:1,confirmPhysicalCount:true},syntheticCtx);
 assert.equal(collision.code,'ledger_invalid');assert.equal(JSON.stringify(collisionInput),collisionBefore);
 f.kv.set('synthetic-equipment-old-shard',zlib.gzipSync(Buffer.from(JSON.stringify(previous))).toString('base64'));

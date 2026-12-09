@@ -209,8 +209,12 @@ const setupHealth = {
 
   {
     const c = hostedCtx();
-    c.run(`SYNC._json = async () => ({ ok:true, status:200, body:{ token:'tablet-token', rev:4,
-      username:'staff.one', user:{ id:'u-staff-one', username:'staff.one' }, mustChange:false } });
+    /* The login response identifies the account, and whoami is the server's
+       own proof of the same principal; the mock answers both. */
+    c.run(`SYNC._json = async url => url==='api/session/whoami'
+      ? { ok:true, status:200, body:{ ok:true, session:{ username:'staff.one', userId:'u-staff-one', roleId:'caregiver' } } }
+      : { ok:true, status:200, body:{ ok:true, token:'tablet-token', rev:4, username:'staff.one',
+          user:{ id:'u-staff-one', username:'staff.one', roleId:'caregiver' }, mustChange:false } };
       SYNC.pullFull = async () => { __pulledBeforeConsole = true; return true; };`);
     const result = await c.run(`SYNC.login('staff.one', 'temporary-password', 'tablet')`);
     check('successful online login pulls the shared state before returning to the console',
@@ -222,7 +226,8 @@ const setupHealth = {
     c.run(`DB.db=DB.blank(); DB.db.meta.serverRev=4; DB.db.meta.snapshotOwner='staff.one';
       DB.db.audit=[{detail:'SYNTHETIC-CACHED-SECRET'}];
       SYNC._json = async url => { if(url.includes('since=')) { __reusedOldScope=true; return {ok:true,body:{unchanged:true,rev:4}}; }
-        return {ok:true,status:200,body:{token:'tablet-token',rev:4,username:'staff.one',user:{id:'u-staff-one',username:'staff.one'}}}; };
+        if(url==='api/session/whoami') return {ok:true,status:200,body:{ok:true,session:{username:'staff.one',userId:'u-staff-one',roleId:'caregiver'}}};
+        return {ok:true,status:200,body:{ok:true,token:'tablet-token',rev:4,username:'staff.one',user:{id:'u-staff-one',username:'staff.one',roleId:'caregiver'}}}; };
       SYNC.pullFull=async()=>{ __freshScope=true; return true; };`);
     const result=await c.run(`SYNC.login('staff.one','temporary-password','tablet')`);
     check('same-owner unchanged revision still requires a fresh scoped snapshot',result.ok===true && c.run(`__freshScope===true && typeof __reusedOldScope==='undefined'`));
@@ -230,8 +235,10 @@ const setupHealth = {
 
   {
     const c = hostedCtx();
-    c.run(`SYNC._json = async () => ({ ok:true, status:200, body:{ token:'bad-state-token', rev:4,
-      username:'staff.one', user:{ id:'u-staff-one', username:'staff.one' }, mustChange:false } });
+    c.run(`SYNC._json = async url => url==='api/session/whoami'
+      ? { ok:true, status:200, body:{ ok:true, session:{ username:'staff.one', userId:'u-staff-one', roleId:'caregiver' } } }
+      : { ok:true, status:200, body:{ ok:true, token:'bad-state-token', rev:4, username:'staff.one',
+          user:{ id:'u-staff-one', username:'staff.one', roleId:'caregiver' }, mustChange:false } };
       SYNC.pullFull = async () => false;`);
     const result = await c.run(`SYNC.login('staff.one', 'temporary-password', 'tablet')`);
     check('a login that cannot load shared state is rejected and its token is cleared',

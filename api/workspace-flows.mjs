@@ -2,6 +2,12 @@
    legacy referrals or archived reports. Access comes from the session scope. */
 import {createHash} from 'node:crypto';
 const legacyDigest=row=>createHash('sha256').update(JSON.stringify(row)).digest('hex');
+const RECOVERY_BINDING='user-id-and-username-v1';
+const RECOVERY_PROTOCOL='referral-recovery-v2';
+const canonicalUsername=scope=>String(scope?.username||'').trim().toLowerCase();
+const recoveryFingerprint=(id,command,payload)=>legacyDigest([id,command,payload]);
+const receiptActorMatches=(row,scope)=>Boolean(row && row.actor===scope.userId &&
+ row.actorBinding===RECOVERY_BINDING && row.actorUsername===canonicalUsername(scope) && row.actorUsername);
 const clean=(v,n)=>String(v??'').trim().slice(0,n);
 const deny=(status,code,msg)=>({ok:false,status,code,msg});
 const active=u=>u&&u.status==='active'&&u.active!==false&&u.unconfirmed!==true;
@@ -148,30 +154,38 @@ export function readWorkspaceFlows(ledger,scope,db){
  // Do not expose a global staff directory to every workflow caller.
  return {ok:true,desks,awaitingClinicians,referrals,reports,facilities,legacyReferrals,legacyCandidates,legacyStaleLinks,legacyNeedsReview};
 }
-// Receipt lookup exposes only the caller's own committed request and command.
-// It never returns the stored digest or patient/referral data.
+// Legacy lookup exposes only a typed principal's own command. It is not an
+// exact-content confirmation; newer clients use the separate confirmation
+// endpoint below. Untyped historical receipts and cancellation tombstones are
+// deliberately not interpreted as proof of this account's action.
 export function workspaceFlowReceipt(ledger,scope,db,requestId){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
  if(!actorFor(scope,db))return deny(403,'account_inactive','Active current account required.');
  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return deny(400,'request_id_required','A request identifier is required.');
- const receipt=l.receipts.find(r=>r.id===requestId&&r.actor===scope.userId);
+ const receipt=l.receipts.find(r=>r.id===requestId&&receiptActorMatches(r,scope)&&r.command!=='referral.cancelled');
  return {ok:true,found:Boolean(receipt),...(receipt?{requestId,command:receipt.command}:{})};
 }
-// Atomically reserve an unresolved ID as cancelled. Once committed, an
-// in-flight or later command using that ID cannot be applied. A previously
-// committed command is reported, never undone. The caller owns this ID.
-export function cancelWorkspaceFlow(ledger,scope,db,requestId,now){
+// Read-only confirmation of the ID, principal, command and exact salted
+// payload fingerprint. A missing receipt, restored snapshot or legacy receipt
+// is unknown, not evidence that a write never occurred. Return no patient data.
+export function confirmWorkspaceFlow(ledger,scope,db,requestId,command,fingerprint){
+ const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
+ if(!actorFor(scope,db))return deny(403,'account_inactive','Active current account required.');
+ if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId)||
+    typeof command!=='string'||!command||command.length>80||!/^([a-f0-9]{64})$/.test(fingerprint||''))
+  return deny(400,'confirmation_invalid','A complete recovery fingerprint is required.');
+ const row=l.receipts.find(r=>r.id===requestId);
+ const found=Boolean(receiptActorMatches(row,scope)&&row.command===command&&row.command!=='referral.cancelled'&&row.recoveryFingerprint===fingerprint);
+ return {ok:true,protocol:RECOVERY_PROTOCOL,requestId,command,found,...(found?{matches:true}:{})};
+}
+// Reserving a missing ID cannot prove that an earlier commit did not happen:
+// a complete restore can have removed both that commit and its receipt. Pause
+// cancellation rather than returning a misleading completed/cancelled result.
+export function cancelWorkspaceFlow(ledger,scope,db,requestId){
  const l=fresh(ledger);if(!l)return deny(503,'workflow_invalid','Workflow records require recovery.');
  if(!actorFor(scope,db))return deny(403,'account_inactive','Active current account required.');
  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return deny(400,'request_id_required','A request identifier is required.');
- const old=l.receipts.find(r=>r.id===requestId);
- if(old){
-  if(old.actor!==scope.userId)return deny(409,'request_id_reused','Request identifier already used.');
-  return {ok:true,changed:false,outcome:old.command==='referral.cancelled'?'cancelled':'completed',command:old.command};
- }
- if(l.receipts.length>=10000)return deny(503,'workflow_capacity','Workflow receipt storage is full.');
- l.receipts.push({id:requestId,actor:scope.userId,command:'referral.cancelled',digest:'',at:now});
- return {ok:true,changed:true,outcome:'cancelled',command:'referral.cancelled',ledger:l};
+ return deny(409,'workflow_cancellation_requires_review','The earlier outcome cannot be determined by cancellation. Preserve the browser marker and arrange authorized review.');
 }
 /* Server-side, bounded search instead of returning the first 200 patients.
    The trial desk must be currently authorized; ambiguous patient IDs are
@@ -202,8 +216,9 @@ export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,
     !permits(actor,'ccc.desk',...(scope.roleId==='mcm'?['clinical.mcm']:[]),...(command.startsWith('referral.')?['patient.view.basic']:[])))
   return deny(403,'permission_denied','Account permission does not allow this workflow.');
  if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return deny(400,'request_id_required','A request identifier is required.');
- const old=l.receipts.find(r=>r.id===requestId);
- if(old)return old.actor===scope.userId&&old.command===command&&old.digest===digest?{ok:true,duplicate:true}:{...deny(409,'request_id_reused','Request identifier already used.')};
+ const fingerprint=recoveryFingerprint(requestId,command,payload),old=l.receipts.find(r=>r.id===requestId);
+ if(old)return receiptActorMatches(old,scope)&&old.command===command&&old.digest===digest&&old.recoveryFingerprint===fingerprint
+  ?{ok:true,duplicate:true}:{...deny(409,'request_id_reused','Request identifier already used or requires authorized review.')};
  if(l.receipts.length>=10000)return deny(503,'workflow_capacity','Workflow receipt storage is full.');
  let entity;
  switch(command){
@@ -306,5 +321,6 @@ export function workspaceFlowCommand(ledger,scope,db,command,payload,{requestId,
  }
  default:return deny(400,'command_unknown','Unknown workflow command.');
  }
- l.receipts.push({id:requestId,actor:scope.userId,command,digest,at:now});return {ok:true,ledger:l,id:entity.id};
+ l.receipts.push({id:requestId,actor:scope.userId,actorBinding:RECOVERY_BINDING,actorUsername:canonicalUsername(scope),
+  command,digest,recoveryFingerprint:fingerprint,at:now});return {ok:true,ledger:l,id:entity.id};
 }

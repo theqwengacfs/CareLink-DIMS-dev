@@ -1030,6 +1030,8 @@ const ACCOUNT_SWITCHER = {
   },
 
   async executeDemoSwitch(d){
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
     if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
       closeAllModals(true);
       return toast('Demonstration locked', 'Use Switch Staff Account with your private password on an activated installation.', 'warn');
@@ -1084,26 +1086,41 @@ const ACCOUNT_SWITCHER = {
   },
 
   async executeLiveSwitch(fd){
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
     const u = String(fd.get('username') || '').trim().toLowerCase();
     const p = String(fd.get('password') || '');
     if(!u || !p) return toast('Credentials required', 'Enter both username and private password.', 'err');
 
     const online = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
     if(online){
-      if(SYNC._transitionWorkPending || (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk())){
-        /* Nothing is switched while the account's own work is unsaved: try to
-           save it now, and say exactly what is left if it cannot be. */
-        const settled = typeof SYNC.settleBeforeLeaving==='function' ? await SYNC.settleBeforeLeaving() : {ok:true};
-        if(!settled.ok) return toast('Switch paused', settled.message + ' Save, then switch; nothing was discarded.', 'warn');
+      const outgoing={user:AUTH.user,session:AUTH.session,online:AUTH.online};
+      /* Switching is a sign-out too, even when the page appears clean. Do not
+         bypass the host-acknowledged save control or a held-work check. */
+      const settled = typeof settleThenLeave==='function' ? await settleThenLeave() : {ok:false, message:'The save control is unavailable.'};
+      if(!settled.ok) return toast('Switch paused', (settled.message||'Save this session first.') + ' Save, then switch; nothing was discarded.', 'warn');
+      if(!await SYNC.logout()){
+        if(!SYNC.sessionToken) return toast('Session ended with work to check','The server released the session while new work was entered. Keep this page open; handle any open form, then sign out and sign in as the same account to check the work.','warn');
+        return toast('Switch paused','The session release was not confirmed. Retry sign-out before switching accounts.','warn');
       }
-      if(!await SYNC.logout())return toast('Switch refused','The current online session could not be released.','warn');
-      if(SYNC._transitionWorkPending){await ACTIONS.logout();return;}
+      /* The old session is over. Clear its client identity before starting the
+         new sign-in so a failed pull or receipt check cannot act as that user. */
+      try{ sessionStorage.removeItem('carelink.lastUser'); }catch(_e){}
+      AUTH.logout({persist:false});
       const res = await AUTH.loginOnline(u, p);
       if(!res || !res.ok){
+        /* An asynchronous switch is not permission to close a form that
+           appeared while the new scoped snapshot was being checked. */
+        if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()){
+          if(SYNC.sessionToken) await SYNC.abandonUnopenedLogin(SYNC.sessionToken);
+          if(!SYNC.sessionToken){ AUTH.user=outgoing.user; AUTH.session=outgoing.session; AUTH.online=outgoing.online; }
+          return toast('Switch paused with an unfinished form','Keep this page open. The previous session ended; save a device draft or deliberately close the form before returning to sign-in.','warn');
+        }
         AUTH.logout({persist:false});
         closeAllModals(true);APPX.screen='login';APPX.view='home';APPX.params={};render();
         return toast('Switch refused', (res && (res.error||res.msg)) || 'Username or password was not accepted.', 'err');
       }
+      try{ sessionStorage.setItem('carelink.lastUser',AUTH.user.username); }catch(_e){}
     } else {
       const res = AUTH.login(u, p);
       if(!res || !res.ok){
@@ -1134,7 +1151,11 @@ const ACCOUNT_SWITCHER = {
 /* Register v6.7 Actions & Forms */
 Object.assign(ACTIONS, {
   'open-dpa-statement': () => CARELINK_GOVERNANCE.openDpaModal(),
-  'open-switch-account': (d = {}) => { closeAllModals(true); ACCOUNT_SWITCHER.openModal(d.grp || 'all'); },
+  'open-switch-account': (d = {}) => {
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
+    closeAllModals(true); ACCOUNT_SWITCHER.openModal(d.grp || 'all');
+  },
   'fill-switch-user': (d = {}) => {
     const inp = $('#sw-live-u');
     if(inp){ inp.value = d.u || ''; }
