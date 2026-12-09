@@ -5,9 +5,11 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Last verified after the **v6.11.5** production deployment, preferred host
-> `care-link-dims-dev-three.vercel.app` (`/api/health` reports `version 6.11.5`,
-> rev 505, 36 accounts, cloud-KV storage).
+> Deployed through **v6.11.10** (PR #157, Vercel production `dpl_CVU3ZBBL6NXn5WGSzrL5PhS8vGYn`,
+> READY/PROMOTED). Preferred host `care-link-dims-dev-three.vercel.app`; `/api/health`
+> on this build reports `version 6.11.10`. The **rev 505 / 36 accounts** figures below
+> were last observed at v6.11.5 and have **not** been re-read since — do not treat them
+> as current.
 
 ---
 
@@ -54,7 +56,7 @@
 
 | # | To confirm | Why |
 |---|---|---|
-| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation with **36 accounts** and no patient rows loaded (**rev 505 confirmed live on v6.11.5**; the 4,000-patient register is not imported). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
+| 12a | Whether the **4,000-patient demonstration register** is meant to be loaded on the live host at `care-link-dims-dev-three` | It is a live, globally activated installation that had **36 accounts** and no patient rows loaded when last read (**rev 505 on v6.11.5**; account and revision counts have not been re-verified since v6.11.10 was deployed, and the 4,000-patient register is not imported). The register is imported deliberately, never seeded automatically — so this waits on your instruction. |
 | 12c | **Try to break the delete protections once on a real browser.** Delete a row you created, let someone recreate it, then re-send the old delete — the app should refuse it and say the delete was already applied. Server-side this is proven by synthetic tests; seeing it once on a real device is the acceptance | The guard exists because a replayed delete once destroyed a row written after it. The test suite proves the protocol; only your screen proves the *message* reads clearly to a person under time pressure |
 | 12e | **Tell me whether anything you filed between midnight and 03:00 now reads a day early.** Dates entered in that window before v6.11.4c were stored with the previous day. This was **not** migrated: the true date cannot be recovered from the stored value, so correcting it needs your authorised review, not a guess. New entries are correct from this release |
 | 12d | **Print one long table** (a register or a report with more than a page of rows) and confirm page 2 carries the column headings | Pagination is now a stylesheet rule (`thead` repeats per page, rows do not split). Whether a particular printer driver honours it is only visible on paper — this is the physical half of item 9 |
