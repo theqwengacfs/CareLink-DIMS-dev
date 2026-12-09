@@ -209,4 +209,16 @@ undisturbed.
 |---|---|---|---|
 | 1 | W1 autosave · W2 paused sign-in · W7 enrollment order | v6.11.11 | **implemented**, 31 checks, `test:all` EXIT=0 |
 | 2 | W3 attendance report · W4 TCA tagging · W5 visit reminders | v6.11.12 | **implemented**, 59 checks, `test:all` EXIT=0 |
-| 3 | *next* | — | not started |
+| 3 | W10 completeness rules · W11 caregiver notes · W13 review queue | v6.11.13 | **implemented**, 64 checks, `test:all` EXIT=0 |
+| 3b | W9 home-visit medicine list · W12 12-month repeat | — | **held**: W9 on Q5, W12 on Q3 |
+
+Batch 3 keeps the guards the prompts implied. W10 reports where a record waits and
+who should have captured it; it never scores a person and never blocks a record.
+W11 notes are attributed and additive — a correction is a new note, so the original
+account survives. W13's queue is ordered, not filtered: everything submitted stays
+visible with its position and age, and a release records a reason without removing
+the report.
+
+The two remaining capture items are held rather than guessed: W9 needs the agreed
+home-visit medicine list (Q5), and W12's classification rule is already fixed in
+`CARE_RULES.classify` but the repeat boundary is unsigned (Q3).
