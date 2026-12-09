@@ -210,9 +210,10 @@ undisturbed.
 | 1 | W1 autosave · W2 paused sign-in · W7 enrollment order | v6.11.11 | **implemented**, 31 checks, `test:all` EXIT=0 |
 | 2 | W3 attendance report · W4 TCA tagging · W5 visit reminders | v6.11.12 | **implemented**, 59 checks, `test:all` EXIT=0 |
 | 3 | W10 completeness rules · W11 caregiver notes · W13 review queue | v6.11.13 | **implemented**, 64 checks, `test:all` EXIT=0 |
-| 3b | W12 12-month repeat | — | **held** on Q3 |
+| 3b | W12 12-month repeat | v6.11.16 | **satisfied** — `CARE_RULES.classify` already enforces the 12-month boundary; only the programme default (Q3) is open |
 | 4 | W6 performance index · W16 inbox as mail · W17 budget projection | v6.11.14 | **implemented**, 104 checks, `test:all` EXIT=0 |
 | 5 | W8 progress bars · W9 home-visit materials | v6.11.15 | **implemented**, 84 checks, `test:all` EXIT=0 |
+| 6 | W15 signature gate · W14 evidence bundle | v6.11.16 | **implemented**, 77 checks, `test:all` EXIT=0 |
 
 Batch 3 keeps the guards the prompts implied. W10 reports where a record waits and
 who should have captured it; it never scores a person and never blocks a record.
