@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.11 |
+| Application | CareLink DIMS v6.11.12 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-12-09 |
 | Database schema | 6 |
@@ -13,6 +13,90 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.12 — batch 2: attendance, TCA tagging and reminders
+
+Portion 2 of the structural list, minus the two items still waiting on an answer
+from the field (W6's performance index and W8's TB regimen lengths). These three
+are a dependent chain: a date recorded once (W4), a reminder built from it (W5),
+and a report that counts only what the records can prove (W3).
+
+### W3 · hospital attendance — a referral is not an attendance
+
+> *"…inpatient, outpatient, MOPC, SOPC, POPC, GOPC… how many are female, how many
+> male, which ministry area has the highest attendance, which patient has the
+> highest bill, how many patients annually, quarterly, mid-year, average caseload
+> per ministry area, overall weekly/monthly/yearly average attendance."*
+
+All six questions are answered. The work was in **which records are allowed to
+answer them.** This database holds far more evidence of referral than of
+attendance, and the team's own gate document is explicit that "a referral is not
+evidence of attendance, admission or completed treatment". So:
+
+* **outpatient** counts a hospital request only where someone wrote a clinical
+  report *after* the visit. A status of `completed` with no note is not
+  attendance — it is a gap, and it is reported as one with its count.
+* **inpatient** counts only an admission the medical case manager confirmed
+  (`programAdmissions` with a confirmer). Ward admissions outside that register
+  are not in this database, so the inpatient figure is labelled **a floor, not a
+  total** rather than presented as complete.
+* **cost** says whether a figure is settled or estimated. The highest-cost
+  patient is flagged when any contributing amount is an estimate.
+* **sex** has a not-recorded line. It is never inferred from a name.
+* **clinic type** has an `Other / not recorded` bucket. An unstated clinic is
+  never assigned to the nearest guess.
+* **averages** divide by elapsed days, not by a hard-coded 52 weeks, so a short
+  window is not silently inflated.
+
+The empty-admission problem was real: the register existed but nothing ever
+populated it, so inpatient could only ever read zero — and a zero meaning
+"not seeded" is indistinguishable from a zero meaning "nobody was admitted".
+Four clearly-labelled synthetic admissions are now seeded with the rest of the
+demo dataset, one of them deliberately still open so the report has to render
+"still admitted" instead of assuming a length of stay.
+
+This also uncovered a genuine data defect: the demo generator numbered patients
+`p00001` while the register it merges into uses `p001`, so every record keyed to
+a generated patient — admissions, but equally other collections — pointed at an
+id no lookup could resolve. The generator now uses the same three-digit scheme.
+
+### W4 · TCA tagging — one date, four desks
+
+The clinic date (TCA) previously existed only inside a single post-visit
+follow-up entry, so the caregiver, the medical case manager, the hospital focal
+person and the administrator each saw a different slice of it, or none.
+
+`CLINIC_APPT` now derives the date **once**, from the sources in a stated
+precedence, and labels where it came from. It is never duplicated. Rules:
+
+* **one active appointment per request**; revising supersedes and keeps the date
+  it replaced in `history`, so a patient told one date and then another is not
+  silently rewritten into always having been told the second;
+* **nothing is generated** — with no source, `date` is `''` and the row says so;
+* **a part-day is called a part-day** — a stored timestamp reports `approx` with
+  the reason, because a booking time is not a booking date;
+* `Home_Recovery` books no clinic and is refused; a requested date is shown but
+  marked *not a booking* and is never counted as one.
+
+It surfaces as a nav tab, a column and panel on the Hospital requests page, a
+modal, and a tab in the caregiver and clinical console strips under one shared
+name — the same fact, named the same way, everywhere.
+
+### W5 · reminders from dates, never invented
+
+A reminder is created only when a date exists, and it names the date, the clinic
+and the place. The card states plainly that a reminder is not a booking and not
+a diagnosis, and tells the reader to confirm with the hospital before
+travelling. Rendering the reminder list creates no notification of its own.
+
+### Verification
+
+`v6/test/v6116-attendance-tca-and-reminders.js` — **59 checks**. Roughly half of
+them are refusals: a served status with no note is not attendance; an
+unconfirmed admission is not counted; `Home_Recovery` cannot be booked; a
+missing date is refused; a finance account cannot book a clinic; a requested
+date is not promoted to a booking; an empty window produces no reminder; no
+appointment outside the reader's patient scope is listed.
 
 ## v6.11.11 — batch 1: the work-safety net
 

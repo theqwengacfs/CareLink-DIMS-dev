@@ -208,4 +208,5 @@ undisturbed.
 | Batch | Items | Release | State |
 |---|---|---|---|
 | 1 | W1 autosave · W2 paused sign-in · W7 enrollment order | v6.11.11 | **implemented**, 31 checks, `test:all` EXIT=0 |
-| 2 | *next* | — | not started |
+| 2 | W3 attendance report · W4 TCA tagging · W5 visit reminders | v6.11.12 | **implemented**, 59 checks, `test:all` EXIT=0 |
+| 3 | *next* | — | not started |

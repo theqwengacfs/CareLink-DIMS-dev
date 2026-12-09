@@ -48,6 +48,7 @@ function renderRequests(user, params){
       ${kpi('Reconciled & closed', num(counts.closed),`${dueFollowUps.length} due clinic follow-up`,'ok','check')}
     </div>`
   + followUpStrip
+  + (typeof CLINIC_APPT_UI!=='undefined' ? CLINIC_APPT_UI.panel(user) : '')
   + card('', `<div class="tabs" style="margin-bottom:14px">
       <button class="tab ${!f?'active':''}" data-act="req-filter" data-status="">All <span class="ct">${rows.length}</span></button>
       ${['submitted','approved','assigned','completed','reconciled','closed','rejected'].map(s=>`<button class="tab ${f===s?'active':''}" data-act="req-filter" data-status="${s}">${WORKFLOW.request.labels[s]} <span class="ct">${rows.filter(r=>r.status===s).length}</span></button>`).join('')}
@@ -59,6 +60,12 @@ function renderRequests(user, params){
       {label:'Facility & Follow-Up',render:r=>`<span class="small">${esc(r.facility)}</span>${r.postFollowUp?`<div style="margin-top:3px">${badge(r.postFollowUp.clinic+' · '+fmtDate(r.postFollowUp.reviewDate), r.postFollowUp.hospitalAck?'b-ok':'b-info','nodot')}</div>`:''}`},
       {label:'Priority',render:r=>badge(titleCase(r.priority),r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-neutral')},
       {label:'Transport',render:r=>r.transport?.required?badge(money(r.transport.fare),'b-info','nodot'):'<span class="muted xs">-</span>'},
+      {label:'Clinic date (TCA)',render:r=>{
+        const a=(typeof CLINIC_APPT!=='undefined')?CLINIC_APPT.forRequest(r):null;
+        if(!a) return `<span class="muted xs">none recorded</span>`;
+        const d=CLINIC_APPT.daysFrom(a.date, todayISO());
+        return `<span class="small mono">${fmtDate(a.date)}</span><span class="xs" style="display:block">${esc(CLINIC_APPT.short(a.clinic)||'clinic not stated')}${d!==null?` · ${d<0?Math.abs(d)+'d overdue':d===0?'today':'in '+d+'d'}`:''}</span>`;
+      }},
       {label:'Status',render:r=>rBadge(r.status)},
       {label:'Submitted',render:r=>`<span class="small">${fmtDate(r.submittedAt)}</span>`},
       {label:'',cls:'act',render:r=>`<div class="row" style="gap:5px;justify-content:flex-end">
@@ -990,4 +997,36 @@ function renderReportView(user, params){
         ${exportMenu}
       </div>
     </div>${reconstruction ? '<div class="note no-print" style="margin-bottom:12px">This is a live reconstruction using current data, not a preserved copy of the report at generation time.</div>' : ''}${html}`;
+}
+
+
+/* ------------------------------------------------------------
+   Clinic appointments (TCA) — W4/W5
+   One page, reached from the Hospital operations nav, that shows the same
+   recorded dates to the administrator, the medical case manager, the hospital
+   focal person and the caregiver. The dates themselves are derived by
+   CLINIC_APPT; this function only frames them.
+   ------------------------------------------------------------ */
+function renderAppointments(user){
+  if(typeof CLINIC_APPT_UI==='undefined') return deniedPanel('hosp.request.review');
+  const recording = CLINIC_APPT_UI.canRecord(user);
+  const pending = repo.requests(user).filter(r=>!['closed','rejected','declined'].includes(r.status) && !CLINIC_APPT.bookingFor(r));
+  return pageHead('Clinic appointments (TCA)',
+    'The date a patient was told to return, recorded once and read by every desk that needs it.',
+    recording?`<button class="btn btn-sm btn-ghost" data-act="open-tca" data-id="${pending[0]?pending[0].id:''}" ${pending.length?'':'disabled'}>${ic('calendar',15)} Record a date</button>`:'')
+  + `<div class="alert info" style="margin-bottom:16px">${ic('info',16)}<div>
+      <b>A TCA is a date the patient was told, not a visit that happened</b>
+      <span class="small">Appointments here come from a recorded hospital visit or a post-visit follow-up. Nothing is generated from a request, a status or a passing date. Reminders repeat the date and the clinic; they never assert attendance.</span>
+    </div></div>`
+  + (CLINIC_APPT_UI.reminders(user,{withinDays:21}) || '')
+  + CLINIC_APPT_UI.panel(user)
+  + card('Requests with no appointment date',
+      table([
+        {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc((r.reason||'').slice(0,58))}</span></div>`},
+        {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);
+          return p?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'—';}},
+        {label:'Status', render:r=>rBadge(r.status)},
+        {label:'', cls:'act', render:r=>recording?`<button class="btn btn-xs btn-primary" data-act="open-tca" data-id="${r.id}">${ic('calendar',12)} Record date</button>`:'<span class="xs muted">read only</span>'}
+      ], pending.slice(0,10), {emptyMsg:'Every open request in your scope has an appointment date or needs none.'}),
+      {sub:'Recorded at the visit or at post-visit follow-up. A request with no visit yet legitimately has no date.'});
 }

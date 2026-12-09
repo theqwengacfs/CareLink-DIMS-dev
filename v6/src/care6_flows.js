@@ -986,7 +986,8 @@ const ROLE_CTX = {
         'Ministry & teams':'Area Team Coordination',
         'People':'Leave & Coverage Coordination',
         'System':'Programme Desk Preferences',
-        'Department life':'Programme Office Directory'
+        'Department life':'Programme Office Directory',
+        'Hospital operations':'Programme Hospital & Clinic Dates'
       },
       chief: {
         'Overview':'CareLink OS Control',
@@ -996,7 +997,8 @@ const ROLE_CTX = {
         'Finance & procurement':'Statutory Compliance Ledger',
         'Patients & field':'Master Registry Index',
         'People':'Platform Delegation & Authority',
-        'Department life':'Online Presence & Custody'
+        'Department life':'Online Presence & Custody',
+        'Hospital operations':'Platform Hospital Liaison Oversight'
       },
       it: {
         'Overview':'ICT & Technical Desk',
@@ -1144,7 +1146,8 @@ const ROLE_CTX = {
         'Overview':'Media & Ethics Studio',
         'Media & governance':'Storytelling, Consent & Policy',
         'Reporting':'Donor & Impact Publications',
-        'Department life':'Media Library & Gear Custody'
+        'Department life':'Media Library & Gear Custody',
+        'Hospital operations':'Partner Clinic Story Releases'
       },
       pr: {
         'Overview':'Public Relations Desk',
@@ -1186,6 +1189,7 @@ const ROLE_CTX = {
         'Ministry & teams':'Cross-County Area Metrics',
         'Partner & referral':'Global Partner Indicators',
         'Finance & procurement':'Unit-Cost & Steward Metrics',
+        'Hospital operations':'Cross-County Clinic Attendance',
         'System':'Master Sync & Data Governance',
         'Department life':'Data Governance Reference'
       },
@@ -1195,7 +1199,8 @@ const ROLE_CTX = {
         'Patients & field':'Extended-Stay Clinical Cohort',
         'Ministry & teams':'Clinical-Field Case Sync',
         'Reporting':'Clinical Outcome Reports',
-        'Department life':'Clinical Reference Library'
+        'Department life':'Clinical Reference Library',
+        'Hospital operations':'International Clinic Reviews & TCA'
       },
       vehicle: {
         'Overview':'Fleet & Escort Dispatch',
@@ -1423,6 +1428,9 @@ const ROLE_CTX = {
         settings:'Fleet Desk Preferences'
       }
     };
+    /* The TCA date is the same fact in every console, so it carries the same
+       name in every console rather than a role-specific one. */
+    if(id === 'appointments') return 'Clinic Appointments (TCA)';
     if(map[r] && map[r][id]) return map[r][id];
     /* Dynamic customization for any custom user-defined role! */
     const customPrefix = (role.name || r || 'Role').replace(/\s*[\/&]+\s*/g, ' ').replace(/\s+Console$/i,'').trim().split(/\s+/).slice(0,2).join(' ');
@@ -1461,6 +1469,9 @@ const ROLE_CTX = {
       return [
         { label:'Open Concerns', count:openConcerns, v:'attention', icon:'alert', alert:openConcerns>0 },
         { label:'Clinic Follow-Ups', count:followUpsDue, v:RBAC.has(user,'hosp.request.create')?'requests':'visits', icon:'hospital', alert:followUpsDue>0 },
+        ...(typeof CLINIC_APPT!=='undefined' && CLINIC_APPT.upcoming(user,{withinDays:21}).length
+          ? [{ label:'Clinic Dates (TCA)', count:CLINIC_APPT.upcoming(user,{withinDays:21}).length, v:'appointments', icon:'calendar', alert:CLINIC_APPT.upcoming(user,{withinDays:3}).length>0 }]
+          : []),
         { label:'My Home Visits', count:ps.length, v:'visits', icon:'home' },
         { label:'30-Day Reviews', count:PDCAX.due(user,{days:14}).length, v:'pdca', icon:'repeat' },
         msgTab
@@ -1472,6 +1483,7 @@ const ROLE_CTX = {
         { label:'Clinical Concerns', count:openConcerns, v:'attention', icon:'alert', alert:openConcerns>0 },
         { label:'Discharge & Referrals', count:pendingDisch, v:'pdca', icon:'send', alert:pendingDisch>0 },
         { label:'Hospital & MOPC/GOPC', count:activeReqs, v:RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')?'requests':'patients', icon:'hospital' },
+        { label:'Clinic Dates (TCA)', count:(typeof CLINIC_APPT!=='undefined'?CLINIC_APPT.upcoming(user,{withinDays:21}).length:0), v:'appointments', icon:'calendar' },
         { label:'Clinical Reports', count:6, v:hasReports?'reports':'careplans', icon:'file' },
         msgTab
       ];

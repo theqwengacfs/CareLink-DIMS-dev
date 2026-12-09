@@ -1049,6 +1049,8 @@ function contentFor(view, params, user, options = {}){
              RBAC.has(user,'hosp.request.assign')||RBAC.has(user,'hosp.receipt.review')||
              RBAC.has(user,'hosp.close')||RBAC.has(user,'hosp.visit.record'))) return deniedPanel('hosp.request.create');
         return renderRequests(user,params);
+      case 'appointments': return (RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')||RBAC.has(user,'hosp.visit.record')||RBAC.has(user,'patient.list'))
+        ? renderAppointments(user) : deniedPanel('hosp.request.review');
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
       case 'recon': return guard('hosp.receipt.review')||renderRecon(user);
       case 'reports': return DEVELOPMENT_WORKSPACE ? DEV_REPORTS.render(user) : renderReports(user);
@@ -2605,6 +2607,12 @@ const ACTIONS = {
   'export-pdca-json':(d={})=>{ PAT_DISCHARGE.exportMergeJson(d.id, AUTH.user, d.mode||'auto'); },
   'print-discharge-summary':(d={})=>CARE_REVIEW.output(CARE_REVIEW.data(d.id,{mode:d.mode||'auto'}),'print'),
   'open-hosp-followup':(d)=>{ HOSP_FOLLOWUP.openModal(d.id, AUTH.user); },
+  'open-tca':(d)=>{ CLINIC_APPT_UI.openModal(d.id); },
+  'cancel-tca':(d)=>{
+    const r=CLINIC_APPT.cancel(d.id, AUTH.user, d.reason);
+    if(!r.ok) return toast('Not cancelled', r.msg, 'err');
+    toast('Appointment cancelled', r.msg, 'ok'); render();
+  },
   'ack-hosp-followup':(d)=>{
     const r = HOSP_FOLLOWUP.acknowledge(d.id, AUTH.user);
     if(!r.ok) return toast('Cannot acknowledge', r.msg, 'err');
@@ -4216,6 +4224,14 @@ const FORMS = {
   'approveaccount':()=>{},
   'manageuser':()=>{},
   'import':()=>{},
+  'tca':(d, formEl)=>{
+    const reqId = (formEl && formEl.dataset && formEl.dataset.id) || '';
+    const r = CLINIC_APPT_UI.submit(d, reqId, AUTH.user);
+    if(!r.ok) return toast('Appointment not saved', r.msg, 'err');
+    closeModal(true);
+    toast(r.revised?'Appointment moved':'Appointment recorded', r.msg, 'ok');
+    render();
+  },
   'hosp-followup':(d, formEl)=>{
     const reqId = (formEl && formEl.dataset && formEl.dataset.id) || ($('[data-form="hosp-followup"]')?.dataset?.id) || '';
     const r = HOSP_FOLLOWUP.submit(d, reqId, AUTH.user);

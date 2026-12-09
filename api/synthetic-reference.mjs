@@ -69,7 +69,9 @@ export function generateReferenceManifest({seed=20261022, anchor='2026-11-22T00:
   if(cachedManifest && seed===20261022 && anchor==='2026-11-22T00:00:00.000Z') return cachedManifest;
   if(!Number.isInteger(seed) || !Number.isFinite(Date.parse(anchor))) throw new Error('Invalid synthetic generator seed/date');
   const ctx = vm.createContext({console, localStorage:{getItem(){return null},setItem(){},removeItem(){}},window:{},setTimeout(){},setInterval(){},Date,Math,JSON});
-  for(const name of ['data.js','data6.js','inventory_data.js','core.js']){
+  /* care_rules/care_workflow are loaded so the generator can read the
+     authoritative OWNED list instead of hard-coding a copy of it. */
+  for(const name of ['data.js','data6.js','inventory_data.js','core.js','care_rules.js','care_workflow.js']){
     vm.runInContext(fs.readFileSync(path.join(ROOT,'v6/src',name),'utf8'),ctx,{filename:name,timeout:10000});
   }
   vm.runInContext(`DB.db=DB.blank(); seedSyntheticDataset(DB.db,new Date(${JSON.stringify(anchor)}),{seed:${seed},mustChange:true});
@@ -130,6 +132,15 @@ export function generateReferenceManifest({seed=20261022, anchor='2026-11-22T00:
       weightChangeKg:+(Number(patient.clinical.weightKg)-Number(patient.clinical.baselineWeightKg)).toFixed(1),
       pathway:patient.dischargeReferral?.pathway,referral:patient.dischargeReferral};
   }
+  /* The full reference master carries registry data, not clinical decisions.
+     A seeded admission row carries a `confirmedBy` — a claim that a named case
+     manager authorised a hospital stay — and a payload is client-supplied, so
+     the import route refuses any owned clinical collection outright. Fixture
+     rows are dropped here rather than shipped and refused: the register is
+     carried by the workspace itself, not by a transferable master file. */
+  const owned = vm.runInContext('CARE_WORKFLOW.OWNED.slice()', ctx);
+  if(!owned.length) throw new Error('Cannot determine the owned clinical collections; refusing to build a master that may carry authorizations.');
+  for(const key of owned) db[key]=[];
   db.users=(db.users||[]).map(u=>{const row={...u};delete row.hash;delete row.salt;return row});
   const quality=qualityReport(db);
   if(!quality.passed) throw new Error('Synthetic reference generation failed completeness checks: ' + JSON.stringify(quality.checks.filter(c=>!c.passed)));

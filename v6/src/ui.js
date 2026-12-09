@@ -174,6 +174,7 @@ function navModel(user){
     { label:'Hospital operations', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review'), items:[
       { id:'requests', label:'Hospital requests', icon:'hospital' },
       { id:'liaison', label:'Focal person assignments', icon:'route', show:has('hosp.visit.record') },
+      { id:'appointments', label:'Clinic appointments (TCA)', icon:'calendar', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.visit.record')||has('hosp.request.assign')||has('patient.list') },
       { id:'recon', label:'Receipt reconciliation', icon:'receipt', show:has('hosp.receipt.review') },
       { id:'urgent', label:'Urgent cases vs budget', icon:'alert', show:has('urgent.view')&&(has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review')||has('finance.view')||has('procurement.view')||has('audit.view')) }
     ]},
@@ -287,7 +288,7 @@ function navModel(user){
     households:['household.view'], repeat:['pmi.check'], cccdesk:['ccc.desk'], govdashboard:['gov.oversight'],
     teams:['team.view'], clinicalmcm:['clinical.mcm'], intlmedical:['intl.medical'], pharmacy:['pharmacy.view'],
     tbcare:['tb.view'], careplans:['careplan.view'], requests:['hosp.request.create','hosp.request.review'],
-    liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], urgent:['urgent.view'], care:['care.view'],
+    liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], appointments:['hosp.request.create','hosp.request.review','hosp.visit.record','patient.list'], urgent:['urgent.view'], care:['care.view'],
     'care-incidents':['care.incident'], reports:['report.patient_days','report.patient_figures','report.expenditure','report.executive','report.departmental'],
     referral:['report.referral'], archive:['report.executive','report.patient_figures'], targets:['report.targets.view','report.targets.manage'],
     conditions:['condition.aggregate','condition.sensitive'], donor:['report.executive','media.publish'], analytics:['report.patient_figures','report.executive'],
