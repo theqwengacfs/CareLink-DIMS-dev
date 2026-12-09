@@ -16,6 +16,31 @@
 
 ## v6.11.13 — batch 3: completeness, caregiver notes, review queue
 
+Verification at close of work: `npm run test:all` **EXIT=0** across every suite,
+`node tools/audit-version.cjs` 16/16, bundle rebuilt at 5642.1 KB.
+
+Three integration faults surfaced only under the full suite, and each is recorded
+because it is a class of mistake, not a typo:
+
+1. **Fixtures in a guarded collection.** The three synthetic `careReviews` rows
+   were labelled `fixture:true` but not `demo:true`, so seeding the estate tripped
+   `synthetic-patient-enrichment.cjs` — "Refusing to modify an existing clinical
+   workspace". Anything synthetic that lands in a collection the enrichment pass
+   treats as evidence of care must carry both markers.
+2. **An emitted control without a handler.** The queue's primary button emitted
+   `mcm-review`, which nothing handled. It now routes into `CARE_REVIEW.openReport`
+   — the same report modal the report list opens — so there is one review path,
+   not a second one with its own rules.
+3. **A new clinical nav group without bespoke labels.** `chief` and `homestay`
+   fell back to the generic `·` label. Both now read as review-queue oversight in
+   their own domain language.
+
+`v6/test/quality-integrity.js` was narrowed, not weakened: it now asserts that the
+receipt waiver cannot hide the `receipt-missing` finding specifically, because the
+stub record legitimately attracts the new completeness rules (no area, no sex) and
+the assertion's intent was always about the receipt.
+
+
 The three items in portion 3 that did not need an answer from the field. W9
 (home-visit medicines) and W12 (repeat vs returning) are held: W9 needs the
 confirmed medicine list in Q5, and W12's rule already exists in
