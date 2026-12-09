@@ -169,7 +169,8 @@ function navModel(user){
       { id:'intlmedical', label:'120+ day PDCA & intl review', icon:'pulse', show:has('intl.medical') },
       { id:'pharmacy', label:'Pharmacy', icon:'package', show:has('pharmacy.view') },
       { id:'tbcare', label:'TB dispensing control', icon:'shieldcheck', show:has('tb.view') },
-      { id:'careplans', label:'Care plans', icon:'clipboard', show:has('careplan.view') }
+      { id:'careplans', label:'Care plans', icon:'clipboard', show:has('careplan.view') },
+      { id:'reviewqueue', label:'Clinical review queue', icon:'clipboard', show:has('pdca.review')||has('clinical.mcm')||has('intl.medical')||has('pdca.create') }
     ]},
     { label:'Hospital operations', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review'), items:[
       { id:'requests', label:'Hospital requests', icon:'hospital' },
@@ -287,7 +288,7 @@ function navModel(user){
     visitplan:['visit.create','pdca.create'], forms:['form.view'], pdca:['pdca.create','pdca.review'],
     households:['household.view'], repeat:['pmi.check'], cccdesk:['ccc.desk'], govdashboard:['gov.oversight'],
     teams:['team.view'], clinicalmcm:['clinical.mcm'], intlmedical:['intl.medical'], pharmacy:['pharmacy.view'],
-    tbcare:['tb.view'], careplans:['careplan.view'], requests:['hosp.request.create','hosp.request.review'],
+    tbcare:['tb.view'], careplans:['careplan.view'], reviewqueue:['pdca.review','clinical.mcm','pdca.create'], requests:['hosp.request.create','hosp.request.review'],
     liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], appointments:['hosp.request.create','hosp.request.review','hosp.visit.record','patient.list'], urgent:['urgent.view'], care:['care.view'],
     'care-incidents':['care.incident'], reports:['report.patient_days','report.patient_figures','report.expenditure','report.executive','report.departmental'],
     referral:['report.referral'], archive:['report.executive','report.patient_figures'], targets:['report.targets.view','report.targets.manage'],

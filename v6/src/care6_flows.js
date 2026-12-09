@@ -998,7 +998,8 @@ const ROLE_CTX = {
         'Patients & field':'Master Registry Index',
         'People':'Platform Delegation & Authority',
         'Department life':'Online Presence & Custody',
-        'Hospital operations':'Platform Hospital Liaison Oversight'
+        'Hospital operations':'Platform Hospital Liaison Oversight',
+        'Clinical & pharmacy':'Clinical Review Queue Oversight'
       },
       it: {
         'Overview':'ICT & Technical Desk',
@@ -1215,7 +1216,8 @@ const ROLE_CTX = {
         'Patients & field':'Resident Beneficiaries',
         'Hospital operations':'Resident Clinic Escorts',
         'Reporting':'Occupancy & Care Summary',
-        'Department life':'Care Centre Safety & Weather'
+        'Department life':'Care Centre Safety & Weather',
+        'Clinical & pharmacy':'Homestay Clinical Review Queue'
       },
       'ccc.clinician': {
         'Overview':'CCC / PSC Partner Desk',
@@ -1431,6 +1433,7 @@ const ROLE_CTX = {
     /* The TCA date is the same fact in every console, so it carries the same
        name in every console rather than a role-specific one. */
     if(id === 'appointments') return 'Clinic Appointments (TCA)';
+    if(id === 'reviewqueue') return 'Clinical Review Queue (oldest first)';
     if(map[r] && map[r][id]) return map[r][id];
     /* Dynamic customization for any custom user-defined role! */
     const customPrefix = (role.name || r || 'Role').replace(/\s*[\/&]+\s*/g, ' ').replace(/\s+Console$/i,'').trim().split(/\s+/).slice(0,2).join(' ');
@@ -1484,6 +1487,9 @@ const ROLE_CTX = {
         { label:'Discharge & Referrals', count:pendingDisch, v:'pdca', icon:'send', alert:pendingDisch>0 },
         { label:'Hospital & MOPC/GOPC', count:activeReqs, v:RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')?'requests':'patients', icon:'hospital' },
         { label:'Clinic Dates (TCA)', count:(typeof CLINIC_APPT!=='undefined'?CLINIC_APPT.upcoming(user,{withinDays:21}).length:0), v:'appointments', icon:'calendar' },
+        ...(typeof REVIEW_QUEUE!=='undefined' && REVIEW_QUEUE.build(user).queued
+          ? [{ label:'Review Queue', count:REVIEW_QUEUE.build(user).queued, v:'reviewqueue', icon:'clipboard', alert:REVIEW_QUEUE.build(user).oldestAge>=3 }]
+          : []),
         { label:'Clinical Reports', count:6, v:hasReports?'reports':'careplans', icon:'file' },
         msgTab
       ];

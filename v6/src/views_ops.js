@@ -1030,3 +1030,21 @@ function renderAppointments(user){
       ], pending.slice(0,10), {emptyMsg:'Every open request in your scope has an appointment date or needs none.'}),
       {sub:'Recorded at the visit or at post-visit follow-up. A request with no visit yet legitimately has no date.'});
 }
+
+
+/* ------------------------------------------------------------
+   Clinical review queue — W13
+   The page frames REVIEW_QUEUE; it does not re-order or re-decide anything.
+   ------------------------------------------------------------ */
+function renderReviewQueue(user){
+  if(typeof REVIEW_QUEUE==='undefined') return deniedPanel('pdca.review');
+  const q = REVIEW_QUEUE.build(user);
+  return pageHead('Clinical review queue',
+    'Reports are reviewed in the order they were submitted. Only the oldest is actionable, so no one waits longer because somebody else was easier to open.',
+    `<button class="btn btn-sm btn-ghost" data-act="go" data-v="reports">${ic('file',14)} Report centre</button>`)
+  + `<div class="alert info" style="margin-bottom:16px">${ic('info',16)}<div>
+      <b>The queue is ordered by submission time, not by preference</b>
+      <span class="small">Everything waiting is visible with its position and its age. A report behind the head can be opened only after the head is released with a recorded reason — a safety valve, not a shortcut. A safeguarding note is surfaced separately and never moves anyone up this queue.</span>
+    </div></div>`
+  + REVIEW_QUEUE.panel(user);
+}

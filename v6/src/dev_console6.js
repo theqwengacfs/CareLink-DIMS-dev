@@ -1260,6 +1260,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Completeness is checked per condition, attributed to the record that should hold the value and never scored against a person; caregivers can write attributed notes on the area register; the clinical review queue is ordered by submission with only the oldest actionable.'},
     { tag:'v6.11.12', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       notes:'Hospital attendance is reported only from records that prove a visit; a clinic date (TCA) is recorded once and read by every desk; caregiver reminders are built from those dates and never invented.'},
     { tag:'v6.11.11', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',

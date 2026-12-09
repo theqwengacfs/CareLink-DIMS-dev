@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.12 |
+| Application | CareLink DIMS v6.11.13 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-12-09 |
 | Database schema | 6 |
@@ -13,6 +13,107 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.13 — batch 3: completeness, caregiver notes, review queue
+
+The three items in portion 3 that did not need an answer from the field. W9
+(home-visit medicines) and W12 (repeat vs returning) are held: W9 needs the
+confirmed medicine list in Q5, and W12's rule already exists in
+`CARE_RULES.classify` but the policy boundary in Q3 is unsigned — building the
+classification without the policy would fix a number nobody agreed to.
+
+### W10 · data completeness — a finding, not a score
+
+> *"…gaps logged as a failure or inefficiency on that responsible account."*
+
+Built literally, that sentence turns a missing phone number into a disciplinary
+record, and within a month nobody trusts the completeness report. What ships is
+a **data-quality finding**:
+
+* **what** is missing, on which record, with the rule that produced it;
+* **which account should have captured it** — taken from the record itself (the
+  account named on the clinical assessment, the account that enrolled the
+  record, the assigned caregiver) and never from a role table;
+* **why that account**, shown next to the name so the attribution can be
+  disputed rather than merely resented;
+* **why the field is required**, so a reader can argue with the rule instead of
+  the verdict.
+
+Three construction rules keep it from crying wolf:
+
+1. **A condition rule applies only when the condition is recorded.** A patient
+   with no TB diagnosis is never asked for a TB completion date. Twenty
+   infectious cases in the demo estate produced forty findings only because
+   those fields were genuinely empty; the four rules that do not apply produced
+   nothing.
+2. **A pipeline record is not asked for an enrolment date.** A record still in
+   assessment has not been enrolled; flagging it would be a finding about the
+   future.
+3. **When the record names nobody, the finding says "unattributed".** It never
+   blames the reader's role.
+
+Incompleteness is never `block`. The existing blocking rules — missing intake,
+inverted dates, duplicate identifiers — are untouched.
+
+A scan that finds nothing says **how many rules were applied to how many
+records**, and explicitly does not claim completeness on that basis.
+
+The rules live in `dq6_rules.js` and are folded into the existing `DQ6` scan, so
+one list of findings keeps the page, the waivers, the counts and the CSV export
+in agreement. The data-quality page gained a catalogue of every rule and its
+basis, so the method is auditable rather than implied.
+
+### W11 · caregiver notes on the ministry-area register
+
+A caregiver sees what no form asks for: the grandmother who stopped cooking, the
+road that floods, the neighbour willing to escort. That observation now has a
+home beside the patient.
+
+* **attributed** to the account that wrote it, with a time;
+* **filed per cycle**, so next cycle's team does not inherit last cycle's
+  circumstances as though they were current;
+* **immutable** — there is no edit path. A correction is a second note that
+  names what it corrects, because a note that silently changes is worthless as
+  evidence of what someone saw;
+* **scoped** through the same patient check as the record: a caregiver outside
+  the area cannot read another area's notes;
+* **an observation, not a decision** — it cannot change a status, close a
+  review or discharge anyone.
+
+The register gained a note column and a filter (any note, or one kind), and
+safeguarding notes are listed together in their own lane, because one that is
+only visible by opening a patient record is not a safeguard.
+
+### W13 · review queue ordered by submission
+
+The unfairness this fixes looks like efficiency: with twenty reports waiting,
+the natural move is to open the easiest one, and the report submitted first then
+waits longest.
+
+* ordered by **submission time, oldest first**;
+* **only the head is actionable** — the action buttons render for it alone;
+* everything behind it is **visible with its position and its age**, so nothing
+  is hidden;
+* the head may be **released with a stated reason**, which is recorded against
+  it — a safety valve, not a shortcut. A release does not remove the head or
+  promote the next report; it keeps its place and its age.
+
+Two honest exceptions are stated on the page rather than hidden: a report sent
+back for correction is not re-queued at the back (the person asked to correct it
+goes to the front of the work), and a safeguarding note is surfaced separately
+without ever making a report actionable or moving anyone up the clinical queue.
+
+A submission with no recorded time sorts **last** and is labelled, rather than
+being presented as the newest.
+
+### Verification
+
+`v6/test/v6117-dq-notes-and-review-queue.js` — **64 checks**. Again roughly half
+are refusals: no condition rule fires without the condition; a pipeline record
+is not flagged; ownership is empty rather than guessed; a three-word note is
+refused; an out-of-scope caregiver cannot write or read; a release with a token
+reason is refused, as is releasing anything but the head, as is releasing
+without review authority; a submission with no time sorts last.
 
 ## v6.11.12 — batch 2: attendance, TCA tagging and reminders
 

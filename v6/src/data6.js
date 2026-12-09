@@ -757,6 +757,45 @@ function enrichV6Collections(db, T){
   }
 
 
+  /* ---------------------------------------------------------------
+     Review queue fixtures (W13)
+
+     The clinical review queue orders reports by submission time, and with no
+     submitted reports it has nothing to order — a state that is correct but
+     untestable. Three synthetic reports are therefore staged in submission
+     order, spread over several days so the ages differ, and labelled as
+     fixtures. They are reports *awaiting review*, which is a work state, not a
+     clinical decision: nothing here is authorized, and no outcome is implied.
+     --------------------------------------------------------------- */
+  {
+    const mcmUser = users.find(u=>u.roleId==='mcm') || users[0];
+    if(!Array.isArray(db.careReviews)) db.careReviews = [];
+    if(!db.careReviews.length && patients.length){
+      const staged = patients.slice(4,7);
+      staged.forEach((pt, idx)=>{
+        const submitted = new Date(now.getTime() - (6 - idx*2) * DAY);
+        const cycle = (typeof CARE_RULES!=='undefined' && CARE_RULES.cycleId) ? CARE_RULES.cycleId(pt) : 'cycle-fixture';
+        db.careReviews.push({
+          id:'review-fixture-'+pt.id,
+          patientId:pt.id, countyId:pt.countyId, areaId:pt.areaId, cycleId:cycle,
+          dueDay:30*(idx+1), dueDate:'', policyDays:30*(idx+1),
+          fields:{}, status: idx===2 ? 'resubmitted' : 'submitted',
+          submittedBy:pt.caregiverId || mcmUser.id,
+          preparedBy:pt.caregiverId || mcmUser.id,
+          preparedRole:'caregiver',
+          submittedAt:submitted.toISOString(), createdAt:submitted.toISOString(),
+          updatedAt:submitted.toISOString(), version:1,
+          /* Labelled twice on purpose: `fixture` says what it is, `demo` is the
+             marker the clinical-workspace guard recognises as "not evidence of
+             care". Without the second, seeding the demo estate would make it
+             permanently unenrichable. */
+          fixture:true, demo:true,
+          note:'Synthetic review-queue fixture. Awaiting review; no decision is recorded.'
+        });
+      });
+    }
+  }
+
   return db;
 }
 

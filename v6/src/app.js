@@ -1049,6 +1049,8 @@ function contentFor(view, params, user, options = {}){
              RBAC.has(user,'hosp.request.assign')||RBAC.has(user,'hosp.receipt.review')||
              RBAC.has(user,'hosp.close')||RBAC.has(user,'hosp.visit.record'))) return deniedPanel('hosp.request.create');
         return renderRequests(user,params);
+      case 'reviewqueue': return (RBAC.has(user,'pdca.review')||RBAC.has(user,'clinical.mcm')||RBAC.has(user,'intl.medical')||RBAC.has(user,'pdca.create'))
+        ? renderReviewQueue(user) : deniedPanel('pdca.review');
       case 'appointments': return (RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')||RBAC.has(user,'hosp.visit.record')||RBAC.has(user,'patient.list'))
         ? renderAppointments(user) : deniedPanel('hosp.request.review');
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
@@ -2608,6 +2610,20 @@ const ACTIONS = {
   'print-discharge-summary':(d={})=>CARE_REVIEW.output(CARE_REVIEW.data(d.id,{mode:d.mode||'auto'}),'print'),
   'open-hosp-followup':(d)=>{ HOSP_FOLLOWUP.openModal(d.id, AUTH.user); },
   'open-tca':(d)=>{ CLINIC_APPT_UI.openModal(d.id); },
+  'open-note':(d)=>{ CARE_NOTES.openModal(d.id); },
+  /* The queue page's primary button is the same review the report list opens —
+     one report modal, not a second path with its own rules. */
+  'mcm-review':(d)=>{
+    if(typeof CARE_REVIEW!=='undefined' && CARE_REVIEW.openReport){ CARE_REVIEW.openReport(d.id); return; }
+    go('patient',{id:d.patientId});
+  },
+  'queue-release':(d)=>{
+    const reason = (window.prompt && window.prompt('Why is the head of the review queue being released? The reason is recorded against it and the report keeps its place and its age.','')||'').trim();
+    if(!reason) return;
+    const r=REVIEW_QUEUE.release(AUTH.user, d.id, reason);
+    if(!r.ok) return toast('Not released', r.msg, 'err');
+    toast('Head released', r.msg, 'ok'); render();
+  },
   'cancel-tca':(d)=>{
     const r=CLINIC_APPT.cancel(d.id, AUTH.user, d.reason);
     if(!r.ok) return toast('Not cancelled', r.msg, 'err');
@@ -4224,6 +4240,15 @@ const FORMS = {
   'approveaccount':()=>{},
   'manageuser':()=>{},
   'import':()=>{},
+  'care-note':(d, formEl)=>{
+    const patientId = (formEl && formEl.dataset && formEl.dataset.id) || '';
+    const p = (DB.db.patients||[]).find(x=>x.id===patientId);
+    const r = CARE_NOTES.add(p, AUTH.user, { kind:d.get('kind'), body:d.get('body'), corrects:d.get('corrects') });
+    if(!r.ok) return toast('Note not saved', r.msg, 'err');
+    closeModal(true);
+    toast('Note saved', r.msg, 'ok');
+    render();
+  },
   'tca':(d, formEl)=>{
     const reqId = (formEl && formEl.dataset && formEl.dataset.id) || '';
     const r = CLINIC_APPT_UI.submit(d, reqId, AUTH.user);

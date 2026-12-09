@@ -674,7 +674,21 @@ function mondayCardBody(user){
 /* ---------------- Patient register ---------------- */
 function renderPatients(user, params){
   const f = { countyId: params.county, areaId: params.area, status: params.status, q: params.q };
+  /* W11 — a notes filter so a supervisor can list only the households that
+     carry an observation, a barrier or a safeguarding concern. */
+  const noteFilter = params.notes || '';
+  const latestNotes = (typeof CARE_NOTES!=='undefined') ? CARE_NOTES.latestByPatient(user) : new Map();
   let rows = repo.patientList(user, f);
+  if(noteFilter && latestNotes.size){
+    rows = rows.filter(p=>{
+      const n = latestNotes.get(p.id);
+      if(!n) return false;
+      if(noteFilter==='any') return true;
+      return n.kind === noteFilter;
+    });
+  } else if(noteFilter){
+    rows = [];
+  }
   const total = rows.length;
   /* A register that silently stops at 120 rows is a dead end. Pages keep the
      whole register reachable on a tablet without a scroll marathon. */
@@ -700,13 +714,18 @@ function renderPatients(user, params){
           <option value="">All ministry areas (${areas.length})</option>
           ${areas.map(a=>`<option value="${a.id}" ${params.area===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}
         </select>
+        <select class="input reg-select" data-filter="notes" data-view="patients" aria-label="Filter by caregiver note">
+          <option value="">All households</option>
+          <option value="any" ${noteFilter==='any'?'selected':''}>With a caregiver note</option>
+          ${(typeof CARE_NOTES!=='undefined'?CARE_NOTES.KINDS:[]).map(k=>`<option value="${k.id}" ${noteFilter===k.id?'selected':''}>${esc(k.label)}</option>`).join('')}
+        </select>
         <select class="input reg-select" data-filter="status" data-view="patients" aria-label="Filter by programme status">
           <option value="">All statuses</option>
           ${statuses.map(s=>`<option value="${s}" ${params.status===s?'selected':''}>${WORKFLOW.patient.labels[s]}</option>`).join('')}
         </select>
       </div>
       <div class="reg-toolbar-pills">
-        ${(params.q||params.area||params.status)?`<button class="btn btn-xs btn-ghost" data-act="go" data-v="patients">${ic('x',12)} Reset</button>`:''}
+        ${(params.q||params.area||params.status||noteFilter)?`<button class="btn btn-xs btn-ghost" data-act="go" data-v="patients">${ic('x',12)} Reset</button>`:''}
         ${RBAC.has(user,'patient.export')?`<button class="btn btn-xs btn-ghost" data-act="export-patients">${ic('download',13)} CSV</button>
           <button class="btn btn-xs btn-ghost" data-act="export-patients-xlsx">${ic('download',13)} Excel</button>`:''}
       </div>
@@ -725,6 +744,7 @@ function renderPatients(user, params){
       {label:'Days',cls:'num mono',render:p=>`<b class="tnum">${PAT.days(p)}d</b>`},
       {label:'Caregiver',render:p=>`<span class="small">${esc(userName(p.caregiverId).replace(/^Demo - /,''))}</span>`},
       {label:'Visits & Last Seen',render:p=>{const v=PAT.lastVisit(p); const vn=(DB.visitsFor?DB.visitsFor(p.id).length:0); return v?`<div class="small"><b class="mono">${vn} visits</b><div class="xs muted">Last ${fmtDate(v.date)}</div></div>`:`<span class="badge b-crit">none</span>`;}},
+      {label:'Caregiver note',render:p=>(typeof CARE_NOTES!=='undefined')?CARE_NOTES.registerCell(p,latestNotes):'<span class="muted xs">—</span>'},
       {label:'Alerts',render:p=>{const c=PAT.concerns(p);return c.length?badge(c.length+' open',c.some(x=>x.level==='clinical')?'b-crit':'b-warn','nodot'):'<span class="muted">-</span>';}},
       {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open ${ic('chevron',11)}</button>`}
     ], pageRows, {emptyMsg:'No patients match these filters.', click:true,
