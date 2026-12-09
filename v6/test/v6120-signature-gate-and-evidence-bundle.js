@@ -183,6 +183,30 @@ ok('an absent section gives the reason', b.sections.filter(s => s.state === 'abs
 ok('the bundle carries an index hash', /^[0-9a-f]{8}$/.test(b.indexHash), b.indexHash);
 ok('the bundle states it may not be deliberated while unsigned', typeof b.deliberable === 'boolean');
 
+/* Regression: the identification section once reported "absent" for a patient
+   whose ccc_card was on file, because the filter read the first truthy of
+   `classification || type || kind` and a card classified "hospital" never had
+   its own kind consulted. An index that says a document is missing when it is
+   present is worse than no index, so this is checked across the register, not
+   on one convenient patient. */
+const identCoverage = JSON.parse(run(`(function(){
+  const docs = repo.documents(AUTH.user)||[];
+  const patients = [...new Set(docs.filter(d=>/ccc_card|clinic_card|id_card/i.test(String(d.kind||''))).map(d=>d.patientId))].slice(0,40);
+  let shown = 0; const missing = [];
+  patients.forEach(id => {
+    const b = ASSESSMENT_BUNDLE.build(AUTH.user, id);
+    const sec = (b.sections||[]).find(x=>x.id==='identification');
+    if (sec && sec.items.length > 0) shown++; else missing.push(id);
+  });
+  return JSON.stringify({ checked: patients.length, shown, missing });
+})()`));
+ok('the register actually holds identification documents to find', identCoverage.checked > 5, String(identCoverage.checked));
+ok('a card on file is never reported absent',
+  identCoverage.shown === identCoverage.checked,
+  `${identCoverage.shown}/${identCoverage.checked}, missing: ${JSON.stringify(identCoverage.missing)}`);
+ok('the section filter reads every naming field, not the first truthy one',
+  /hay\(d\)/.test(bundle) && !/classification \|\| d\.type \|\| d\.kind/.test(bundle));
+
 /* Nothing is copied: every item is a reference. */
 const allItems = b.sections.flatMap(s => s.items);
 ok('every item is a reference, not a copy',

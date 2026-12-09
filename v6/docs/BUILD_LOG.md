@@ -75,8 +75,18 @@ listing: it detects that the listing changed, and the page says it does **not**
 prove the underlying file exists tomorrow. Scope is the reader's own — a patient
 outside it is refused with `bundle_scope`.
 
-`npm run test:all` → **EXIT=0**; batch 6 suite **74 checks**, of which the
-majority are refusals. Bundle 5763.6 KB. Version audit 16/16 on v6.11.16.
+**A defect found after the first commit, and fixed.** The identification section
+reported "absent — no ID-card or clinic-card copy is attached" for patients whose
+`ccc_card` was in fact on file. The section filter read
+`classification || type || kind`, which stops at the first truthy value; a card
+classified `hospital` never had its own `kind` consulted. An index that says a
+document is missing when it is present is worse than no index, so the filter now
+joins every field that could name a document, and the suite checks coverage
+across forty patients rather than one convenient record: **60 of 60** patients
+holding a card now show it. Batch 6 suite went from 74 to **77 checks**.
+
+`npm run test:all` → **EXIT=0**; batch 6 suite **77 checks**, of which the
+majority are refusals. Bundle 5764.0 KB. Version audit 16/16 on v6.11.16.
 
 W12 was examined again this batch and found **already satisfied**:
 `CARE_RULES.classify` returns `repeat` at exactly twelve months inclusive,

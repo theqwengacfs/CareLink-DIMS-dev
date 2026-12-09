@@ -110,8 +110,16 @@ const ASSESSMENT_BUNDLE = (() => {
       add({ id: 'identification', items: [], state: 'unreadable', reason: 'The document store is not readable with your authority.' });
     } else {
       const mine = docs.filter(d => d && d.patientId === p.id);
-      const photo = mine.filter(d => /photo|image|clinical_image|internal_photo/i.test(String(d.classification || d.type || d.kind || '')));
-      const ident = mine.filter(d => /identif|id_card|clinic_card|ccc/i.test(String(d.classification || d.type || d.kind || d.name || '')));
+      /* Every field that could name the document, joined — not the first
+         truthy one. `classification || type || kind` short-circuits on
+         `classification`, so a ccc_card whose classification is "hospital"
+         never had its own kind read, and the section reported "absent" while
+         the card was on file. An index that says a document is missing when
+         it is present is worse than no index. */
+      const hay = d => [d.kind, d.type, d.classification, d.category, d.name, d.title, d.docType]
+        .filter(v => v !== null && v !== undefined && v !== '').join(' ');
+      const photo = mine.filter(d => /photo|image/i.test(hay(d)));
+      const ident = mine.filter(d => /identif|id_card|clinic_card|ccc/i.test(hay(d)));
       const asItem = d => ({
         id: d.id, label: clean(d.name || d.title || 'Document'),
         /* A file is referenced, never copied. The hash covers the metadata the
