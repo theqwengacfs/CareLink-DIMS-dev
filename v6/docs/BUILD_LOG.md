@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.15 |
+| Application | CareLink DIMS v6.11.16 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-09 |
+| Build date | 2026-12-11 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,77 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.16 — batch 6: a mark is a mark, and an index is not a vault
+
+W15 and W14 were both recorded as blocked on Q6 — where the signed assessment
+and its attachments are stored. That turned out to be half true, and the half
+that was false mattered.
+
+A signature record is small. It is a statement that somebody made a mark, how
+the mark was made, on what record, in which session. It lives in the workspace
+document next to the assessment it belongs to and needs no object store at all.
+So W15 was not blocked on Q6; it was blocked on nothing, and should have been
+built two batches ago.
+
+`signature_gate.js` gives an assessment exactly three states — `signed`,
+`draft`, `unsignable` — and one pipeline question, `deliberable()`. An unsigned
+assessment is a draft, and a draft is not deliberated. The refusal returns a
+sentence explaining that, because a pipeline downstream of `false` will render
+a blank where a reason belongs.
+
+The gate records **how** the mark was made: stylus, finger on a touch screen, or
+a typed name. It copies the ink record's `method` verbatim rather than
+re-deriving it, so the record cannot drift from the thing it describes. A typed
+name is accepted as `typed:true` and is described on the page as *evidence that a
+paper form was signed* — **not itself a signature**. That distinction comes
+straight from `ink.js`, which already refused to present a typed name as a
+signature; the gate inherits the refusal rather than relaxing it.
+
+Prompt 21 asks for AI signature recognition. This does not do that, and the
+module says so in the record it writes: `verification:'unverified'`,
+`comparedWith:null`, `recognition:'not attempted — …'`. The software does not
+know what a person's handwriting looks like, so it cannot say whether two marks
+match, and a confidence score would be a number invented to look like evidence.
+Verification, where it happens, is a separate named act by a second person.
+
+Refusals: a signature presented against another patient's record is refused
+(`signature_patient_mismatch`) and nothing is recorded; an untouched pad is
+refused (`signature_empty`) rather than stored as an empty signature; a stale
+session capture is refused (`signature_capture`); a signature with no record to
+attach to is refused (`signature_record`). Re-signing adds a row and names the
+mark it replaces — no signature is ever overwritten, because overwriting a
+signature is editing history.
+
+W14 is where Q6 actually landed, and it has now been answered by the
+installation rather than by a decision. The Vercel project carries `KV_URL`,
+`KV_REST_API_*` and `REDIS_URL`. There is no private blob store and no malware
+scanning service. A bundle that implied either would be describing a different
+system, so `assessment_bundle.js` builds an **index by reference**: six sections
+— photographs, identification, signed form, clinical notes, medication,
+prescription notes — each `present`, `absent` or `unreadable`, each item a
+`ref` plus a metadata hash, never a copy of the file.
+
+Every section says why it is empty. That is not decoration: before a
+deliberation, "absent" with no reason is indistinguishable from a bug. The
+first run of the suite caught two sections that returned `absent` with a blank
+reason, and the module was fixed rather than the assertion.
+
+The panel states on every render that the bundle is **not a backup**, does not
+hold copies of anything, and cannot restore. The index hash is FNV-1a over the
+listing: it detects that the listing changed, and the page says it does **not**
+prove the underlying file exists tomorrow. Scope is the reader's own — a patient
+outside it is refused with `bundle_scope`.
+
+`npm run test:all` → **EXIT=0**; batch 6 suite **74 checks**, of which the
+majority are refusals. Bundle 5763.6 KB. Version audit 16/16 on v6.11.16.
+
+W12 was examined again this batch and found **already satisfied**:
+`CARE_RULES.classify` returns `repeat` at exactly twelve months inclusive,
+`returning` at one day past, and clamps a 29-February anniversary to 28
+February. `renderRepeatCheck` in `pmi.js` already renders it. The only part of
+W12 still open is the *programme default* length, which is Q3 — a decision, not
+code. It is recorded here as satisfied rather than rebuilt.
 
 ## v6.11.15 — batch 5: how far along, and how that is known
 

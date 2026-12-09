@@ -768,11 +768,11 @@ function renderPatient(user, params){
   const days = PAT.days(p);
   const lastVisit = PAT.lastVisit(p);
   const tabs = [
-    ['overview','Overview'],['clinical','Clinical'],['progress','Progress'],['visits','Visits'],['pdca','PDCA'],
+    ['overview','Overview'],['clinical','Clinical'],['progress','Progress'],['evidence','Assessment evidence'],['visits','Visits'],['pdca','PDCA'],
     ['hospital','Hospital'],['documents','Documents'],['timeline','History'],['cycles','Support cycles / reassessment'],
     ['discharge', p.status==='discharged' ? 'Discharge summary' : 'Care & discharge summary']
   ].filter(([k])=>k!=='clinical'||clinical);
-  const tabIcons={overview:'home',clinical:'activity',progress:'chart',visits:'calendar',pdca:'repeat',hospital:'hospital',documents:'file',timeline:'history',cycles:'refresh',discharge:'clipboard'};
+  const tabIcons={overview:'home',clinical:'activity',progress:'chart',evidence:'folder',visits:'calendar',pdca:'repeat',hospital:'hospital',documents:'file',timeline:'history',cycles:'refresh',discharge:'clipboard'};
 
   const header = `<div class="card patient-record-header" style="margin-bottom:16px"><div class="card-b">
     <div class="spread" style="align-items:flex-start;flex-wrap:wrap;gap:12px">
@@ -806,6 +806,13 @@ function renderPatient(user, params){
        done for this person, and both qualify themselves. */
     : tab==='progress' ? (typeof TREATMENT_PROGRESS!=='undefined' ? TREATMENT_PROGRESS.panel(user,p) : '')
       + (typeof VISIT_MATERIALS!=='undefined' ? `<div style="margin-top:14px">${VISIT_MATERIALS.panel(user, p, repo.visits(user, p.id))}</div>` : '')
+    /* W15 / W14 — the signature on the assessment and the evidence bundle sit
+       together, because a deliberation needs both and neither stands alone. */
+    : tab==='evidence' ? ((typeof ASSESSMENT_BUNDLE!=='undefined' ? ASSESSMENT_BUNDLE.panel(user, p.id) : '')
+      + (typeof SIGNATURE_GATE!=='undefined' ? `<div style="margin-top:14px">${(function(){
+          const f=(DB.db.formRecords||[]).find(r=>r.patientId===p.id);
+          return f ? SIGNATURE_GATE.panel(DB.db, user, f.id) : card('Signature', emptyState('No assessment to sign','No paper-form record is attached to this patient, so there is nothing for a signature to be attached to.','file'));
+        })()}</div>` : ''))
     : tab==='visits' ? patientVisits(user,p,params)
     : tab==='pdca' ? patientPdca(user,p)
     : tab==='hospital' ? patientHospital(user,p)

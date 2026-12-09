@@ -256,3 +256,29 @@ items were built to read the fact from the register where it already exists:
 Where the register cannot support the figure, there is **no figure** — a stated
 reason instead. W8 also carries a coverage panel, because bars drawn for a
 subset are honest about the subset and silently misleading about the rest.
+
+**Batch 6 built W15 and W14, and corrected the record on why they waited.**
+Both were logged as blocked on Q6 — storage. Half of that was wrong. A signature
+record is a sentence about a mark: who made it, how, on what record, in which
+session. It sits in the workspace document beside the assessment and needs no
+object store. W15 was therefore blocked on nothing and could have shipped in
+batch 2. It is built now: three states (`signed`/`draft`/`unsignable`), one
+pipeline question (`deliberable`), an unsigned assessment not deliberated with a
+sentence saying why, the mark's method copied verbatim from the ink record, a
+typed name labelled as evidence of a paper signature and explicitly not one, no
+comparison, no recognition, no confidence score, and re-signing as a new row
+that names the mark it replaces rather than an overwrite.
+
+W14 *was* Q6, and Q6 has since been answered by the installation rather than by
+anyone's preference. The project carries `KV_*` and `REDIS_URL` and no private
+blob store and no scanning service. So the bundle is an **index by reference**
+over six sections, with an FNV-1a hash over the listing and a panel that says on
+every render that it is not a backup, holds no copies, cannot restore, and that
+the hash proves only that the listing has not changed. Inventing a vault it does
+not have would have been the easy way to close the item and the wrong one.
+
+W12 was re-examined and found **already satisfied** — `CARE_RULES.classify`
+returns `repeat` at exactly twelve months inclusive, `returning` one day past,
+and clamps a 29-February anniversary to 28 February; `renderRepeatCheck` already
+renders it. Only the programme *default* length (Q3) is open, which is a
+decision, not code. It is recorded as satisfied rather than rebuilt.
