@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.10 |
+| Application | CareLink DIMS v6.11.11 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-12-09 |
 | Database schema | 6 |
@@ -13,6 +13,81 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.11 — batch 1: the work-safety net
+
+The first batch of the structural-improvement list. Three items, chosen because
+none of them needs an answer from the field and all three reduce the chance that
+a person loses work.
+
+### W1 · autosave — a second of typing is never worth losing
+
+> *"Can a measure be put in place where the user is asked to save work first
+> before logging out, or work can autosave every second."*
+
+There was already a proven, account-bound device draft (`saveDraft`): it refuses
+secrets, signatures, files, rich text and record identity, verifies every write
+by reading it back, and refuses to replace a draft another tab changed. It was
+only ever called when someone pressed **Save draft**.
+
+`v6/src/autosave.js` calls that same writer on a debounce:
+
+* **1200 ms** after the last keystroke, and **never later than 6000 ms** after
+  the first unsaved keystroke — a literal 1-second timer restarted on every key
+  would never fire for a fast typist, which is the usual autosave bug;
+* **cancelled on submit**, so a draft can never land on an accepted record, and
+  **flushed on `pagehide`**, because closing the tab is the common departure;
+* **flushed then paused** before sign-out, so a departure cannot race a write;
+* excluded entirely for login, unlock, activation and emergency forms, and for
+  the read-only synthetic preview.
+
+The status line reports one of three facts and never says "saved":
+
+| state | what it says |
+|---|---|
+| kept | a device draft was written and read back, at HH:MM — *the record is not saved until you submit* |
+| partial | the text is kept; a signature, file or drawn mark is **not** |
+| refused | this device could not keep a draft — keep the form open and save deliberately |
+
+The distinction matters: a draft cannot reconstruct a drawn signature, so a
+green tick would be a lie on exactly the forms where losing work hurts most.
+
+### W2 · the paused sign-in states facts a person can act on
+
+The old page said *"keep this page and browser data open and contact an
+authorized administrator"* — an instruction nobody can follow from a locked
+screen. It now renders a panel that says **whose** work is held, **how many**
+changes, **when** they were entered, and offers two honest choices: sign in and
+check them, or keep the tab open. Both guarantees are composed once and applied
+to all three branches — the message cannot drift per branch again:
+
+* the authenticated identity will be verified before anything is sent or replaced;
+* nothing will be discarded.
+
+`SYNC.heldAt()` reads the outbox's own `savedAt` and returns `''` rather than
+inventing a time.
+
+### W7 · a master import writes patients in enrollment order
+
+> *"patients per ministry area should be arranged in order of date of enrollment."*
+
+Workbook row order is an artefact of how the file was assembled. `commit()` now
+writes rows grouped by ministry area and ordered by enrollment date, earliest
+first, with a **stable** sort so two rows on the same date keep their workbook
+order. A row with no readable intake date sorts **last within its area** — never
+first, and never silently dated today, because inventing a date would move a
+patient to the front of the register they did not earn.
+
+### Verification
+
+`v6/test/v6115-work-safety-and-import-order.js` — **31 checks**, including the
+negative cases that matter (a submit cancels the pending write; an
+authentication form is never autosaved; a wrong password still authenticates
+nobody; an unknown date never outranks a known one). `npm run test:all` →
+**EXIT=0**. Three pre-existing assertions were tightened or repaired where the
+new wording was better than the old: the held-work message now names the account
+instead of saying "its owner", and the identity-verification and
+nothing-discarded promises are asserted on all three branches.
 
 ## v6.11.10 — a save is proved against the context it started in
 

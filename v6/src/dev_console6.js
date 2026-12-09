@@ -1260,6 +1260,8 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.11', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Work is autosaved to an account-bound device draft while you type; a paused sign-in states whose work is held and how much; a master import writes patients in enrollment order per ministry area.'},
     { tag:'v6.11.10', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'A save that is still being sent can no longer be claimed twice. Every push carries the identity of the workspace it started from, so an answer that arrives after the account, session, token, role, geography or scope changed is kept as a warning instead of being written into someone else\'s session. A read that is refused part-way now leaves the register exactly as it was, a heartbeat cannot carry an old token into a new session, and a screen that was left mid-action can be signed out of honestly once its work is saved. An account activated across the whole foundation now receives the clinical records it was granted, instead of an empty area list that denied every one of them.'},
     { tag:'v6.11.9', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',

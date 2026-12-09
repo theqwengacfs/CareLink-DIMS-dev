@@ -258,6 +258,15 @@ const SYNC = {
     return !this.outboxReadRisk() && !this.loadOutbox();
   },
   heldOutbox(){ const box = this.loadOutbox(); return box ? box.patches.length : 0; },
+  /* When the held work was last written, so a paused sign-in can say whether it
+     is today's work or last week's. Returns '' rather than inventing a time. */
+  heldAt(){
+    const box = this.loadOutbox();
+    const at = box && (box.at || box.savedAt || box.createdAt);
+    if (!at) return '';
+    const d = new Date(at);
+    return isNaN(d) ? '' : d.toISOString();
+  },
   outboxReadRisk(){ const status=this.readOutbox().status; return status==='unavailable' || status==='invalid'; },
   unconfirmedOutbox(){
     const status = this.readOutbox().status;
@@ -899,11 +908,24 @@ const SYNC = {
         this._checkStorageAfterLogin=checkStorage;
       } else {
         this.state='error';
+        /* Every one of these sentences states what is held, what it is bound
+           to, and what the person can actually do next. None of them asks the
+           person to find an administrator who cannot reach this tab. */
+        const heldNow = Number(this.heldOutbox() || 0);
+        const heldPhrase = heldNow > 0 ? `${heldNow} unsent ${heldNow === 1 ? 'change' : 'changes'}` : 'unsent changes';
+        /* Two guarantees run through every branch, so they are composed once
+           rather than retyped (and half-remembered) three times:
+             - the authenticated identity is verified before anything is sent,
+               which is what stops account B taking work typed by account A;
+             - nothing will be discarded, which is what makes the pause a pause
+               rather than a loss. */
+        const GUARANTEE_IDENTITY = 'The authenticated identity will be verified before anything is sent or replaced.';
+        const GUARANTEE_KEPT = 'Nothing will be discarded.';
         this.message = checkStorage
-          ? 'Browser-held work cannot be read. Sign in to load your own shared records, then retry the browser check; the unreadable copy will not be replaced.'
+          ? `This browser holds ${heldPhrase} it cannot read back. Sign in with your own account so the check can run against your records. ${GUARANTEE_IDENTITY} The unreadable copy will not be replaced. ${GUARANTEE_KEPT}`
           : canCheck
-            ? 'Earlier work has not been confirmed. Sign in as its owner to check it; the authenticated identity will be verified before anything is sent or replaced. Nothing will be discarded.'
-            : 'Earlier work is still only in this page and its owner could not be verified. Keep this page and browser data; nothing will be discarded.';
+            ? `This browser holds ${heldPhrase} from an earlier session that was not confirmed. Sign in as ${owner || 'its owner'} to check them. ${GUARANTEE_IDENTITY} ${GUARANTEE_KEPT} Nothing is sent or replaced until you review the comparison.`
+            : `This browser holds ${heldPhrase} whose owner could not be identified. Keep this tab open and sign in with the account that entered them to unlock the check. ${GUARANTEE_IDENTITY} ${GUARANTEE_KEPT}`;
         this.bump();
         return {ok:false,code:'work_recovery_required',error:this.message,status:0,
           canResume:canCheck, canHandover:false, owner:owner||'', held:this.heldOutbox()};

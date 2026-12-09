@@ -402,6 +402,10 @@ async function boot(){
     const syncRisk=AUTH.online && typeof SYNC!=='undefined' && (SYNC.transitionWorkAtRisk() || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal());
     if(openForm || syncRisk){ e.preventDefault(); e.returnValue=''; }
   });
+  /* The autosave net: debounced, device-draft writes while a person types. */
+  if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.mount(); }catch(_e){} }
+  /* A departure by closing the tab still flushes what it can, synchronously. */
+  window.addEventListener('pagehide', ()=>{ if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.flushPending(); }catch(_e){} } }, true);
   window.addEventListener('pagehide', releaseSessionOnPageHide);
   document.addEventListener('visibilitychange', ()=>{
     if(document.visibilityState!=='hidden') return;
@@ -681,6 +685,8 @@ function restoreAuthFormState(root, snap){
 
 function render(){
   applyTheme();
+  /* A new session, or a return to the console, re-enables autosave. */
+  if(typeof AUTOSAVE!=='undefined' && AUTH.user){ try{ AUTOSAVE.resume(); AUTOSAVE.mount(); }catch(_e){} }
   try{ if(typeof document!=='undefined') document.title = (typeof APP!=='undefined' && APP.tabTitle) ? APP.tabTitle : 'CareLink C-DIMS'; }catch(e){}
   const root = $('#root');
   if(!DB.db) DB.load();
@@ -1261,6 +1267,9 @@ function onSubmit(e){
   const formName = f.dataset.form;
   if(!['login6','mustchange6','unlock','activate6','emergency6'].includes(formName) && duplicatePress('form:'+formName)) return;
   const fn = FORMS[formName];
+  /* A submission is the authority: cancel any pending autosave first, so a
+     device draft can never be written on top of an accepted record. */
+  if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.onSubmit(f); }catch(_e){} }
   if(fn) fn(new FormData(f), f);
 }
 function onChange(e){
@@ -1791,7 +1800,7 @@ const ACTIONS = {
   'demo-draft-reset':()=>{ if(SYNTHETIC_DRAFT) (window.confirm('Reset this fictional draft? All exercise changes in this tab will be lost.') && location.reload()); },
   'page':(d)=>{ if(d.skip) return; go('patients',{...APPX.params,page:d.page}); },
   'save-draft':(d)=>{ const fid=d.draftid||d.form; const f=activeDraftForm(fid); if(!f) return;
-    if(saveDraft(fid,f)) toast('Draft saved','An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.','ok');
+    if(saveDraft(fid,f)){ if(typeof AUTOSAVE!=='undefined') AUTOSAVE.onSaved(f); toast('Draft saved','An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.','ok'); }
     else toast('Draft not retained','Some entries cannot be restored, an existing draft changed, or device storage could not be confirmed. Keep the form open.','warn'); },
   'draft-save-close':(d)=>{
     const fid=d.draftid||d.form;
@@ -2443,6 +2452,9 @@ const ACTIONS = {
         return toast('Finish the open form','Save a draft or deliberately close it before returning to sign-in.','warn');
       return SESSION.expire('server');
     }
+    /* Flush any pending autosave before the session changes, then pause it so
+       the departure cannot race a late write. */
+    if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.beforeSignOut(); }catch(_e){} }
     /* Explicit hosted sign-out requires a confirmed save and host control. */
     const settled=await settleThenLeave();
     if(!settled.ok){

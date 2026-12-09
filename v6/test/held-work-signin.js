@@ -172,8 +172,12 @@ const loginOk = (receiptKnown) => `SYNC.pullFull=async()=>true;globalThis.__reco
       nonOwnerStep.canResume === true && /authenticated identity will be verified/.test(nonOwnerStep.error), nonOwnerStep.error);
 
     const same = await c.run(`SYNC.login('caregiver.memory','synthetic-password','device')`);
-    check('the same account is told the step exists rather than that it is shut out',
-      same.canResume === true && /Sign in as its owner/.test(same.error), same.error);
+    /* The message used to say "Sign in as its owner" even when the owner was
+       known, which left the person to work out who that was. It now names the
+       account when the browser knows it, and only falls back to "its owner"
+       when the owner genuinely cannot be identified. */
+    check('the same account is told the step exists rather than that it is shut out, by name',
+      same.canResume === true && /Sign in as caregiver\.memory\b/.test(same.error), same.error);
 
     /* The sign-in now finishes the save itself, so the stub must answer like
        the real host: a PUT carries an acknowledgement with an (empty) refusal
