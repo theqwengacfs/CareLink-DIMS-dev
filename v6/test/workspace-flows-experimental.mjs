@@ -1,6 +1,7 @@
 /* Isolated synthetic unit tests. This is not hosted workflow acceptance. */
 import assert from 'node:assert/strict';
-import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,cancelWorkspaceFlow} from '../../api/workspace-flows.mjs';
+import {createHash} from 'node:crypto';
+import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,confirmWorkspaceFlow,cancelWorkspaceFlow} from '../../api/workspace-flows.mjs';
 import {clinicalFixture} from './clinical-api-fixture.mjs';
 const accounts=[
  {id:'mcm',username:'mcm',roleId:'mcm',countyId:'kisumu'},
@@ -65,12 +66,24 @@ assert.equal('people' in readWorkspaceFlows(ledger,scope('field'),db),false,'the
 assert.deepEqual(workspaceFlowReceipt(ledger,scope('ccc'),db,'synthetic-referral-1'),{ok:true,found:true,requestId:'synthetic-referral-1',command:'referral.submit'});
 assert.deepEqual(workspaceFlowReceipt(ledger,scope('mcm'),db,'synthetic-referral-1'),{ok:true,found:false});
 assert.equal(workspaceFlowReceipt(ledger,{...scope('ccc'),roleId:'mcm'},db,'synthetic-referral-1').status,403);
-assert.equal(cancelWorkspaceFlow(ledger,scope('ccc'),db,'synthetic-referral-1','2030-01-01').outcome,'completed');
-assert.equal(cancelWorkspaceFlow(ledger,scope('mcm'),db,'synthetic-referral-1','2030-01-01').status,409);
-const cancelled=cancelWorkspaceFlow(ledger,scope('ccc'),db,'synthetic-cancel-1','2030-01-01');assert.equal(cancelled.outcome,'cancelled');
-const blocked=workspaceFlowCommand(cancelled.ledger,scope('ccc'),db,'referral.submit',payload,{requestId:'synthetic-cancel-1',digest:'x',now:'2030-01-01',id:()=> 'never'});
-assert.equal(blocked.code,'request_id_reused','a committed cancellation blocks later arrival');
-assert.equal(workspaceFlowReceipt(cancelled.ledger,scope('ccc'),db,'synthetic-cancel-1').command,'referral.cancelled');
+const fingerprint=createHash('sha256').update(JSON.stringify(['synthetic-referral-1','referral.submit',payload])).digest('hex');
+assert.deepEqual(confirmWorkspaceFlow(ledger,scope('ccc'),db,'synthetic-referral-1','referral.submit',fingerprint),
+ {ok:true,protocol:'referral-recovery-v2',requestId:'synthetic-referral-1',command:'referral.submit',found:true,matches:true});
+assert.equal(confirmWorkspaceFlow(ledger,scope('ccc'),db,'synthetic-referral-1','referral.submit','0'.repeat(64)).found,false);
+assert.equal(confirmWorkspaceFlow(ledger,scope('mcm'),db,'synthetic-referral-1','referral.submit',fingerprint).found,false);
+const renamed={...scope('ccc'),username:'renamed.ccc'},renamedDb={...db,users:accounts.map(u=>u.id==='ccc'?{...u,username:'renamed.ccc'}:u)};
+assert.equal(confirmWorkspaceFlow(ledger,renamed,renamedDb,'synthetic-referral-1','referral.submit',fingerprint).found,false,'reused IDs do not inherit a receipt');
+const legacyReceipts=structuredClone(ledger),old=legacyReceipts.receipts.find(r=>r.id==='synthetic-referral-1');delete old.actorBinding;delete old.actorUsername;delete old.recoveryFingerprint;
+assert.equal(confirmWorkspaceFlow(legacyReceipts,scope('ccc'),db,'synthetic-referral-1','referral.submit',fingerprint).found,false);
+assert.equal(workspaceFlowReceipt(legacyReceipts,scope('ccc'),db,'synthetic-referral-1').found,false);
+assert.equal(workspaceFlowCommand(legacyReceipts,scope('ccc'),db,'referral.submit',payload,{requestId:'synthetic-referral-1',digest:JSON.stringify(payload),now:'2030-01-01',id:()=> 'never'}).status,409);
+const beforeCancel=JSON.stringify(ledger);
+for(const id of ['synthetic-referral-1','synthetic-cancel-1'])
+ assert.equal(cancelWorkspaceFlow(ledger,scope('ccc'),db,id).code,'workflow_cancellation_requires_review');
+assert.equal(JSON.stringify(ledger),beforeCancel,'cancellation preserves the ledger even when the receipt is missing');
+const tombstone=structuredClone(ledger);tombstone.receipts.push({id:'synthetic-cancel-1',actor:'ccc',command:'referral.cancelled',digest:'',at:'2030-01-01'});
+assert.equal(workspaceFlowReceipt(tombstone,scope('ccc'),db,'synthetic-cancel-1').found,false,'legacy cancellation is not proof of non-application');
+assert.equal(confirmWorkspaceFlow(tombstone,scope('ccc'),db,'synthetic-cancel-1','referral.submit',fingerprint).found,false);
 assert.equal(send('ccc','referral.submit',payload,'synthetic-referral-1').duplicate,true);
 assert.equal(send('ccc','referral.submit',{...payload,notes:'changed'},'synthetic-referral-1').status,409);
 assert.equal(readWorkspaceFlows(ledger,scope('field'),db).referrals.length,0);

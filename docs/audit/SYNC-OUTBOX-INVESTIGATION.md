@@ -2,6 +2,8 @@
 
 Initially reviewed against `a3b776a` on 2026-11-23. Initial reproductions used synthetic fixtures only; later sections describe subsequent code changes. No production data or live browser storage was inspected or changed. This is not a secure or durable offline implementation and is not a migration authorization. Later sections supersede earlier descriptions of replay behavior.
 
+**Current local source clarification:** [the sync and session working note](SYNC-SESSION-SAFETY-WORKING-NOTE.md) supersedes historical statements below that generic saves lack typed receipts, that an absent receipt permits replay, or that uncertain clinical/devotion commands should be resent. Those statements describe earlier versions. Missing or legacy receipts do not authorize replay of an attempted write; current focused tests and their limits are described in the working note. Older clients and servers retain their own prior behavior, and this note does not attest to deployment or durable recovery.
+
 ## Selected generated runtime containment
 
 The repository still retains the pre-v6 `v6/src/sync.js` for historical and

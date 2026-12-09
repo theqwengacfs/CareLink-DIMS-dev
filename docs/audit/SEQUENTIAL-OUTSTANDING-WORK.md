@@ -2,6 +2,8 @@
 
 Status as reviewed on 2026-11-23 at `a3b776a`. This is a working sequence, not a declaration of completion, security, clinical acceptance or production readiness. It consolidates the known open and partial work from [the 19-point source](PROMPT-SOURCE-002.md), [its staged status](PROMPT-002-STATUS.md), [the earlier prompt audit](PROMPT-AUDIT-001.md), and [the delivery tracker](../OUTSTANDING-DELIVERY-TRACKER.md). The sources retain finer-grained details; some earlier source lines and screenshots were not available, so the list cannot guarantee coverage of missing material. Older audit verdicts can predate later safety discoveries; use the newer safety limitations where they conflict.
 
+The later, uncommitted [sync and session safety working note](SYNC-SESSION-SAFETY-WORKING-NOTE.md) describes the current source and supersedes older replay claims. Item 1 remains open: synthetic receipts and guards do not establish secure, durable recovery or production readiness.
+
 Handle items in order where dependencies permit. If external information is unavailable, document the block and advance to the next safe item, then return when available. Preserve existing data, files and the pre-sync stash; do not seed real installations, invent evidence, or silently discard pending work. Each item requires a scoped implementation, synthetic positive/negative tests, migration/rollback plan and applicable review before it can be closed. Real-data, live-account, specialist and device acceptance are **provisional** until actually completed. Dates, status and deployment evidence are to be updated as work progresses.
 
 ## Sequence

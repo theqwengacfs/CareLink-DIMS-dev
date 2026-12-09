@@ -359,14 +359,16 @@ global.fetch = async (input, init = {}) => {
   await pcCaregiverB.run('boot()');
   await pcCaregiverB.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw })}))`);
   assert.ok(!pcCaregiverB.run('AUTH.user'), 'A competing client is refused');
-  await tabletA.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  await tabletA.run('ACTIONS.logout()');
+  assert.equal(tabletA.run('AUTH.user'),null,'the first client completes an acknowledged save and release');
   await pcCaregiverB.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw })}))`);
   assert.equal(pcCaregiverB.run('AUTH.user && AUTH.user.username'), 'caregiver.ombeyi', 'A new client signs in immediately after logout');
   assert.equal(pcCaregiverB.run('WTHEME.resolveId(AUTH.user)'), 'harbour', 'Cloud personalPrefs must sync harbour theme to PC B');
   assert.equal(pcCaregiverB.run('WTHEME.studio(AUTH.user).font'), 'editorial', 'Cloud personalPrefs must sync editorial font to PC B');
   assert.equal(pcCaregiverB.run('DB.db.personalPrefs[AUTH.user.id].textScale'), 110, 'Cloud personalPrefs must sync textScale to PC B');
   assert.equal(pcCaregiverB.run('DB.db.patients.length'), nyalendaPatientIds.length, 'PC B must load only its assigned ministry-area patients');
-  await pcCaregiverB.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  await pcCaregiverB.run('ACTIONS.logout()');
+  assert.equal(pcCaregiverB.run('AUTH.user'),null,'the second client completes an acknowledged save and release');
   await tabletA.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw })}))`);
   assert.equal(tabletA.run('AUTH.user && AUTH.user.username'), 'caregiver.ombeyi', 'Tablet A can sign in again after PC B signs out');
 
@@ -443,7 +445,8 @@ global.fetch = async (input, init = {}) => {
   assert.equal(freshBrowser.run('AUTH.mustChange'), false, 'ACT-redeemed account must have mustChange cleared');
 
   const emgNewPw = 'Solar#Peak2027!Safe8';
-  await tabletA.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  await tabletA.run('ACTIONS.logout()');
+  assert.equal(tabletA.run('AUTH.user'),null,'the active client finishes save-control sign-out before recovery');
   const recBrowser = makeHostedClient('pc');
   await recBrowser.run('boot()');
   await recBrowser.run(`FORMS.emergency6(__fd(${JSON.stringify({

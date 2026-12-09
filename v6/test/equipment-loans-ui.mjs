@@ -83,7 +83,7 @@ assert.match(c.run('EQUIPMENT_LOANS_UI.current().message'),/unconfirmed/);
 // dismiss its entered form or trigger a network request.
 role('synthetic-finance.localtest');c.ctx.crypto=null;
 c.run(`globalThis.__closed=0;globalThis.__toasts=[];closeModal=()=>{__closed++};toast=(...a)=>__toasts.push(a);`);
-await c.run(`FORMS['equipment-loans-request']({get:k=>({assetId:__asset,quantity:'1',purpose:'Synthetic',dueDate:'2099-01-01'})[k]})`);
+await c.run(`FORMS['equipment-loans-request']({get:k=>({assetId:__asset,quantity:'1',purpose:'Synthetic',dueDate:'2099-01-01'})[k]},{dataset:{},elements:[],closest:()=>null})`);
 assert.equal(c.run('__closed'),0);assert.match(c.run('__toasts[0][1]'),/secure request identifier/i);
 c.ctx.crypto=crypto.webcrypto;
 // A late response after account change cannot reveal a previous account's data.

@@ -13,7 +13,10 @@ let checks=0;
 const ok=(name,cond,detail)=>{ checks++; if(!cond) throw new Error(name+(detail?` — ${detail}`:'')); console.log('  ok  '+name); };
 
 (async()=>{
-  const {run}=makeCtx({setTimeout:()=>0});
+  /* This harness deliberately removes WebCrypto: makeCtx now supplies it by
+     default (other suites need it), and the derivation check below is only
+     meaningful when the platform genuinely cannot do it. */
+  const {run}=makeCtx({setTimeout:()=>0,crypto:undefined});
   run('DB.load();DB.seedDemo();');
 
   /* ---- the gate itself ---- */

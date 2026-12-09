@@ -90,15 +90,22 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   ok('a refused sign-in never returns a token', !wrong.body.token);
 
   /* ---- 3. scope changes take precedence over cached-sign-in latency ---- */
+  /* The call now carries the opening-workspace flag, the minimum revision that
+     includes any recovery save made after the login answer was prepared, and an
+     optional recovery guard. What this check pins is unchanged: the adoption is
+     an awaited pullFull with the login revision and inline state, not a cached
+     delta. */
   ok('sign-in always adopts a fresh scoped snapshot',
-    /await this\.pullFull\(\{ minRev: r\.body\.rev \|\| 0, inlineState: r\.body\.inlineState \|\| null \}\)/.test(sync));
+    /pulled\s*=\s*await this\.pullFull\(\{[^}]*minRev:\s*minimumRev[^}]*inlineState:\s*r\.body\.inlineState \|\| null/.test(sync));
   /* The one exception is work the shared source has not confirmed: adopting a
-     snapshot over it would discard it. Nothing else may skip the pull. */
+     snapshot over it would discard it. A readable storage-only check or a
+     verified recovery guard is the only way past that, and nothing skips the
+     pull outright. */
   ok('and the only thing that may skip that snapshot is unconfirmed work in this page',
-    /const blockedByOwnWork = this\.transitionReviewPending\(\) \|\| this\.riskySnapshotReplacement\(\);/.test(sync) &&
-    /if\(!blockedByOwnWork\)\{\s*pulled = await this\.pullFull/.test(sync));
+    /const blockedByOwnWork = !storageOnlyCheck && \(this\.transitionReviewPending\(\) \|\| this\.riskySnapshotReplacement\(\)\);/.test(sync) &&
+    /if\(!blockedByOwnWork \|\| recoveryGuard\)\{/.test(sync));
   ok('matching owner and revision cannot skip scope projection', !/api\/state\?since=\$\{localRev\}&deltaOnly=1/.test(sync));
-  ok('the device records whose document it holds', /meta\.snapshotOwner = signingIn/.test(sync));
+  ok('the device records whose document it holds', /meta\.snapshotOwner=signingIn/.test(sync));
 
   /* ---- 4. the browser is not asked to wait on anything avoidable ---- */
   ok('the local verifier rehash happens after the console opens, not before',

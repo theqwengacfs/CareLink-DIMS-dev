@@ -84,7 +84,11 @@ ok('and that row is stored as written',
    users row yet, so one is added - the denial lives on the server-owned
    account, not on the session. */
 fixture.change((s) => {
-  s.db.users.push({ id: 'u-synthetic-chief', name: 'Synthetic Chief', username: 'chief.admin', roleId: 'chief',
+  /* The directory row must carry the same ID the credential was issued with.
+     A row with its own invented ID is a second candidate for that username, and
+     the server treats an ambiguous identity as a stale session, not as an
+     account whose denial it can evaluate. */
+  s.db.users.push({ id: s.creds['chief.admin'].id, name: 'Synthetic Chief', username: 'chief.admin', roleId: 'chief',
     countyId: 'kisumu', areaIds: [], status: 'active', permOverrides: { deny: ['role.manage'] } });
 });
 ok('an explicit role.manage denial stops the administrator as well',

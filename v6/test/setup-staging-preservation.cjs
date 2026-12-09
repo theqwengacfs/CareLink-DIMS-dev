@@ -155,7 +155,10 @@ function fixture({hosted=true}={}){
        refused and shows the outcome, so a reload cannot re-offer first run. */
  {
   const store=new Map();
-  const shim={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
+  /* A real browser can enumerate localStorage; a bare Map shim cannot, and a
+     store that cannot be enumerated is treated as possibly holding a copy. */
+  const shim={get length(){return store.size;},key:i=>Array.from(store.keys())[i]??null,
+    getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
   const boot=`DB.db=DB.blank();DB.db.patients=[{id:'synthetic-before'}];
     AUTH.user=null;AUTH.session=null;AUTH.online=false;AUTH.mustChange=false;APPX.dirty=false;
     SYNC.sessionToken=null;SYNC.available=()=>true;SYNC.queue=()=>{};`;

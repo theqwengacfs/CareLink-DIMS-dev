@@ -5,8 +5,8 @@
    reload is work the clinic typed but the host has not accepted yet. These
    checks drive the real SYNC object with a stubbed transport.
 
-   Legacy replay is paused because the host cannot prove per-operation
-   receipt. The tests demonstrate containment, not successful recovery. */
+   Attempted work is never replayed on a missing receipt. Synthetic checks
+   demonstrate containment and exact-receipt recovery, not a durable vault. */
 const assert = require('node:assert/strict');
 const { makeCtx } = require('./dom');
 
@@ -82,7 +82,7 @@ function hostedCtx() {
     check('held work survives a reload', held === 1 && heldAfterReload === 1);
     check('legacy work is not sent or removed after reload', replayed === false && sentPatches === 0 && reloaded.ctx.__sent.length === 0 && reloaded.run('SYNC.heldOutbox()') === 1);
     check('the original held contents remain byte-for-byte unchanged', reloaded.ctx.localStorage.getItem('carelink.sync.outbox') === c.ctx.localStorage.getItem('carelink.sync.outbox'));
-    check('the operator is warned that automatic recovery is paused and the outcome is unknown', reloaded.run(`SYNC.state === 'error' && /recovery is paused/.test(SYNC.message) && /may already/.test(SYNC.message)`));
+    check('the operator is warned that automatic recovery is paused and the outcome is unknown', reloaded.run(`SYNC.state === 'error' && /could not verify/.test(SYNC.message) && /may already/.test(SYNC.message)`));
     reloaded.run(`SYNC.state='connected';SYNC.message='Connected';`);
     check('a successful poll cannot make the chip claim held work is confirmed', reloaded.run(`SYNC.label()==='Held on this device' && SYNC.tone()==='crit' && /recovery is paused/.test(SYNC.detail())`));
     check('the live-update indicator warns about held work even after a successful poll', reloaded.run(`LIVE.syncFromHost(); LIVE.state==='live' && LIVE.label()==='Work unconfirmed'`));
@@ -138,7 +138,7 @@ function hostedCtx() {
     await c.run('SYNC.push()');
     const refused = await c.run(`SYNC._json = async () => ({ ok:false, status:403, body:{ ok:false, code:'scope_denied', error:'That patient is outside this account\\'s area.' } });
       (async () => { const result = await SYNC.attemptOutbox(); return { result, held: SYNC.heldOutbox(), message: SYNC.message }; })()`);
-    check('paused recovery is reported rather than inventing a host refusal', refused.result === false && /recovery is paused/.test(refused.message));
+    check('paused recovery is reported rather than inventing a host refusal', refused.result === false && /could not verify/.test(refused.message));
     check('refused work remains in the original box for review', refused.held === 1);
   }
 
@@ -238,13 +238,13 @@ function hostedCtx() {
       DB.db.visits.push({id:'synthetic-first',notes:'Synthetic original'}); SYNC.holdWork();`);
     const original=c.ctx.localStorage.getItem('carelink.sync.outbox');
     c.run(`DB.db.visits[0].notes='Synthetic edited later';SYNC.holdWork();`);
-    check('same-owner changed row cannot overwrite older held work', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`SYNC._outboxBlocked && /Not all current changes/.test(SYNC.message)`));
+    check('same-owner changed row cannot overwrite older held work', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`SYNC._outboxBlocked && /Existing browser work was not replaced/.test(SYNC.message) && SYNC._unretainedAttempt.patches[0].set.notes==='Synthetic edited later'`));
     c.run(`DB.db.visits[0].notes='Synthetic original';DB.db.visits.push({id:'synthetic-second',notes:'Synthetic added later'});SYNC.holdWork();`);
-    check('unchanged older patches can be retained while adding independent work', c.run(`!SYNC._outboxBlocked && SYNC.heldOutbox()===2 && SYNC.loadOutbox().patches.some(p=>p.id==='synthetic-first') && SYNC.loadOutbox().patches.some(p=>p.id==='synthetic-second')`));
+    check('a superset cannot replace the original attempt or its identifier', c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`SYNC._outboxBlocked && SYNC.heldOutbox()===1 && SYNC.patches().length===2`));
     c.run(`const box=SYNC.loadOutbox();box.patches.push(box.patches[0]);Store.set('carelink.sync.outbox',JSON.stringify(box));`);
     const duplicated=c.ctx.localStorage.getItem('carelink.sync.outbox');
     c.run(`SYNC.holdWork();`);
-    check('a duplicate old occurrence cannot be silently collapsed', c.ctx.localStorage.getItem('carelink.sync.outbox')===duplicated && c.run('SYNC._outboxBlocked'));
+    check('a conflicting duplicate copy cannot be silently selected or collapsed', c.ctx.localStorage.getItem('carelink.sync.outbox')===duplicated && c.run(`SYNC._outboxBlocked && SYNC.readOutbox().status==='unavailable'`));
   }
 
   /* Synthetic containment checks: none imply idempotent replay or a vault. */
@@ -256,17 +256,13 @@ function hostedCtx() {
     let original=c.ctx.localStorage.getItem('carelink.sync.outbox');
     /* A receipt lookup is a question, not a send: only a PUT counts as replay. */
     c.run(`globalThis.__replayCalls=0;SYNC._json=async(url,opts)=>{if(opts&&opts.method==='PUT'){__replayCalls++;globalThis.__lastOpId=JSON.parse(opts.body).opId;}throw Error('must not send');};`);
-    /* v6.11.9: held work is offered again *under its stored identifier*, so a
-       write that did land is answered as a duplicate - it is not a blind replay
-       of a new write. When the source does not answer, the copy is kept. */
-    check('held work is offered again under its stored identifier, never as a new write',
-      await c.run('SYNC.attemptOutbox()')===false && c.run('__replayCalls')===1 &&
-      c.run('__lastOpId')===JSON.parse(original).opIds[0] &&
+    /* This particular box was captured before any request. Even then the
+       receipt/revision must be checked before a retry is permitted. */
+    check('an unreachable receipt never causes even known-unsent work to be sent',
+      await c.run('SYNC.attemptOutbox()')===false && c.run('__replayCalls')===0 &&
       c.ctx.localStorage.getItem('carelink.sync.outbox')===original);
-    c.run(`DB.db.visits=[];`);
-    /* A box whose fate is unknown says so on the screen and is not resent on a
-       guess: the receipt check comes first. */
-    c.run(`{const b=SYNC.loadOutbox();b.unknownOutcome=true;Store.set('carelink.sync.outbox',JSON.stringify(b));}`);
+    c.run(`DB.db.visits=[]; SYNC.outbox=SYNC.loadOutbox(); SYNC.outbox.unknownOutcome=true;
+      SYNC.outbox.definitelyUnsent=false; SYNC.writeOutbox();`);
     original=c.ctx.localStorage.getItem('carelink.sync.outbox');
     check('a possibly committed older box stays intact with an explicit unknown-outcome warning', await c.run('SYNC.attemptOutbox()')===false && c.ctx.localStorage.getItem('carelink.sync.outbox')===original && c.run(`/may already/.test(SYNC.message)`));
     c.run(`AUTH.user={id:'synthetic-other',username:'synthetic.other'}; SYNC.rebase(); DB.db.visits.push({id:'synthetic-other-visit'});`);
@@ -300,7 +296,7 @@ function hostedCtx() {
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db.visits.push({id:'synthetic-new',notes:'Synthetic unsaved work'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{c:'visits',id:'synthetic-new',reason:'scope_denied'}]}});`);
+      SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return {ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[{index:0,c:'visits',id:'synthetic-new',reason:'scope_denied'}],results:[{index:0,status:'rejected',reason:'scope_denied'}]}};};`);
     await c.run('SYNC.push()');
     check('normal push retains HTTP 200 refused rows in browser storage when no box exists', c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===1 && APPX.dirty && /refused/.test(SYNC.message)`));
     check('the refusal names the reason code the server gave', c.run(`/scope_denied/.test(SYNC.message)`));
@@ -316,7 +312,7 @@ function hostedCtx() {
        that means "nothing was lost" has to say so in words. */
     const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db.visits.push({id:'synthetic-new',notes:'Synthetic unsaved work'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'visits',id:'synthetic-new',reason:'stale_operation_replayed'}]}});`);
+      SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return {ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[{index:0,c:'visits',id:'synthetic-new',reason:'stale_operation_replayed'}],results:[{index:0,status:'rejected',reason:'stale_operation_replayed'}]}};};`);
     await c.run('SYNC.push()');
     check('a replayed delete is explained, not just coded', c.run(`/already applied/.test(SYNC.message) && /nothing written since was removed/.test(SYNC.message)`));
     check('the replayed-delete message does not read as data loss', c.run(`!/scope_denied/.test(SYNC.message) && SYNC.state==='error'`));
@@ -332,28 +328,28 @@ function hostedCtx() {
     const c=hostedCtx();c.ctx.__results=results;
     c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db.visits.push({id:'synthetic-indexed',notes:'Synthetic pending'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[],results:__results}});`);
+      SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return {ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[],results:__results}};};`);
     await c.run('SYNC.push()');
     check('incomplete, duplicate or inconsistent indexed outcomes are treated as unknown and retained',c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===1 && /incomplete/.test(SYNC.message)`));
   }
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db.visits.push({id:'synthetic-indexed',notes:'Synthetic pending'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'wrong',id:'wrong',reason:'scope_denied'}],results:[{index:0,status:'rejected',reason:'scope_denied'}]}});`);
+      SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return {ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[{index:0,c:'wrong',id:'wrong',reason:'scope_denied'}],results:[{index:0,status:'rejected',reason:'scope_denied'}]}};};`);
     await c.run('SYNC.push()');
     check('indexed refusal retains the original input instead of trusting response identifiers',c.run(`SYNC.heldOutbox()===1 && SYNC.patches()[0].id==='synthetic-indexed'`));
   }
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db.visits.push({id:'synthetic-indexed',notes:'Synthetic pending'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[],results:[{index:0,status:'processed'}]}});`);
+      SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return {ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[],results:[{index:0,status:'processed'}]}};};`);
     await c.run('SYNC.push()');
     check('a complete indexed processing response can advance the normal shadow',c.run(`SYNC.patches().length===0 && SYNC.heldOutbox()===0`));
   }
   {
     const c=hostedCtx();c.run(`DB.db=DB.blank();DB.db['bad.collection']=[];AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       DB.db['bad.collection'].push({id:'synthetic-row',note:'Synthetic rejected content'});APPX.dirty=true;
-      SYNC._json=async()=>({ok:true,status:200,body:{rev:13,rejected:[{index:0,c:'invalid',id:null,reason:'invalid_patch'}]}});`);
+      SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return {ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[{index:0,c:'invalid',id:null,reason:'invalid_patch'}],results:[{index:0,status:'rejected',reason:'invalid_patch'}]}};};`);
     await c.run('SYNC.push()');
     check('redacted invalid-patch rejection retains the corresponding original row', c.run(`SYNC.patches().some(p=>p.c==='bad.collection' && p.id==='synthetic-row') && SYNC.heldOutbox()===1`));
   }
@@ -361,7 +357,7 @@ function hostedCtx() {
     const c=hostedCtx();
     c.run(`DB.db=DB.blank();DB.db['bad.collection']=[];AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       for(let i=0;i<1200;i++)DB.db.visits.push({id:'synthetic-row-'+i}); DB.db['bad.collection'].push({id:'synthetic-invalid-later'});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async()=>++__calls===1?{ok:true,status:200,body:{rev:13,rejected:[]}}:{ok:true,status:200,body:{rev:14,rejected:[{index:0,c:'invalid',id:null,reason:'invalid_patch'}]}};`);
+      globalThis.__calls=0;SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return ++__calls===1?{ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[],results:b.patches.map((_,index)=>({index,status:'processed'}))}}:{ok:true,status:200,body:{ok:true,opId:b.opId,rev:14,rejected:[{index:0,c:'invalid',id:null,reason:'invalid_patch'}],results:[{index:0,status:'rejected',reason:'invalid_patch'}]}};};`);
     await c.run('SYNC.push()');
     check('redacted rejection index is interpreted relative to its chunk', c.run(`__calls===2 && SYNC.patches().length===1 && SYNC.patches()[0].id==='synthetic-invalid-later' && SYNC.heldOutbox()===1`));
   }
@@ -369,9 +365,9 @@ function hostedCtx() {
     const c=hostedCtx();
     c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();
       for(let i=0;i<1201;i++)DB.db.visits.push({id:'synthetic-row-'+i});APPX.dirty=true;
-      globalThis.__calls=0;SYNC._json=async()=>++__calls===1?{ok:true,status:200,body:{rev:13,rejected:[]}}:{ok:false,status:403,body:{error:'Synthetic refusal'}};`);
+      globalThis.__calls=0;SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body);return ++__calls===1?{ok:true,status:200,body:{ok:true,opId:b.opId,rev:13,rejected:[],results:b.patches.map((_,index)=>({index,status:'processed'}))}}:{ok:false,status:403,body:{error:'Synthetic refusal'}};};`);
     await c.run('SYNC.push()');
-    check('a later chunk refusal retains the complete diff and warns earlier chunks may have applied', c.run(`__calls===2 && SYNC.heldOutbox()===1201 && /Earlier chunks may already/.test(SYNC.message)`));
+    check('a later chunk refusal retains the complete diff and warns earlier chunks may have applied', c.run(`__calls===2 && SYNC.heldOutbox()===1201 && /Some changes may already/.test(SYNC.message)`));
   }
   {
     const c=hostedCtx();
@@ -399,15 +395,17 @@ function hostedCtx() {
       globalThis.__calls=0;SYNC._json=async(url)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++;throw Error('synthetic response lost after commit');};`);
     await c.run('SYNC.push()');
     const before=c.ctx.localStorage.getItem('carelink.sync.outbox');
-    c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic newer work'}); globalThis.__opIds=[]; SYNC._json=async(url,opts)=>{ if(String(url).indexOf('state/receipt')>=0) return {ok:true,body:{known:false}}; __calls++; if(opts&&opts.method==='PUT')__opIds.push(JSON.parse(opts.body).opId); return {ok:true,body:{rev:13,rejected:[]}};};`);
+    c.run(`DB.db.visits.push({id:'synthetic-later',notes:'Synthetic newer work'}); globalThis.__opIds=[]; globalThis.__checks=0;
+      SYNC._json=async(url,opts)=>{ const b=JSON.parse(opts.body||'{}');
+        if(String(url).indexOf('state/receipt')>=0){__checks++;return {ok:true,body:{ok:true,opId:b.opId,known:false,unchangedSinceBase:true}};}
+        __calls++; if(opts&&opts.method==='PUT')__opIds.push(b.opId); return {ok:true,body:{rev:13,rejected:[]}};};`);
     await c.run('SYNC.push()');await c.run('SYNC.tick()');
-    /* The source answered that it has no record of the batch: that is the one
-       answer on which sending again is both safe and necessary. It is sent
-       once, under its stored identifier, and the later unsaved work is kept. */
+    /* An evicted receipt or restored source can also say it has no record.
+       Even an unchanged-revision answer does not permit replay of an attempt. */
     const retried=await c.run('SYNC.retryNow()');
-    check('work the source says it never applied is sent again, once, under its own identifier',
-      retried===true && c.run(`SYNC.heldOutbox()===0 && SYNC.patches().length===0 && !APPX.dirty && /Saved/.test(SYNC.message)`) &&
-      c.run('__opIds[0]')===JSON.parse(before).opIds[0] && c.run('__opIds.length')===2);
+    check('an absent receipt never causes a potentially committed write to be sent again',
+      retried===false && c.run(`SYNC.heldOutbox()===1 && SYNC.patches().length===2 && APPX.dirty && __opIds.length===0 && __checks>0`) &&
+      c.ctx.localStorage.getItem('carelink.sync.outbox')===before);
     /* A refresh must not replace newer unsaved work while an outcome is
        unconfirmed - checked in the state where that is still true. */
     c.run(`DB.db.visits.push({id:'synthetic-newer',notes:'Synthetic newer work'}); SYNC._unknownPushOutcome=true;`);
@@ -415,13 +413,16 @@ function hostedCtx() {
     const refreshed=await c.run(`SYNC.pullFull({inlineState:{db:DB.blank(),rev:13}})`);
     check('a full refresh cannot replace later unsaved in-memory work when the outcome is unconfirmed',
       refreshed===false && c.run(`DB.db.visits.length===${visitsBefore}`) && c.run(`SYNC.patches().length===${patchesBefore}`));
-    /* An unknown outcome that lives only in memory still stops a send, and
-       deleting the stored box cannot talk it down. */
+    /* Removing the legacy alias does not remove the per-attempt copy. Even if
+       every stored copy disappears, the current page's unknown flag blocks a
+       new write. This is not a claim that a closed page can recover it. */
     c.run(`Store.del('carelink.sync.outbox'); SYNC._unknownPushOutcome=true;`);
+    check('the per-attempt copy survives removal of the legacy alias', c.run('SYNC.heldOutbox()===1'));
+    c.run(`localStorage.removeItem(SYNC_OUTBOX_COPY_PREFIX+SYNC.loadOutbox().storageId);`);
     const callsNow=c.run('__calls');
     await c.run('SYNC.push()');
     check('an in-memory unknown outcome stops the send even with no stored box',
-      c.run(`__calls===${callsNow}`) && c.run(`SYNC.label()==='Save outcome unconfirmed' && SYNC.tone()==='crit'`));
+      c.run(`__calls===${callsNow}`) && c.run(`SYNC.heldOutbox()===0 && SYNC.label()==='Save outcome unconfirmed' && SYNC.tone()==='crit'`));
   }
   {
     const c=hostedCtx();let reject;const deferred=new Promise((_resolve,fail)=>{reject=fail;});c.ctx.__request=deferred;
@@ -429,8 +430,9 @@ function hostedCtx() {
       DB.db.visits.push({id:'synthetic-reverted'});APPX.dirty=true;globalThis.__calls=0;SYNC._json=()=>{__calls++;return __request;};`);
     const first=c.run('SYNC.push()');c.run(`DB.db.visits=[];APPX.dirty=false;`);reject(Error('synthetic response lost'));await first;
     await c.run('SYNC.push()');
-    check('a response loss still pauses retries even if the user reverted the local diff during flight',
-      c.run(`__calls===1 && SYNC.heldOutbox()===0 && SYNC.unconfirmedOutbox() && SYNC.label()==='Save outcome unconfirmed'`));
+    check('a response loss preserves the frozen attempt even if the user reverted the page diff',
+      c.run(`__calls===1 && SYNC.patches().length===0 && SYNC.heldOutbox()===1 && SYNC.loadOutbox().patches[0].id==='synthetic-reverted' &&
+        SYNC.loadOutbox().unknownOutcome && SYNC.unconfirmedOutbox() && SYNC.label()==='Held on this device'`));
   }
   {
     const c=hostedCtx();
@@ -545,26 +547,29 @@ function hostedCtx() {
   }
   {
     const c=hostedCtx();
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};AUTH.online=true;SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;
       DB.db.visits.push({id:'synthetic-pending-signout',notes:'SYNTHETIC-PRIVATE-HELD'});
       globalThis.__requests=[];SYNC._json=async(url)=>{__requests.push(url);return {ok:true,status:200,body:{ok:true}};};`);
     const before=c.run('JSON.stringify(DB.db.visits)'),shadow=c.run('JSON.stringify(SYNC._shadow)');
-    check('sign-out can end the server session while retaining the active workspace and its shadow',
-      await c.run('SYNC.logout()')===true && c.run(`!SYNC.sessionToken && SYNC._transitionWorkPending`) && c.run('JSON.stringify(SYNC._shadow)')===shadow && c.run('JSON.stringify(DB.db.visits)')===before);
-    c.run('AUTH.logout()');
+    check('explicit hosted sign-out refuses pending work before releasing the token',
+      await c.run('SYNC.logout()')===false && c.run(`Boolean(SYNC.sessionToken) && __requests.length===0`) && c.run('JSON.stringify(SYNC._shadow)')===shadow && c.run('JSON.stringify(DB.db.visits)')===before);
     const login=await c.run(`SYNC.login('synthetic.other','synthetic-password','synthetic-device')`);
-    check('later sign-in, including a password-gated account, cannot replace work from the signed-out session',
-      !login.ok && login.code==='work_recovery_required' && c.run(`__requests.length===1 && __requests[0]==='api/auth/logout' && SYNC._transitionWorkPending`) && c.run('JSON.stringify(DB.db.visits)')===before && !login.error.includes('SYNTHETIC-PRIVATE-HELD'));
+    check('another sign-in cannot replace work from the still-open session',
+      !login.ok && login.code==='work_recovery_required' && c.run(`__requests.length===0 && SYNC._transitionWorkPending`) && c.run('JSON.stringify(DB.db.visits)')===before && !login.error.includes('SYNTHETIC-PRIVATE-HELD'));
   }
   {
     const c=hostedCtx();let resolve;const pending=new Promise(done=>{resolve=done;});c.ctx.__request=pending;
-    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};SYNC.storeToken('synthetic-token');SYNC.rebase();APPX.dirty=false;
-      SYNC._json=()=>__request;`);
+    c.run(`DB.db=DB.blank();AUTH.user={id:'synthetic-owner',username:'synthetic.owner',roleId:'caregiver'};AUTH.online=true;
+      SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;SYNC.state='connected';
+      SYNC._saveControl={token:'synthetic-token',rev:12,id:'synthetic-control',confirmed:true,context:SYNC.readContext()};
+      globalThis.__releaseStarted=false;SYNC._json=()=>{__releaseStarted=true;return __request;};`);
     const logout=c.run('SYNC.logout()');
+    for(let i=0;i<20&&!c.run('__releaseStarted');i++)await new Promise(setImmediate);
+    assert.equal(c.run('__releaseStarted'),true,'the release must be in flight before the new edit');
     c.run(`DB.db.visits.push({id:'synthetic-edit-during-signout'});APPX.dirty=true;`);
     resolve({ok:true,body:{ok:true}});
-    check('work created while sign-out is in flight also guards the session transition',
-      await logout===true && c.run(`SYNC._transitionWorkPending && !SYNC.sessionToken && DB.db.visits[0].id==='synthetic-edit-during-signout'`));
+    check('work created while release is in flight blocks a clean sign-out claim',
+      await logout===false && c.run(`SYNC._transitionWorkPending && !SYNC.sessionToken && SYNC.heldOutbox()===1 && DB.db.visits[0].id==='synthetic-edit-during-signout'`));
   }
   {
     const c=hostedCtx();
@@ -659,7 +664,7 @@ function hostedCtx() {
     const c=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session});
     c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};AUTH.online=true;SYNC.storeToken('private-token');SYNC.rebase();APPX.dirty=false;
       DB.db.visits.push({id:'SYNTHETIC-SECRET'});SYNC._json=async()=>({ok:true,body:{}});`);
-    await c.run('SYNC.logout()');
+    await c.run(`SESSION.expire('server')`);
     check('transition warning contains no workspace data or identity',values.get('carelink.sync.transition-review')==='1' && !values.get('carelink.sync.transition-review').includes('SYNTHETIC-SECRET'));
     const reloaded=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session});
     reloaded.ctx.__count=0;reloaded.run(`SYNC._json=async()=>{__count++;return {ok:true,body:{}};};`);
@@ -698,7 +703,9 @@ function hostedCtx() {
     const c=makeCtx({location:{hash:'',protocol:'https:',origin:'https://carelink.test',host:'carelink.test'},sessionStorage:session,fetch:async()=>({ok:true})});
     c.run(`DB.db=DB.blank();AUTH.user={id:'owner',username:'owner'};SYNC.storeToken('token');SYNC.rebase();APPX.dirty=false;
       DB.db.visits.push({id:'synthetic'});SYNC.releaseOnExit();`);
-    check('best-effort page exit marks a known pending session without storing its contents',values.get('carelink.sync.transition-review')==='1' && c.run(`!SYNC.sessionToken`));
+    check('page exit marks pending work but does not silently release the session',
+      values.get('carelink.sync.transition-review')==='1' && !values.get('carelink.sync.transition-review').includes('synthetic') &&
+      c.run(`SYNC.sessionToken==='token' && SYNC.heldOutbox()===1`));
   }
   {
     const c=hostedCtx();c.ctx.sessionStorage.setItem=()=>{throw Error('synthetic unavailable');};

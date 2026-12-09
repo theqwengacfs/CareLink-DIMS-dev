@@ -144,26 +144,25 @@ function hosted() {
     assert.match(c.run('SYNC.message'),/1 change is held/);
     c.run(`DB.db.visits.push({id:'synthetic-visit-2',patientId:'synthetic-p1',notes:'Synthetic second visit'});SYNC.queue();`);
     await c.run('SYNC.push()');assert.equal(await c.run('SYNC.attemptOutbox()'),false);
-    assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),2);
+    assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),1,'the original frozen attempt is not replaced');
+    assert.equal(c.run('SYNC._unretainedAttempt.patches.length'),2,'newer edits are separately retained only in the page');
+    assert.equal(c.run('SYNC._outboxBlocked'),true);
     assert.equal(c.run('SYNC.sessionToken'),'synthetic-session');
     const reloaded=hosted();
     reloaded.ctx.localStorage.setItem('carelink.sync.outbox',c.ctx.localStorage.getItem('carelink.sync.outbox'));
     reloaded.ctx.fetch=async(url,init)=>{
-      reloaded.requests.push({url,init});return answer({ok:true,rev:13,rejected:[]});
+      reloaded.requests.push({url,init});
+      const request=JSON.parse(init.body||'{}');
+      return answer({ok:true,known:false,opId:request.opId,unchangedSinceBase:true});
     };
     const original=reloaded.ctx.localStorage.getItem('carelink.sync.outbox');
-    /* v6.11.9: work the source refused is offered again when its owner retries,
-       once, under the identifier it was first written with - so a write that
-       did land is answered as a duplicate rather than applied twice - and the
-       copy is only cleared because this host acknowledged it. What must not
-       happen is a cascade of uploads. */
-    assert.equal(await reloaded.run('SYNC.attemptOutbox()'),true);
-    const resends=reloaded.requests.filter(r => r.init && r.init.method === 'PUT');
-    assert.equal(resends.length,1,'one write, not a cascade');
-    assert.equal(JSON.parse(resends[0].init.body).opId,JSON.parse(original).opIds[0],
-      'it is sent under the identifier it was first written with');
-    assert.equal(reloaded.run('SYNC.heldOutbox()'),0,'the acknowledged copy is cleared');
-    assert.match(reloaded.run('SYNC.message'),/saved to the shared source/);
+    /* A provider error may follow a commit. A missing receipt, even at the
+       same revision, does not prove that the attempted write was never applied. */
+    assert.equal(await reloaded.run('SYNC.attemptOutbox()'),false);
+    assert.equal(reloaded.requests.filter(r=>r.init&&r.init.method==='PUT').length,0,'no ambiguous replay or upload cascade');
+    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original);
+    assert.equal(reloaded.run('SYNC.heldOutbox()'),1);
+    assert.match(reloaded.run('SYNC.message'),/cannot prove/i);
   });
   await check('an explicit KV retry can probe recovery; cooldown expiry alone never claims the provider quota reset',async()=>{
     const c=hosted();

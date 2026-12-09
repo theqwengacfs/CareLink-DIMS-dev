@@ -342,7 +342,14 @@ function ok(name, cond, detail = '') {
   ok('Fresh client login loads only assigned-area patients via fastPack with zero collection-page walk and zero onlineWarning',
     fastLoginRes.ok === true && fastLoginRes.warn === '' && fastLoginRes.patients === expectedNyalendaPatientIds.length && pageWalkCalls.length === 0,
     JSON.stringify({ fastLoginRes, fastRequests }));
-  await fastTablet.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  /* Sign-out is the app's own two-step path: record the acknowledged save
+     control, then release the session. Calling logout() alone is refused by
+     design, and a refused release would leave this account's lease held. */
+  const fastSignOut = JSON.parse(await fastTablet.run(`(async()=>{ const settled=await settleThenLeave();
+    const released=await SYNC.logout(); AUTH.logout();
+    return JSON.stringify({settled:settled.ok,released,token:SYNC.sessionToken}); })()`));
+  ok('Fast client records its save control and releases the account lease before the next sign-in',
+    fastSignOut.settled === true && fastSignOut.released === true && fastSignOut.token === null, JSON.stringify(fastSignOut));
 
   /* 4c. Verify an authorized write made after a snapshot is returned by the
      revision-delta endpoint, preserving the concurrent-update recovery contract. */

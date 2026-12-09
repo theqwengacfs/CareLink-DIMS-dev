@@ -23,7 +23,7 @@ run(`AUTH.user={id:'synthetic-ccc',username:'synthetic.ccc',roleId:'ccc.clinicia
   if(url.includes('/patients?'))return {ok:true,body:{ok:true,patients:[{id:'synthetic-patient',name:'Synthetic patient',code:'S-1',countyId:'kisumu',areaId:'a'}],nextOffset:null}};
   if(url.includes('/receipt?'))return {ok:true,body:{ok:true,found:false}};
   if(url.includes('admin/referral-seat/'))return {ok:true,body:{ok:true,issued:{username:'ccc.jootrh',name:'Synthetic Clinician',tempPassword:'Synthetic#Temp2030!',expiresAt:'2030-01-01T00:00:00Z'}}};
-  if(options.method==='POST')return {ok:true,body:{ok:true,id:'synthetic-ref',rev:1}};
+  if(options.method==='POST')return {ok:true,body:{ok:true,id:'synthetic-ref',rev:1,requestId:JSON.parse(options.body).requestId}};
   return {ok:true,body:{ok:true,desks:[{id:'synthetic-ccc',name:'Synthetic clinician',countyId:'kisumu',facilityId:'synthetic-facility',facilityName:'Synthetic facility',permittedBy:'synthetic-mcm',authorizedBy:'synthetic-admin',currentlyAuthorized:true}],referrals:[],facilities:[]}};
  };`);
 assert.match(run('HOSTED_REFERRALS.page(AUTH.user)'),/Check online referral desk/);
@@ -53,7 +53,7 @@ assert.doesNotMatch(run('HOSTED_REFERRALS.page(AUTH.user)'),/<script>unsafe cand
 await run(`HOSTED_REFERRALS.search('synthetic')`);
 run(`ACTIONS['hosted-legacy-link']({id:'synthetic-unlinked'})`);
 assert.match(run('modalContent.body'),/Synthetic patient/);assert.match(run('modalContent.body'),/confirmed this exact patient/);
-await run(`FORMS['hosted-legacy-link']({get:key=>({id:'synthetic-unlinked',patientId:'synthetic-patient',countyId:'kisumu',areaId:'a',patientInitials:'S.P.',facilityName:'Synthetic facility',referralDate:'2030-01-01',sourceDigest:'synthetic-digest',confirm:'on'})[key]})`);
+await run(`FORMS['hosted-legacy-link']({get:key=>({id:'synthetic-unlinked',patientId:'synthetic-patient',countyId:'kisumu',areaId:'a',patientInitials:'S.P.',facilityName:'Synthetic facility',referralDate:'2030-01-01',sourceDigest:'synthetic-digest',confirm:'on'})[key]},{dataset:{},elements:[],closest:()=>null})`);
 assert.equal(run(`JSON.parse(requests.filter(r=>r.options.method==='POST').at(-1).options.body).command`),'referral.legacy_link');
 assert.equal(run(`JSON.parse(requests.filter(r=>r.options.method==='POST').at(-1).options.body).payload.sourceDigest`),'synthetic-digest');
 assert.equal(run(`JSON.parse(requests.filter(r=>r.options.method==='POST').at(-1).options.body).payload.confirm`),true);

@@ -100,14 +100,24 @@ for(const bundle of ['public/carelink-v6.html','v6/LOMAMO-CareLink-DIMS-v6.0.htm
     html.includes('sync6.js - Shared online source client (v6)') &&
       !html.includes('sync.js - Central database client'));
   /* A name marker alone is not enough. The booted object must expose the
-     receipt-only held-work path and the session-release path, while excluding
-     the legacy start/end-session API. `attemptOutbox` itself must not contain a
-     generic state PUT, so simply restoring the old client or a write-replay
-     implementation cannot pass as the paused recovery boundary. */
+     receipt-first held-work path and the session-release path, while excluding
+     the legacy start/end-session API. The recovery path asks for a receipt
+     before it does anything, and the only state write it can make is the
+     known-unsent retry bound to an unchanged revision - never a blind replay of
+     work whose outcome is unknown. Attempting work is serialized through
+     resendHeldWork(), so the whole path is inspected, not just one method. */
   const syncRuntime=vm.runInContext(`({
-    receiptOnly: typeof SYNC.attemptOutbox === 'function' &&
-      /api\\/state\\/receipt/.test(String(SYNC.attemptOutbox)) &&
-      !/method:\\s*['\"]PUT['\"]/.test(String(SYNC.attemptOutbox)),
+    receiptOnly: (function(){
+      if(typeof SYNC.attemptOutbox!=='function') return false;
+      const attempt=String(SYNC.attemptOutbox);
+      const recovery=String(SYNC.resendHeldWork||'')+String(SYNC._resendHeldWork||'');
+      const blindWrites=(recovery.match(/api\\/state['"]/g)||[]).length;
+      return /resendHeldWork/.test(attempt) &&
+        /api\\/state\\/receipt/.test(recovery) &&
+        blindWrites===1 &&
+        /requireUnchangedRevision/.test(recovery) &&
+        /definitelyUnsent!==true/.test(recovery);
+    })(),
     release: typeof SYNC.releaseOnExit === 'function' && typeof SYNC.logout === 'function',
     legacyStart: typeof SYNC.openSession,
     legacyEnd: typeof SYNC.closeSession

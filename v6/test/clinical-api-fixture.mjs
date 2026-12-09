@@ -9,7 +9,7 @@ import {dispatchWithDeviceCookie} from './device-cookies.cjs';
 import {isSnapshotRead,conditionalPrimaryRead} from './kv-primary-read.cjs';
 import R from '../src/care_rules.js';
 export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
- const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null,loseCommitResponse=false,maxPrimaryBytes=Infinity;
+ const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null,onSnapshotRead=null,loseCommitResponse=false,maxPrimaryBytes=Infinity;
  const reply=(result,status=200)=>({ok:status>=200&&status<300,status,json:async()=>({result})});
  globalThis.fetch=async(input,init={})=>{
   const url=new URL(String(input));assert.equal(url.origin,'https://clinical-fixture.test','synthetic tests must not contact a provider');
@@ -24,7 +24,10 @@ export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
   }
   if(op==='GET')return reply(kv.get(a[0])??null);
   assert.equal(op,'EVAL');const [script,count,key,...args]=a;assert.equal(Number(count),1);
-  if(isSnapshotRead(script))return reply(conditionalPrimaryRead(kv,key,args[0]));
+  if(isSnapshotRead(script)){
+   if(onSnapshotRead)onSnapshotRead(key);
+   return reply(conditionalPrimaryRead(kv,key,args[0]));
+  }
   if(script==="return redis.call('GET', KEYS[1])")return reply(kv.get(key)??null);
   if(failWrite)return {ok:false,status:503,json:async()=>({error:'Synthetic write outage'})};
   if(script.includes('redis.sha1hex')){
@@ -84,5 +87,6 @@ export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
  const fields=R.cleanFields(Object.fromEntries(R.FIELDS.map(([key,label,type])=>[key,type==='date'?R.addDays(today,30):type==='number'?'1':'Synthetic observed '+label])));
  const plan={needs:'Synthetic need',objectives:'Synthetic measurable objective',interventions:'Synthetic planned support',expectedDays:60,rationale:'Synthetic office rationale',officeConfirmed:true};
  return {call,command,handler,kv,jar,tokens,passwords,accounts,today,db,fields,plan,state,change,
-  setWriteFailure(value){failWrite=value;},setMaxPrimaryBytes(value){maxPrimaryBytes=value;},onCommit(fn){beforeCommit=fn;},loseNextCommitResponse(){loseCommitResponse=true;}};
+  setWriteFailure(value){failWrite=value;},setMaxPrimaryBytes(value){maxPrimaryBytes=value;},onCommit(fn){beforeCommit=fn;},
+  onSnapshotRead(fn){onSnapshotRead=fn;},loseNextCommitResponse(){loseCommitResponse=true;}};
 }

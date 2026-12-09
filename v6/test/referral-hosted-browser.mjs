@@ -22,7 +22,7 @@ try{
     if(p.command==='desk.authorize')window.syntheticDesk.authorizedBy=AUTH.user.id;
     if(p.command==='referral.submit')window.syntheticReferrals=[{id:'synthetic-ref',patientId:p.payload.patientId,facility:'Synthetic facility',status:'submitted',notes:p.payload.notes,feedback:[]}];
     if(p.command==='referral.feedback')window.syntheticReferrals[0].feedback.push({id:'synthetic-feedback',roleId:AUTH.user.roleId,at:'2030-01-01',text:p.payload.text});
-    return {ok:true,body:{ok:true,id:'synthetic-ref',rev:1}};
+    return {ok:true,body:{ok:true,requestId:p.requestId,id:'synthetic-ref',rev:1}};
    }
    return {ok:true,body:{ok:true,desks:[window.syntheticDesk],referrals:window.syntheticReferrals,facilities:AUTH.user.roleId==='mcm'?[{id:'synthetic-facility',name:'Synthetic facility',countyId:'kisumu'}]:[]}};
   };
