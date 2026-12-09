@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.14 |
+| Application | CareLink DIMS v6.11.15 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-12-09 |
 | Database schema | 6 |
@@ -13,6 +13,77 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.15 — batch 5: how far along, and how that is known
+
+Portion 2 closes properly here. W8 was the last item held in it, waiting on
+Q4 — TB regimen lengths and the programme cycle length. Q4 is still unanswered,
+and this batch does not answer it by picking the textbook figure. Both bars are
+built to *read* a length rather than *assume* one, which is the only defensible
+choice while the programme has not stated its protocols.
+
+### W8 — a bar carries its own denominator, or it is not drawn
+
+A progress bar is the most confident thing on a page: a filled green line reads
+as success even when it is measuring the wrong thing. So the rules are strict.
+
+- **No protocol length is encoded.** No 180 days, no six months, no four. The
+  TB length is `tbTreatmentStartedAt` → `tbExpectedCompletionAt`, the two dates
+  the prescriber recorded. The cycle length is `plannedDays`, the estimate the
+  case manager wrote and signed. Both are labelled as such on the bar.
+- **A missing date means no bar.** Not a half bar, not a bar at an assumed
+  regimen: a stated reason naming which date is missing, plus the sentence
+  explaining why no length is substituted. The absence is styled deliberately
+  (`.prog-absent`), so it reads as a decision rather than a rendering fault.
+- **Overdue is a day count, not a rounding.** A passed completion date marks the
+  bar overdue, clamps at 100% so the bar stays readable, and states how many
+  days late it is. Capping at 100 without the count would let "arrived" and
+  "should have arrived three months ago" look identical.
+- **Interrupted is not nearly-done.** A regimen recorded as interrupted reads
+  "Interrupted", not 94%.
+
+The estimator fixes a class of related dishonesty: **coverage**. The index now
+carries a panel counting how many people in scope can be measured at all, how
+many cannot, and why. A dashboard showing twelve bars drawn from a cohort of
+three hundred is not lying about the twelve; it is lying by omission about the
+two hundred and eighty-eight.
+
+On the seeded estate: TB bars are computable for all 38 records in a caregiver's
+scope (13 overdue), cycle bars for all 284 (56 past their plan, 50 closed).
+
+### W9 — the issued set is derived, not invented
+
+Q5 (the confirmed home-visit medicine list beyond Septrin and Pyridoxine) is
+also unanswered. Inventing the list would have been easy and wrong: a flag that
+appears for a medicine nobody supplies teaches people to ignore flags.
+
+So the catalogue is **read from what the workspace already records**, and each
+entry prints its source:
+
+| Entry | Derived from |
+|---|---|
+| Septrin | the printed visit form's "Septrin" field |
+| Pyridoxine (B6) | the standard cost table's PYR10 / PYR14 / PYR30 |
+| TB medication | the printed visit form's TB medicine field |
+| ARVs | the form's ARV list and the cost table's ARV refill |
+| Wound dressings, saline | the form's wound-care fields |
+
+Nothing outside those six is included, and the panel says so in words. An
+entry that turns out to be unbacked is reported as unbacked rather than used.
+
+Recording hangs off a **real visit**: an issue against a visit that is not in
+the register is refused, because a medicine handed over on a day the foundation
+has no visit for is exactly the record that cannot be defended later. Rows are
+attributed, additive, one per item per visit, and there is no edit path — a
+correction is a new row naming what it corrects. A flag is raised only where
+there is evidence (a recorded row, or a positive printed-form answer); the
+panel states that a blank is a fact about the record, not about the care.
+
+### Verification
+
+`npm run test:all` **EXIT=0**; `v6119-progress-and-visit-materials.js`
+**84 checks**, roughly two thirds refusals; version audit 16/16 at 6.11.15;
+bundle rebuilt.
 
 ## v6.11.14 — batch 4: where the work waits, an honest forecast, mail
 

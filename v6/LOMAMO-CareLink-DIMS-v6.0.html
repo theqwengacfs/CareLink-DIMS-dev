@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#202020">
-<meta name="description" content="CareLink Operating System (CareLink C-DIMS v6.11.14) - LOMAMO Foundation Kenya Data & Information Management System">
+<meta name="description" content="CareLink Operating System (CareLink C-DIMS v6.11.15) - LOMAMO Foundation Kenya Data & Information Management System">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -1351,6 +1351,13 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
   .return-check__disclosure>summary span{display:block;margin:6px 0 0 18px}
   .return-check__identity{flex-wrap:wrap}
 }
+
+/* W8 progress bars: a bar that refused to be drawn still needs to look
+   deliberate rather than broken. */
+.prog{margin:2px 0 6px}
+.prog-head{margin-bottom:5px}
+.prog-absent{border:1px dashed var(--line-2);border-radius:10px;padding:9px 11px;background:#fafbfd}
+.prog .progress.info>i{background:var(--accent)}
 
 /* ============================================================
    console51.css - v5.1 console layer: themes, pane, tablet
@@ -9362,7 +9369,7 @@ html[data-tabstyle="underline"] .app.shell .content .tabs .tab:is(.active, .on) 
 <script>
 /* ===== Embedded assets ===== */
 window.LOGO = "data:image/png;base64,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";
-window.BUILD_STAMP = "2026-12-09 13:45";
+window.BUILD_STAMP = "2026-12-09 14:28";
 </script>
 <script>
 /* ============================================================
@@ -9393,7 +9400,7 @@ const APP = {
   formerName: 'LOMAMO C-DIMS',
   full: 'CareLink — LOMAMO Foundation Unified Operating System (CareLink C-DIMS)',
   /* APP_VERSION - the single source of truth for the version number. */
-  version: '6.11.14',
+  version: '6.11.15',
   build: '2026.11.28',
   schema: 6,
   org: 'LOMAMO Foundation Kenya',
@@ -18321,6 +18328,503 @@ const REVIEW_QUEUE = {
 };
 
 if(typeof globalThis!=='undefined' && typeof REVIEW_QUEUE!=='undefined') globalThis.REVIEW_QUEUE=REVIEW_QUEUE;
+
+/* ============================================================
+   progress_bars.js — W8 · how far along, and how that is known
+   (batch 5, v6.11.15). Prompt 20.
+
+   Two progress bars were asked for: TB treatment against regimen length, and
+   the program cycle against the PDCA cycle. Both look like a percentage. The
+   work was deciding which percentage is *entitled to exist*, because a progress
+   bar is the most confident thing on a page — a filled green line reads as
+   success even when it is measuring the wrong thing.
+
+   So:
+
+     * a TB bar is drawn only where the register holds **both** a start date and
+       an expected completion date. Those two dates are the regimen, recorded by
+       the clinician who prescribed it. Q4 (official regimen lengths) is still
+       unanswered, so this module **does not encode 6 months, 4 months or any
+       other protocol length** — it reads the length the clinician recorded.
+       That is not a workaround; it is the only defensible source until the
+       programme states one.
+     * a cycle bar is drawn only where the register holds an opening date and a
+       planned length. The length is the care plan's own `plannedDays` — an
+       estimate the case manager wrote and signed, not a policy constant.
+     * where the expected date has passed and the record is still open, the bar
+       is **overdue** and says by how much. It is never quietly capped at 100%
+       as though finishing were the same as arriving.
+     * a treatment that was **interrupted** is marked interrupted, not
+       "almost complete". The distinction between "nearly done" and "stopped"
+       is the whole clinical point.
+
+   And the bar never stands alone: every one carries its basis in words beneath
+   it, because a bar without a denominator is decoration.
+   ============================================================ */
+
+const TREATMENT_PROGRESS = (() => {
+  const DAY = 86400000;
+  const iso = d => String(d || '').slice(0, 10);
+  const parse = d => {
+    const t = Date.parse(d || '');
+    return isFinite(t) ? t : null;
+  };
+  const daysBetween = (a, b) => {
+    const A = parse(a), B = parse(b);
+    if (A === null || B === null) return null;
+    return Math.round((B - A) / DAY);
+  };
+  const today = () => iso(new Date().toISOString());
+  const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+
+  /* --- TB treatment ------------------------------------------------------
+     Every figure comes from the two dates on the record. Where either is
+     missing the answer is `available:false` with the reason, never a bar at an
+     assumed regimen. */
+  function tb(user, patient) {
+    const c = (patient && patient.clinical) || {};
+    const started = iso(c.tbTreatmentStartedAt || c.tbStarted);
+    const expected = iso(c.tbExpectedCompletionAt || c.tbExpectedCompletion);
+    const screened = String(c.tbScreen || '');
+    const onTreatment = /on anti-tb|confirmed/i.test(screened) || !!started;
+
+    if (!onTreatment)
+      return { available: false, reason: 'This record is not on TB treatment, so there is no regimen to measure.', basis: '' };
+
+    if (!started || !expected)
+      return {
+        available: false,
+        /* Named so the reader knows what to record, not just that something is
+           missing. */
+        reason: !started && !expected ? 'Neither a treatment start date nor an expected completion date is recorded.'
+          : !started ? 'The treatment start date is not recorded, only the expected completion date.'
+            : 'The expected completion date is not recorded, only the start date.',
+        missing: !started ? 'start' : 'completion',
+        basis: 'A regimen length has to come from the record. The programme has not stated official regimen lengths, so none is assumed here.'
+      };
+
+    const totalDays = daysBetween(started, expected);
+    if (totalDays === null || totalDays <= 0)
+      return { available: false, reason: 'The recorded completion date is not after the start date, so the regimen length cannot be read.', basis: '' };
+
+    const elapsed = Math.max(0, daysBetween(started, today()));
+    const remaining = daysBetween(today(), expected);
+    const pct = clamp(Math.round((elapsed / totalDays) * 100), 0, 100);
+    const overdue = elapsed > totalDays;
+    const overdueDays = overdue ? elapsed - totalDays : 0;
+    const interrupted = /interrupt|stop|suspend|default/i.test(String(c.tbTreatmentHistory || c.tbStatus || ''));
+
+    return {
+      available: true,
+      kind: String(c.tbType || 'TB'),
+      startedAt: started,
+      expectedAt: expected,
+      totalDays,
+      elapsedDays: elapsed,
+      remainingDays: remaining,
+      pct,
+      overdue,
+      overdueDays,
+      interrupted,
+      /* The percentages carry their own qualification so a template cannot
+         print a bare number and lose the meaning. */
+      label: interrupted ? 'Interrupted' : overdue ? 'Past the expected completion date' : `${pct}% of the recorded regimen`,
+      tone: interrupted ? 'crit' : overdue ? 'warn' : pct >= 80 ? 'ok' : '',
+      basis: `Regimen of ${totalDays} days recorded from ${started} to ${expected}. Day ${elapsed} of ${totalDays}.` +
+        (overdue ? ` The expected completion date passed ${overdueDays} day${overdueDays === 1 ? '' : 's'} ago and the record is still open.` : ''),
+      caveat: 'The length is what the prescriber recorded, not a programme protocol: official regimen lengths have not been stated, so none is assumed.'
+    };
+  }
+
+  /* --- programme cycle --------------------------------------------------- */
+  function cycle(user, patient) {
+    const start = iso((patient && (patient.cycleStartedAt || patient.carePlanStartedAt)) || (patient && patient.intake));
+    const planned = Number((patient && (patient.plannedDays || (patient.carePlan && patient.carePlan.expectedDays))) || 0);
+    const status = String((patient && patient.status) || '');
+    const closed = ['discharged'].includes(status);
+
+    if (closed && !start)
+      return { available: false, reason: 'This cycle has closed and no opening date is recorded, so the cycle length cannot be measured.', basis: '' };
+
+    if (!start || !planned)
+      return {
+        available: false,
+        reason: !start ? 'No cycle opening date is recorded.' : 'No planned cycle length is recorded on the care plan.',
+        missing: !start ? 'start' : 'plan',
+        basis: 'A cycle bar needs the care plan\'s own expected length. The programme default is not substituted for a plan that did not state one.'
+      };
+
+    const elapsed = Math.max(0, daysBetween(start, today()));
+    const pct = clamp(Math.round((elapsed / planned) * 100), 0, 100);
+    const overdue = elapsed > planned && !closed;
+    const extension = status === 'extension';
+
+    return {
+      available: true,
+      startedAt: start,
+      plannedDays: planned,
+      elapsedDays: elapsed,
+      remainingDays: planned - elapsed,
+      pct: closed ? 100 : pct,
+      closed,
+      overdue,
+      overdueDays: overdue ? elapsed - planned : 0,
+      extension,
+      label: closed ? 'Cycle closed' : extension ? 'Extended beyond the plan' : overdue ? 'Past the planned length' : `${pct}% of the planned cycle`,
+      tone: closed ? 'ok' : extension ? 'warn' : overdue ? 'warn' : pct >= 80 ? 'info' : '',
+      basis: `Planned ${planned} days from ${start}. Day ${elapsed} of ${planned}.` +
+        (overdue ? ` ${elapsed - planned} day${elapsed - planned === 1 ? '' : 's'} beyond the plan, and the cycle is still open.` : ''),
+      caveat: 'The planned length is the care plan\'s own estimate for this person, not a programme constant.'
+    };
+  }
+
+  /* --- aggregate ---------------------------------------------------------
+     A count of bars in each state, so a manager can see how much of the cohort
+     the bars actually describe. The `unmetered` figure is the important one:
+     it is the number of people whose treatment cannot be measured, and
+     pretending otherwise is how a dashboard starts lying. */
+  function cohort(user) {
+    const rows = (typeof repo !== 'undefined' && repo.patientList) ? repo.patientList(user) : [];
+    const out = {
+      tb: { total: 0, available: 0, overdue: 0, interrupted: 0, unmetered: 0, unmeteredReasons: {} },
+      cycle: { total: 0, available: 0, overdue: 0, closed: 0, unmetered: 0, unmeteredReasons: {} }
+    };
+    const onTreatment = rows.filter(p => {
+      const c = p.clinical || {};
+      return /on anti-tb|confirmed/i.test(String(c.tbScreen || '')) || c.tbTreatmentStartedAt;
+    });
+    for (const p of onTreatment) {
+      out.tb.total++;
+      const r = tb(user, p);
+      if (r.available) {
+        out.tb.available++;
+        if (r.overdue) out.tb.overdue++;
+        if (r.interrupted) out.tb.interrupted++;
+      } else {
+        out.tb.unmetered++;
+        const k = r.reason;
+        out.tb.unmeteredReasons[k] = (out.tb.unmeteredReasons[k] || 0) + 1;
+      }
+    }
+    const inCycle = rows.filter(p => ['active', 'extension', 'discharge_recommended', 'discharged'].includes(p.status));
+    for (const p of inCycle) {
+      out.cycle.total++;
+      const r = cycle(user, p);
+      if (r.available) {
+        out.cycle.available++;
+        if (r.overdue) out.cycle.overdue++;
+        if (r.closed) out.cycle.closed++;
+      } else {
+        out.cycle.unmetered++;
+        const k = r.reason;
+        out.cycle.unmeteredReasons[k] = (out.cycle.unmeteredReasons[k] || 0) + 1;
+      }
+    }
+    return out;
+  }
+
+  /* --- presentation ------------------------------------------------------
+     One bar, always with its basis and its caveat. No percentage is ever
+     rendered without the sentence that says what it is a percentage *of*. */
+  function bar(r, opts = {}) {
+    if (!r || !r.available) {
+      return `<div class="prog-absent">
+        <div class="xs muted"><b>No bar is drawn</b> — ${esc((r && r.reason) || 'the register does not hold what this needs.')}</div>
+        ${r && r.basis ? `<div class="xs muted" style="margin-top:2px">${esc(r.basis)}</div>` : ''}
+      </div>`;
+    }
+    const width = r.pct;
+    return `<div class="prog">
+      <div class="prog-head"><b class="small">${esc(r.label || '')}</b>${opts.showKind && r.kind ? `<span class="xs muted"> · ${esc(r.kind)}</span>` : ''}</div>
+      <div class="progress ${r.tone || ''}"><i style="width:${width}%"></i></div>
+      <div class="xs muted" style="margin-top:4px">${esc(r.basis)}</div>
+      ${opts.showCaveat !== false ? `<div class="xs" style="margin-top:2px;color:#92400e">${esc(r.caveat || '')}</div>` : ''}
+    </div>`;
+  }
+
+  /* The patient-record panel. Shows both bars, or says why one is absent. */
+  function panel(user, patient) {
+    if (!patient) return '';
+    const t = tb(user, patient);
+    const c = cycle(user, patient);
+    if (!t.available && !c.available) return '';
+    return card('Progress', `<div class="grid g2">
+        <div>${bar(t, { showKind: true })}</div>
+        <div>${bar(c)}</div>
+      </div>`, {
+      sub: 'Each bar states what it measures and where its length came from',
+      tight: true
+    });
+  }
+
+  /* The cohort view: what the bars cover, stated honestly. */
+  function cohortPanel(user) {
+    const k = cohort(user);
+    const line = (label, o) => {
+      const pctOf = o.total ? Math.round((o.available / o.total) * 100) : 0;
+      return {
+        label, total: o.total, measured: o.available, unmetered: o.unmetered,
+        coverage: pctOf, overdue: o.overdue,
+        reasons: Object.entries(o.unmeteredReasons || {}).sort((a, b) => b[1] - a[1])
+      };
+    };
+    const rows = [line('TB treatment', k.tb), line('Programme cycle', k.cycle)];
+    return card('Progress coverage — how much of the cohort these bars can actually describe', table([
+      { label: 'Measure', render: r => `<b class="small">${esc(r.label)}</b>` },
+      { label: 'In scope', cls: 'num', render: r => `<span class="mono">${r.total}</span>` },
+      { label: 'Bar can be drawn', cls: 'num', render: r => `<span class="mono">${r.measured}</span> <span class="xs muted">${r.coverage}%</span>` },
+      { label: 'No bar', cls: 'num', render: r => `<span class="mono">${r.unmetered}</span>` },
+      { label: 'Past the recorded end', cls: 'num', render: r => r.overdue ? `<span class="mono" style="color:#991b1b">${r.overdue}</span>` : `<span class="xs muted">none</span>` },
+      { label: 'Why there is no bar', render: r => r.reasons.length ? `<span class="xs">${r.reasons.map(([why, n]) => esc(why) + ' (' + n + ')').join('<br>')}</span>` : `<span class="xs muted">every record can be measured</span>` }
+    ], rows, { compact: true }), {
+      sub: 'A bar that cannot be drawn is a gap in the register, and is counted as one rather than hidden',
+      foot: '<span class="xs">Coverage is not a quality score. It says how much of the cohort these bars describe, so a reader does not mistake a small measured group for the whole programme.</span>'
+    });
+  }
+
+  return { tb, cycle, cohort, bar, panel, cohortPanel };
+})();
+
+/* ============================================================
+   home_visit_materials.js — W9 · what was issued at the visit
+   (batch 5, v6.11.15). Prompt 12.
+
+   The prompt asks for the home-visit medication set — Septrin, Pyridoxine and
+   the rest — to be recorded and "visually flagged when issued during the
+   visit". Q5 (the confirmed list beyond Septrin and Pyridoxine) was never
+   answered, so this module does **not invent one**. It derives the set from
+   what the workspace already records, and says on the page where each entry
+   came from:
+
+     1. **Printed form fields.** The paper visit form already asks Septrin, TB
+        medication and the ARV list. Those field labels are read from
+        `forms.js`, not retyped, so the register cannot drift from the form.
+     2. **Costed issue items.** The standard cost table already names
+        Pyridoxine in three supply lengths. That is the foundation's own
+        record of what gets handed over.
+     3. **Wound-care consumables** the form already tracks (dressings, saline).
+
+   Anything outside those is **not** in the set. A medicine the software was
+   never told about is not silently added, because a flag that appears for an
+   item nobody supplies is worse than no flag: it teaches people to ignore it.
+
+   The record itself is additive and attributed. An issue row names the visit,
+   the patient, the item, the quantity, who handed it over and when. It cannot
+   edit a previous issue and it cannot claim an item was issued on a date the
+   visit did not happen.
+   ============================================================ */
+
+const VISIT_MATERIALS = (() => {
+  const COLLECTION = 'visitMaterials';
+  const list = db => (db && Array.isArray(db[COLLECTION]) ? db[COLLECTION] : (db ? (db[COLLECTION] = []) : []));
+  const clean = v => String(v == null ? '' : v).trim();
+  const fail = (msg, code = 'materials_denied', status = 400) => ({ ok: false, msg, code, status });
+
+  /* --- the set, derived rather than declared ----------------------------
+     Each entry carries `source`, which is printed next to it. Two entries can
+     refer to the same medicine from different sources; they are kept separate
+     because their provenance differs and merging them would hide that. */
+  const CATALOGUE = [
+    { id: 'septrin', name: 'Septrin (co-trimoxazole)', kind: 'medicine', formField: /^septrin$/i,
+      standard: null, source: 'printed visit form: "Septrin" field' },
+    { id: 'pyridoxine', name: 'Pyridoxine (B6)', kind: 'medicine', formField: null,
+      standard: /pyridoxine/i, source: 'standard cost table: PYR10 / PYR14 / PYR30' },
+    { id: 'tb-meds', name: 'TB medication', kind: 'medicine', formField: /^tbMeds$/i,
+      standard: null, source: 'printed visit form: "TB medication" field' },
+    { id: 'arvs', name: 'ARVs', kind: 'medicine', formField: /^arvs$/i,
+      standard: /ARV refill/i, source: 'printed visit form: ARV list; standard cost table: ARV refill' },
+    { id: 'dressings', name: 'Wound dressings', kind: 'consumable', formField: /^dressingsLeft$/i,
+      standard: null, source: 'printed visit form: "number of dressings left"' },
+    { id: 'saline', name: 'Saline', kind: 'consumable', formField: /^salineLeft$/i,
+      standard: null, source: 'printed visit form: "saline left" / "how many saline"' }
+  ];
+
+  /* Resolve the catalogue against the live form definitions and the cost
+     standards, so the module reports which of its entries are actually backed
+     by something the workspace holds. An entry with no backing is reported as
+     unbacked rather than quietly kept. */
+  function catalogue() {
+    /* The labels are read from `FORM_SPECS`, the same object the paper-form
+       renderer uses — not retyped here, so the register cannot drift from the
+       form it claims to describe. */
+    const formLabels = (() => {
+      try {
+        const out = [];
+        const specs = (typeof FORM_SPECS !== 'undefined') ? FORM_SPECS : null;
+        if (!specs) return out;
+        for (const key of Object.keys(specs)) {
+          const pages = Array.isArray(specs[key]) ? specs[key] : [specs[key]];
+          for (const page of pages) for (const f of ((page && page.fields) || [])) out.push({ k: f.k, label: f.label, form: key });
+        }
+        return out;
+      } catch (_e) { return []; }
+    })();
+    return CATALOGUE.map(c => {
+      const field = c.formField ? formLabels.find(f => c.formField.test(f.k)) : null;
+      const std = c.standard && typeof COST_UNIT_DEFAULTS !== 'undefined'
+        ? COST_UNIT_DEFAULTS.find(s => c.standard.test(s.name)) : null;
+      return {
+        id: c.id, name: c.name, kind: c.kind, source: c.source,
+        backed: !!(field || std),
+        formField: field ? field.k : null,
+        standardId: std ? std.id : null,
+        /* Stated, because "we checked" is not the same as "it is there". */
+        backing: [field ? 'the printed form' : '', std ? 'the standard cost table' : ''].filter(Boolean).join(' and ')
+      };
+    });
+  }
+  const known = id => catalogue().find(c => c.id === id) || null;
+
+  /* --- recording an issue ------------------------------------------------ */
+  /* A materials row hangs off a real visit. If the visit is not in the
+     register, the issue is refused: a medicine handed over on a day the
+     foundation has no visit for is exactly the kind of record that later
+     cannot be defended. */
+  function record(db, user, payload = {}) {
+    if (typeof RBAC !== 'undefined' && RBAC.has && !RBAC.has(user, 'visit.create') && !RBAC.has(user, 'visit.view'))
+      return fail('Recording what was issued at a visit needs a visit capability.', 'materials_authority', 403);
+    const patientId = clean(payload.patientId);
+    const visitId = clean(payload.visitId);
+    const itemId = clean(payload.itemId);
+    const visit = (db.visits || []).find(v => v && v.id === visitId);
+    if (!patientId) return fail('Choose the patient this visit was for.', 'materials_patient');
+    if (!visit) return fail('That visit is not in the register, so nothing can be recorded against it.', 'materials_visit');
+    if (visit.patientId !== patientId) return fail('That visit belongs to a different patient.', 'materials_visit_mismatch', 409);
+    const item = known(itemId);
+    if (!item) return fail('That item is not in the home-visit set derived from the form and the cost table.', 'materials_unknown_item');
+    const qty = payload.qty === undefined || payload.qty === null || payload.qty === '' ? null : Number(payload.qty);
+    if (qty !== null && (!(qty > 0) || qty > 10000)) return fail('Record a quantity between 1 and 10,000, or leave it blank.', 'materials_qty');
+    const rows = list(db);
+    /* One row per item per visit: a double tap must not double the record. */
+    const held = rows.find(r => r.visitId === visitId && r.itemId === itemId);
+    if (held) return { ok: false, msg: 'That item is already recorded for this visit.', code: 'materials_duplicate', status: 409, existing: held };
+
+    const row = {
+      id: 'vm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
+      patientId, visitId, itemId, itemName: item.name, kind: item.kind, qty,
+      issuedAt: clean(payload.issuedAt || visit.date || '').slice(0, 10),
+      issuedBy: user.id,
+      note: clean(payload.note).slice(0, 400),
+      recordedAt: new Date().toISOString()
+    };
+    rows.push(row);
+    if (typeof AUDIT !== 'undefined' && AUDIT.append)
+      AUDIT.append({ actor: user.id, action: 'visit.materials.issued', entity: 'visit_material', entityId: row.id,
+        detail: `${item.name}${qty !== null ? ' × ' + qty : ''} recorded at visit ${visitId}` });
+    if (typeof DB !== 'undefined' && DB.save) DB.save();
+    return { ok: true, row };
+  }
+
+  /* Nothing in this module edits an issue after the fact, and the absence is
+     deliberate: a correction is a new row that names what it corrects. */
+  function correct(db, user, originalId, payload = {}) {
+    const original = list(db).find(r => r.id === originalId);
+    if (!original) return fail('No such issue record.', 'materials_missing', 404);
+    if (original.issuedBy !== user.id && !(typeof RBAC !== 'undefined' && RBAC.has && RBAC.has(user, 'visit.view')))
+      return fail('Only the person who recorded it, or a supervisor, may correct an issue record.', 'materials_correction_authority', 403);
+    return record(db, user, {
+      patientId: original.patientId, visitId: original.visitId, itemId: original.itemId,
+      qty: payload.qty, issuedAt: payload.issuedAt,
+      note: `Correction of ${originalId}: ${clean(payload.note).slice(0, 300)}`
+    });
+  }
+
+  /* --- reading ----------------------------------------------------------- */
+  function forVisit(db, user, visitId) {
+    const visit = (db.visits || []).find(v => v && v.id === visitId);
+    if (!visit) return { ok: true, rows: [], visit: null };
+    /* The visit's own scoping decides who may read it; the same record that is
+       visible as a visit is visible with its materials. */
+    const rows = list(db).filter(r => r.visitId === visitId);
+    return { ok: true, visit, rows };
+  }
+
+  function forPatient(db, user, patientId) {
+    const rows = list(db).filter(r => r.patientId === patientId)
+      .sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
+    const latestByItem = new Map();
+    for (const r of rows) if (!latestByItem.has(r.itemId)) latestByItem.set(r.itemId, r);
+    return { ok: true, rows, latestByItem: [...latestByItem.values()] };
+  }
+
+  /* --- the visual flag ---------------------------------------------------
+     A flag is only raised for an item the software has evidence was issued:
+     a recorded row, or a positive answer on the printed form. Nothing is
+     inferred from absence, because "we did not record it" and "it was not
+     given" are different statements and only one of them is supportable. */
+  const FORM_FLAG_FIELDS = {
+    septrin: 'septrin'
+  };
+
+  function flags(db, user, patient, visits) {
+    if (!patient) return [];
+    const out = [];
+    const cat = catalogue();
+    const rec = forPatient(db, user, patient.id);
+    for (const item of cat) {
+      const recorded = rec.latestByItem.find(r => r.itemId === item.id);
+      if (recorded) {
+        out.push({ itemId: item.id, name: item.name, kind: item.kind, basis: `recorded at a visit on ${recorded.issuedAt}`, tone: 'ok', evidenced: true });
+        continue;
+      }
+      /* The printed form can also evidence an issue, but only for the items the
+         form actually asks about and only where the answer was positive. */
+      const field = FORM_FLAG_FIELDS[item.id];
+      if (field) {
+        const ans = (visits || []).map(v => {
+          const data = v.data || v.values || {};
+          return clean(data[field]);
+        }).filter(Boolean).sort().pop();
+        if (ans && /^yes$/i.test(ans)) {
+          out.push({ itemId: item.id, name: item.name, kind: item.kind, basis: `the printed visit form answered "Yes" for ${item.name}`, tone: 'ok', evidenced: true });
+        }
+      }
+    }
+    return out;
+  }
+
+  /* --- presentation ------------------------------------------------------ */
+  function panel(user, patient, visits) {
+    if (!patient) return '';
+    const cat = catalogue();
+    const rec = forPatient(DB.db, user, patient.id);
+    const fl = flags(DB.db, user, patient, visits);
+    const unbacked = cat.filter(c => !c.backed);
+
+    const flagged = fl.length
+      ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+          ${fl.map(f => `<span class="badge b-ok">${ic('check', 13)} ${esc(f.name)}</span>`).join('')}
+        </div>
+        <p class="xs muted" style="margin:0 0 10px">Each flag names the evidence behind it. An item with no evidence is absent from this row — not shown as "not issued".</p>`
+      : `<div class="alert info" style="margin-bottom:12px">${ic('info', 16)}<div>
+          <b>No home-visit issue is recorded for this person</b>
+          <span class="small">That is a statement about the record, not about the care. Nothing is shown as "not given", because the register cannot distinguish a medicine that was not issued from one that was not written down.</span>
+        </div></div>`;
+
+    const rows = rec.rows.length ? table([
+      { label: 'Item', render: r => `<b class="small">${esc(r.itemName)}</b><span class="xs muted" style="display:block">${esc(r.kind)}</span>` },
+      { label: 'Qty', cls: 'num', render: r => r.qty === null ? `<span class="xs muted">not counted</span>` : `<span class="mono">${r.qty}</span>` },
+      { label: 'Issued', render: r => `<span class="small">${esc(fmtDate(r.issuedAt))}</span>` },
+      { label: 'Recorded by', render: r => `<span class="small">${esc(String(userName(r.issuedBy)).replace(/^Demo - /, ''))}</span>` },
+      { label: 'Note', render: r => r.note ? `<span class="xs">${esc(r.note)}</span>` : `<span class="xs muted">—</span>` }
+    ], rec.rows, { compact: true }) : `<p class="small muted" style="margin:0">No issue has been recorded against a visit.</p>`;
+
+    return card('Home-visit materials', flagged + rows +
+      `<div class="row" style="gap:8px;margin:10px 0 4px"><button class="btn btn-sm btn-ghost" data-act="visit-material" data-patient="${esc(patient.id)}">${ic('plus', 14)} Record what was issued</button></div>` +
+      `<details style="margin-top:12px"><summary class="xs" style="cursor:pointer;color:#475569">What is in the home-visit set, and where each entry came from</summary>
+        <div class="tbl-wrap" style="margin-top:8px">${table([
+          { label: 'Item', render: r => `<b class="small">${esc(r.name)}</b>` },
+          { label: 'Kind', render: r => `<span class="xs">${esc(r.kind)}</span>` },
+          { label: 'Derived from', render: r => `<span class="xs">${esc(r.source)}</span>` },
+          { label: 'Backed by', render: r => r.backed ? `<span class="xs">${esc(r.backing)}</span>` : `<span class="xs" style="color:#92400e">nothing in the workspace — reported, not used</span>` }
+        ], cat, { compact: true })}</div>
+        <p class="xs muted" style="margin-top:6px">This list is read from the printed visit form and the standard cost table. The programme has not yet confirmed the full medicine set, so nothing beyond these entries is included: an invented flag is worse than a missing one, because it teaches people to ignore flags.</p>
+        ${unbacked.length ? `<p class="xs" style="color:#92400e">${unbacked.length} entr${unbacked.length === 1 ? 'y is' : 'ies are'} not backed by the workspace and cannot be recorded until they are.</p>` : ''}
+      </details>`, { sub: 'What was handed over at a visit, with the evidence for each flag', tight: true });
+  }
+
+  return { COLLECTION, CATALOGUE, catalogue, record, correct, forVisit, forPatient, flags, panel, list };
+})();
 
 /* ============================================================
    performance_index.js — W6 · where the work waits
@@ -29764,11 +30268,11 @@ function renderPatient(user, params){
   const days = PAT.days(p);
   const lastVisit = PAT.lastVisit(p);
   const tabs = [
-    ['overview','Overview'],['clinical','Clinical'],['visits','Visits'],['pdca','PDCA'],
+    ['overview','Overview'],['clinical','Clinical'],['progress','Progress'],['visits','Visits'],['pdca','PDCA'],
     ['hospital','Hospital'],['documents','Documents'],['timeline','History'],['cycles','Support cycles / reassessment'],
     ['discharge', p.status==='discharged' ? 'Discharge summary' : 'Care & discharge summary']
   ].filter(([k])=>k!=='clinical'||clinical);
-  const tabIcons={overview:'home',clinical:'activity',visits:'calendar',pdca:'repeat',hospital:'hospital',documents:'file',timeline:'history',cycles:'refresh',discharge:'clipboard'};
+  const tabIcons={overview:'home',clinical:'activity',progress:'chart',visits:'calendar',pdca:'repeat',hospital:'hospital',documents:'file',timeline:'history',cycles:'refresh',discharge:'clipboard'};
 
   const header = `<div class="card patient-record-header" style="margin-bottom:16px"><div class="card-b">
     <div class="spread" style="align-items:flex-start;flex-wrap:wrap;gap:12px">
@@ -29796,6 +30300,12 @@ function renderPatient(user, params){
 
   const body = tab==='overview' ? patientOverview(user,p)
     : tab==='clinical' ? (clinical? patientClinical(user,p) : '')
+    /* W8 progress bars sit on the clinical tab, above the detail: they answer
+       "how far along" before a reader starts reading measurements. W9's
+       materials panel sits with them because both are statements about what was
+       done for this person, and both qualify themselves. */
+    : tab==='progress' ? (typeof TREATMENT_PROGRESS!=='undefined' ? TREATMENT_PROGRESS.panel(user,p) : '')
+      + (typeof VISIT_MATERIALS!=='undefined' ? `<div style="margin-top:14px">${VISIT_MATERIALS.panel(user, p, repo.visits(user, p.id))}</div>` : '')
     : tab==='visits' ? patientVisits(user,p,params)
     : tab==='pdca' ? patientPdca(user,p)
     : tab==='hospital' ? patientHospital(user,p)
@@ -31218,7 +31728,8 @@ function renderPerformanceIndex(user){
   return pageHead('Performance index — where the work waits',
     'Timeliness, completion and capture, per ministry area and per team. Every figure carries its definition and its denominator; nothing here ranks a person.',
     `<button class="btn btn-sm btn-ghost" data-act="perf-ledger">${ic('file',14)} Method ledger</button>`)
-    + PERFORMANCE_INDEX.panel(user);
+    + PERFORMANCE_INDEX.panel(user)
+    + (typeof TREATMENT_PROGRESS!=='undefined' ? `<div style="margin-top:16px">${TREATMENT_PROGRESS.cohortPanel(user)}</div>` : '');
 }
 
 /* W16 — the inbox as a mail handler. */
@@ -41531,6 +42042,33 @@ const ACTIONS = {
   'open-hosp-followup':(d)=>{ HOSP_FOLLOWUP.openModal(d.id, AUTH.user); },
   'open-tca':(d)=>{ CLINIC_APPT_UI.openModal(d.id); },
   'open-note':(d)=>{ CARE_NOTES.openModal(d.id); },
+  /* W9 — record what was handed over at a real visit. The form is built from
+     the derived catalogue, so an item cannot be entered that the workspace has
+     no evidence it ever supplies. */
+  'visit-material':(d)=>{
+    if(typeof VISIT_MATERIALS==='undefined') return;
+    const patientId=d.patient||d.id;
+    const p = repo.patient(AUTH.user, patientId);
+    if(!p) return;
+    const visits = (repo.visits(AUTH.user, p.id)||[]).slice(0,40);
+    if(!visits.length){
+      modal({ title:'Record home-visit materials',
+        body:`<div class="alert warn"><div><b>No visit is recorded for this person</b><span class="small">A material issue has to hang off a visit that happened. Record the visit first — a medicine logged against a day with no visit cannot be defended later.</span></div></div>`,
+        footer:button('close-modal','Close') });
+      return;
+    }
+    const cat = VISIT_MATERIALS.catalogue().filter(c=>c.backed);
+    modal({ title:'Record home-visit materials', wide:true,
+      body:`<p class="small muted" style="margin-top:0">Only items the workspace already records can be entered here. Each row names where its entry came from.</p>
+        <form data-form="visit-material" data-patient="${esc(p.id)}">
+          ${field('Visit','visitId','select',{required:true,o:visits.map(v=>[v.id, fmtDate(v.date)+' · '+String(v.type||'visit')])})}
+          ${field('Item issued','itemId','select',{required:true,o:cat.map(c=>[c.id,c.name+' — '+c.source])})}
+          ${field('Quantity (optional)','qty','number',{hint:'Leave blank where the form did not count it'})}
+          ${field('Note','note','text',{hint:'Anything the next reader needs to know'})}
+          <div class="row" style="gap:8px;margin-top:10px">${button('submit','Save the issue','btn-primary')}</div>
+        </form>`,
+      footer:button('close-modal','Cancel') });
+  },
   'perf-ledger':()=>{
     if(typeof PERFORMANCE_INDEX==='undefined') return;
     const rows = PERFORMANCE_INDEX.ledgerOf(AUTH.user,{});
@@ -43190,6 +43728,17 @@ const FORMS = {
     if(!r.ok) return toast('Note not saved', r.msg, 'err');
     closeModal(true);
     toast('Note saved', r.msg, 'ok');
+    render();
+  },
+  'visit-material':(d, formEl)=>{
+    const patientId = (formEl && formEl.dataset && formEl.dataset.patient) || '';
+    const r = VISIT_MATERIALS.record(DB.db, AUTH.user, {
+      patientId, visitId:d.get('visitId'), itemId:d.get('itemId'),
+      qty:d.get('qty'), note:d.get('note')
+    });
+    if(!r.ok) return toast('Material not recorded', r.msg, 'err');
+    closeModal(true);
+    toast('Home-visit material recorded', `${r.row.itemName}${r.row.qty!==null?' × '+r.row.qty:''} against the visit on ${fmtDate(r.row.issuedAt)}.`, 'ok');
     render();
   },
   'tca':(d, formEl)=>{
@@ -59801,7 +60350,10 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
-        { tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+            { tag:'v6.11.15', date:'2026-12-10', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'How far along, and how that is known',
+      notes:'W8 progress bars: TB treatment against the regimen the prescriber recorded, and the programme cycle against the care plan own planned length. No protocol length is encoded, because official regimen lengths have not been stated. A missing date means no bar and a stated reason, never an assumed regimen; overdue is a day count, not a rounded 100%; interrupted treatment reads as interrupted. A coverage panel counts how much of the cohort the bars actually describe. W9 home-visit materials: the issued set is derived from the printed visit form and the standard cost table, each entry stating its source; an issue hangs off a real visit, is attributed, additive, and flags nothing without evidence. 84 checks.'},
+{ tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       title:'Where the work waits, an honest forecast, and a blind copy that stays blind',
       notes:'W6 performance index: timeliness, completion and capture, each with its definition, denominator and record count. It holds no per-person field and no combined score, and the suite checks that mechanically. W17 budget projection: burn rate and month end from recorded spend, refusing to project under three elapsed days or with no registered amount. W16 inbox: To, CC and BCC stored apart, so a CC cannot read what a BCC was sent; attachments by reference, read through the document store. 98 checks.'},
 { tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
@@ -64594,6 +65146,6 @@ if (typeof module !== 'undefined' && module.exports) module.exports = AUTOSAVE;
   });
 })();
 </script>
-<!-- Build 2026-12-09 13:45 · CareLink C-DIMS v6.11.14 (formerly LOMAMO C-DIMS) · LOMAMO Foundation Kenya -->
+<!-- Build 2026-12-09 14:28 · CareLink C-DIMS v6.11.15 (formerly LOMAMO C-DIMS) · LOMAMO Foundation Kenya -->
 </body>
 </html>

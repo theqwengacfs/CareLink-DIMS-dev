@@ -2614,6 +2614,33 @@ const ACTIONS = {
   'open-hosp-followup':(d)=>{ HOSP_FOLLOWUP.openModal(d.id, AUTH.user); },
   'open-tca':(d)=>{ CLINIC_APPT_UI.openModal(d.id); },
   'open-note':(d)=>{ CARE_NOTES.openModal(d.id); },
+  /* W9 — record what was handed over at a real visit. The form is built from
+     the derived catalogue, so an item cannot be entered that the workspace has
+     no evidence it ever supplies. */
+  'visit-material':(d)=>{
+    if(typeof VISIT_MATERIALS==='undefined') return;
+    const patientId=d.patient||d.id;
+    const p = repo.patient(AUTH.user, patientId);
+    if(!p) return;
+    const visits = (repo.visits(AUTH.user, p.id)||[]).slice(0,40);
+    if(!visits.length){
+      modal({ title:'Record home-visit materials',
+        body:`<div class="alert warn"><div><b>No visit is recorded for this person</b><span class="small">A material issue has to hang off a visit that happened. Record the visit first — a medicine logged against a day with no visit cannot be defended later.</span></div></div>`,
+        footer:button('close-modal','Close') });
+      return;
+    }
+    const cat = VISIT_MATERIALS.catalogue().filter(c=>c.backed);
+    modal({ title:'Record home-visit materials', wide:true,
+      body:`<p class="small muted" style="margin-top:0">Only items the workspace already records can be entered here. Each row names where its entry came from.</p>
+        <form data-form="visit-material" data-patient="${esc(p.id)}">
+          ${field('Visit','visitId','select',{required:true,o:visits.map(v=>[v.id, fmtDate(v.date)+' · '+String(v.type||'visit')])})}
+          ${field('Item issued','itemId','select',{required:true,o:cat.map(c=>[c.id,c.name+' — '+c.source])})}
+          ${field('Quantity (optional)','qty','number',{hint:'Leave blank where the form did not count it'})}
+          ${field('Note','note','text',{hint:'Anything the next reader needs to know'})}
+          <div class="row" style="gap:8px;margin-top:10px">${button('submit','Save the issue','btn-primary')}</div>
+        </form>`,
+      footer:button('close-modal','Cancel') });
+  },
   'perf-ledger':()=>{
     if(typeof PERFORMANCE_INDEX==='undefined') return;
     const rows = PERFORMANCE_INDEX.ledgerOf(AUTH.user,{});
@@ -4273,6 +4300,17 @@ const FORMS = {
     if(!r.ok) return toast('Note not saved', r.msg, 'err');
     closeModal(true);
     toast('Note saved', r.msg, 'ok');
+    render();
+  },
+  'visit-material':(d, formEl)=>{
+    const patientId = (formEl && formEl.dataset && formEl.dataset.patient) || '';
+    const r = VISIT_MATERIALS.record(DB.db, AUTH.user, {
+      patientId, visitId:d.get('visitId'), itemId:d.get('itemId'),
+      qty:d.get('qty'), note:d.get('note')
+    });
+    if(!r.ok) return toast('Material not recorded', r.msg, 'err');
+    closeModal(true);
+    toast('Home-visit material recorded', `${r.row.itemName}${r.row.qty!==null?' × '+r.row.qty:''} against the visit on ${fmtDate(r.row.issuedAt)}.`, 'ok');
     render();
   },
   'tca':(d, formEl)=>{

@@ -1330,3 +1330,10 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
   .return-check__disclosure>summary span{display:block;margin:6px 0 0 18px}
   .return-check__identity{flex-wrap:wrap}
 }
+
+/* W8 progress bars: a bar that refused to be drawn still needs to look
+   deliberate rather than broken. */
+.prog{margin:2px 0 6px}
+.prog-head{margin-bottom:5px}
+.prog-absent{border:1px dashed var(--line-2);border-radius:10px;padding:9px 11px;background:#fafbfd}
+.prog .progress.info>i{background:var(--accent)}

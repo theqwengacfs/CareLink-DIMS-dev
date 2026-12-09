@@ -1059,7 +1059,8 @@ function renderPerformanceIndex(user){
   return pageHead('Performance index — where the work waits',
     'Timeliness, completion and capture, per ministry area and per team. Every figure carries its definition and its denominator; nothing here ranks a person.',
     `<button class="btn btn-sm btn-ghost" data-act="perf-ledger">${ic('file',14)} Method ledger</button>`)
-    + PERFORMANCE_INDEX.panel(user);
+    + PERFORMANCE_INDEX.panel(user)
+    + (typeof TREATMENT_PROGRESS!=='undefined' ? `<div style="margin-top:16px">${TREATMENT_PROGRESS.cohortPanel(user)}</div>` : '');
 }
 
 /* W16 — the inbox as a mail handler. */

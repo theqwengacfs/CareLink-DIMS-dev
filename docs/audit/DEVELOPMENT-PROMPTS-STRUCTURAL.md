@@ -210,8 +210,9 @@ undisturbed.
 | 1 | W1 autosave · W2 paused sign-in · W7 enrollment order | v6.11.11 | **implemented**, 31 checks, `test:all` EXIT=0 |
 | 2 | W3 attendance report · W4 TCA tagging · W5 visit reminders | v6.11.12 | **implemented**, 59 checks, `test:all` EXIT=0 |
 | 3 | W10 completeness rules · W11 caregiver notes · W13 review queue | v6.11.13 | **implemented**, 64 checks, `test:all` EXIT=0 |
-| 3b | W9 home-visit medicine list · W12 12-month repeat | — | **held**: W9 on Q5, W12 on Q3 |
+| 3b | W12 12-month repeat | — | **held** on Q3 |
 | 4 | W6 performance index · W16 inbox as mail · W17 budget projection | v6.11.14 | **implemented**, 104 checks, `test:all` EXIT=0 |
+| 5 | W8 progress bars · W9 home-visit materials | v6.11.15 | **implemented**, 84 checks, `test:all` EXIT=0 |
 
 Batch 3 keeps the guards the prompts implied. W10 reports where a record waits and
 who should have captured it; it never scores a person and never blocks a record.
@@ -241,3 +242,17 @@ for a period that has not started — and a closed period is reported as a
 recorded total rather than dressed up as a projection. W16 stores BCC apart from
 To and CC, so a CC recipient is told how many recipients are hidden and never
 who; an administrator is granted no read access by role.
+
+**Batch 5 closed W8 and W9 without answering Q4 or Q5 — deliberately.** Both
+questions ask the programme to state a fact (official regimen lengths, the full
+medicine set). Neither has been answered, and neither was guessed. Instead both
+items were built to read the fact from the register where it already exists:
+
+- a TB bar uses the two dates the prescriber recorded, not a textbook regimen;
+- a cycle bar uses the care plan's own `plannedDays`, not the programme default;
+- the home-visit set is derived from the printed form and the standard cost
+  table, with each entry printing its source, and nothing added beyond them.
+
+Where the register cannot support the figure, there is **no figure** — a stated
+reason instead. W8 also carries a coverage panel, because bars drawn for a
+subset are honest about the subset and silently misleading about the rest.

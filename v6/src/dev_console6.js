@@ -1260,7 +1260,10 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
-        { tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+            { tag:'v6.11.15', date:'2026-12-10', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'How far along, and how that is known',
+      notes:'W8 progress bars: TB treatment against the regimen the prescriber recorded, and the programme cycle against the care plan own planned length. No protocol length is encoded, because official regimen lengths have not been stated. A missing date means no bar and a stated reason, never an assumed regimen; overdue is a day count, not a rounded 100%; interrupted treatment reads as interrupted. A coverage panel counts how much of the cohort the bars actually describe. W9 home-visit materials: the issued set is derived from the printed visit form and the standard cost table, each entry stating its source; an issue hangs off a real visit, is attributed, additive, and flags nothing without evidence. 84 checks.'},
+{ tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       title:'Where the work waits, an honest forecast, and a blind copy that stays blind',
       notes:'W6 performance index: timeliness, completion and capture, each with its definition, denominator and record count. It holds no per-person field and no combined score, and the suite checks that mechanically. W17 budget projection: burn rate and month end from recorded spend, refusing to project under three elapsed days or with no registered amount. W16 inbox: To, CC and BCC stored apart, so a CC cannot read what a BCC was sent; attachments by reference, read through the document store. 98 checks.'},
 { tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
