@@ -121,6 +121,25 @@ if (BUNDLES.every(exists)) {
     'index.html appears to carry application code');
 }
 
+/* ---- the Android app is not a second version -----------------------
+   build-apk.yml used to default to 6.9.6 / 696 and build-android.mjs to
+   6.10.0 / 696 while the system was elsewhere. An installed app that reports a
+   different number from the site is a second version in circulation. Both now
+   derive from package.json; this refuses a hard-coded fallback creeping back. */
+for (const [file, pattern] of [
+  ['tools/build-android.mjs', /\|\|\s*'\d+\.\d+\.\d+'/],
+  ['.github/workflows/build-apk.yml', /default:\s*'\d+\.\d+\.\d+'/],
+]) {
+  if (!exists(file)) continue;
+  must(`${file} takes its version from package.json rather than a literal`,
+    !pattern.test(read(file)),
+    (read(file).match(pattern) || [])[0]);
+}
+if (exists('tools/build-android.mjs')) {
+  must('the Android project generator reads package.json for the system version',
+    /package\.json/.test(read('tools/build-android.mjs')));
+}
+
 /* ---- one canonical production address ------------------------------
    A user must be able to quote one address. The alias is recorded here and
    every place that publishes a link must use that same one; a second alias in

@@ -29,13 +29,13 @@ on:
   workflow_dispatch:
     inputs:
       app_version_name:
-        description: 'App version name (shown in Android settings)'
+        description: 'Leave empty to use the system version from package.json'
         required: false
-        default: '6.9.6'
+        default: ''
       app_version_code:
-        description: 'App version code (must increase for each Play Store release)'
+        description: 'Leave empty to derive it from the version (6.11.21 -> 61121)'
         required: false
-        default: '696'
+        default: ''
 
 permissions:
   contents: read
@@ -84,6 +84,9 @@ jobs:
         env:
           CARELINK_APP_VERSION_NAME: ${{ inputs.app_version_name }}
           CARELINK_APP_VERSION_CODE: ${{ inputs.app_version_code }}
+        # An empty workflow input arrives as an empty string. build-android.mjs
+        # treats an empty value as absent and falls back to package.json, so the
+        # defaults above stay blank on purpose: the version lives in one file.
         run: node tools/build-android.mjs
 
       - name: Point Bubblewrap at the pre-installed JDK and SDK
