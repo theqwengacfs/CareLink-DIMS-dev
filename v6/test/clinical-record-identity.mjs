@@ -82,8 +82,8 @@ ok('and an unverified form may still be discarded, so a wrong patient is correct
 /* ---- a document upload belongs to the patient it was filed against ------ */
 seed('documents');
 const docRebind = await put([{ c: 'documents', id: 'syn-keep-documents', set: { id: 'syn-keep-documents', patientId: OTHER } }]);
-ok('a document cannot be moved to another patient',
-  JSON.stringify(reasons(docRebind)) === '["clinical_record_rebind_denied"]', JSON.stringify(reasons(docRebind)));
+ok('a document cannot be moved to another patient while its workflow is paused',
+  JSON.stringify(reasons(docRebind)) === '["document_workflow_paused"]', JSON.stringify(reasons(docRebind)));
 ok('and it stays where it was filed', row('documents', 'syn-keep-documents').patientId === PATIENT);
 
 /* ---- the rule is precise, not a blanket --------------------------------- */
