@@ -66,6 +66,30 @@ A green suite would not have caught either. The guard is
 `v6129-one-system-and-open-work.js`, which asserts the topology rather than
 describing it.
 
+### Verified live, after the merge
+
+Merged as `25d5fb2`. Vercel then created **one** deployment from it:
+
+| Fact | Value |
+|---|---|
+| Deployment | `dpl_5hiD24FjZNDhf7BhphKkZkfhk92d` |
+| State | `READY` / `PROMOTED`, build skipped: false |
+| Target | production, from `main` at `25d5fb2` |
+| Preview deployment created by the merge | **none** |
+| Preview deployments remaining in the project | **0** |
+
+That last row is the point, and my first claim about it was wrong. Before the
+merge I deleted eight previews and reported the estate clean. It was not: a
+later listing showed the long tail — deployments from `arena/64bdf6d9` and
+older `arena/0087b7a0` commits — still answering on `-git-arena-*` aliases. Eight
+were the newest, not the whole set. Twenty-five preview deployments were deleted
+in total before the project reached zero.
+
+The lesson is recorded rather than smoothed over: "I deleted the ones I found"
+is not the same as "there are none", and only a re-list after the deletions can
+tell the two apart. Config now prevents new ones; the deletions removed the
+existing ones; the zero above is measured, not assumed.
+
 ---
 
 ## 2. One system, or many? — topology verified
