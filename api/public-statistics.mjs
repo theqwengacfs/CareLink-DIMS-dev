@@ -148,6 +148,44 @@ export function computePublicStatistics(state, { now = new Date().toISOString() 
           ? 'The county breakdown is withheld because it would expose a figure that is too small to publish.'
           : 'No named reviewer has released a county breakdown.' };
 
+  /* Differencing *across* released figures, which the partition rules above do
+     not see. Each rule so far protects one breakdown. This one protects the page:
+     a released register-wide count and a released partition of the same people
+     can be subtracted from one another even when both pass suppression on their
+     own, and the difference is a cell that was correctly refused.
+
+     A worked example, which the suite reproduces: a county breakdown of
+     23 + 13 releases "36 people in total", and a released discharged-healthy
+     count of 33 then hands back the 3 active patients whose own figure was
+     withheld. Two safe rules produced one unsafe page.
+
+     The partition is still published — it is the more informative document —
+     and instead every register-wide count is withheld, with the reason stated.
+     Withholding the smaller document is the narrower correction, and it fails
+     closed: a figure that is not shown cannot be subtracted from. */
+  const byCountyReleased = byCounty.released;
+  const countyCellsReleased = byCountyReleased ? byCounty.cells.filter((c) => !c.suppressed) : [];
+  /* The partition implies a total only when every county cell is shown; if any
+     cell is hidden the reader cannot sum to a total, so nothing to subtract. */
+  const countyTotal = countyCellsReleased.length && countyCellsReleased.length === byCounty.cells.length
+    ? countyCellsReleased.reduce((a, c) => a + (Number(c.value) || 0), 0)
+    : null;
+  const crossRelease = { partitionTotal: countyTotal, figuresWithheld: [] };
+  if (countyTotal !== null) {
+    for (const key of Object.keys(figures)) {
+      const f = figures[key];
+      if (!f.publishable) continue;
+      figures[key] = {
+        ...f,
+        value: null,
+        publishable: false,
+        withheldForDifferencing: true,
+        reason: 'Withheld because a released breakdown of the same people, read beside this figure, would disclose a count that was itself withheld. Publish the breakdown or this figure, not both.',
+      };
+      crossRelease.figuresWithheld.push(key);
+    }
+  }
+
   const anyReleased = Object.values(figures).some((f) => f.publishable) || byCounty.released;
   const reviewed = Object.values(figures).some((f) => f.reviewedBy);
 
@@ -161,6 +199,17 @@ export function computePublicStatistics(state, { now = new Date().toISOString() 
       applied: true,
       rule: 'A breakdown that hides one cell is withheld in full, and a total is never published beside a breakdown of the same people.',
       timeSeriesDeltasPublished: TIME_SERIES_DELTAS_PUBLISHED,
+      crossRelease: {
+        checked: true,
+        rule: 'A released register-wide count is withheld when a released breakdown of the same people would let it be subtracted to recover a withheld count.',
+        partitionTotal: crossRelease.partitionTotal,
+        figuresWithheld: crossRelease.figuresWithheld,
+        note: crossRelease.partitionTotal === null
+          ? 'No released breakdown sums to a total, so no register-wide figure can be recovered by subtraction.'
+          : crossRelease.figuresWithheld.length
+            ? 'A breakdown of the same people is released, so the register-wide figures that could be subtracted from it are withheld. Publish one or the other, not both.'
+            : 'A breakdown of the same people is released and no register-wide figure was publishable beside it.',
+      },
       byCounty,
     },
     generatedAt: now,
