@@ -884,6 +884,10 @@ function buildReportDocInner(type, params, user){
   if(type==='donor'){
     const f = donorFigures(user);
     const support = Object.values(f.support.reduce((a,s)=>{ (a[s.item]=a[s.item]||{item:s.item,qty:0}).qty+=s.qty; return a; },{}));
+    /* Computed once and shared with section 2. A page-level rule has to be able
+       to see the other sections, so the reach verdict cannot live inside the
+       template that renders it. */
+    const reach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
     const body = `
       <h4>1. Programme reach</h4>
       ${(()=>{
@@ -891,7 +895,6 @@ function buildReportDocInner(type, params, user){
            above the threshold or withheld with its reason; the breakdown is
            withdrawn in full when one of its cells must be hidden, because the
            visible cells plus the total would hand back the hidden one. */
-        const reach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
         const cellRow = (label, def, cell) => `<tr><td>${esc(label)}</td><td class="tnum">${cell.suppressed?`<span class="muted">— ${esc(cell.reason)}</span>`:esc(String(cell.value))}</td><td>${esc(def)}</td></tr>`;
         const totalRow = reach.totalPublishable
           ? `<tr><td><b>Patients in the programme</b></td><td class="tnum"><b>${esc(String(reach.total))}</b></td><td>Verified register at cut-off</td></tr>`
@@ -918,6 +921,22 @@ function buildReportDocInner(type, params, user){
         if(!part.cells.length) return `<div class="empty small">No ministry areas are listed for this scope.</div>`;
         if(part.withdrawn || !part.totalPublishable){
           return `<div class="alert info" style="font-size:12px">${esc(part.note)} The breakdown is withheld rather than shown in part, because any small area could then be calculated from the figures beside it.</div>`;
+        }
+        /* Page-level differencing. Every ministry area sums to the whole
+           register, so publishing them beside a care-state figure hands back
+           the withheld state:
+
+             register 42 (area cells 22 + 20), active 40, discharged 0
+             -> 42 - 40 - 0 = 2, the withdrawn count the reach table withheld
+
+           The reach table's own note claimed the hidden state could not be
+           recovered by subtraction while this section published exactly the
+           total needed to do it. When the care-state total is withheld, this
+           breakdown must be withheld too — the two sections are one document
+           and are read together. */
+        const areaSum = part.cells.filter(r=>r.value>0).reduce((n,r)=>n+(Number(r.value)||0),0);
+        if(!reach.totalPublishable && areaSum === Number(reach.total)){
+          return `<div class="alert info" style="font-size:12px">These areas add up to the whole register, and the programme total is withheld above because one care state is too small to publish. Showing this breakdown would give that hidden figure back by subtraction, so it is withheld with the total it reproduces. The care states above are published on their own for that reason.</div>`;
         }
         return chartRows({rows:part.cells.filter(r=>r.value>0).map(r=>({label:r.label, value:r.value})),
           title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients', empty:'No ministry area holds five or more patients in this scope.'});

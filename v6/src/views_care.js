@@ -298,6 +298,20 @@ function renderDonor(user){
         if(part.withdrawn || !part.totalPublishable){
           return `<div class="alert info small">${esc(part.note)}</div>`;
         }
+        /* Page-level differencing, the same rule the printable report carries.
+           Every ministry area sums to the whole register, so this card beside a
+           published care-state tile hands back the withheld state:
+
+             register 42 (area cells 22 + 20), active 40, discharged 0
+             -> 42 - 40 - 0 = 2, the withdrawn count the reach gate withheld
+
+           The screen said the hidden state could not be recovered by
+           subtraction while this card published the total needed to do it. */
+        const pageReach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
+        const areaSum = part.cells.filter(r=>r.value>0).reduce((n,r)=>n+(Number(r.value)||0),0);
+        if(!pageReach.totalPublishable && areaSum === Number(pageReach.total)){
+          return `<div class="alert info small">These areas add up to the whole register, and the programme total is withheld because one care state is too small to publish. Showing this breakdown would give that hidden figure back by subtraction, so it is withheld with the total it reproduces.</div>`;
+        }
         return chartRows({ rows: part.cells.filter(r=>r.value>0).map(r=>({label:r.label, value:r.value})),
           title:'Patients by ministry area', unit:'patients',
           empty:'No ministry area holds five or more patients in this scope.' });
