@@ -1,5 +1,30 @@
 # Open items at v6.11.16 — everything not finished
 
+> **Status note added later — read this first.** This document records the
+> position at **v6.11.16**. Two of its open entries have since closed, and its
+> closing paragraph is now wrong. Current state is **v6.11.17** (`main`,
+> `4533174`, Vercel production `dpl_Y5TtmZVR2pinnBuJnrzQrBkKaYFF`,
+> READY/PROMOTED):
+>
+> - **A3 / B1 — donor report vs Q1: CLOSED as a defect** (`9c74ebd`, v6.11.17).
+>   `renderDonor` now passes every patient-backed figure through
+>   `v6/src/donor_gate.js` — floor of five, complementary suppression, a
+>   breakdown withheld in full when one cell must be hidden, and the programme
+>   total published only when the three care states account for the whole
+>   register. Covered by `v6121-donor-gate.js` (39 checks) and
+>   `v6122-donor-report-renders.js` (17 checks). The legal basis for the
+>   threshold (**Q1**) is still yours to sign off — the figure is now withheld
+>   rather than guessed, which is the honest interim position.
+> - **C — PR #142: CLOSED as superseded** on 2026-12-10. Its one live guard was
+>   *ported*, not rebased: `validStateDeleteTombstones()` in `api/index.js`
+>   refuses a malformed delete ledger instead of replacing it with `[]`, covered
+>   by `v6123-malformed-delete-ledger.mjs` (8 checks).
+> - **Batches 1–6 are merged and deployed.** PR #159 is closed and merged;
+>   production carries v6.11.11 → v6.11.17.
+>
+> What remains open from this document is **A1, A2, B3, B4, C1–C5 and Q1, Q3,
+> Q4, Q5** — nothing in scope A or B is code I can close without a decision.
+
 Written because the same question has now been asked three times with slightly
 different wording, and the answer was scattered across a plan, a build log and a
 2026-11-22 list. This is the consolidated answer: **what is genuinely open, what
@@ -44,7 +69,9 @@ the managed-device proof is a decision in D/PENDING-ON-YOUR-SIDE item 9.
 
 ### A3. Prompt 1 — donor confidentiality rule
 
-**State:** **partly built, and honestly partial.**
+**State at v6.11.16:** partly built, and honestly partial. **(The code half
+closed in v6.11.17 — see the status note above. Only the legal sign-off, Q1,
+remains.)**
 - Built: `api/public-statistics.mjs` enforces a floor of five people with
   complementary suppression, covered by `public-statistics-suppression.mjs` and
   `public-statistics-governance.js`.
@@ -66,7 +93,7 @@ and this is the surface most likely to be handed to a funder. Q1 is yours.
 
 ## B. Defects found in shipped work
 
-### B1. Donor report vs Q1 — **OPEN** (same as A3)
+### B1. Donor report vs Q1 — **FIXED in v6.11.17** (`9c74ebd`), same subject as A3
 
 Tracked there. Listed here so it is not mistaken for a design choice.
 
@@ -118,10 +145,11 @@ they set the ceiling on what any green suite means:
 | Plus | Items 4–22 | Nutrition clinical review, hospital episode status, leave/delegation linkage, special budgets server-owned lines, accessibility sign-off, clinical archive immutability, the synthetic 4,000 vs 4,444 reconciliation, and sign-off itself. |
 
 **PR #142** (`arena/64bdf6d9-…`, *Fail closed on malformed generic write
-ledgers*) is also **open and stale** — 40 files, +1,947/−3,018, `mergeable:
-UNKNOWN` because it is far behind `main`, overlapping `api/index.js` and
-`v6/src/sync6.js` heavily. It needs a human decision: rebase and re-verify, or
-close as superseded.
+ledgers*) was **closed as superseded** on 2026-12-10. It had diverged to 27
+ahead / 20 behind with 127 files of unrelated churn, so its one still-live guard
+was ported to this line rather than rebased: a malformed delete ledger is now
+refused instead of being silently replaced with `[]` (`api/index.js:2560`,
+`v6123-malformed-delete-ledger.mjs`).
 
 ---
 
@@ -146,5 +174,6 @@ mergeable. None of that is acceptance. The project's own standing rule applies:
 > A green test suite, a green deployment or the platform's "production" label is
 > **not** acceptance.
 
-Production (`main`, `45f91d4`) carries **none** of batches 1–6. Merging PR #159
-is a decision that has not been made, and it is not mine to make.
+Production now carries **all** of batches 1–6 and v6.11.17. That changes what is
+deployed, not what any of it means: no acceptance condition in
+`PENDING-AND-OPEN-ITEMS.md` §C has been met by merging code.
