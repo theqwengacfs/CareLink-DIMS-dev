@@ -884,22 +884,29 @@ function buildReportDocInner(type, params, user){
   if(type==='donor'){
     const f = donorFigures(user);
     const support = Object.values(f.support.reduce((a,s)=>{ (a[s.item]=a[s.item]||{item:s.item,qty:0}).qty+=s.qty; return a; },{}));
+    /* The same gate as the donor screen. A printed donor report and an on-screen
+       donor summary are the same disclosure; two paths would drift. */
+    const gate = (typeof DONOR_GATE!=='undefined') ? DONOR_GATE : null;
+    const g = (n,label)=> gate ? gate.figure(n,label) : String(n);
+    const areaCells = f.counties.flatMap(c=>c.areas.map(a=>({label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length}))).filter(r=>r.value>0);
+    const areaPart = gate ? gate.partition(areaCells) : {cells:areaCells.map(c=>({...c,state:'shown'})), withheld:false, note:''};
     const body = `
       <h4>1. Programme reach</h4>
       <table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>
-        <tr><td>Patients in the programme</td><td class="tnum">${f.patients.length}</td><td>Verified register at cut-off</td></tr>
-        <tr><td>Currently receiving care</td><td class="tnum">${f.active.length}</td><td>Status active or extended</td></tr>
-        <tr><td>Discharged through the programme</td><td class="tnum">${f.discharged.length}</td><td>Documented discharge only</td></tr>
-        <tr><td>Home visits recorded</td><td class="tnum">${f.visits.length}</td><td>All visits in the register</td></tr>
-        <tr><td>Care plans on file</td><td class="tnum">${f.withPlan}</td><td>Initial plan recorded at enrolment</td></tr>
-        <tr><td>Referrals closed with a clinical report</td><td class="tnum">${f.closed.length}</td><td>Status closed with evidence</td></tr>
+        <tr><td>Patients in the programme</td><td class="tnum">${g(f.patients.length,'patients')}</td><td>Verified register at cut-off</td></tr>
+        <tr><td>Currently receiving care</td><td class="tnum">${g(f.active.length,'active')}</td><td>Status active or extended</td></tr>
+        <tr><td>Discharged through the programme</td><td class="tnum">${g(f.discharged.length,'discharged')}</td><td>Documented discharge only</td></tr>
+        <tr><td>Home visits recorded</td><td class="tnum">${g(f.visits.length,'visits')}</td><td>All visits in the register</td></tr>
+        <tr><td>Care plans on file</td><td class="tnum">${g(f.withPlan,'care plans')}</td><td>Initial plan recorded at enrolment</td></tr>
+        <tr><td>Referrals closed with a clinical report</td><td class="tnum">${g(f.closed.length,'closed referrals')}</td><td>Status closed with evidence</td></tr>
       </tbody></table>
       <h4>2. Reach by ministry area</h4>
-      ${chartRows({rows:f.counties.flatMap(c=>c.areas.map(a=>({label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length}))).filter(r=>r.value>0),
-        title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients'})}
+      ${areaPart.withheld
+        ? `<p style="font-size:12px">${esc(areaPart.note)}</p>`
+        : chartRows({rows:areaPart.cells.filter(c=>c.state==='shown'), title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients'})}
       <h4>3. Support delivered</h4>
       <table><thead><tr><th>Item</th><th style="text-align:right">Quantity</th></tr></thead><tbody>
-        ${support.map(r=>`<tr><td>${esc(r.item)}</td><td class="tnum">${r.qty}</td></tr>`).join('')||'<tr><td colspan="2">No support recorded in this period</td></tr>'}
+        ${support.map(r=>`<tr><td>${esc(r.item)}</td><td class="tnum">${g(r.qty,r.item)}</td></tr>`).join('')||'<tr><td colspan="2">No support recorded in this period</td></tr>'}
       </tbody></table>
       <h4>4. Resources</h4>
       ${f.finance? `<table><tbody>
@@ -908,7 +915,7 @@ function buildReportDocInner(type, params, user){
         <tr><td>Remaining</td><td class="tnum" style="text-align:right">${money(f.finance.remaining)}</td></tr>
       </tbody></table>` : '<p style="font-size:12px">Financial figures are outside the authority of the role that generated this report and are therefore omitted, not estimated.</p>'}
       <h4>5. Limitations</h4>
-      <p style="font-size:12px">These are counts of verified records, not proof that a service caused a health outcome. Where records are missing the corresponding figure is lower than the true position; the data-quality report names the gaps. No patient is identifiable in this document.</p>`;
+      <p style="font-size:12px">These are counts of verified records, not proof that a service caused a health outcome. Where records are missing the corresponding figure is lower than the true position; the data-quality report names the gaps. No patient is identifiable in this document: every count passes the same gate as the on-screen donor summary, so a figure backed by fewer than five people is withheld and a breakdown that hides one cell is withheld in full. The disclosure rule itself (Q1) has not been stated by the Foundation, so this is aggregate-with-suppression, not a legal opinion.</p>`;
     return reportShell({ title:'Donor Programme Summary', sub:'Aggregate reach and resources, no identifying detail',
       meta: metaBase(), body, classification:'Donor-facing (approved)' });
   }

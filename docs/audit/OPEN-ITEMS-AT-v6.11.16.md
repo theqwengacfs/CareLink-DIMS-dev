@@ -1,4 +1,4 @@
-# Open items at v6.11.16 — everything not finished
+# Open items at v6.11.17 — everything not finished
 
 Written because the same question has now been asked three times with slightly
 different wording, and the answer was scattered across a plan, a build log and a
@@ -42,33 +42,50 @@ against.
 **Who closes it:** the encrypted scoped vault has to exist first (see C1), and
 the managed-device proof is a decision in D/PENDING-ON-YOUR-SIDE item 9.
 
-### A3. Prompt 1 — donor confidentiality rule
+### A3. Prompt 1 — donor confidentiality rule — **ENFORCEMENT NOW BUILT (v6.11.17)**
 
-**State:** **partly built, and honestly partial.**
-- Built: `api/public-statistics.mjs` enforces a floor of five people with
-  complementary suppression, covered by `public-statistics-suppression.mjs` and
-  `public-statistics-governance.js`.
-- **Not built: the donor report itself does not use that gate.** `renderDonor`
-  in `views_ops.js` aggregates but applies no small-cell suppression. Logged in
-  as a caregiver scoped to one ministry area, the donor summary returns a
-  **286-patient cell** — a number describing a small, identifiable community —
-  while its own limitation paragraph states *"No patient is identifiable
-  anywhere in this view."*
-- This is the one place among the fourteen built items where the page says more
-  than the code does. It is a defect, not a gap in my understanding.
+**State:** the *enforcement* gap is closed. The *rule* is still yours.
 
-**Why it cannot be closed here:** the fix is small; the *rule* is not. A
-threshold I invent and a legal basis I cite approximately would both be wrong,
-and this is the surface most likely to be handed to a funder. Q1 is yours.
-**Who closes it:** you (Q1), then one small change to `renderDonor`.
+Built in v6.11.17:
+- `v6/src/donor_gate.js` mirrors `api/public-statistics.mjs` exactly, and the
+  suite reads the server file and fails if the two floors ever disagree.
+- A count of 1 to 4 people is withheld and renders as a dash; a breakdown that
+  must hide one cell is withheld in full; a total beside exactly one hidden cell
+  is refused; nothing is publishable without a named reviewer, a date and a
+  stated basis; a release cannot un-suppress a cell.
+- **Both** the donor screen (`views_care.js`) and the printed donor report
+  (`views_ops.js`) now read that gate, so a screen and its printout cannot
+  diverge.
+- Every donor surface prints what the gate enforces **and** says Q1 has not been
+  stated — it calls itself not a legal opinion and cites no statute.
+
+**Correction to what I told you earlier.** I described the 286-patient
+ministry-area cell as "a number describing a small, identifiable community."
+That was wrong. 286 people is not an identifying disclosure, and the floor of
+five does not withhold it. Measured honestly, on the synthetic 4,000-record
+register **almost every cell is in the hundreds**, so the gate rarely bites —
+it bites for small populations. `focal.homabay` holds 10 patients and its
+support breakdown contains a **Special bag count of 3**; that now renders as a
+dash, and the regression test is written against that reader.
+
+The earlier statement that the page claimed more than the code did was correct:
+the page said "no patient is identifiable" while applying no threshold. The
+size of the risk I attributed to it was overstated.
+
+**What is still open:** the *rule itself* — the aggregate threshold the
+Foundation adopts (the module uses the existing floor of 5, not a new one), what
+may never be shared in the Foundation's words, and the Kenyan-law basis to cite.
+Q1.
 
 ---
 
 ## B. Defects found in shipped work
 
-### B1. Donor report vs Q1 — **OPEN** (same as A3)
+### B1. Donor report vs Q1 — **FIXED** (v6.11.17)
 
-Tracked there. Listed here so it is not mistaken for a design choice.
+The donor report and the donor screen both applied no suppression while the page
+claimed none was needed. Both now pass every count through `DONOR_GATE`. See A3
+for the correction to how large that risk actually was.
 
 ### B2. Evidence bundle identification section — **FIXED** (`f046c64`)
 

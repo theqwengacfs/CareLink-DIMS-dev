@@ -214,6 +214,7 @@ undisturbed.
 | 4 | W6 performance index · W16 inbox as mail · W17 budget projection | v6.11.14 | **implemented**, 104 checks, `test:all` EXIT=0 |
 | 5 | W8 progress bars · W9 home-visit materials | v6.11.15 | **implemented**, 84 checks, `test:all` EXIT=0 |
 | 6 | W15 signature gate · W14 evidence bundle | v6.11.16 | **implemented**, 77 checks, `test:all` EXIT=0 |
+| 7 | Prompt 1 donor disclosure gate | v6.11.17 | **enforcement implemented**, 62 checks, `test:all` EXIT=0 — the *rule* itself still needs Q1 |
 
 Batch 3 keeps the guards the prompts implied. W10 reports where a record waits and
 who should have captured it; it never scores a person and never blocks a record.
@@ -295,7 +296,7 @@ are held on a decision or a missing programme, not on work.**
 |---|---|---|---|
 | **W18** Android + Windows + web | 8 | The Capacitor Android project exists and is contained; web is the live target. The Windows installer, code signing and update channel do not exist — they need a signing identity and a release channel, which is procurement, not code. | A Windows code-signing certificate, and a decision on the update channel |
 | **W19** offline sign-in key | 17 ≡ 18 ≡ 24 | Design only, deliberately. The team's own safety register pauses it: a key that unlocks an *encrypted* local store is safe; a key that unlocks a *plaintext* one is a liability. Building it before the vault would create the exact risk the register guards against. | The encrypted scoped vault |
-| **Prompt 1** donor confidentiality | 1 | Partly built, honestly partial. `api/public-statistics.mjs` enforces a floor of five people with complementary suppression and has its own tests. But the **donor report** (`views_ops.js` → `renderDonor`) applies no small-cell suppression, and its own text states "no patient is identifiable" while enforcing no threshold. **That is a defect against Q1, not a finished item.** | **Q1**: the aggregate threshold, what may never be shared, and the Kenyan-law basis to cite |
+| **Prompt 1** donor confidentiality | 1 | **Enforcement built in v6.11.17.** `donor_gate.js` mirrors the server rule (the suite fails if they diverge), both the donor screen and the printed report read it, small cells are withheld, a breakdown hiding one cell is withheld in full, and nothing is publishable without a named review. **The rule itself is still open:** the module uses the existing floor of 5 rather than inventing a threshold, and cites no statute. | **Q1**: the aggregate threshold, what may never be shared, and the Kenyan-law basis to cite |
 
 ### Defects found while writing this status
 

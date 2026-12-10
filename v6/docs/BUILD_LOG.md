@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.16 |
+| Application | CareLink DIMS v6.11.17 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-11 |
+| Build date | 2026-12-12 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,58 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.17 — batch 7: a rule that a new screen cannot forget to apply
+
+Prompt 1 was recorded as blocked on Q1. Half of that was true, and the false
+half was the defect.
+
+The *rule* is the Foundation's to state: the aggregate threshold it adopts, what
+may never be shared, and the Kenyan-law basis to cite. That is still open.
+
+The *enforcement* was blocked on nothing. `api/public-statistics.mjs` already
+implemented a floor of five people, complementary suppression and named review,
+with its own tests — and the donor screens did not call it. The donor summary
+printed "no patient is identifiable anywhere in this view" while applying no
+threshold at all. A page that says more than the code does is worse than no
+page, because it is believed.
+
+`donor_gate.js` closes that. It does not re-implement the arithmetic; it mirrors
+the server rule exactly, and the suite **reads `api/public-statistics.mjs` and
+fails if the two floors ever disagree**, so this cannot drift quietly:
+
+- a count of 1 to 4 people is withheld and renders as a dash, never as a number;
+- a breakdown that must hide one cell is withheld **in full** — suppressing one
+  cell is useless if the total is published beside it, because anyone subtracts;
+- a total is refused when exactly one of its cells is hidden, or when the shown
+  cells do not add up to it;
+- nothing is publishable without a named reviewer, a date and a stated basis,
+  and a release cannot un-suppress a cell — suppression protects people, not
+  process.
+
+Both the donor screen (`views_care.js`) and the printed donor report
+(`views_ops.js`) read the same gate. A screen and its printout are the same
+disclosure; two paths would drift, and the printed one is the one that leaves
+the building.
+
+**An honest measurement, because the first version of this note overstated the
+defect.** On the synthetic 4,000-record register almost every cell is in the
+hundreds. A 286-patient ministry-area cell is *not* an identifying disclosure,
+and describing it as one was wrong. The floor of five bites only for small
+populations — and it does bite: `focal.homabay` holds 10 patients and its
+support breakdown contains a **Special bag count of 3**, which now renders as a
+dash. The regression test is written against that reader, and scoped to figure
+cells rather than page text, because the digits "1 to 4" legitimately appear in
+the sentence explaining the rule.
+
+**What the module refuses to pretend.** It calls itself not a legal opinion. It
+names Q1 as the remaining gap rather than citing the Data Protection Act
+approximately — a citation that cannot be defended is worse than none, because
+it invites reliance. `DONOR_GATE.disclosure()` lists what is enforced and what is
+still owed, and both donor surfaces print that list's substance.
+
+62 checks. `npm run test:all` → **EXIT=0**. Bundle 5775.6 KB. Audit 16/16 on
+v6.11.17.
 
 ## v6.11.16 — batch 6: a mark is a mark, and an index is not a vault
 
