@@ -1,0 +1,56 @@
+/* Synthetic device-trial transport over fake IndexedDB and policy function.
+   This test does not authenticate the injected response or use real data. */
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {indexedDB} from 'fake-indexeddb';
+import {openExperimentalStore,createVault,unlockVault} from '../experimental/encrypted-queue-store.mjs';
+import {emptyExperimentalJournal,appendExperimentalTrialRecord} from '../experimental/operation-journal.mjs';
+import {sendSyntheticDeviceTrialBatch} from '../experimental/device-trial-transport.mjs';
+import {runDeviceTrialBatch} from '../../api/sync-batch-trial.mjs';
+const db=await openExperimentalStore(indexedDB,'synthetic-device-transport'),second=await openExperimentalStore(indexedDB,'synthetic-device-transport');
+const owner={installationId:'synthetic-install',accountId:'synthetic-actor',deviceId:'synthetic-browser'},password='Synthetic transport passphrase!';
+const vault=await createVault(db,webcrypto,owner,password,emptyExperimentalJournal());
+let h=await unlockVault(db,webcrypto,vault.id,owner,password),ids=[];
+for(const value of [true,false]){const added=await appendExperimentalTrialRecord(db,webcrypto,h,{recordId:'a'.repeat(32),expectedVersion:0,value});h=added.handle;ids.push(added.id);}
+const stale=await unlockVault(second,webcrypto,vault.id,owner,password);
+let ledger,commitRev=1,sends=0;
+const apply=wire=>{const result=runDeviceTrialBatch(ledger,owner.accountId,'b'.repeat(64),wire,commitRev++);assert.equal(result.ok,true);ledger=result.ledger;return {status:200,body:{ok:true,duplicate:!result.changed,receipts:result.receipts}};};
+const mutableIds=ids.slice();
+const pending=sendSyntheticDeviceTrialBatch({db,crypto:webcrypto,handle:h,ids:mutableIds,mode:'begin',transport:async wire=>{
+ sends++;const persisted=await unlockVault(db,webcrypto,vault.id,owner,password);
+ assert.deepEqual(persisted.payload.operations.map(o=>o.state),['unknown','unknown'],'unknown is committed before transport');
+ apply(wire);throw Error('Synthetic connection lost after commit');
+}});
+mutableIds[0]='mutated-in-flight';
+let result=await pending;assert.equal(result.status,'unknown');assert.equal(result.reason,'transport_failure');h=result.handle;
+await assert.rejects(sendSyntheticDeviceTrialBatch({db:second,crypto:webcrypto,handle:stale,ids,mode:'begin',transport:async()=>{sends++;}}),e=>e.code==='vault_conflict');
+assert.equal(sends,1,'a stale writer must not send');
+h=await unlockVault(db,webcrypto,vault.id,owner,password);
+const staleRetry=await unlockVault(second,webcrypto,vault.id,owner,password);
+const failedBeforeSend={transaction(...args){const tx=db.transaction(...args);if(args[1]==='readwrite')queueMicrotask(()=>tx.abort());return tx;}};
+let retrySends=0;
+await assert.rejects(sendSyntheticDeviceTrialBatch({db:failedBeforeSend,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async()=>{retrySends++;}}),e=>e.code==='storage_unavailable');
+assert.equal(retrySends,0,'an aborted retry fence must not contact the transport');
+result=await sendSyntheticDeviceTrialBatch({db,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async()=>({status:401,body:{ok:false}})});
+assert.equal(result.status,'unknown','even a refusal does not resolve a previous uncertain result');h=result.handle;
+await assert.rejects(sendSyntheticDeviceTrialBatch({db:second,crypto:webcrypto,handle:staleRetry,ids,mode:'retry',transport:async()=>{retrySends++;}}),e=>e.code==='vault_conflict');
+assert.equal(retrySends,0,'a stale retry handle must not contact the transport');
+result=await sendSyntheticDeviceTrialBatch({db,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async()=>({status:200,get body(){throw Error('Synthetic malformed response');}})});
+assert.equal(result.status,'unknown');assert.equal(result.reason,'unconfirmed_response');h=result.handle;
+result=await sendSyntheticDeviceTrialBatch({db,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async wire=>{const res=apply(wire);res.body.receipts.pop();return res;}});
+assert.equal(result.reason,'invalid_receipt');h=result.handle;
+assert.deepEqual((await unlockVault(db,webcrypto,vault.id,owner,password)).payload.operations.map(o=>o.state),['unknown','unknown']);
+let failWrite=false;
+const maybeAbort={transaction(...args){const tx=db.transaction(...args);if(failWrite && args[1]==='readwrite')queueMicrotask(()=>tx.abort());return tx;}};
+result=await sendSyntheticDeviceTrialBatch({db:maybeAbort,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async wire=>{const res=apply(wire);failWrite=true;return res;}});
+assert.equal(result.status,'unknown');assert.equal(result.reason,'storage_unavailable');failWrite=false;
+h=await unlockVault(db,webcrypto,vault.id,owner,password);
+assert.deepEqual(h.payload.operations.map(o=>o.state),['unknown','unknown'],'failed acknowledgement does not clear work');
+result=await sendSyntheticDeviceTrialBatch({db,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async wire=>apply(wire)});
+assert.equal(result.status,'mock-recorded');h=result.handle;
+assert.deepEqual(h.payload.operations.map(o=>o.state),['accepted','conflict']);
+assert.equal(ledger.receipts.length,2,'retry never re-applies the same operation');
+await assert.rejects(sendSyntheticDeviceTrialBatch({db,crypto:webcrypto,handle:h,ids,mode:'retry',transport:async()=>{sends++;}}),e=>e.code==='invalid_transition');
+assert.equal(sends,1);
+db.close();second.close();
+console.log('Synthetic device transport: persisted unknown, stale writer, lost response, refusal, invalid receipts and acknowledgement failure passed.');

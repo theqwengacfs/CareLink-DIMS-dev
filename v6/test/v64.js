@@ -114,21 +114,13 @@ test('5. CGK Partnership Presentation metrics & Public/Private Governed Portal',
 
 /* 6. BMI Nutritional Status Intelligence & Medical Case Manager v2.5.0 (#4, #17) */
 test('6. WHO BMI classification, plausibility checks & MCM v2.5.0 6-tab console', ()=>{
-  const bands = J(`[
-    BMI_CLINICAL.classify(15.2).id,
-    BMI_CLINICAL.classify(16.5).id,
-    BMI_CLINICAL.classify(17.8).id,
-    BMI_CLINICAL.classify(21.4).id,
-    BMI_CLINICAL.classify(27.2).id,
-    BMI_CLINICAL.classify(32.1).id
-  ]`);
-  ok('WHO BMI classifies severe thinness through obesity accurately',
-    bands[0]!==bands[3] && /normal/i.test(bands[3]) && bands.every(Boolean), bands.join(','));
+  ok('BMI classifications are paused pending clinical validation',
+    run(`BMI_CLINICAL.classify(21.4).id`) === 'unknown' && run(`BMI_CLINICAL.classifyPediatricBmi(15, 4).id`) === 'unknown');
   const implausible = J(`BMI_CLINICAL.plausibilityCheck(280, 90, 60, 30)`);
   ok('Plausibility check flags impossible anthropometrics', implausible.needsVerification===true && implausible.issues.length>0);
   as('caregiver.nairobird');
   const bmiCg = String(run(`contentFor('bmiboard',{},AUTH.user)`));
-  ok('Caregiver opens BMI Nutritional Status board', /BMI/i.test(bmiCg) && bmiCg.includes('bmi-pill'));
+  ok('Caregiver opens the source-measurements board with a clinical safety notice', /BMI/i.test(bmiCg) && /nutrition classification/i.test(bmiCg) && /Not recorded|Recorded BMI/.test(bmiCg));
   as('mcm.kisumu');
   ['triage','assistant','soap','regimens','hospital','pdca120'].forEach(tb=>{
     const mcmHtml = String(run(`contentFor('clinicalmcm',{tab:'${tb}'},AUTH.user)`));
@@ -174,8 +166,8 @@ test('8. Library tabs, Equipment layout, Chart table toggle, Coins podium & Work
   ok('SVG charts include accessible View as table toggle', barWithTbl.includes('chart-table-btn') || /View as table/i.test(barWithTbl));
   as('caregiver.nairobird');
   const coinsH = String(run(`contentFor('recognition',{},AUTH.user)`));
-  ok('Coins workspace renders top-3 podium & reward perk cards',
-    coinsH.includes('coins-podium') && coinsH.includes('perks-grid'));
+  ok('Coins workspace withholds unvalidated rankings and rewards pending review',
+    coinsH.includes('Recognition and redemptions paused') && !coinsH.includes('coins-podium') && !coinsH.includes('perks-grid'));
   const wpH = String(run(`contentFor('workplans',{},AUTH.user)`));
   ok('Monthly Work Plans renders 4-stage progression stepper', wpH.includes('wp-stepper'));
   return true;
@@ -193,9 +185,9 @@ test('9. Paper Forms Open filter, Blank Sheet preview, Trial Report skip-logic &
     hvFields.includes('multivitaminDate') && hvFields.includes('caregiver2Signature') && hvFields.includes('bmi') && hvFields.includes('foodBagCode'));
   const bagOpts = J(`FORMSX.fields('home_visit').find(f=>f.k==='foodBagDelivered').o`);
   const bagCodes = J(`FORMSX.fields('home_visit').find(f=>f.k==='foodBagCode').o`);
-  ok('Home Visit food bag options preserve Normal/Couple/Family/Special + BG1/BG2/SPB codes',
+  ok('Home Visit preserves household bag types with independent BG1/BG2 per trial amendment',
     bagOpts.includes('Normal bag') && bagOpts.includes('Couple bag') && bagOpts.includes('Family bag') && bagOpts.includes('Special bag') &&
-    bagCodes.includes('BG1') && bagCodes.includes('BG2') && bagCodes.includes('SPB'));
+    bagCodes.includes('BG1') && bagCodes.includes('BG2') && !bagCodes.includes('SPB'));
   const edHtml = String(run(`formEditor('home_visit', DB.db.patients[0].id, null)`));
   ok('formEditor renders Trial Report 3-visit weight banner & live BMI badge container',
     edHtml.includes('CareLink Trial Report Alignment') && edHtml.includes('ff_bmi_badge'));
@@ -206,13 +198,16 @@ test('9. Paper Forms Open filter, Blank Sheet preview, Trial Report skip-logic &
 test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column leave ledger', ()=>{
   as('coord.nyalenda');
   const hoHtml = String(run(`contentFor('handover',{},AUTH.user)`));
-  ok('Coordinator opens Delegation & Role Handover console with Scoped Reliever plans',
-    /Delegation|Handover/i.test(hoHtml) && hoHtml.includes('handover-new-modal'));
+  /* The old page said handover was paused; handover is now a dated, approved,
+     accepted and revocable grant, so the page must show the workflow instead. */
+  ok('Coordinator opens Delegation & Role Handover console with the real handover workflow',
+    /Delegation &amp; role handover/i.test(hoHtml) && !/Handover creation and acceptance paused/i.test(hoHtml) &&
+    !/data-act="handover-new-modal"/.test(hoHtml));
   as('hr.officer');
   const lvHtml = String(run(`contentFor('leave',{},AUTH.user)`));
   ok('HR Leave console renders EPPH v2.2 6-Column Leave Balance Ledger & >=14d annual notice rule',
     /6-Column Staff Leave Balance Ledger/i.test(lvHtml) && /14 days/.test(lvHtml));
-  const shortNotice = J(`LEAVE.check({employeeId:'ls-allan', type:'annual', from:todayISO().slice(0,8)+'28', to:todayISO().slice(0,8)+'29', emergency:false})`);
+  const shortNotice = J(`LEAVE.check({employeeId:'ls-allan', type:'annual', from:new Date(new Date(todayISO()).getTime()+86400000).toISOString().slice(0,10), to:new Date(new Date(todayISO()).getTime()+2*86400000).toISOString().slice(0,10), emergency:false})`);
   ok('LEAVE.check warns when annual leave has <14 days notice',
     Array.isArray(shortNotice.warnings) && shortNotice.warnings.some(w=>/14 days/.test(w)));
   return true;
@@ -220,21 +215,12 @@ test('10. Leave Delegation Plans, Tri-Party Role Handover & EPPH v2.2 6-column l
 
 /* 11. Financial & Procurement Workflow + Projected Food & Hygiene Budget (#20) */
 test('11. Projected Food & Hygiene Budget calculator & 4-Tier Procurement Policy', ()=>{
-  const calc = J(`MONDAY_PROC.computeFoodOrder({
-    lastWeek:84, discharged:4, deceased:1, newIntakes:6,
-    inpatient:3, medOnly:5, stockBg1:10, stockBg2:6
-  })`);
-  /* Total = 84 - 4 - 1 + 6 = 85; HomeFood = 85 - 3 - 5 = 77 */
-  ok('Monday census formula computes Total = LastWk - Disch - Dec + New accurately', calc.totalActive===85, String(calc.totalActive));
-  ok('Home food recipients = Total - Inpatients - MedOnly', calc.homeEligible===77, String(calc.homeEligible));
-  ok('Stock on hand deducted before ordering Bag 1 & Bag 2',
-    calc.bg1ToOrder === Math.max(0, calc.bg1Needed - 10) && calc.bg2ToOrder === Math.max(0, calc.bg2Needed - 6));
-  ok('Bag 1 (KES 1,525 proj / 1,313 avg) & Bag 2 (KES 1,190 proj / 1,078 avg) priced accurately',
-    calc.projectedCost === calc.bg1ToOrder*1525 + calc.bg2ToOrder*1190 + 3*560);
+  ok('No legacy fixed-price food calculation is exposed as an active order',
+    run(`typeof MONDAY_PROC.computeFoodOrder`) === 'undefined');
   as('procurement');
   ['calculator','hygiene','policy'].forEach(tb=>{
     const fbHtml = String(run(`contentFor('foodbudget',{tab:'${tb}'},AUTH.user)`));
-    ok(`Projected Food & Procurement tab '${tb}' renders cleanly`, fbHtml.length > 700 && !fbHtml.includes('Access denied'));
+    ok(`Food policy reference '${tb}' warns the legacy calculator is paused`, fbHtml.includes('Legacy calculator paused') && !fbHtml.includes('Access denied'));
   });
   return true;
 });
@@ -247,8 +233,8 @@ test('12. CCC referral-only isolation, Gov zero-PII dashboard & International Me
   ok('CCC Clinician sees cccdesk & repeat, NEVER full patient register or finance',
     cccNav.includes('cccdesk') && !cccNav.includes('patients') && !cccNav.includes('finance'));
   const cccHtml = String(run(`contentFor('cccdesk',{},AUTH.user)`));
-  ok('CCC Desk renders referral submission, own-referral isolation & Master Referral feedback',
-    /CCC \/ PSC/i.test(cccHtml) && cccHtml.includes('ccc-new-referral-modal'));
+  ok('CCC Desk offers the online referral workflow without legacy submission controls',
+    /CCC \/ PSC/i.test(cccHtml) && cccHtml.includes('Check online referral desk') && !cccHtml.includes('ccc-new-referral-modal'));
   ok('CCC Clinician is denied full patient register',
     String(run(`contentFor('patients',{},AUTH.user)`)).includes('Access denied'));
 

@@ -140,7 +140,7 @@ function renderRegistry(user){
   const checks = registryChecks();
   const failed = checks.filter(c=>!c.ok);
   const areas = COUNTIES.flatMap(c=>c.areas.map(a=>({...a, county:c.name})));
-  const history = (DB.db.audit||[]).filter(a=>['registry','setting','role','user'].includes(a.entity)||String(a.action).startsWith('registry')).slice(-12).reverse();
+  const history = AUDIT.verify().unavailable?[]:(DB.db.audit||[]).filter(a=>['registry','setting','role','user'].includes(a.entity)||String(a.action).startsWith('registry')).slice(-12).reverse();
   return pageHead('Organisational registry',
     'The authoritative list of counties, ministry areas, departments, roles and staff assignments. Other consoles read from here; they do not keep their own copy.',
     `<button class="btn btn-sm btn-ghost" data-act="export-registry-xlsx">${ic('download',14)} Excel</button>
@@ -174,7 +174,7 @@ function renderRegistry(user){
       {label:'Who',render:a=>esc(userName(a.actor))},
       {label:'Change',render:a=>esc(a.action)},
       {label:'Detail',render:a=>`<span class="small muted">${esc(a.detail||'')}</span>`}
-    ], history, {emptyMsg:'No organisational changes recorded yet.'}))}</div>`;
+    ], history, {emptyMsg:AUDIT.verify().unavailable?'Shared audit history is withheld; prior organisational changes are unknown.':'No local organisational changes are shown.'}))}</div>`;
 }
 
 /* ---------------- Public relations console ---------------- */
