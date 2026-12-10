@@ -312,6 +312,10 @@ are held on a decision or a missing programme, not on work.**
   patients whose card was in the register. Now checked across 60 of 60
   card-holding patients.
 
+The consolidated list, including the platform items that predate this work and
+the defects found in shipped code, is in
+[OPEN-ITEMS-AT-v6.11.16.md](OPEN-ITEMS-AT-v6.11.16.md).
+
 ### Questions still unanswered — none of them guessed
 
 Q1 donor disclosure rule · Q3 programme default cycle length · Q4 official TB
