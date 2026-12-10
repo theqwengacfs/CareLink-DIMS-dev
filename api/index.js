@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.16' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.17' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -2546,9 +2546,39 @@ function stateReceiptRevision(currentRev, writeId) {
   return {unchangedSinceBase:Number.isSafeInteger(base) && base >= 0 && base === rev};
 }
 
+/* A malformed destructive-operation ledger must never be replaced by an empty
+   one, because that would silently disarm the delete-replay guard: a replayed
+   delete would then take a row written after it. Absent means "first use" and is
+   created; present-but-unreadable returns null, which callers must refuse on.
+   Ported from the closed-by-supersession branch behind PR #142, whose guard was
+   never carried across to this line. */
+function validDeleteTombstoneIdentity(collection, id) {
+  return typeof collection === 'string' && SAFE_COLLECTION.test(collection) && !FORBIDDEN_KEYS.has(collection) &&
+    typeof id === 'string' && Boolean(id) && id.length <= 240;
+}
+
+function validStateDeleteTombstones(rows) {
+  if (!Array.isArray(rows) || rows.length > STATE_DELETE_TOMBSTONE_MAX) return false;
+  const records = new Set();
+  return rows.every((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !validDeleteTombstoneIdentity(row.c, row.id) ||
+        typeof row.op !== 'string' || !STATE_WRITE_ID.test(row.op) ||
+        typeof row.actor !== 'string' || !row.actor || row.actor.length > 160 ||
+        typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at))) return false;
+    const key = deleteTombstoneKey(row.c, row.id);
+    if (records.has(key)) return false;
+    records.add(key);
+    return true;
+  });
+}
+
 function stateDeleteTombstones(db) {
-  if (!Array.isArray(db.stateDeleteTombstones)) db.stateDeleteTombstones = [];
-  return db.stateDeleteTombstones;
+  if (!Object.hasOwn(db, 'stateDeleteTombstones')) {
+    db.stateDeleteTombstones = [];
+    return db.stateDeleteTombstones;
+  }
+  return validStateDeleteTombstones(db.stateDeleteTombstones) ? db.stateDeleteTombstones : null;
 }
 
 function deleteTombstoneKey(collection, id) {
@@ -2561,7 +2591,9 @@ function deleteTombstoneKey(collection, id) {
    tombstone is never the one evicted. */
 function deleteTombstoneFor(db, collection, id) {
   const key = deleteTombstoneKey(collection, id);
-  const tombstones = stateDeleteTombstones(db);
+  /* A null ledger means "malformed, refuse elsewhere". Reading must not crash
+     here first: the refusal belongs at the request boundary with a code. */
+  const tombstones = stateDeleteTombstones(db) || [];
   for (let i = tombstones.length - 1; i >= 0; i -= 1) {
     const entry = tombstones[i];
     if (entry && deleteTombstoneKey(entry.c, entry.id) === key) return entry;
@@ -2571,7 +2603,7 @@ function deleteTombstoneFor(db, collection, id) {
 
 function recordDeleteTombstone(db, collection, id, opId, actor, at) {
   const key = deleteTombstoneKey(collection, id);
-  const tombstones = stateDeleteTombstones(db);
+  const tombstones = stateDeleteTombstones(db) || [];
   const existing = tombstones.findIndex((entry) => entry && deleteTombstoneKey(entry.c, entry.id) === key);
   const entry = { c: String(collection), id: String(id), op: opId || '', actor: actor || '', at: at || '' };
   if (existing >= 0) tombstones.splice(existing, 1);
@@ -4816,7 +4848,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.16',
+      version: '6.11.17',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -4901,7 +4933,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.16' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.17' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -6956,7 +6988,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.16' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.17' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -6995,6 +7027,16 @@ async function handleRequest(req, res) {
       }
     } else if (body.requireReceiptCoverage === true || body.requireUnchangedRevision !== undefined) {
       return sendJson(res, 400, {ok:false, code:'request_id_invalid', error:'Recovery requires a write identifier; no changes were applied.'});
+    }
+    /* A malformed destructive-operation ledger must be detected before the patch
+       loop, so a mixed batch cannot apply an earlier edit and only then discover
+       that its delete-replay guard was unavailable. Only a delete that carries a
+       write identifier needs the ledger; ordinary writes are unaffected. */
+    const idempotentDelete = Boolean(writeId && patches.some((p) => p && typeof p === 'object' && !Array.isArray(p) &&
+      p.del && validDeleteTombstoneIdentity(p.c, p.id)));
+    if (idempotentDelete && !stateDeleteTombstones(state.db)) {
+      return sendJson(res, 503, { ok:false, code:'state_delete_tombstones_invalid',
+        error:'Delete replay protection needs authorized review. No changes were applied.' });
     }
     if(body.reviewedHeld===true && (!writeId || body.requireUnchangedRevision!==receiptBaseRev || patches.length>100))
       return sendJson(res,400,{ok:false,code:'held_review_invalid',error:'A reviewed update requires a write identifier, the displayed revision and at most 100 changes.'});
