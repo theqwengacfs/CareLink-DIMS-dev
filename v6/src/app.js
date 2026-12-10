@@ -232,7 +232,20 @@ const SESSION = {
             : 'Ended because the host session expired'});
         DB.save();
       }
-    }catch(e){}
+    }catch(e){
+      /* A sign-out audit row that was never written is exactly what an auditor
+         needs to know about later, so it is not swallowed. The session still
+         ends — this runs inside sign-out and must never block it — but the
+         failure is recorded where the rest of the audit trail lives. */
+      try{
+        if(typeof console!=='undefined' && console.warn) console.warn('[CareLink] sign-out audit row was not written', e && e.message);
+        if(typeof AUDIT!=='undefined' && AUDIT.append){
+          AUDIT.append({actor:'system', action:'session.expiry_audit_failed', entity:'session',
+            entityId:(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.id) || 'unknown',
+            detail:'The sign-out audit row could not be written: '+((e && e.message) || 'unknown error')});
+        }
+      }catch(_e){}
+    }
     this.stop();
     closeAllModals(true);
     const box=$('#idleWarn'); if(box) box.remove();

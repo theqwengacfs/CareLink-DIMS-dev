@@ -37,9 +37,20 @@ const DONOR_FLOOR = 5;
 
 const donorCountable = n => Number.isSafeInteger(n) && n >= 0;
 
+/* The floor is a guarantee, not a parameter. Every gate below accepts a floor
+   so the caller can be explicit, but a floor weaker than DONOR_FLOOR is refused
+   and the constant is used instead. Without this, `donorSuppress(3, 1)` would
+   publish a count of three — and no current caller passes a floor only because
+   none happens to. A guarantee that holds by luck of the call site is not one. */
+function donorFloor(floor){
+  const n = Number(floor);
+  return Number.isFinite(n) && n >= DONOR_FLOOR ? Math.floor(n) : DONOR_FLOOR;
+}
+
 /* One cell. Returns a reason whenever it withholds, so a caller never has to
    invent wording and never renders a blank where an explanation belongs. */
-function donorSuppress(n, floor = DONOR_FLOOR){
+function donorSuppress(n, requestedFloor = DONOR_FLOOR){
+  const floor = donorFloor(requestedFloor);
   if(!donorCountable(n)){
     return { value:null, suppressed:true, reason:'This figure could not be counted, so it is not published.' };
   }
@@ -53,7 +64,8 @@ function donorSuppress(n, floor = DONOR_FLOOR){
 /* A whole breakdown. If any cell must be hidden the breakdown is withheld in
    full, because the visible cells plus the total would hand back the hidden one.
    Returns both the cells to render and whether the total may be published. */
-function donorPartition(cells, floor = DONOR_FLOOR){
+function donorPartition(cells, requestedFloor = DONOR_FLOOR){
+  const floor = donorFloor(requestedFloor);
   const rows = (cells || []).map(c => ({ ...c, ...donorSuppress(Number(c.value), floor) }));
   const hidden = rows.filter(r => r.suppressed);
   if(!hidden.length){
@@ -83,7 +95,8 @@ function donorPartition(cells, floor = DONOR_FLOOR){
    integer is suppressed with a reason rather than coerced, because
    Number(someArray) is NaN and NaN silently became "0 withdrawn" the first time
    this was written. */
-function donorReach({ total, active, discharged, withdrawn }, floor = DONOR_FLOOR){
+function donorReach({ total, active, discharged, withdrawn }, requestedFloor = DONOR_FLOOR){
+  const floor = donorFloor(requestedFloor);
   const cells = [
     { key:'withdrawn',  label:'Care withdrawn or ended',          value:withdrawn },
     { key:'active',     label:'Currently receiving care',          value:active },
@@ -132,15 +145,16 @@ function donorReach({ total, active, discharged, withdrawn }, floor = DONOR_FLOO
 
 /* Extra counts that stand alone (they are not implied by the reach figures).
    Each is suppressed independently; a suppressed one is shown as withheld. */
-function donorStandalone(label, n, floor = DONOR_FLOOR){
-  return { label, ...donorSuppress(Number(n), floor) };
+function donorStandalone(label, n, requestedFloor = DONOR_FLOOR){
+  return { label, ...donorSuppress(Number(n), requestedFloor) };
 }
 
 /* Support quantities are aggregates of items, not counts of people, so they do
    not describe a small group of individuals. They are still withheld when the
    number of people behind them is itself too small, because "3 bags to 2 people"
    names those two people. `supportRecipients` is that count. */
-function donorSupportPublishable(supportRecipients, floor = DONOR_FLOOR){
+function donorSupportPublishable(supportRecipients, requestedFloor = DONOR_FLOOR){
+  const floor = donorFloor(requestedFloor);
   const s = donorSuppress(Number(supportRecipients), floor);
   return s.suppressed
     ? { publishable:false, reason:'Withheld because the number of people receiving this support is too small to describe without identifying them.' }

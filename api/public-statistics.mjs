@@ -25,6 +25,26 @@ export const SUPPRESSION_FLOOR = 5;
 
 const okCount = (n) => Number.isSafeInteger(n) && n >= 0;
 
+/* The floor is a privacy guarantee, so a stored setting may raise it but never
+   lower it. Before this guard, `settings.publicStatistics.floor` was trusted as
+   written: a floor of 0, -1 or the string "0" disabled suppression entirely and
+   a released figure published a count of three people. A configuration value is
+   not a licence to disclose — the floor is a minimum, not a preference.
+
+   Anything unusable falls back to the constant and says so, rather than
+   silently publishing under a weaker rule. */
+export function resolveFloor(raw) {
+  const n = Number(raw);
+  if (raw === null || raw === undefined || raw === '' || !Number.isFinite(n)) {
+    return { floor: SUPPRESSION_FLOOR, rejected: false, raw: raw === undefined ? null : raw };
+  }
+  if (n < SUPPRESSION_FLOOR) {
+    return { floor: SUPPRESSION_FLOOR, rejected: true, raw };
+  }
+  /* A fractional floor would make "below the floor" depend on rounding. */
+  return { floor: Math.floor(n), rejected: false, raw };
+}
+
 export function suppressCell(n, floor = SUPPRESSION_FLOOR) {
   if (!okCount(n)) return { value: null, suppressed: true, reason: 'This figure could not be counted, so it is not published.' };
   if (n > 0 && n < floor) {
@@ -99,7 +119,8 @@ function figure(key, label, value, { releases, floor, basis }) {
 export function computePublicStatistics(state, { now = new Date().toISOString() } = {}) {
   const db = (state && state.db) || {};
   const patients = Array.isArray(db.patients) ? db.patients.filter((p) => p && typeof p === 'object') : [];
-  const floor = Number(state?.db?.settings?.publicStatistics?.floor || SUPPRESSION_FLOOR);
+  const floorSetting = resolveFloor(state?.db?.settings?.publicStatistics?.floor);
+  const floor = floorSetting.floor;
   const releases = (state && state.db && state.db.settings && state.db.settings.publicStatistics &&
     state.db.settings.publicStatistics.releases) || {};
   const basisFor = (release) => (release && release.basis) || 'Counted from the operational register.';
@@ -213,6 +234,14 @@ export function computePublicStatistics(state, { now = new Date().toISOString() 
       byCounty,
     },
     generatedAt: now,
+    floorPolicy: {
+      applied: floor,
+      minimum: SUPPRESSION_FLOOR,
+      storedSettingRejected: floorSetting.rejected,
+      note: floorSetting.rejected
+        ? `The stored suppression floor (${JSON.stringify(floorSetting.raw)}) is below the minimum of ${SUPPRESSION_FLOOR} people and was refused. Suppression ran at ${SUPPRESSION_FLOOR}.`
+        : `Suppression ran at ${floor} people; the minimum is ${SUPPRESSION_FLOOR}.`,
+    },
     figures,
     note: anyReleased
       ? 'Only figures a named reviewer released are shown; small cells and any breakdown that would expose one are withheld.'

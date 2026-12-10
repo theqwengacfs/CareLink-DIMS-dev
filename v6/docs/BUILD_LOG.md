@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.22 |
+| Application | CareLink DIMS v6.11.23 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2026-12-14 |
 | Database schema | 6 |
@@ -13,6 +13,85 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.23 — a floor that cannot be lowered, and a total that cannot be subtracted from
+
+Three defects, all found by attacking the running code rather than by reading a
+document that described it. The progression matters: the first two were found
+because the earlier donor work taught me what to look for, and the third because
+I checked whether the *other* surface with the same shape had been missed.
+
+### 1. A stored setting could disable suppression entirely
+
+`api/public-statistics.mjs` read its floor straight from
+`settings.publicStatistics.floor` and handed it to the rules:
+
+```js
+const floor = Number(state?.db?.settings?.publicStatistics?.floor || SUPPRESSION_FLOOR);
+```
+
+So a stored value of `0`, `-1`, or the string `"0"` turned suppression off, and a
+figure **released by a named reviewer** published a count of **three people**.
+Nothing in the code was wrong in the ordinary sense — every rule was correct
+given the floor it was handed. The floor was the hole.
+
+The floor is now a minimum, not a preference. A stored value may raise it (a
+programme that wants ten-person cells gets ten) but never lower it; anything
+unreadable falls back to five; and the response states which value it refused
+and what it actually ran at, so the refusal is visible rather than absorbed.
+
+The client gate in `donor_gate.js` had the same shape. It was safe only because
+no current caller passes a floor — a guarantee held up by the accident of its
+call sites. It now normalises the floor for the same reason.
+
+### 2. The review screen could be subtracted from itself
+
+The internal public-health screen shows three condition categories, each
+suppressed below five, and warned that suppression "does not guarantee
+confidentiality". That warning was true and did nothing.
+
+A clinician scoped to 40 patients, shown categories of 12 and 13, learns that at
+least 15 carry neither — a figure nobody released, produced by two correctly
+suppressed cells. The donor report and the public-statistics page were each fixed
+for this exact class. This surface had the warning but not the rule.
+
+The same correction is now applied: the scoped total is withheld when two or more
+categories carry a number. One numeric category beside bands and zeros is left
+alone, because a band cannot be subtracted from — over-suppressing would turn an
+internal review screen into an empty page, which is its own failure.
+
+**A note on getting it wrong first.** My first version withheld the total
+whenever two or more categories were *visible*, including bands and zeros. That
+over-suppressed the single-category case, where nothing can be recovered. The
+suite pins both directions so a later "tighten privacy" change cannot quietly
+empty the screen.
+
+I also deleted the original warning sentence while rewriting the paragraph, and
+the existing clinical suite caught it. The sentence was honest and is restored
+verbatim: a rule being added does not make an honest caveat untrue.
+
+### 3. The printable condition summary had the same shape
+
+`COND.aggregate()` returned `total: patients.length` beside sixteen numeric
+category rows, and backs the printable Condition Summary. Identical subtrahend,
+identical recovery. Now guarded by the same rule with a stated reason.
+
+### 4. A sign-out whose audit row failed was silent
+
+`SESSION.expire()` ends the session and writes `session.expired` to the audit
+trail inside one `try{...}catch(e){}`. A full or blocked store meant **no audit
+row and no evidence that one was attempted** — the one failure an auditor most
+needs to know about. The session still ends (this must never block sign-out), but
+the failure is now recorded as `session.expiry_audit_failed` with the error.
+
+### Verification
+
+- `v6130-suppression-floor-cannot-be-weakened.js` — 54 checks
+- `v6131-public-health-reach-differencing.js` — 34 checks
+- Both **proven load-bearing**: reverting the fix produces 20 and 7 failures
+  respectively. A test that passes without the fix proves nothing.
+- `npm run test:all` EXIT=0, zero failures
+- `clinical-ui` 31 policy groups, unchanged
 
 ## v6.11.22 — one system, one deployment, and the open work inside it
 
