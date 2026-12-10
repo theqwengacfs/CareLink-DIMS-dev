@@ -90,6 +90,15 @@ const DQ6 = {
         .forEach(t=>{ if(t.receipt!==true) push('warn','receipt-missing',`${t.no||t.id} has no recorded receipt attestation; supporting evidence requires independent review`,'transaction',t.id); });
     }
 
+    /* Condition-specific completeness rules live in dq6_rules.js so they can be
+       read, tested and extended without touching the scanner. They are added
+       here rather than in a second page: one list of findings is the only way a
+       waiver, an export and a count can be guaranteed to agree. */
+    if(typeof DQ_RULES!=='undefined'){
+      for(const f of DQ_RULES.scan(user)){
+        out.push({ ...f, crossCondition: f.condition || '' });
+      }
+    }
     out.push(...this.crossAccountFindings(user));
     const rank = l => this.LEVELS[l].rank;
     return out.sort((a,b)=>rank(a.level)-rank(b.level) || a.text.localeCompare(b.text));
@@ -233,6 +242,15 @@ function renderDataQuality(user){
   + `<div class="row" style="gap:8px;margin:16px 0;flex-wrap:wrap">
       ${tabBtn('all','All findings', open.length)}${tabBtn('block','Blocking', c.block)}${tabBtn('warn','Warnings', c.warn)}${tabBtn('info','Advisory', c.info)}
     </div>`
+  + (typeof DQ_RULES!=='undefined' ? card('Completeness rules and their basis',
+      `<p class="small muted">Every finding above names the rule that produced it. These are the rules, in full, so a person can dispute a rule rather than only a verdict.</p>`
+      + table([
+        { label:'Rule', render:r=>`<span class="mono xs">${esc(r.rule)}</span>` },
+        { label:'Field', render:r=>`<b class="small">${esc(r.label)}</b>` },
+        { label:'Applies to', render:r=>`<span class="small">${esc(r.applies)}</span>` },
+        { label:'Why it is required', render:r=>`<span class="xs">${esc(r.why)}</span>` }
+      ], DQ_RULES.catalogue()),
+      { sub:(typeof DQ_RULES!=='undefined'?DQ_RULES.checkedSentence(user):'')+' A gap is a finding on the record; it is not a score of the person who holds it.' }) : '')
   + card('What is being found', table([
       { label:'Finding type', render:r=>ruleBtn(r.rule)+(rule===r.rule?' <span class="badge b-neutral nodot">filtering</span>':'') },
       { label:'Level', render:r=>badge(DQ6.LEVELS[r.level].label, DQ6.LEVELS[r.level].cls, false) },
@@ -246,6 +264,16 @@ function renderDataQuality(user){
       { label:'Record', render:i=>i.entity==='patient'
           ? `<button class="btn btn-xs btn-ghost" data-act="dq-open" data-id="${i.entityId}">Open record</button>`
           : `<span class="xs muted">${esc(i.entity)}</span>` },
+      /* W10 — attribution. The account named by the record, and why that
+         account, so a reader can check the reasoning instead of taking a name
+         on trust. This is a data-quality owner, not a performance score. */
+      { label:'Should have captured it', render:i=>{
+          if(!i.owner && !i.ownerBasis) return '<span class="xs muted">—</span>';
+          const who = i.owner ? esc(String(userName(i.owner)||i.owner).replace(/^Demo - /,'')) : '<span class="xs muted">unattributed</span>';
+          return `<div class="small">${who}</div><div class="xs muted">${esc(i.ownerBasis||'')}</div>`;
+        } },
+      { label:'Rule & basis', render:i=>`<div class="xs mono">${esc(i.rule)}</div>
+          ${i.why?`<div class="xs muted">${esc(i.why)}</div>`:''}` },
       { label:'Decision', render:i=>{
           if(i.level==='block') return `<span class="xs muted">Correct the record</span>`;
           return canWaive ? `<button class="btn btn-xs btn-ghost" data-act="dq-waive-form" data-key="${esc(i.key)}">Waive…</button>` : `<span class="xs muted">${DQ6.hosted()?'Waivers unavailable':'dq.manage required'}</span>`;
@@ -275,7 +303,17 @@ function ruleLabel(rule){
     'duplicate-national-id':'Duplicate national ID',
     'request-no-report':'Service closed without a report',
     'visit-after-discharge':'Visit after discharge',
-    'receipt-missing':'Receipt attestation not recorded'
+    'receipt-missing':'Receipt attestation not recorded',
+    'core-area':'No ministry area',
+    'core-caregiver':'No caregiver assigned',
+    'core-sex':'Sex not recorded',
+    'core-enrolment-date':'No enrolment date',
+    'cond-hiv-status':'Missing HIV status (infectious case)',
+    'cond-tb-screen':'Missing TB screen (infectious case)',
+    'cond-cancer-type':'Missing cancer type (oncology case)',
+    'cond-weight':'Missing weight (nutrition case)',
+    'cond-muac':'Missing MUAC (nutrition case)',
+    'cond-adherence':'Adherence not recorded (chronic case)'
   })[rule] || rule;
 }
 

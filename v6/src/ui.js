@@ -11,6 +11,7 @@ const ICONS = {
   route:'M6 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0h-6a4 4 0 0 0-4 4v2',
   receipt:'M6 2h12a1 1 0 0 1 1 1v18l-3-2-2 2-2-2-2 2-2-2-3 2V3a1 1 0 0 1 1-1Zm3 6h6M9 12h6m-6 4h3',
   file:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm0 0v6h6M9 13h6m-6 4h4',
+  folder:'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
   link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1',
   archive:'M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M2 3h20v5H2zM10 12h4',
   target:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0-4a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z',
@@ -133,6 +134,7 @@ function navModel(user){
       { id:'attention', label:'Requiring attention', icon:'alert', show:isFieldOrClinical && user.roleId!=='me' && user.roleId!=='chief', count:s.openConcerns, tone:'crit' },
       { id:'dualcheck', label:'Admin / Intl Co-Work Lock', icon:'shield', show:showDualCheck },
       { id:'messages', label:'Messages & chat', icon:'send', show:canMsg },
+      { id:'mail', label:'Inbox & mail', icon:'send', show:canMsg },
       { id:'drafts', label:'Workspace drafts', icon:'file', show:!((role.scope||{}).readOnly), count:typeof WORKSPACE_DRAFTS!=='undefined'?WORKSPACE_DRAFTS.countFor(user):0 },
       { id:'calendar', label:'Calendar', icon:'calendar', show:true },
       { id:'leave', label:'Leave & off-days', icon:'calendar', show:!isStaffOps && !isExternal },
@@ -169,11 +171,13 @@ function navModel(user){
       { id:'intlmedical', label:'120+ day PDCA & intl review', icon:'pulse', show:has('intl.medical') },
       { id:'pharmacy', label:'Pharmacy', icon:'package', show:has('pharmacy.view') },
       { id:'tbcare', label:'TB dispensing control', icon:'shieldcheck', show:has('tb.view') },
-      { id:'careplans', label:'Care plans', icon:'clipboard', show:has('careplan.view') }
+      { id:'careplans', label:'Care plans', icon:'clipboard', show:has('careplan.view') },
+      { id:'reviewqueue', label:'Clinical review queue', icon:'clipboard', show:has('pdca.review')||has('clinical.mcm')||has('intl.medical')||has('pdca.create') }
     ]},
     { label:'Hospital operations', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review'), items:[
       { id:'requests', label:'Hospital requests', icon:'hospital' },
       { id:'liaison', label:'Focal person assignments', icon:'route', show:has('hosp.visit.record') },
+      { id:'appointments', label:'Clinic appointments (TCA)', icon:'calendar', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.visit.record')||has('hosp.request.assign')||has('patient.list') },
       { id:'recon', label:'Receipt reconciliation', icon:'receipt', show:has('hosp.receipt.review') },
       { id:'urgent', label:'Urgent cases vs budget', icon:'alert', show:has('urgent.view')&&(has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review')||has('finance.view')||has('procurement.view')||has('audit.view')) }
     ]},
@@ -189,7 +193,8 @@ function navModel(user){
         show:has('report.targets.view')||has('report.targets.manage')||(typeof ACCESS!=='undefined' && ACCESS.targetLevels(user).length>0) },
       { id:'conditions', label:'Condition register', icon:'clipboard', show:has('condition.aggregate')||has('condition.sensitive') },
       { id:'donor', label:'Donor summary', icon:'heart', show:has('report.executive')||has('report.patient_figures')||has('media.publish') },
-      { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') }
+      { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') },
+      { id:'performance', label:'Performance index — where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
     ]},
     { label:'Finance & procurement', show:has('finance.view')||has('procurement.view')||has('admin.ops'), items:[
       { id:'adminops', label:'Admin ops & 9th statutory', icon:'calendar', show:has('admin.ops')||has('finance.view') },
@@ -286,8 +291,8 @@ function navModel(user){
     visitplan:['visit.create','pdca.create'], forms:['form.view'], pdca:['pdca.create','pdca.review'],
     households:['household.view'], repeat:['pmi.check'], cccdesk:['ccc.desk'], govdashboard:['gov.oversight'],
     teams:['team.view'], clinicalmcm:['clinical.mcm'], intlmedical:['intl.medical'], pharmacy:['pharmacy.view'],
-    tbcare:['tb.view'], careplans:['careplan.view'], requests:['hosp.request.create','hosp.request.review'],
-    liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], urgent:['urgent.view'], care:['care.view'],
+    tbcare:['tb.view'], careplans:['careplan.view'], reviewqueue:['pdca.review','clinical.mcm','pdca.create'], mail:['message.use'], performance:['report.executive','report.departmental','clinical.mcm','cost.view'], requests:['hosp.request.create','hosp.request.review'],
+    liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], appointments:['hosp.request.create','hosp.request.review','hosp.visit.record','patient.list'], urgent:['urgent.view'], care:['care.view'],
     'care-incidents':['care.incident'], reports:['report.patient_days','report.patient_figures','report.expenditure','report.executive','report.departmental'],
     referral:['report.referral'], archive:['report.executive','report.patient_figures'], targets:['report.targets.view','report.targets.manage'],
     conditions:['condition.aggregate','condition.sensitive'], donor:['report.executive','media.publish'], analytics:['report.patient_figures','report.executive'],

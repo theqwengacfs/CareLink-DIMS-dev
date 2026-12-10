@@ -681,7 +681,28 @@ function renderLogin6(){
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
           const canResume = Boolean(LOGIN6.recovery && LOGIN6.recovery.canResume);
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${canResume ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-resume-held">${ic('lock',12)} Sign in and check held work</button>` : ''}${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
+          /* Held work gets a panel that states the facts a person needs to act:
+             whose work it is, how much, and the two honest options. The old
+             page said "contact an authorized administrator" — an instruction
+             nobody can follow from a locked sign-in screen. */
+          const held = LOGIN6.recovery;
+          const heldPanel = held ? (() => {
+            const n = Number(held.held) || 0;
+            const who = held.owner ? esc(held.owner) : 'this account';
+            const when = held.at ? new Date(held.at) : null;
+            const whenText = when && !isNaN(when) ? when.toLocaleString() : '';
+            return `<div class="lg6-held" data-login-held>
+              <div class="lg6-held-h">${ic('lock',15)}<b>Sign-in paused by work in this browser</b></div>
+              <p>${n > 0 ? `<b>${n} unsent ${n === 1 ? 'change' : 'changes'}</b>` : 'Unsent changes'} entered as <b>${who}</b>${whenText ? ` at ${esc(whenText)}` : ''} have not been confirmed on the shared source.</p>
+              <p class="lg6-held-q">Signing in again checks them against your records. Nothing is sent, replaced or discarded until you confirm the account and review the comparison.</p>
+              <div class="lg6-held-actions">
+                ${held.canResume ? `<button class="btn btn-sm btn-primary" type="button" data-act="login-resume-held">${ic('lock',13)} Sign in and check the held work</button>` : `<span class="xs">This work can only be checked by ${who}.</span>`}
+                <button class="btn btn-sm btn-ghost" type="button" data-act="login-stay-open">Keep this tab open</button>
+              </div>
+              <p class="xs lg6-held-foot">Do not clear this site's data or reload until the check has run.</p>
+            </div>`;
+          })() : '';
+          return (heldPanel || '') + `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${canResume ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-resume-held">${ic('lock',12)} Sign in and check held work</button>` : ''}${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
         ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
@@ -1025,6 +1046,9 @@ Object.assign(ACTIONS, {
   'login-conflict-dismiss': () => { LOGIN6.conflict = null; LOGIN6.error = ''; render(); },
   /* Legacy handover controls cannot replace another person's pending page. */
   'login-handover': () => toast('Sign-in paused', 'The owner must check this page before another account uses it.', 'warn'),
+  /* The one safe action on a paused sign-in: acknowledge and leave everything
+     exactly as it is. It must not reload, clear, or retry. */
+  'login-stay-open': () => toast('Nothing was changed','This tab and its held work are untouched. Sign in with the same account when you are ready to check it.','ok'),
   'login-handover-cancel': () => { LOGIN6.handover = null; LOGIN6.handoverFlag = false; render(); },
   'login-handover-confirm': () => { LOGIN6.handover = null; LOGIN6.handoverFlag = false; toast('Sign-in paused', 'The earlier work was not discarded.', 'warn'); },
   /* Sign in with the same credentials, carrying only the held-work flag. The
@@ -1341,9 +1365,12 @@ Object.assign(FORMS, {
         LOGIN6.conflict = null;
         /* Held work that can cross a sign-in gets a button, not a shrug: the
            box is kept either way and is checked as soon as the session exists. */
+        /* `at` lets the paused panel say WHEN the work was entered. Without it
+           the person cannot tell whether this is today's work or last week's. */
         LOGIN6.recovery = res.code==='work_recovery_required'
           ? { username, password, canResume: Boolean(res.canResume), canHandover: Boolean(res.canHandover),
-              owner: res.owner || '', held: Number(res.held) || 0 } : null;
+              owner: res.owner || '', held: Number(res.held) || 0,
+              at: (() => { try { return SYNC && SYNC.heldOutbox && SYNC.heldAt ? SYNC.heldAt() : ''; } catch(_e){ return ''; } })() } : null;
         render();
       }
     }catch(e){

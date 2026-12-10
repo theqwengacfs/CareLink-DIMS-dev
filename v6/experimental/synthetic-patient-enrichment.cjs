@@ -24,7 +24,13 @@ function scenarioFor(p,age){
 function enrichFreshSyntheticEstate(db,anchor){
   const day=R.programDate(anchor);
   if(!day || !db?.meta?.synthetic || db.meta.realPatientData!==false || !Array.isArray(db.patients) || !db.patients.length || db.patients.some(p=>!p.synthetic||!p.demo)) throw Error('A fresh explicitly synthetic estate and valid anchor are required.');
-  if(W.OWNED.some(k=>(db[k]||[]).length) || db.meta.syntheticClinicalFixtureVersion) throw Error('Refusing to modify an existing clinical workspace.');
+  /* A row explicitly labelled demo:true is a synthetic fixture shipped with the
+     demo dataset, not evidence of care. The guard exists to refuse a workspace
+     that already holds clinical records, so it counts only rows that are not
+     marked as fixtures — otherwise seeding the demo admission register would
+     make every fresh demo estate permanently unenrichable. */
+  const evidenceRows = k => (db[k]||[]).filter(r=>!(r && r.demo===true));
+  if(W.OWNED.some(k=>evidenceRows(k).length) || db.meta.syntheticClinicalFixtureVersion) throw Error('Refusing to modify an existing clinical workspace.');
   const users=new Map((db.users||[]).map(u=>[u.id,u]));
   const patientsById=new Map(db.patients.map(p=>[p.id,p]));
   if(patientsById.size!==db.patients.length) throw Error('Duplicate synthetic patient IDs.');

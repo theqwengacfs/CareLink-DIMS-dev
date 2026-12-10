@@ -202,7 +202,7 @@ const DB = {
         landingTheme:'clinic', consoleTheme:'foundation', workspaceTheme:'foundation', uiEpoch:691,
         sync:{ mode:'auto', live:true, liveMs:500 }
       },
-      careCycles:[], careReferrals:[], careEvidence:[], programAdmissions:[], careReviews:[], careReviewRevisions:[], intlPdcaDossiers:[],
+      careCycles:[], careReferrals:[], careEvidence:[], programAdmissions:[], careNotes:[], reviewQueueReleases:[], careReviews:[], careReviewRevisions:[], intlPdcaDossiers:[],
       users:[], roles:[], patients:[], visits:[], pdcas:[], pdcaDiscussions:[], requests:[], transactions:[],
       documents:[], supportIssues:[], encounters:[], concerns:[], referralEntities:[],
       budgets:[], targets:[], employees:[], leaveRequests:[], welfareActs:[], contributions:[],

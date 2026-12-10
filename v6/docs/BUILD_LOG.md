@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.10 |
+| Application | CareLink DIMS v6.11.16 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-09 |
+| Build date | 2026-12-11 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,516 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.16 — batch 6: a mark is a mark, and an index is not a vault
+
+W15 and W14 were both recorded as blocked on Q6 — where the signed assessment
+and its attachments are stored. That turned out to be half true, and the half
+that was false mattered.
+
+A signature record is small. It is a statement that somebody made a mark, how
+the mark was made, on what record, in which session. It lives in the workspace
+document next to the assessment it belongs to and needs no object store at all.
+So W15 was not blocked on Q6; it was blocked on nothing, and should have been
+built two batches ago.
+
+`signature_gate.js` gives an assessment exactly three states — `signed`,
+`draft`, `unsignable` — and one pipeline question, `deliberable()`. An unsigned
+assessment is a draft, and a draft is not deliberated. The refusal returns a
+sentence explaining that, because a pipeline downstream of `false` will render
+a blank where a reason belongs.
+
+The gate records **how** the mark was made: stylus, finger on a touch screen, or
+a typed name. It copies the ink record's `method` verbatim rather than
+re-deriving it, so the record cannot drift from the thing it describes. A typed
+name is accepted as `typed:true` and is described on the page as *evidence that a
+paper form was signed* — **not itself a signature**. That distinction comes
+straight from `ink.js`, which already refused to present a typed name as a
+signature; the gate inherits the refusal rather than relaxing it.
+
+Prompt 21 asks for AI signature recognition. This does not do that, and the
+module says so in the record it writes: `verification:'unverified'`,
+`comparedWith:null`, `recognition:'not attempted — …'`. The software does not
+know what a person's handwriting looks like, so it cannot say whether two marks
+match, and a confidence score would be a number invented to look like evidence.
+Verification, where it happens, is a separate named act by a second person.
+
+Refusals: a signature presented against another patient's record is refused
+(`signature_patient_mismatch`) and nothing is recorded; an untouched pad is
+refused (`signature_empty`) rather than stored as an empty signature; a stale
+session capture is refused (`signature_capture`); a signature with no record to
+attach to is refused (`signature_record`). Re-signing adds a row and names the
+mark it replaces — no signature is ever overwritten, because overwriting a
+signature is editing history.
+
+W14 is where Q6 actually landed, and it has now been answered by the
+installation rather than by a decision. The Vercel project carries `KV_URL`,
+`KV_REST_API_*` and `REDIS_URL`. There is no private blob store and no malware
+scanning service. A bundle that implied either would be describing a different
+system, so `assessment_bundle.js` builds an **index by reference**: six sections
+— photographs, identification, signed form, clinical notes, medication,
+prescription notes — each `present`, `absent` or `unreadable`, each item a
+`ref` plus a metadata hash, never a copy of the file.
+
+Every section says why it is empty. That is not decoration: before a
+deliberation, "absent" with no reason is indistinguishable from a bug. The
+first run of the suite caught two sections that returned `absent` with a blank
+reason, and the module was fixed rather than the assertion.
+
+The panel states on every render that the bundle is **not a backup**, does not
+hold copies of anything, and cannot restore. The index hash is FNV-1a over the
+listing: it detects that the listing changed, and the page says it does **not**
+prove the underlying file exists tomorrow. Scope is the reader's own — a patient
+outside it is refused with `bundle_scope`.
+
+**A defect found after the first commit, and fixed.** The identification section
+reported "absent — no ID-card or clinic-card copy is attached" for patients whose
+`ccc_card` was in fact on file. The section filter read
+`classification || type || kind`, which stops at the first truthy value; a card
+classified `hospital` never had its own `kind` consulted. An index that says a
+document is missing when it is present is worse than no index, so the filter now
+joins every field that could name a document, and the suite checks coverage
+across forty patients rather than one convenient record: **60 of 60** patients
+holding a card now show it. Batch 6 suite went from 74 to **77 checks**.
+
+`npm run test:all` → **EXIT=0**; batch 6 suite **77 checks**, of which the
+majority are refusals. Bundle 5764.0 KB. Version audit 16/16 on v6.11.16.
+
+W12 was examined again this batch and found **already satisfied**:
+`CARE_RULES.classify` returns `repeat` at exactly twelve months inclusive,
+`returning` at one day past, and clamps a 29-February anniversary to 28
+February. `renderRepeatCheck` in `pmi.js` already renders it. The only part of
+W12 still open is the *programme default* length, which is Q3 — a decision, not
+code. It is recorded here as satisfied rather than rebuilt.
+
+## v6.11.15 — batch 5: how far along, and how that is known
+
+Portion 2 closes properly here. W8 was the last item held in it, waiting on
+Q4 — TB regimen lengths and the programme cycle length. Q4 is still unanswered,
+and this batch does not answer it by picking the textbook figure. Both bars are
+built to *read* a length rather than *assume* one, which is the only defensible
+choice while the programme has not stated its protocols.
+
+### W8 — a bar carries its own denominator, or it is not drawn
+
+A progress bar is the most confident thing on a page: a filled green line reads
+as success even when it is measuring the wrong thing. So the rules are strict.
+
+- **No protocol length is encoded.** No 180 days, no six months, no four. The
+  TB length is `tbTreatmentStartedAt` → `tbExpectedCompletionAt`, the two dates
+  the prescriber recorded. The cycle length is `plannedDays`, the estimate the
+  case manager wrote and signed. Both are labelled as such on the bar.
+- **A missing date means no bar.** Not a half bar, not a bar at an assumed
+  regimen: a stated reason naming which date is missing, plus the sentence
+  explaining why no length is substituted. The absence is styled deliberately
+  (`.prog-absent`), so it reads as a decision rather than a rendering fault.
+- **Overdue is a day count, not a rounding.** A passed completion date marks the
+  bar overdue, clamps at 100% so the bar stays readable, and states how many
+  days late it is. Capping at 100 without the count would let "arrived" and
+  "should have arrived three months ago" look identical.
+- **Interrupted is not nearly-done.** A regimen recorded as interrupted reads
+  "Interrupted", not 94%.
+
+The estimator fixes a class of related dishonesty: **coverage**. The index now
+carries a panel counting how many people in scope can be measured at all, how
+many cannot, and why. A dashboard showing twelve bars drawn from a cohort of
+three hundred is not lying about the twelve; it is lying by omission about the
+two hundred and eighty-eight.
+
+On the seeded estate: TB bars are computable for all 38 records in a caregiver's
+scope (13 overdue), cycle bars for all 284 (56 past their plan, 50 closed).
+
+### W9 — the issued set is derived, not invented
+
+Q5 (the confirmed home-visit medicine list beyond Septrin and Pyridoxine) is
+also unanswered. Inventing the list would have been easy and wrong: a flag that
+appears for a medicine nobody supplies teaches people to ignore flags.
+
+So the catalogue is **read from what the workspace already records**, and each
+entry prints its source:
+
+| Entry | Derived from |
+|---|---|
+| Septrin | the printed visit form's "Septrin" field |
+| Pyridoxine (B6) | the standard cost table's PYR10 / PYR14 / PYR30 |
+| TB medication | the printed visit form's TB medicine field |
+| ARVs | the form's ARV list and the cost table's ARV refill |
+| Wound dressings, saline | the form's wound-care fields |
+
+Nothing outside those six is included, and the panel says so in words. An
+entry that turns out to be unbacked is reported as unbacked rather than used.
+
+Recording hangs off a **real visit**: an issue against a visit that is not in
+the register is refused, because a medicine handed over on a day the foundation
+has no visit for is exactly the record that cannot be defended later. Rows are
+attributed, additive, one per item per visit, and there is no edit path — a
+correction is a new row naming what it corrects. A flag is raised only where
+there is evidence (a recorded row, or a positive printed-form answer); the
+panel states that a blank is a fact about the record, not about the care.
+
+### Verification
+
+`npm run test:all` **EXIT=0**; `v6119-progress-and-visit-materials.js`
+**84 checks**, roughly two thirds refusals; version audit 16/16 at 6.11.15;
+bundle rebuilt.
+
+## v6.11.14 — batch 4: where the work waits, an honest forecast, mail
+
+Portion 2 closes here. W6 was held because it needed W10's data completeness;
+batch 3 delivered that, so the director's index can now be built on a real
+scanner instead of a second one. Portion 6 (W17) and portion 5 (W16) are single
+items and independent of the clinical chain, so the three travel together.
+
+They share one rule, which is why they are one batch: **a figure that cannot be
+computed is absent with its reason, never a zero.** An empty register is not a
+good month. An unprojectable line is not on budget. A message with no visible
+recipients is not confidential — it is broken.
+
+### W6 — performance index, built so it cannot score a person
+
+The prompt asked for efficiency, timeliness and completion "per team and per
+ministry area". Built literally that is a staff scoreboard, and a scoreboard
+against a thin register punishes everyone at once. So the index measures
+queues, records and steps instead, and three properties are enforced rather
+than promised:
+
+- **No per-person field exists.** No account id appears anywhere in the output,
+  and the suite asserts that against every user in the database.
+- **No combined score exists.** The area table carries a literal
+  "not computed, by design" column, because adding a queue age to a cycle count
+  would produce a number nobody could defend in a meeting.
+- **An unavailable figure is null with its reason**, never zero. A zero reads as
+  "all clear", which is the opposite of "the register cannot answer this".
+
+`scoringViolations()` walks the payload for forbidden keys and the test plants a
+score to prove the checker works. Capture findings are read from `DQ_RULES`
+rather than recomputed — one definition of a gap.
+
+### W17 — budget projection that refuses when it cannot be defended
+
+`special_budgets.js` deliberately does not forecast; that is right for a ledger
+and useless in week three of a month. The projection composes from the county
+administrator's own `budgets` register, sums spend from the same transaction
+records the ledger uses, and refuses in three cases: fewer than three elapsed
+days, no registered amount for the line, or a period that has not started.
+Every projection states its elapsed days, its daily rate, its month length and
+how much is left to spend per remaining day. The one-way / two-way transport
+distinction is a declared reading with a warning when the wrong declaration
+would overstate.
+
+The suite caught one real defect here: a reader with no finance capability was
+being handed an **empty** projection, which reads as a county that has
+registered nothing. It is now a capability refusal.
+
+### W16 — mail, where a blind copy stays blind
+
+`bcc` is stored apart from `to` and `cc` and filtered on every read, because if a
+blind recipient is in the stored `to` list then any CC can reveal them. A CC
+recipient sees "1 recipient is hidden from you" rather than a silently trimmed
+list; a blind recipient sees only themselves; nobody unaddressed sees the
+message at all, **including an administrator**, since administering mail is not
+reading it. The visible recipient list is computed before send. Attachments are
+references, opened through the document store's own patient scoping — a pointer
+is not a permission.
+
+The suite caught a second real defect: an address on two lists was dropped from
+both and reported twice. Resolution is now decided once per address, most
+hidden list wins, with the override reported.
+
+### Verification
+
+`npm run test:all` **EXIT=0**; `v6118-index-budget-and-mail.js` **98 checks**;
+version audit 16/16 at 6.11.14; bundle rebuilt.
+
+Also seeded: November 2026 budget lines for both counties, labelled
+`synthetic:true`, because the current-month register held nothing and the
+projection had nothing to compose against. October keeps its single closed
+version.
+
+## v6.11.13 — batch 3: completeness, caregiver notes, review queue
+
+Verification at close of work: `npm run test:all` **EXIT=0** across every suite,
+`node tools/audit-version.cjs` 16/16, bundle rebuilt at 5642.1 KB.
+
+Three integration faults surfaced only under the full suite, and each is recorded
+because it is a class of mistake, not a typo:
+
+1. **Fixtures in a guarded collection.** The three synthetic `careReviews` rows
+   were labelled `fixture:true` but not `demo:true`, so seeding the estate tripped
+   `synthetic-patient-enrichment.cjs` — "Refusing to modify an existing clinical
+   workspace". Anything synthetic that lands in a collection the enrichment pass
+   treats as evidence of care must carry both markers.
+2. **An emitted control without a handler.** The queue's primary button emitted
+   `mcm-review`, which nothing handled. It now routes into `CARE_REVIEW.openReport`
+   — the same report modal the report list opens — so there is one review path,
+   not a second one with its own rules.
+3. **A new clinical nav group without bespoke labels.** `chief` and `homestay`
+   fell back to the generic `·` label. Both now read as review-queue oversight in
+   their own domain language.
+
+`v6/test/quality-integrity.js` was narrowed, not weakened: it now asserts that the
+receipt waiver cannot hide the `receipt-missing` finding specifically, because the
+stub record legitimately attracts the new completeness rules (no area, no sex) and
+the assertion's intent was always about the receipt.
+
+
+The three items in portion 3 that did not need an answer from the field. W9
+(home-visit medicines) and W12 (repeat vs returning) are held: W9 needs the
+confirmed medicine list in Q5, and W12's rule already exists in
+`CARE_RULES.classify` but the policy boundary in Q3 is unsigned — building the
+classification without the policy would fix a number nobody agreed to.
+
+### W10 · data completeness — a finding, not a score
+
+> *"…gaps logged as a failure or inefficiency on that responsible account."*
+
+Built literally, that sentence turns a missing phone number into a disciplinary
+record, and within a month nobody trusts the completeness report. What ships is
+a **data-quality finding**:
+
+* **what** is missing, on which record, with the rule that produced it;
+* **which account should have captured it** — taken from the record itself (the
+  account named on the clinical assessment, the account that enrolled the
+  record, the assigned caregiver) and never from a role table;
+* **why that account**, shown next to the name so the attribution can be
+  disputed rather than merely resented;
+* **why the field is required**, so a reader can argue with the rule instead of
+  the verdict.
+
+Three construction rules keep it from crying wolf:
+
+1. **A condition rule applies only when the condition is recorded.** A patient
+   with no TB diagnosis is never asked for a TB completion date. Twenty
+   infectious cases in the demo estate produced forty findings only because
+   those fields were genuinely empty; the four rules that do not apply produced
+   nothing.
+2. **A pipeline record is not asked for an enrolment date.** A record still in
+   assessment has not been enrolled; flagging it would be a finding about the
+   future.
+3. **When the record names nobody, the finding says "unattributed".** It never
+   blames the reader's role.
+
+Incompleteness is never `block`. The existing blocking rules — missing intake,
+inverted dates, duplicate identifiers — are untouched.
+
+A scan that finds nothing says **how many rules were applied to how many
+records**, and explicitly does not claim completeness on that basis.
+
+The rules live in `dq6_rules.js` and are folded into the existing `DQ6` scan, so
+one list of findings keeps the page, the waivers, the counts and the CSV export
+in agreement. The data-quality page gained a catalogue of every rule and its
+basis, so the method is auditable rather than implied.
+
+### W11 · caregiver notes on the ministry-area register
+
+A caregiver sees what no form asks for: the grandmother who stopped cooking, the
+road that floods, the neighbour willing to escort. That observation now has a
+home beside the patient.
+
+* **attributed** to the account that wrote it, with a time;
+* **filed per cycle**, so next cycle's team does not inherit last cycle's
+  circumstances as though they were current;
+* **immutable** — there is no edit path. A correction is a second note that
+  names what it corrects, because a note that silently changes is worthless as
+  evidence of what someone saw;
+* **scoped** through the same patient check as the record: a caregiver outside
+  the area cannot read another area's notes;
+* **an observation, not a decision** — it cannot change a status, close a
+  review or discharge anyone.
+
+The register gained a note column and a filter (any note, or one kind), and
+safeguarding notes are listed together in their own lane, because one that is
+only visible by opening a patient record is not a safeguard.
+
+### W13 · review queue ordered by submission
+
+The unfairness this fixes looks like efficiency: with twenty reports waiting,
+the natural move is to open the easiest one, and the report submitted first then
+waits longest.
+
+* ordered by **submission time, oldest first**;
+* **only the head is actionable** — the action buttons render for it alone;
+* everything behind it is **visible with its position and its age**, so nothing
+  is hidden;
+* the head may be **released with a stated reason**, which is recorded against
+  it — a safety valve, not a shortcut. A release does not remove the head or
+  promote the next report; it keeps its place and its age.
+
+Two honest exceptions are stated on the page rather than hidden: a report sent
+back for correction is not re-queued at the back (the person asked to correct it
+goes to the front of the work), and a safeguarding note is surfaced separately
+without ever making a report actionable or moving anyone up the clinical queue.
+
+A submission with no recorded time sorts **last** and is labelled, rather than
+being presented as the newest.
+
+### Verification
+
+`v6/test/v6117-dq-notes-and-review-queue.js` — **64 checks**. Again roughly half
+are refusals: no condition rule fires without the condition; a pipeline record
+is not flagged; ownership is empty rather than guessed; a three-word note is
+refused; an out-of-scope caregiver cannot write or read; a release with a token
+reason is refused, as is releasing anything but the head, as is releasing
+without review authority; a submission with no time sorts last.
+
+## v6.11.12 — batch 2: attendance, TCA tagging and reminders
+
+Portion 2 of the structural list, minus the two items still waiting on an answer
+from the field (W6's performance index and W8's TB regimen lengths). These three
+are a dependent chain: a date recorded once (W4), a reminder built from it (W5),
+and a report that counts only what the records can prove (W3).
+
+### W3 · hospital attendance — a referral is not an attendance
+
+> *"…inpatient, outpatient, MOPC, SOPC, POPC, GOPC… how many are female, how many
+> male, which ministry area has the highest attendance, which patient has the
+> highest bill, how many patients annually, quarterly, mid-year, average caseload
+> per ministry area, overall weekly/monthly/yearly average attendance."*
+
+All six questions are answered. The work was in **which records are allowed to
+answer them.** This database holds far more evidence of referral than of
+attendance, and the team's own gate document is explicit that "a referral is not
+evidence of attendance, admission or completed treatment". So:
+
+* **outpatient** counts a hospital request only where someone wrote a clinical
+  report *after* the visit. A status of `completed` with no note is not
+  attendance — it is a gap, and it is reported as one with its count.
+* **inpatient** counts only an admission the medical case manager confirmed
+  (`programAdmissions` with a confirmer). Ward admissions outside that register
+  are not in this database, so the inpatient figure is labelled **a floor, not a
+  total** rather than presented as complete.
+* **cost** says whether a figure is settled or estimated. The highest-cost
+  patient is flagged when any contributing amount is an estimate.
+* **sex** has a not-recorded line. It is never inferred from a name.
+* **clinic type** has an `Other / not recorded` bucket. An unstated clinic is
+  never assigned to the nearest guess.
+* **averages** divide by elapsed days, not by a hard-coded 52 weeks, so a short
+  window is not silently inflated.
+
+The empty-admission problem was real: the register existed but nothing ever
+populated it, so inpatient could only ever read zero — and a zero meaning
+"not seeded" is indistinguishable from a zero meaning "nobody was admitted".
+Four clearly-labelled synthetic admissions are now seeded with the rest of the
+demo dataset, one of them deliberately still open so the report has to render
+"still admitted" instead of assuming a length of stay.
+
+This also uncovered a genuine data defect: the demo generator numbered patients
+`p00001` while the register it merges into uses `p001`, so every record keyed to
+a generated patient — admissions, but equally other collections — pointed at an
+id no lookup could resolve. The generator now uses the same three-digit scheme.
+
+### W4 · TCA tagging — one date, four desks
+
+The clinic date (TCA) previously existed only inside a single post-visit
+follow-up entry, so the caregiver, the medical case manager, the hospital focal
+person and the administrator each saw a different slice of it, or none.
+
+`CLINIC_APPT` now derives the date **once**, from the sources in a stated
+precedence, and labels where it came from. It is never duplicated. Rules:
+
+* **one active appointment per request**; revising supersedes and keeps the date
+  it replaced in `history`, so a patient told one date and then another is not
+  silently rewritten into always having been told the second;
+* **nothing is generated** — with no source, `date` is `''` and the row says so;
+* **a part-day is called a part-day** — a stored timestamp reports `approx` with
+  the reason, because a booking time is not a booking date;
+* `Home_Recovery` books no clinic and is refused; a requested date is shown but
+  marked *not a booking* and is never counted as one.
+
+It surfaces as a nav tab, a column and panel on the Hospital requests page, a
+modal, and a tab in the caregiver and clinical console strips under one shared
+name — the same fact, named the same way, everywhere.
+
+### W5 · reminders from dates, never invented
+
+A reminder is created only when a date exists, and it names the date, the clinic
+and the place. The card states plainly that a reminder is not a booking and not
+a diagnosis, and tells the reader to confirm with the hospital before
+travelling. Rendering the reminder list creates no notification of its own.
+
+### Verification
+
+`v6/test/v6116-attendance-tca-and-reminders.js` — **59 checks**. Roughly half of
+them are refusals: a served status with no note is not attendance; an
+unconfirmed admission is not counted; `Home_Recovery` cannot be booked; a
+missing date is refused; a finance account cannot book a clinic; a requested
+date is not promoted to a booking; an empty window produces no reminder; no
+appointment outside the reader's patient scope is listed.
+
+## v6.11.11 — batch 1: the work-safety net
+
+The first batch of the structural-improvement list. Three items, chosen because
+none of them needs an answer from the field and all three reduce the chance that
+a person loses work.
+
+### W1 · autosave — a second of typing is never worth losing
+
+> *"Can a measure be put in place where the user is asked to save work first
+> before logging out, or work can autosave every second."*
+
+There was already a proven, account-bound device draft (`saveDraft`): it refuses
+secrets, signatures, files, rich text and record identity, verifies every write
+by reading it back, and refuses to replace a draft another tab changed. It was
+only ever called when someone pressed **Save draft**.
+
+`v6/src/autosave.js` calls that same writer on a debounce:
+
+* **1200 ms** after the last keystroke, and **never later than 6000 ms** after
+  the first unsaved keystroke — a literal 1-second timer restarted on every key
+  would never fire for a fast typist, which is the usual autosave bug;
+* **cancelled on submit**, so a draft can never land on an accepted record, and
+  **flushed on `pagehide`**, because closing the tab is the common departure;
+* **flushed then paused** before sign-out, so a departure cannot race a write;
+* excluded entirely for login, unlock, activation and emergency forms, and for
+  the read-only synthetic preview.
+
+The status line reports one of three facts and never says "saved":
+
+| state | what it says |
+|---|---|
+| kept | a device draft was written and read back, at HH:MM — *the record is not saved until you submit* |
+| partial | the text is kept; a signature, file or drawn mark is **not** |
+| refused | this device could not keep a draft — keep the form open and save deliberately |
+
+The distinction matters: a draft cannot reconstruct a drawn signature, so a
+green tick would be a lie on exactly the forms where losing work hurts most.
+
+### W2 · the paused sign-in states facts a person can act on
+
+The old page said *"keep this page and browser data open and contact an
+authorized administrator"* — an instruction nobody can follow from a locked
+screen. It now renders a panel that says **whose** work is held, **how many**
+changes, **when** they were entered, and offers two honest choices: sign in and
+check them, or keep the tab open. Both guarantees are composed once and applied
+to all three branches — the message cannot drift per branch again:
+
+* the authenticated identity will be verified before anything is sent or replaced;
+* nothing will be discarded.
+
+`SYNC.heldAt()` reads the outbox's own `savedAt` and returns `''` rather than
+inventing a time.
+
+### W7 · a master import writes patients in enrollment order
+
+> *"patients per ministry area should be arranged in order of date of enrollment."*
+
+Workbook row order is an artefact of how the file was assembled. `commit()` now
+writes rows grouped by ministry area and ordered by enrollment date, earliest
+first, with a **stable** sort so two rows on the same date keep their workbook
+order. A row with no readable intake date sorts **last within its area** — never
+first, and never silently dated today, because inventing a date would move a
+patient to the front of the register they did not earn.
+
+### Verification
+
+`v6/test/v6115-work-safety-and-import-order.js` — **31 checks**, including the
+negative cases that matter (a submit cancels the pending write; an
+authentication form is never autosaved; a wrong password still authenticates
+nobody; an unknown date never outranks a known one). `npm run test:all` →
+**EXIT=0**. Three pre-existing assertions were tightened or repaired where the
+new wording was better than the old: the held-work message now names the account
+instead of saying "its owner", and the identity-verification and
+nothing-discarded promises are asserted on all three branches.
 
 ## v6.11.10 — a save is proved against the context it started in
 

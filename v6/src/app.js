@@ -402,6 +402,10 @@ async function boot(){
     const syncRisk=AUTH.online && typeof SYNC!=='undefined' && (SYNC.transitionWorkAtRisk() || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal());
     if(openForm || syncRisk){ e.preventDefault(); e.returnValue=''; }
   });
+  /* The autosave net: debounced, device-draft writes while a person types. */
+  if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.mount(); }catch(_e){} }
+  /* A departure by closing the tab still flushes what it can, synchronously. */
+  window.addEventListener('pagehide', ()=>{ if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.flushPending(); }catch(_e){} } }, true);
   window.addEventListener('pagehide', releaseSessionOnPageHide);
   document.addEventListener('visibilitychange', ()=>{
     if(document.visibilityState!=='hidden') return;
@@ -681,6 +685,8 @@ function restoreAuthFormState(root, snap){
 
 function render(){
   applyTheme();
+  /* A new session, or a return to the console, re-enables autosave. */
+  if(typeof AUTOSAVE!=='undefined' && AUTH.user){ try{ AUTOSAVE.resume(); AUTOSAVE.mount(); }catch(_e){} }
   try{ if(typeof document!=='undefined') document.title = (typeof APP!=='undefined' && APP.tabTitle) ? APP.tabTitle : 'CareLink C-DIMS'; }catch(e){}
   const root = $('#root');
   if(!DB.db) DB.load();
@@ -1043,6 +1049,13 @@ function contentFor(view, params, user, options = {}){
              RBAC.has(user,'hosp.request.assign')||RBAC.has(user,'hosp.receipt.review')||
              RBAC.has(user,'hosp.close')||RBAC.has(user,'hosp.visit.record'))) return deniedPanel('hosp.request.create');
         return renderRequests(user,params);
+      case 'reviewqueue': return (RBAC.has(user,'pdca.review')||RBAC.has(user,'clinical.mcm')||RBAC.has(user,'intl.medical')||RBAC.has(user,'pdca.create'))
+        ? renderReviewQueue(user) : deniedPanel('pdca.review');
+      case 'mail': return RBAC.has(user,'message.use') ? renderMail(user) : deniedPanel('message.use');
+      case 'performance': return (RBAC.has(user,'report.executive')||RBAC.has(user,'report.departmental')||RBAC.has(user,'clinical.mcm')||RBAC.has(user,'cost.view'))
+        ? renderPerformanceIndex(user) : deniedPanel('report.executive');
+      case 'appointments': return (RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')||RBAC.has(user,'hosp.visit.record')||RBAC.has(user,'patient.list'))
+        ? renderAppointments(user) : deniedPanel('hosp.request.review');
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
       case 'recon': return guard('hosp.receipt.review')||renderRecon(user);
       case 'reports': return DEVELOPMENT_WORKSPACE ? DEV_REPORTS.render(user) : renderReports(user);
@@ -1261,6 +1274,9 @@ function onSubmit(e){
   const formName = f.dataset.form;
   if(!['login6','mustchange6','unlock','activate6','emergency6'].includes(formName) && duplicatePress('form:'+formName)) return;
   const fn = FORMS[formName];
+  /* A submission is the authority: cancel any pending autosave first, so a
+     device draft can never be written on top of an accepted record. */
+  if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.onSubmit(f); }catch(_e){} }
   if(fn) fn(new FormData(f), f);
 }
 function onChange(e){
@@ -1791,7 +1807,7 @@ const ACTIONS = {
   'demo-draft-reset':()=>{ if(SYNTHETIC_DRAFT) (window.confirm('Reset this fictional draft? All exercise changes in this tab will be lost.') && location.reload()); },
   'page':(d)=>{ if(d.skip) return; go('patients',{...APPX.params,page:d.page}); },
   'save-draft':(d)=>{ const fid=d.draftid||d.form; const f=activeDraftForm(fid); if(!f) return;
-    if(saveDraft(fid,f)) toast('Draft saved','An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.','ok');
+    if(saveDraft(fid,f)){ if(typeof AUTOSAVE!=='undefined') AUTOSAVE.onSaved(f); toast('Draft saved','An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.','ok'); }
     else toast('Draft not retained','Some entries cannot be restored, an existing draft changed, or device storage could not be confirmed. Keep the form open.','warn'); },
   'draft-save-close':(d)=>{
     const fid=d.draftid||d.form;
@@ -2443,6 +2459,9 @@ const ACTIONS = {
         return toast('Finish the open form','Save a draft or deliberately close it before returning to sign-in.','warn');
       return SESSION.expire('server');
     }
+    /* Flush any pending autosave before the session changes, then pause it so
+       the departure cannot race a late write. */
+    if(typeof AUTOSAVE!=='undefined'){ try{ AUTOSAVE.beforeSignOut(); }catch(_e){} }
     /* Explicit hosted sign-out requires a confirmed save and host control. */
     const settled=await settleThenLeave();
     if(!settled.ok){
@@ -2593,6 +2612,76 @@ const ACTIONS = {
   'export-pdca-json':(d={})=>{ PAT_DISCHARGE.exportMergeJson(d.id, AUTH.user, d.mode||'auto'); },
   'print-discharge-summary':(d={})=>CARE_REVIEW.output(CARE_REVIEW.data(d.id,{mode:d.mode||'auto'}),'print'),
   'open-hosp-followup':(d)=>{ HOSP_FOLLOWUP.openModal(d.id, AUTH.user); },
+  'open-tca':(d)=>{ CLINIC_APPT_UI.openModal(d.id); },
+  'open-note':(d)=>{ CARE_NOTES.openModal(d.id); },
+  /* W9 — record what was handed over at a real visit. The form is built from
+     the derived catalogue, so an item cannot be entered that the workspace has
+     no evidence it ever supplies. */
+  'visit-material':(d)=>{
+    if(typeof VISIT_MATERIALS==='undefined') return;
+    const patientId=d.patient||d.id;
+    const p = repo.patient(AUTH.user, patientId);
+    if(!p) return;
+    const visits = (repo.visits(AUTH.user, p.id)||[]).slice(0,40);
+    if(!visits.length){
+      modal({ title:'Record home-visit materials',
+        body:`<div class="alert warn"><div><b>No visit is recorded for this person</b><span class="small">A material issue has to hang off a visit that happened. Record the visit first — a medicine logged against a day with no visit cannot be defended later.</span></div></div>`,
+        footer:button('close-modal','Close') });
+      return;
+    }
+    const cat = VISIT_MATERIALS.catalogue().filter(c=>c.backed);
+    modal({ title:'Record home-visit materials', wide:true,
+      body:`<p class="small muted" style="margin-top:0">Only items the workspace already records can be entered here. Each row names where its entry came from.</p>
+        <form data-form="visit-material" data-patient="${esc(p.id)}">
+          ${field('Visit','visitId','select',{required:true,o:visits.map(v=>[v.id, fmtDate(v.date)+' · '+String(v.type||'visit')])})}
+          ${field('Item issued','itemId','select',{required:true,o:cat.map(c=>[c.id,c.name+' — '+c.source])})}
+          ${field('Quantity (optional)','qty','number',{hint:'Leave blank where the form did not count it'})}
+          ${field('Note','note','text',{hint:'Anything the next reader needs to know'})}
+          <div class="row" style="gap:8px;margin-top:10px">${button('submit','Save the issue','btn-primary')}</div>
+        </form>`,
+      footer:button('close-modal','Cancel') });
+  },
+  'perf-ledger':()=>{
+    if(typeof PERFORMANCE_INDEX==='undefined') return;
+    const rows = PERFORMANCE_INDEX.ledgerOf(AUTH.user,{});
+    modal({ title:'Performance index — method ledger',
+      body:`<p class="small muted" style="margin-top:0">Every figure on the index, with its definition, its denominator and the number of records behind it. This is the whole method; there is no other formula anywhere in the code.</p>
+        ${table([
+          {label:'Metric',render:r=>`<b class="small">${esc(r.metric)}</b>${r.available?'':'<span class="xs" style="display:block;color:#92400e">not computable: '+esc(r.reason||'')+'</span>'}`},
+          {label:'Value',cls:'num',render:r=>r.available?`<span class="mono">${esc(String(r.value))}</span>`:'<span class="xs muted">—</span>'},
+          {label:'Counted from',render:r=>`<span class="xs">${esc(r.denominator)} · ${r.n} in view</span>`},
+          {label:'Definition',render:r=>`<span class="xs">${esc(r.definition)}</span>`},
+          {label:'Cannot see',render:r=>`<span class="xs" style="color:#92400e">${esc(r.caution)}</span>`}
+        ], rows, {compact:true})}
+        <div class="alert info" style="margin-top:12px"><div><b>No score exists</b><span class="small">${esc(PERFORMANCE_INDEX.forbidScoring().statement)}</span></div></div>`,
+      footer:`${button('close-modal','Close')}` });
+  },
+  'budget-export':()=>{
+    if(typeof BUDGET_FORECAST==='undefined') return;
+    const f = BUDGET_FORECAST.build(AUTH.user,{countyId:AUTH.user.countyId, period:todayISO().slice(0,7)});
+    if(!f.ok){ toast(f.msg,'warn'); return; }
+    const head = ['line','budget','paid','committed','daily_rate','projected','variance','elapsed_days','days_in_month','projection_available','reason'];
+    const csv = [head.join(',')].concat(f.rows.map(r=>[r.line,r.budget,r.paid,r.committed,r.dailyRate??'',r.projected??'',r.variance??'',r.elapsedDays??'',r.daysInMonth??'',r.projectionAvailable?'yes':'no',JSON.stringify(r.reason||'')].join(','))).join('\n');
+    downloadText(`budget-projection-${f.countyId}-${f.period}.csv`, csv);
+  },
+  /* The queue page's primary button is the same review the report list opens —
+     one report modal, not a second path with its own rules. */
+  'mcm-review':(d)=>{
+    if(typeof CARE_REVIEW!=='undefined' && CARE_REVIEW.openReport){ CARE_REVIEW.openReport(d.id); return; }
+    go('patient',{id:d.patientId});
+  },
+  'queue-release':(d)=>{
+    const reason = (window.prompt && window.prompt('Why is the head of the review queue being released? The reason is recorded against it and the report keeps its place and its age.','')||'').trim();
+    if(!reason) return;
+    const r=REVIEW_QUEUE.release(AUTH.user, d.id, reason);
+    if(!r.ok) return toast('Not released', r.msg, 'err');
+    toast('Head released', r.msg, 'ok'); render();
+  },
+  'cancel-tca':(d)=>{
+    const r=CLINIC_APPT.cancel(d.id, AUTH.user, d.reason);
+    if(!r.ok) return toast('Not cancelled', r.msg, 'err');
+    toast('Appointment cancelled', r.msg, 'ok'); render();
+  },
   'ack-hosp-followup':(d)=>{
     const r = HOSP_FOLLOWUP.acknowledge(d.id, AUTH.user);
     if(!r.ok) return toast('Cannot acknowledge', r.msg, 'err');
@@ -4204,6 +4293,34 @@ const FORMS = {
   'approveaccount':()=>{},
   'manageuser':()=>{},
   'import':()=>{},
+  'care-note':(d, formEl)=>{
+    const patientId = (formEl && formEl.dataset && formEl.dataset.id) || '';
+    const p = (DB.db.patients||[]).find(x=>x.id===patientId);
+    const r = CARE_NOTES.add(p, AUTH.user, { kind:d.get('kind'), body:d.get('body'), corrects:d.get('corrects') });
+    if(!r.ok) return toast('Note not saved', r.msg, 'err');
+    closeModal(true);
+    toast('Note saved', r.msg, 'ok');
+    render();
+  },
+  'visit-material':(d, formEl)=>{
+    const patientId = (formEl && formEl.dataset && formEl.dataset.patient) || '';
+    const r = VISIT_MATERIALS.record(DB.db, AUTH.user, {
+      patientId, visitId:d.get('visitId'), itemId:d.get('itemId'),
+      qty:d.get('qty'), note:d.get('note')
+    });
+    if(!r.ok) return toast('Material not recorded', r.msg, 'err');
+    closeModal(true);
+    toast('Home-visit material recorded', `${r.row.itemName}${r.row.qty!==null?' × '+r.row.qty:''} against the visit on ${fmtDate(r.row.issuedAt)}.`, 'ok');
+    render();
+  },
+  'tca':(d, formEl)=>{
+    const reqId = (formEl && formEl.dataset && formEl.dataset.id) || '';
+    const r = CLINIC_APPT_UI.submit(d, reqId, AUTH.user);
+    if(!r.ok) return toast('Appointment not saved', r.msg, 'err');
+    closeModal(true);
+    toast(r.revised?'Appointment moved':'Appointment recorded', r.msg, 'ok');
+    render();
+  },
   'hosp-followup':(d, formEl)=>{
     const reqId = (formEl && formEl.dataset && formEl.dataset.id) || ($('[data-form="hosp-followup"]')?.dataset?.id) || '';
     const r = HOSP_FOLLOWUP.submit(d, reqId, AUTH.user);
