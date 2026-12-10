@@ -302,12 +302,18 @@ const REPORTS = {
 
     /* ---- recorded decisions ----
        A decision is a record a person wrote. Only the ministry and leadership
-       roles that hold patient.ministry.view may read the count; everyone else
-       is told the field is restricted and given the number of records that are
-       still blank, which is the audit figure they can act on. */
+       roles that hold patient.ministry.view may read the count.
+       The blank count is NOT handed to everyone else as an audit figure: it was
+       published beside the programme total, so anyone who could read both could
+       subtract and recover the restricted count exactly (the C4/C6 defect class,
+       on a different report). A reader without the capability gets a band, which
+       tells them the field is sparse or complete without naming the number. */
     const maySeeFaith = RBAC.has(user,'patient.ministry.view');
     const recordedFaith = inProgramme.filter(p=>String(p.faithRecord||'').toLowerCase()==='reported').length;
     const faithNotRecorded = inProgramme.length - recordedFaith;
+    const faithBand = !faithNotRecorded ? 'None'
+      : faithNotRecorded < 5 ? 'Fewer than 5'
+      : faithNotRecorded < 10 ? '5 to 9' : '10 or more';
 
     /* ---- hospital activity in the period ---- */
     const hosp = (DB.db.requests||[]).filter(r=>idset.has(r.patientId) && (!countyId || r.countyId===countyId));
@@ -350,7 +356,8 @@ const REPORTS = {
       deceased: deceased.length,
       foodBags,
       savedInChrist: maySeeFaith ? recordedFaith : null,
-      faithNotRecorded,
+      faithNotRecorded: maySeeFaith ? faithNotRecorded : null,
+      faithBand,
       faithRestricted: !maySeeFaith,
       notFoundAtHome, visitsSeen, visitsRecorded: visitsInPeriod.length,
       inpatient, outpatient, hospitalRequests: hospInPeriod.length,

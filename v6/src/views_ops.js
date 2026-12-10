@@ -667,10 +667,10 @@ function buildReportDocInner(type, params, user){
       <h4>5. Recorded decisions</h4>
       <table><tbody>
         <tr><td>Households with a recorded decision</td><td class="tnum" style="text-align:right"><b>${w.savedInChrist===null?'Restricted':num(w.savedInChrist)}</b></td></tr>
-        <tr><td>Households with no recorded decision</td><td class="tnum" style="text-align:right">${num(w.faithNotRecorded)}</td></tr>
+        <tr><td>Households with no recorded decision</td><td class="tnum" style="text-align:right">${w.faithRestricted?esc(w.faithBand||'Not published'):num(w.faithNotRecorded)}</td></tr>
       </tbody></table>
       <p style="font-size:11px;color:#5F6B7A">${w.faithRestricted
-        ? 'This field is restricted to the ministry and leadership roles. The report shows the number of households whose record is still blank, which is the figure an audit can act on, rather than a count the reader is not entitled to see.'
+        ? 'The recorded-decision count is restricted to the ministry and leadership roles. This report therefore publishes neither side of the split: it prints the number of households in the programme and a band for the blank field, but never the exact blank count, because that count subtracted from the programme figure is the restricted figure. The blank records remain visible to an authorised reader in the console; they are not published here.'
         : 'A household is counted only where a person recorded the decision. A blank field is never counted as a decision, and the blank count is reported beside it.'}</p>
 
       <h4>6. Ministry areas, villages and slums</h4>
