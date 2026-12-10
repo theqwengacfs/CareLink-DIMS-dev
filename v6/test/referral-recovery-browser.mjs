@@ -21,11 +21,17 @@ try{
  assert.equal(marker.result.code,'unconfirmed');assert.ok(marker.marker.requestId);
  assert.doesNotMatch(JSON.stringify(marker.marker),/synthetic-patient|Synthetic private note|Synthetic facility/);
  await page.reload();await page.addScriptTag({path:new URL('../src/referral_recovery.js',import.meta.url).pathname});
- const result=await page.evaluate(async requestId=>{
-  const store=REFERRAL_RECOVERY.browserStore();
-  const r=REFERRAL_RECOVERY.create({store,crypto,account:'synthetic-account',sameSession:()=>true,receipt:async id=>({ok:true,body:{ok:true,found:true,requestId:id,command:'referral.submit'}})});
-  const before=await r.pending(),checked=await r.check();return {before,checked,after:await r.pending()};
- },marker.marker.requestId);
- assert.equal(result.before.requestId,marker.marker.requestId);assert.equal(result.checked.found,true);assert.equal(result.after,null);
- console.log('Chromium: IndexedDB recovery marker survived reload and resolved against the matching receipt.');
+ const result=await page.evaluate(async()=>{
+  const store=REFERRAL_RECOVERY.browserStore();let posts=0,found=false;
+  const r=REFERRAL_RECOVERY.create({store,crypto,account:'synthetic-account',sameSession:()=>true,
+    post:async()=>{posts++;return {ok:true,body:{ok:true}};},receipt:async row=>({ok:true,body:{ok:true,protocol:'referral-recovery-v2',
+      requestId:row.requestId,command:row.command,found,...(found?{matches:true}:{})}})});
+  const before=await r.pending(),missing=await r.check(),retry=await r.send('referral.submit',{patientId:'synthetic-patient',facility:'Synthetic facility',notes:'Synthetic private note'});
+  const cancel=await r.cancelPending(),retained=await r.pending();found=true;
+  const checked=await r.check();return {before,missing,retry,cancel,retained,checked,after:await r.pending(),posts};
+ });
+ assert.equal(result.before.requestId,marker.marker.requestId);assert.equal(result.missing.pending,true);
+ assert.equal(result.retry.code,'unconfirmed');assert.equal(result.cancel.code,'review_required');assert.equal(result.posts,0);
+ assert.equal(result.retained.requestId,marker.marker.requestId);assert.equal(result.checked.found,true);assert.equal(result.after,null);
+ console.log('Chromium: IndexedDB marker survives reload; missing receipt neither replays nor cancels, exact confirmation clears it.');
 }finally{await browser.close();}

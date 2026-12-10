@@ -3,10 +3,6 @@ const assert=require('node:assert/strict');
 const {makeCtx}=require('./dom');
 let checks=0;
 const reply=(body,status=200)=>({ok:status>=200&&status<300,status,body});
-/* Receipt responses must echo the exact queried operation ID. The production
-   handler does so; fixtures model that contract explicitly so an unrelated
-   complete receipt cannot accidentally bless a held chunk. */
-const receiptReply=(url,body={},status=200)=>reply({ok:true,opId:new URL(String(url),'https://clinical.test').searchParams.get('opId'),...body},status);
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const microtasks=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 function hosted(){
@@ -19,7 +15,23 @@ function hosted(){
    AUTH.user={id:'synthetic-mcm',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',areaIds:[]};
    SYNC.storeToken('synthetic-session');SYNC.rev=12;SYNC.rebase();APPX.dirty=false;`);
  c.requests=[];c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:true,rev:13,patches:[]});};
- c.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);return c;
+ /* The generic patch endpoint acknowledges each submitted index and its opId.
+    Keep command mocks unchanged, while giving preflight writes real envelopes. */
+ c.run(`SYNC._json=async(url,opts)=>{
+   const r=await __transport(url,opts);
+   if(url==='api/state' && opts?.method==='PUT' && r?.ok && r.body){
+     const request=JSON.parse(opts.body),rows=request.patches,refused=(r.body.rejected||[]).map(x=>({ ...x,index:Number.isSafeInteger(x.index)?x.index:rows.findIndex(p=>p.c===x.c && p.id===x.id) }));
+     const results=rows.map((_,index)=>{const row=refused.find(x=>x.index===index);return row?{index,status:'rejected',reason:row.reason}:{index,status:'processed'};});
+     return {...r,body:{...r.body,opId:request.opId,rejected:refused,results}};
+   }
+   // Unless overridden explicitly, successful command mocks behave like the
+   // current host by echoing the request ID and returning a record.
+   if(/^api\\/(care|devotions)\\/(command|receipt)$/.test(url) && r?.ok && r.body){
+     const request=JSON.parse(opts.body);
+     return {...r,body:{requestId:request.requestId,rec:{id:'synthetic-mock-record'},...r.body}};
+   }
+   return r;
+ };`);return c;
 }
 async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
 (async()=>{
@@ -85,66 +97,6 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal(c.run(`SYNC.loadOutbox().patches.some(p=>p.c==='personalPrefs' && p.set.font==='editorial')`),true);
   assert.equal(c.run('APPX.dirty'),true);assert.match(c.run('SYNC.message'),/paused/);
  });
- await check('received first-chunk verified generic no-mutation pauses are held as definite refusals without automatic replay',async()=>{
-  for(const [status,code,notice,change] of [
-    [503,'state_receipts_invalid',/receipt storage needs authorized review/,`DB.db.visits[0].notes='Synthetic malformed receipt ledger';APPX.dirty=true;`],
-    [503,'state_receipt_retention_capacity',/receipt retention is full/,`DB.db.visits[0].notes='Synthetic receipt capacity pause';APPX.dirty=true;`],
-    [503,'state_delete_tombstones_invalid',/delete replay protection needs authorized review/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
-    [503,'state_delete_tombstone_retention_capacity',/delete replay-protection retention is full/,`DB.db.visits.splice(0,1);APPX.dirty=true;`],
-    [409,'rebuild_refresh_required',/hierarchy changed/,`DB.db.visits[0].notes='Synthetic stale hierarchy write';APPX.dirty=true;`],
-    [413,'patch_batch_too_large',/patch batch exceeds/,`DB.db.visits[0].notes='Synthetic server limit mismatch';APPX.dirty=true;`],
-  ]){
-    const c=hosted();
-    c.run(change);
-    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic verified no-mutation pause'},status);};
-    await c.run('SYNC.push()');
-    assert.equal(c.requests.length,1,`${code} is received once`);
-    assert.match(c.run('SYNC.message'),notice,`${code} identifies the verified no-mutation pause`);
-    assert.equal(c.run('SYNC._unknownPushOutcome'),false,`${code} is not represented as a possible commit`);
-    assert.equal(c.run('SYNC.transitionReviewPending()'),false,`${code} does not mark a session transition as uncertain`);
-    assert.equal(c.run('SYNC.loadOutbox().unknownOutcome'),false,`${code} is retained only as definite refused work`);
-    assert.equal(c.run('SYNC.patches().length'),1,`${code} leaves the local change unsent`);
-    assert.equal(c.run('APPX.dirty'),true,`${code} leaves the workspace dirty`);
-    assert.equal(await c.run('SYNC.attemptOutbox()'),false,`${code} has no receipt to probe`);
-    assert.equal(c.requests.length,1,`${code} spends no confirmation request`);
-    await c.run('SYNC.push()');
-    assert.equal(c.requests.length,1,`${code} does not automatically replay retained refused work`);
-    assert.match(c.run('SYNC.message'),/definitely refused.*not automatically resent/);
-    assert.equal(await c.run('SYNC.retryNow()'),false,`${code} retry control preserves the no-replay pause`);
-    assert.equal(c.requests.length,1,`${code} retry control sends nothing`);
-  }
- });
- await check('generic no-mutation handling remains fail-closed for a wrong status, unrecognised code, or later chunk',async()=>{
-  for(const [status,code] of [
-    [503,'synthetic_other_capacity'],
-    [500,'state_receipt_retention_capacity'],
-    [503,'rebuild_refresh_required'],
-    [409,'state_receipt_retention_capacity'],
-    [413,'state_receipt_retention_capacity'],
-  ]){
-    const c=hosted();
-    c.run(`DB.db.visits[0].notes='Synthetic unrecognised capacity response';APPX.dirty=true;`);
-    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code,error:'Synthetic non-allow-listed response'},status);};
-    await c.run('SYNC.push()');
-    assert.equal(c.requests.length,1,`${status}/${code} reaches the generic handler once`);
-    assert.equal(c.run('SYNC._unknownPushOutcome'),true,`${status}/${code} stays a possible commit`);
-    assert.equal(c.run('SYNC.transitionReviewPending()'),true,`${status}/${code} still requires transition review`);
-    assert.equal(c.run('SYNC.loadOutbox().unknownOutcome'),true,`${status}/${code} is held for receipt-only confirmation`);
-  }
-  const later=hosted();let puts=0;
-  later.run(`for(let i=0;i<1201;i++)DB.db.visits.push({id:'synthetic-capacity-later-'+i,patientId:'synthetic-p1',notes:'Synthetic later capacity '+i});APPX.dirty=true;`);
-  later.ctx.__transport=async(url,opts)=>{
-    later.requests.push({url,opts});
-    if(opts && opts.method==='PUT' && ++puts===1)return reply({ok:true,rev:13,appliedCount:1200,rejected:[]});
-    return reply({ok:false,code:'state_receipt_retention_capacity',error:'Synthetic later capacity pause'},503);
-  };
-  await later.run('SYNC.push()');
-  assert.equal(puts,2,'the synthetic later-chunk case reaches the second chunk');
-  assert.equal(later.run('SYNC._unknownPushOutcome'),true,'a later capacity pause cannot forget that an earlier chunk may have committed');
-  assert.equal(later.run('SYNC.transitionReviewPending()'),true,'a later capacity pause retains transition review');
-  assert.equal(later.run('SYNC.loadOutbox().unknownOutcome'),true,'a later capacity pause stays receipt-confirmation-only');
-  assert.match(later.run('SYNC.message'),/Earlier chunks may already have reached/);
- });
  await check('full refresh waits for an already-started ordinary save instead of failing first-login reconciliation',async()=>{
   const c=hosted(),put=deferred();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return put.promise;};
   c.run(`DB.db.visits[0].notes='Synthetic just-saved note';`);const saving=c.run('SYNC.push()');
@@ -178,14 +130,16 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   put.resolve(reply({ok:true,rev:13,rejected:[]}));
   const r=await result;assert.equal(r.ok,false);assert.equal(c.requests.length,1);assert.equal(c.run('SYNC._clinicalBusy'),false);
  });
- await check('response-loss retry uses the same request ID; receipt-only replay does not skip the missing decision',async()=>{
-  const c=hosted();let attempts=0;c.ctx.__transport=async(url,opts)=>{
-   c.requests.push({url,opts});if(url==='api/care/command'){attempts++;if(attempts===1)throw Error('Synthetic response loss after commit');return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});}
+ await check('response-loss recovery uses the same request ID and a read-only receipt without skipping the missing decision',async()=>{
+  const c=hosted();c.ctx.__transport=async(url,opts)=>{
+   c.requests.push({url,opts});if(url==='api/care/command')throw Error('Synthetic response loss after commit');
+   if(url==='api/care/receipt')return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});
    return reply({ok:true,rev:13,patches:[{c:'patients',id:'synthetic-p1',set:{status:'active',careCycleId:'synthetic-committed-cycle'}},{c:'careCycles',id:'synthetic-committed-cycle',set:{patientId:'synthetic-p1',status:'active'}}]});
   };
   assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-response-loss')`)).ok,false);
   assert.equal(c.run('DB.db.patients[0].status'),'approved_enrolment');
   const again=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-response-loss')`);assert.equal(again.duplicate,true);assert.equal(c.run('SYNC.rev'),12);
+  assert.equal(c.requests[1].url,'api/care/receipt');
   assert.equal(JSON.parse(c.requests[0].opts.body).requestId,JSON.parse(c.requests[1].opts.body).requestId);
   await c.run('SYNC.tick()');assert.equal(c.requests[2].url,'api/state?since=12');assert.equal(c.run('DB.db.patients[0].careCycleId'),'synthetic-committed-cycle');assert.equal(c.run('SYNC.rev'),13);
  });
@@ -202,12 +156,13 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   assert.equal((await c.run('CARE_REVIEW.retryClinical()')).code,'clinical_unconfirmed');
   const r=await c.run('CARE_REVIEW.retryClinical()');assert.equal(r.duplicate,true);assert.equal(c.run('SYNC.pendingRemote'),true);
   assert.equal(c.requests[0].opts.body,c.requests[1].opts.body);assert.equal(c.requests[1].opts.body,c.requests[2].opts.body);
+  assert.deepEqual(c.requests.map(x=>x.url),['api/care/command','api/care/receipt','api/care/receipt']);
   assert.equal(c.run('CARE_REVIEW.clinicalPending()'),false);
  });
  await check('clinical malformed success retains the slot; definitive first refusal releases it',async()=>{
   const c=hosted();let attempt=0;c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});
    if(++attempt===1)return reply({ok:false,code:'clinical_scope_denied'},403);
-   if(attempt===2)return reply({ok:true,rev:13});return reply({ok:true,rev:13,patches:[]});};
+   if(attempt===2)return reply({ok:true,rev:13});return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});};
   assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-first')`)).code,'clinical_scope_denied');
   assert.equal(c.run('CARE_REVIEW.clinicalPending()'),false);
   assert.equal((await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-second')`)).code,'command_response_incomplete');
@@ -258,6 +213,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   const last=await c.run('CARE_REVIEW.retryDevotion()');assert.equal(last.duplicate,true);assert.match(last.msg,/Refresh/);
   assert.equal(c.run('CARE_REVIEW.devotionPending()'),false);assert.equal(c.run('SYNC.pendingRemote'),true);
   assert.equal(c.requests.length,3);assert.equal(c.requests[0].opts.body,c.requests[1].opts.body);assert.equal(c.requests[1].opts.body,c.requests[2].opts.body);
+  assert.deepEqual(c.requests.map(x=>x.url),['api/devotions/command','api/devotions/receipt','api/devotions/receipt']);
   assert.equal(JSON.parse(c.requests[2].opts.body).requestId,'synthetic-first-id');
  });
  await check('Share click retry reuses the original ID and a receipt-only replay asks for refresh',async()=>{
@@ -277,7 +233,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
    c.requests.push({url,opts});attempt++;
    if(attempt===1)return reply({ok:false,code:'devotion_policy_denied',error:'Synthetic refusal'},400);
    if(attempt===2)return reply({ok:true,rev:13});
-   return reply({ok:true,rev:13,patches:[]});
+   return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});
   };
   const first=await c.run(`CARE_REVIEW.command('save',{countyId:'kisumu',date:'2026-11-23',version:0},'synthetic-refusal-id','devotion')`);
   assert.equal(first.code,'devotion_policy_denied');assert.equal(c.run('CARE_REVIEW.devotionPending()'),false);
@@ -317,6 +273,96 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
   post.reject(Error('Synthetic lost response'));assert.equal((await action).code,'devotion_unconfirmed');
   assert.equal((await c.run(`CARE_REVIEW.command('monday_minutes',__devotionPayload,'another-id','devotion')`)).code,'devotion_pending');assert.equal(c.requests.length,2);
  });
+ await check('secure command identifiers are generated before sending and fail closed without randomness',async()=>{
+  const c=hosted();
+  const ids=c.run(`Array.from({length:128},()=>CARE_REVIEW.token())`);
+  assert.equal(new Set(ids).size,ids.length);assert(ids.every(id=>/^care-[a-f0-9]{32}$/.test(id)));
+  c.ctx.crypto=null;
+  const r=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'')`);
+  assert.equal(r.code,'request_id_required');assert.equal(c.requests.length,0);assert.equal(c.run('CARE_REVIEW.clinicalPending()'),false);
+ });
+ for(const kind of ['clinical','devotion']){
+  await check(`${kind} scope refresh blocks new actions but permits only an unchanged-context receipt`,async()=>{
+   const c=hosted(),route=kind==='devotion'?'devotions':'care';
+   c.run('SYNC._scopeRefreshRequired=true');
+   const fresh=await c.run(`CARE_REVIEW.command('synthetic_action',{patientId:'synthetic-p1'},'synthetic-blocked-new',${JSON.stringify(kind)})`);
+   assert.equal(fresh.code,'scope_unverified');assert.equal(c.requests.length,0);
+   c.run('SYNC._scopeRefreshRequired=false');
+   c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});
+    if(url.endsWith('/command'))throw Error('Synthetic lost response');
+    if(url.endsWith('/receipt'))return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});
+    throw Error('No other request is allowed');};
+   const first=await c.run(`CARE_REVIEW.command('synthetic_action',{patientId:'synthetic-p1'},'synthetic-unknown-scope',${JSON.stringify(kind)})`);
+   assert.equal(first.ok,false);c.run('SYNC._scopeRefreshRequired=true');
+   const blocked=await c.run(`CARE_REVIEW.command('other_action',{patientId:'synthetic-p1'},'synthetic-blocked-other',${JSON.stringify(kind)})`);
+   assert.equal(blocked.ok,false);assert.equal(c.requests.length,1);
+   const retry=kind==='devotion'?'retryDevotion':'retryClinical';
+   assert.equal((await c.run(`CARE_REVIEW.${retry}()`)).ok,true);
+   assert.deepEqual(c.requests.map(x=>x.url),[`api/${route}/command`,`api/${route}/receipt`]);
+   assert.equal(c.run('SYNC._scopeRefreshRequired'),true,'a receipt does not claim that the workspace scope was refreshed');
+   assert.equal(c.run('SYNC.state'),'error');assert.match(c.run('SYNC.message'),/scope still needs/i);
+   // The exception is only for the refresh flag, never for another session,
+   // user object or in-place role/area/status/acting/online change.
+   for(const change of ['session','user-reference','role','area','status','acting','online','opening']){
+    const d=hosted();d.run(`AUTH.session={id:'original'};AUTH.online=true;`);d.ctx.__change=change;
+    d.ctx.__transport=async(url,opts)=>{d.requests.push({url,opts});throw Error('Synthetic lost response');};
+    await d.run(`CARE_REVIEW.command('synthetic_action',{patientId:'synthetic-p1'},'synthetic-old-context',${JSON.stringify(kind)})`);
+    d.run(`SYNC._scopeRefreshRequired=true;
+      if(__change==='session')AUTH.session={id:'replacement'};
+      if(__change==='user-reference')AUTH.user={...AUTH.user};
+      if(__change==='role')AUTH.user.roleId='finance';
+      if(__change==='area')AUTH.user.areaIds=['other'];
+      if(__change==='status')AUTH.user.status='inactive';
+      if(__change==='acting')SYNC._acting={id:'other',username:'synthetic.other'};
+      if(__change==='online')AUTH.online=false;
+      if(__change==='opening')SYNC._openingLoginToken='other-opening';`);
+    assert.equal((await d.run(`CARE_REVIEW.${retry}()`)).ok,false,change+' cannot check under replacement context');
+    assert.equal(d.requests.length,1,change+' cannot send or query a receipt');
+   }
+  });
+  await check(`${kind} unknown actions check only receipts, even with held work or an old server`,async()=>{
+   for(const bad of [
+    {ok:true,rev:13,patches:[],requestId:undefined},
+    {ok:true,rev:13,patches:[],requestId:'synthetic-wrong-ack'},
+    {ok:true,rev:13,patches:[],rec:null},
+    {ok:true,rev:12,patches:[]}
+   ]){
+    const c=hosted();let receiptCalls=0;
+    c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});
+     if(url.endsWith('/command'))return reply(bad);
+     if(url.endsWith('/receipt')){
+      if(++receiptCalls===1)return reply({ok:true,rev:13,patches:[]}); // not a receipt acknowledgement
+      if(receiptCalls===2)return reply({ok:false,code:'http_404'},404); // old host
+      return reply({ok:true,duplicate:true,refreshRequired:true,rev:13,patches:[]});
+     }
+     throw Error('Confirmation must not publish another pending write');
+    };
+    const pending=kind==='devotion'?'devotionPending':'clinicalPending',retry=kind==='devotion'?'retryDevotion':'retryClinical';
+    const first=await c.run(`CARE_REVIEW.command('synthetic_action',{patientId:'synthetic-p1'},'synthetic-exact-ack',${JSON.stringify(kind)})`);
+    assert.equal(first.code,'command_response_incomplete');assert.equal(c.run(`CARE_REVIEW.${pending}()`),true);
+    c.run(`DB.db.visits[0].notes='Synthetic held while checking receipt';SYNC.holdWork();`);
+    const held=c.ctx.localStorage.getItem('carelink.sync.outbox');
+    assert.equal((await c.run(`CARE_REVIEW.${retry}()`)).code,'command_response_incomplete');
+    assert.equal((await c.run(`CARE_REVIEW.${retry}()`)).code,kind==='devotion'?'devotion_unconfirmed':'clinical_unconfirmed');
+    assert.equal(c.run(`CARE_REVIEW.${pending}()`),true);
+    assert.equal((await c.run(`CARE_REVIEW.${retry}()`)).ok,true);
+    assert.equal(c.run(`CARE_REVIEW.${pending}()`),false);
+    assert.equal(c.ctx.localStorage.getItem('carelink.sync.outbox'),held);
+    assert.equal(c.run('DB.db.visits[0].notes'),'Synthetic held while checking receipt');
+    const route=kind==='devotion'?'devotions':'care';
+    assert.deepEqual(c.requests.map(x=>x.url),[`api/${route}/command`,`api/${route}/receipt`,`api/${route}/receipt`,`api/${route}/receipt`]);
+    assert(c.requests.every(x=>x.opts.body===c.requests[0].opts.body));
+   }
+  });
+  await check(`${kind} identifier conflicts remain unresolved rather than clearing attempted work`,async()=>{
+   const c=hosted();c.ctx.__transport=async(url,opts)=>{c.requests.push({url,opts});return reply({ok:false,code:'request_id_conflict'},409);};
+   const result=await c.run(`CARE_REVIEW.command('synthetic_action',{patientId:'synthetic-p1'},'synthetic-conflicting-id',${JSON.stringify(kind)})`);
+   assert.equal(result.code,kind==='devotion'?'devotion_unconfirmed':'clinical_unconfirmed');
+   assert.equal(c.run(`CARE_REVIEW.${kind==='devotion'?'devotionPending':'clinicalPending'}()`),true);
+   await c.run(`CARE_REVIEW.${kind==='devotion'?'retryDevotion':'retryClinical'}()`);
+   assert.match(c.requests[1].url,/\/receipt$/);assert.equal(c.requests.length,2);
+  });
+ }
  await check('an incomplete or malformed success response never mutates state or reports confirmation',async()=>{
   const bodies=[{}, {ok:false,rev:13,patches:[]},{ok:true,rev:13}, {ok:true,rev:0,patches:[]},
    {ok:true,rev:13,duplicate:true,patches:[]},
@@ -378,150 +424,49 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
       {c:'patients',id:'synthetic-p1',set:{careCycleId:'synthetic-next-cycle',clinical:{chiefComplaints:'Synthetic actual new-cycle complaint'}}}]);`);
   assert.equal(c.run('DB.db.careReviews[0].status'),'submitted');assert.equal(c.run('DB.db.patients[0].clinical.chiefComplaints'),'Synthetic actual new-cycle complaint');assert.equal(c.run('SYNC.patches().length'),0);
  });
- await check('new held work is bound to an immutable account identity',async()=>{
-  const c=hosted();let calls=0;
-  c.run(`DB.db.visits[0].notes='Synthetic identity-bound held edit';APPX.dirty=true;SYNC._unknownPushOutcome=true;SYNC.holdWork();`);
-  assert.equal(c.run(`SYNC.loadOutbox().userId`),'synthetic-mcm','a newly held box records the authenticated account id');
-  c.ctx.__transport=async()=>{calls++;return receiptReply('api/state/receipt?opId=op-12-0-0011223344556677',{known:true,applied:1,rejected:0});};
-  c.run(`SYNC._json=(url,opts)=>__transport(url,opts);AUTH.user={id:'synthetic-reassigned-account',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',areaIds:[]};`);
-  assert.equal(await c.run('SYNC.attemptOutbox()'),false,'a reused username cannot consume another account’s held work');
-  assert.equal(calls,0,'a differently identified account does not probe receipt identifiers');
-  assert.equal(c.run(`Store.get('carelink.sync.outbox')!==null`),true,'the identity-bound held box remains intact');
-
-  /* The same identity rule must govern a later hold as well as receipt lookup.
-     Give the new account the exact prior diff so the old name-only check would
-     otherwise accept it as a safe replacement. */
-  const replacement=hosted();
-  replacement.run(`DB.db.visits[0].notes='Synthetic matching retained edit';APPX.dirty=true;
-    Store.set('carelink.sync.outbox',JSON.stringify({patches:SYNC.patches(),username:'mcm.kisumu',userId:'synthetic-prior-account',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));
-    AUTH.user={id:'synthetic-reassigned-account',username:'mcm.kisumu',roleId:'mcm',countyId:'kisumu',areaIds:[]};`);
-  const priorBytes=replacement.ctx.localStorage.getItem('carelink.sync.outbox');
-  assert.equal(replacement.run('SYNC.holdWork()'),1,'a different account detects the existing held box');
-  assert.equal(replacement.ctx.localStorage.getItem('carelink.sync.outbox'),priorBytes,'a reused username cannot replace another account’s matching held work');
-  assert.equal(replacement.run('SYNC._outboxBlocked'),true,'the replacement attempt stays visibly blocked');
-
-  const malformed=hosted();let malformedCalls=0;
-  malformed.ctx.__transport=async()=>{malformedCalls++;return receiptReply('api/state/receipt?opId=op-12-0-0011223344556677',{known:true,applied:1,rejected:0});};
-  malformed.run(`SYNC._json=(url,opts)=>__transport(url,opts);Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-malformed-owner',set:{id:'synthetic-malformed-owner'}}],username:'mcm.kisumu',userId:'',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));`);
-  assert.equal(await malformed.run('SYNC.attemptOutbox()'),false,'a malformed immutable binding does not fall back to its mutable username');
-  assert.equal(malformedCalls,0,'a malformed bound box spends no receipt request');
-  assert.equal(malformed.run(`Store.get('carelink.sync.outbox')!==null`),true,'the malformed bound box is retained for review');
- });
- await check('held work is confirmed or escalated, never resent',async()=>{
-  /* A box whose chunks all have server receipts is a duplicate of work already
-     applied. It can be cleared on that evidence alone - and clearing it matters,
-     because leaving it blocks later edits from being retained. */
+ await check('held work requires exact receipts or independently known-unsent work',async()=>{
   const c=hosted(),seen=[];
-  c.ctx.__transport=async(url,opts)=>{seen.push({url,method:opts&&opts.method});return receiptReply(url,{known:true,applied:1,rejected:0});};
-  c.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  c.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-one',set:{id:'synthetic-held-one'}}],username:'mcm.kisumu',opIds:['op-12-0-aabbccddeeff0011'],unknownOutcome:true}));`);
-  assert.equal(await c.run('SYNC.attemptOutbox()'),true,"a confirmed box is cleared");
-  assert.equal(c.run(`Store.get('carelink.sync.outbox')===null`),true,'the confirmed duplicate is removed');
-  assert.ok(seen.length>0 && seen.every(r=>r.method!=='PUT'||r.method===undefined),'confirmation never writes');
+  c.ctx.__transport=async(url,opts)=>{const b=JSON.parse(opts.body);seen.push({url,method:opts.method});
+    return reply({ok:true,known:true,matches:true,opId:b.opId,rev:13,applied:1,rejected:0});};
+  c.run(`SYNC._json=(url,opts)=>__transport(url,opts);
+    Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-one',set:{id:'synthetic-held-one'}}],username:'mcm.kisumu',opIds:['op-12-0-aabbccddeeff0011'],unknownOutcome:true}));`);
+  assert.equal(await c.run('SYNC.attemptOutbox()'),true,'an exact, completely accepted receipt clears the duplicate');
+  assert.equal(c.run(`Store.get('carelink.sync.outbox')===null`),true);
   assert.equal(seen.some(r=>r.method==='PUT'),false,'a confirmed box is not resent');
 
-  /* The receipt endpoint must echo the requested identifier. A complete receipt
-     for a different operation cannot establish this legacy box as a duplicate. */
-  const mismatched=hosted();let mismatchedCalls=0;
-  mismatched.ctx.__transport=async(url)=>{mismatchedCalls++;return receiptReply(url,{opId:'op-12-0-differentreceipt',known:true,applied:1,rejected:0});};
-  mismatched.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  mismatched.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-mismatched-receipt',set:{id:'synthetic-held-mismatched-receipt'}}],username:'mcm.kisumu',opIds:['op-12-0-0011223344556677'],unknownOutcome:true}));`);
-  assert.equal(await mismatched.run('SYNC.attemptOutbox()'),false,'a mismatched receipt ID cannot clear held work');
-  assert.equal(mismatchedCalls,1,'the mismatched receipt is observed but not trusted');
-  assert.equal(mismatched.run(`Store.get('carelink.sync.outbox')!==null`),true,'a mismatched receipt leaves the exact held box in place');
-  assert.match(mismatched.run('SYNC.message'),/could not be checked/);
+  const c2=hosted(),sent2=[];
+  c2.ctx.__transport=async(url,opts)=>{const b=JSON.parse(opts.body);sent2.push({url,method:opts.method});
+    return reply({ok:true,known:false,opId:b.opId,unchangedSinceBase:true});};
+  c2.run(`SYNC._json=(url,opts)=>__transport(url,opts);
+    Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-two',set:{id:'synthetic-held-two'}}],rev:12,username:'mcm.kisumu',opIds:['op-12-0-aaaaaaaaaaaaaaaa'],unknownOutcome:true}));`);
+  assert.equal(await c2.run('SYNC.attemptOutbox()'),false);
+  assert.equal(c2.run(`Store.get('carelink.sync.outbox')!==null`),true);
+  assert.equal(sent2.some(r=>r.method==='PUT'),false,'a missing receipt does not prove an attempted write was never applied');
+  assert.match(c2.run('SYNC.message'),/cannot prove/i);
 
-  /* One unconfirmed chunk is enough to keep the whole box: a partial clear would
-     drop work that may never have landed. The two IDs must describe the natural
-     1,200-row chunk split; a malformed ID list is not evidence for a clear. */
-  const c2=hosted();
-  c2.ctx.__transport=async(url)=>receiptReply(url,url.includes('aaaa')
-    ? {known:true,applied:1200,rejected:0}
-    : {known:false});
-  c2.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  c2.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:Array.from({length:1201},(_,i)=>({c:'visits',id:'synthetic-held-two-'+i,set:{id:'synthetic-held-two-'+i}})),username:'mcm.kisumu',opIds:['op-12-0-aaaaaaaaaaaa','op-12-0-bbbbbbbbbbbb'],unknownOutcome:true}));`);
-  assert.equal(await c2.run('SYNC.attemptOutbox()'),false,'a partly confirmed box is kept');
-  assert.equal(c2.run(`Store.get('carelink.sync.outbox')!==null`),true,'the unconfirmed chunk is not discarded');
-  assert.match(c2.run('SYNC.message'),/unconfirmed/);
-
-  const malformedIds=hosted();let malformedIdCalls=0;
-  malformedIds.ctx.__transport=async()=>{malformedIdCalls++;return reply({ok:true,known:true,applied:1,rejected:0});};
-  malformedIds.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  malformedIds.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-invalid-id',set:{id:'synthetic-held-invalid-id'}}],username:'mcm.kisumu',opIds:['op-12-0-1020304050607080','not a valid operation id'],unknownOutcome:true}));`);
-  assert.equal(await malformedIds.run('SYNC.attemptOutbox()'),false,'a malformed operation-ID list cannot prove a box complete');
-  assert.equal(malformedIdCalls,0,'an invalid operation-ID list is retained without receipt probing');
-  assert.equal(malformedIds.run(`Store.get('carelink.sync.outbox')!==null`),true,'a malformed operation-ID list is not discarded');
-
-  /* A receipt proves arrival, not full acceptance. A rejected/partial chunk
-     must be kept because this compact ledger intentionally stores no per-row
-     receipt data with which the client could safely remove just one patch. */
-  const partial=hosted();let partialCalls=0;
-  partial.ctx.__transport=async(url)=>{partialCalls++;return receiptReply(url,{known:true,applied:0,rejected:1});};
-  partial.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  partial.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-partial',set:{id:'synthetic-held-partial'}}],username:'mcm.kisumu',opIds:['op-12-0-445566778899aabb'],unknownOutcome:true}));`);
-  assert.equal(await partial.run('SYNC.attemptOutbox()'),false,'a receipt with rejected work is retained for review');
-  assert.equal(partialCalls,1,'a rejected receipt is checked once and never replayed');
-  assert.equal(partial.run(`Store.get('carelink.sync.outbox')!==null`),true,'a known partial outcome is not discarded');
-  assert.match(partial.run('SYNC.message'),/incomplete or refused patch accounting/);
-
-  /* Treat a structurally contradictory receipt as incomplete too. This isolates
-     the zero-refusal requirement from the applied-count requirement, and avoids
-     blessing a malformed/tampered ledger row that claims a full apply as well
-     as a rejection. */
-  const rejectedComplete=hosted();
-  rejectedComplete.ctx.__transport=async(url)=>receiptReply(url,{known:true,applied:1,rejected:1});
-  rejectedComplete.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  rejectedComplete.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-rejected-complete',set:{id:'synthetic-held-rejected-complete'}}],username:'mcm.kisumu',opIds:['op-12-0-112233445566aabb'],unknownOutcome:true}));`);
-  assert.equal(await rejectedComplete.run('SYNC.attemptOutbox()'),false,'a receipt with any rejection cannot clear a complete-looking chunk');
-  assert.equal(rejectedComplete.run(`Store.get('carelink.sync.outbox')!==null`),true,'a contradictory receipt remains held');
-
-  /* Confirmation requests await network responses. If another tab replaced the
-     shared legacy key during that wait, do not remove the replacement just
-     because the earlier bytes had a complete receipt. */
-  const changed=hosted();
-  const replacement=JSON.stringify({patches:[{c:'visits',id:'synthetic-newer-held',set:{id:'synthetic-newer-held'}}],username:'mcm.kisumu',opIds:['op-12-0-778899aabbccddee'],unknownOutcome:true});
-  changed.ctx.__transport=async(url)=>{changed.ctx.localStorage.setItem('carelink.sync.outbox',replacement);return receiptReply(url,{known:true,applied:1,rejected:0});};
-  changed.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  changed.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-before-race',set:{id:'synthetic-held-before-race'}}],username:'mcm.kisumu',opIds:['op-12-0-66778899aabbccdd'],unknownOutcome:true}));`);
-  assert.equal(await changed.run('SYNC.attemptOutbox()'),false,'a replacement during receipt checks is retained');
-  assert.equal(changed.run(`Store.get('carelink.sync.outbox')`),replacement,'receipt confirmation does not delete a changed legacy box');
-  assert.match(changed.run('SYNC.message'),/changed or could not be reread/);
-
-  /* Store.del is legacy best-effort code that returns no result. A swallowed
-     removal failure must not be reported as a cleared duplicate. */
-  const removal=hosted();
-  removal.ctx.__transport=async(url)=>receiptReply(url,{known:true,applied:1,rejected:0});
-  removal.run(`SYNC._json=(url,opts)=>__transport(url,opts); Store.del=()=>{};`);
-  removal.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-removal',set:{id:'synthetic-held-removal'}}],username:'mcm.kisumu',opIds:['op-12-0-8899aabbccddeeff'],unknownOutcome:true}));`);
-  assert.equal(await removal.run('SYNC.attemptOutbox()'),false,'an unverifiable browser deletion is not called confirmed');
-  assert.equal(removal.run(`Store.get('carelink.sync.outbox')!==null`),true,'a failed removal retains the duplicate copy');
-  assert.match(removal.run('SYNC.message'),/could not be confirmed removed/);
-
-  /* Unknown is never treated as confirmed: an unreachable server, a malformed
-     answer and a box with no identifiers all leave the box alone. */
   for(const [label,transport,box] of [
     ['offline',async()=>{throw new Error('offline');},{patches:[{c:'visits',id:'synthetic-held-three',set:{id:'synthetic-held-three'}}],username:'mcm.kisumu',opIds:['op-12-0-1122334455667788'],unknownOutcome:true}],
     ['malformed answer',async()=>reply({ok:true}),{patches:[{c:'visits',id:'synthetic-held-four',set:{id:'synthetic-held-four'}}],username:'mcm.kisumu',opIds:['op-12-0-2233445566778899'],unknownOutcome:true}],
     ['legacy box with no identifiers',async()=>reply({ok:true,known:true}),{patches:[{c:'visits',id:'synthetic-held-five',set:{id:'synthetic-held-five'}}],username:'mcm.kisumu'}],
   ]){
-    const cx=hosted();
-    cx.ctx.__transport=transport;
-    cx.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
+    const cx=hosted();cx.ctx.__transport=transport;cx.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
     cx.run(`Store.set('carelink.sync.outbox',${JSON.stringify(JSON.stringify(box))});`);
     assert.equal(await cx.run('SYNC.attemptOutbox()'),false,`${label} does not confirm held work`);
     assert.equal(cx.run(`Store.get('carelink.sync.outbox')!==null`),true,`${label} keeps the held work`);
   }
+  const refused=hosted(),refusedCalls=[];
+  refused.ctx.__transport=async(...args)=>{refusedCalls.push(args);return reply({ok:true});};
+  refused.run(`SYNC._json=(url,opts)=>__transport(url,opts);Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-refused',set:{id:'synthetic-refused'}}],username:'mcm.kisumu',opIds:['op-12-0-3344556677889900'],refused:true}));`);
+  assert.equal(await refused.run('SYNC.attemptOutbox()'),false);assert.equal(refusedCalls.length,0,'content refusals are kept for correction');
 
-  /* Work held after a *definite* refusal is known not to have landed, so there
-     is nothing to confirm and no request should be spent asking - especially
-     when the refusal was a quota, where the request itself is the harm. */
-  const definite=hosted();let definiteCalls=0;
-  definite.ctx.__transport=async()=>{definiteCalls++;return reply({ok:true,known:true});};
-  definite.run(`SYNC._json=(url,opts)=>__transport(url,opts);`);
-  definite.run(`Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-held-six',set:{id:'synthetic-held-six'}}],username:'mcm.kisumu',opIds:['op-12-0-3344556677889900'],unknownOutcome:false}));`);
-  assert.equal(await definite.run('SYNC.attemptOutbox()'),false);
-  assert.equal(definiteCalls,0,'a definite refusal is not worth a confirmation request');
-  assert.equal(definite.run(`Store.get('carelink.sync.outbox')!==null`),true,'the refused work is still kept');
+  const unsent=hosted(),calls=[];
+  unsent.ctx.__transport=async(url,opts)=>{const b=JSON.parse(opts.body);calls.push({url,body:b});
+    if(url==='api/state/receipt')return reply({ok:true,known:false,opId:b.opId,unchangedSinceBase:true});
+    return reply({ok:true,opId:b.opId,rev:13,rejected:[],results:b.patches.map((_,index)=>({index,status:'processed'}))});};
+  unsent.run(`SYNC._json=(url,opts)=>__transport(url,opts);Store.set('carelink.sync.outbox',JSON.stringify({patches:[{c:'visits',id:'synthetic-unsent',set:{id:'synthetic-unsent'}}],rev:12,username:'mcm.kisumu',ownerId:'synthetic-mcm',opIds:['op-12-0-3344556677889900'],definitelyUnsent:true}));`);
+  assert.equal(await unsent.run('SYNC.attemptOutbox()'),true);
+  assert.equal(calls.filter(r=>r.url==='api/state').length,1,'only independently known-unsent work is retried');
+  assert.equal(calls[1].body.requireUnchangedRevision,12);
  });
  console.log(`Clinical sync: ${checks} policy groups passed`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -26,7 +26,7 @@ const APP = {
   formerName: 'LOMAMO C-DIMS',
   full: 'CareLink — LOMAMO Foundation Unified Operating System (CareLink C-DIMS)',
   /* APP_VERSION - the single source of truth for the version number. */
-  version: '6.11.5',
+  version: '6.11.17',
   build: '2026.11.28',
   schema: 6,
   org: 'LOMAMO Foundation Kenya',
@@ -610,6 +610,12 @@ function seedDemo(db, now){
   Object.entries(perCounty).forEach(([c,lines])=>{
     Object.entries(lines).forEach(([line,amount])=>{
       budgets.push({ id:'b-'+c+'-'+line, countyId:c, line, amount, period:'2026-10', version:1, effectiveFrom:'2026-10-01', setBy:'u-ksm-admin', demo:true });
+      /* The current month carries the same registered lines so the projection
+         has something to project against. October 2026 is a closed period and
+         keeps its single version; November 2026 is the open one, and every row
+         here is a labelled synthetic figure, not a real allocation. */
+      budgets.push({ id:'b-'+c+'-'+line+'-nov', countyId:c, line, amount, period:'2026-11', version:1, effectiveFrom:'2026-11-01', setBy:'u-ksm-admin', demo:true, synthetic:true,
+        note:'Synthetic November 2026 line seeded for the development workspace.' });
     });
   });
 

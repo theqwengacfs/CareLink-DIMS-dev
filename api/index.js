@@ -22,7 +22,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import officialStructure from './official-structure.mjs';
 import {executiveMember,BOARD_ROLES,boardSnapshot} from './coordination-policy.mjs';
-import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,cancelWorkspaceFlow} from './workspace-flows.mjs';
+import {readWorkspaceFlows,searchWorkspacePatients,workspaceFlowCommand,workspaceFlowReceipt,confirmWorkspaceFlow,cancelWorkspaceFlow} from './workspace-flows.mjs';
 import {computePublicStatistics} from './public-statistics.mjs';
 import { generateReferenceManifest } from './synthetic-reference.mjs';
 import careRules from '../v6/src/care_rules.js';
@@ -1036,8 +1036,9 @@ function replayHeadDeltasOnDb(db, deltas) {
       }
       if (p.c === 'audit' && p.set && typeof p.set === 'object') {
         db.audit = Array.isArray(db.audit) ? db.audit : [];
-        if (!db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
-          db.audit.push({ ...p.set });
+        const row = attributedAuditRow(p.set, d.actor || d.username || 'unknown', d.at);
+        if (!db.audit.some((a) => JSON.stringify(a) === JSON.stringify(row))) {
+          db.audit.push(row);
         }
         continue;
       }
@@ -1096,6 +1097,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   if (head.creds && typeof head.creds === 'object' && !Array.isArray(head.creds)) state.creds = head.creds;
   if (head.sessions && typeof head.sessions === 'object' && !Array.isArray(head.sessions)) state.sessions = head.sessions;
   if (head.revokedSessions && typeof head.revokedSessions === 'object' && !Array.isArray(head.revokedSessions)) state.revokedSessions = head.revokedSessions;
+  if (head.selfSignedOutSessions && typeof head.selfSignedOutSessions === 'object' && !Array.isArray(head.selfSignedOutSessions)) state.selfSignedOutSessions = head.selfSignedOutSessions;
   if (head.loginFailures && typeof head.loginFailures === 'object' && !Array.isArray(head.loginFailures)) state.loginFailures = head.loginFailures;
   const baseRev = Number(state.rev) || 0;
   const targetRev = Math.max(baseRev, Number(manifestRev) || 0, Number(head.rev) || 0);
@@ -1108,17 +1110,35 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.5' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.17' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
+    /* A first match on ID OR username can overwrite the other half of a
+       conflicting identity before authentication sees it. A head may update
+       attributes of the exact same principal, but must not silently turn one
+       principal into another. Preserve ambiguous full-directory rows unchanged;
+       normal account validation then rejects them. A head/full disagreement
+       that would otherwise mask an identity fails the whole read, so no later
+       write can normalize it away. */
+    const seenIds=new Set(), seenNames=new Set();
     for (const hu of head.users) {
       if (!hu || typeof hu !== 'object') continue;
       const uname = String(hu.username || '').toLowerCase();
-      const idx = state.db.users.findIndex(
-        (u) => u && ((hu.id && u.id === hu.id) || (uname && String(u.username || '').toLowerCase() === uname)),
-      );
-      if (idx >= 0) {
-        state.db.users[idx] = { ...state.db.users[idx], ...hu };
+      const id=typeof hu.id==='string' ? hu.id : '';
+      if ((id && seenIds.has(id)) || (uname && seenNames.has(uname)))
+        throw new CloudStorageError('kv_account_identity_inconsistent','The online account directory head contains conflicting identities. Nothing was replaced; arrange authorized account review.');
+      if(id) seenIds.add(id);
+      if(uname) seenNames.add(uname);
+      const matches=[];
+      state.db.users.forEach((u,i)=>{
+        if(u && ((id && u.id===id) || (uname && String(u.username||'').toLowerCase()===uname))) matches.push(i);
+      });
+      if(matches.length>1) continue;
+      if(matches.length===1){
+        const idx=matches[0], original=state.db.users[idx];
+        if(!id || !uname || original.id!==id || String(original.username||'').toLowerCase()!==uname)
+          throw new CloudStorageError('kv_account_identity_inconsistent','The online account head and directory identify different principals. Nothing was replaced; arrange authorized account review.');
+        state.db.users[idx] = { ...original, ...hu };
         delete state.db.users[idx].hash;
         delete state.db.users[idx].salt;
       } else {
@@ -1167,7 +1187,13 @@ function devotionRecoveryDigest(state) {
 }
 // Do not repair or replace ambiguous persisted data during a command. The
 // checks are structural only: they do not verify historical authorship or that
-// every receipt has its corresponding outcome.
+// every receipt has its corresponding outcome. Legacy ID-only rows are kept,
+// but cannot confirm a command for a potentially recreated account.
+function validOptionalReceiptActor(r) {
+  if(r.actorBinding===undefined && r.actorUsername===undefined)return true;
+  return r.actorBinding==='user-id-and-username-v1' && typeof r.actorUsername==='string' &&
+    Boolean(r.actorUsername) && r.actorUsername===r.actorUsername.trim().toLowerCase();
+}
 function validClinicalReceipts(db) {
   const receipts=db?.careCommandReceipts;
   if(receipts===undefined)return true;
@@ -1176,7 +1202,7 @@ function validClinicalReceipts(db) {
   for(const r of receipts){
     if(!r || typeof r!=='object' || Array.isArray(r) || !/^[A-Za-z0-9_-]{12,100}$/.test(r.id||'') || ids.has(r.id) ||
       typeof r.actor!=='string' || !r.actor || typeof r.command!=='string' || !r.command ||
-      typeof r.patientId!=='string' || !r.patientId || !/^[a-f0-9]{64}$/.test(r.payloadDigest||'') || typeof r.at!=='string' || !r.at)return false;
+      typeof r.patientId!=='string' || !r.patientId || !/^[a-f0-9]{64}$/.test(r.payloadDigest||'') || typeof r.at!=='string' || !r.at || !validOptionalReceiptActor(r))return false;
     ids.add(r.id);
   }
   return true;
@@ -1192,7 +1218,7 @@ function validDevotionStorage(db) {
       ids.add(r.id);
       if(name==='devotionCommandReceipts'){
         if(!/^[A-Za-z0-9_-]{12,100}$/.test(r.id) || typeof r.actor!=='string' || !r.actor || typeof r.command!=='string' || !r.command ||
-           !/^[a-f0-9]{64}$/.test(r.digest||'') || typeof r.countyId!=='string' || !r.countyId || typeof r.at!=='string' || !r.at)return false;
+           !/^[a-f0-9]{64}$/.test(r.digest||'') || typeof r.countyId!=='string' || !r.countyId || typeof r.at!=='string' || !r.at || !validOptionalReceiptActor(r))return false;
         continue;
       }
       if(typeof r.countyId!=='string' || !r.countyId || !Number.isSafeInteger(r.version) || r.version<1 || r.version>=Number.MAX_SAFE_INTEGER)return false;
@@ -1375,7 +1401,9 @@ function buildStateHead(state) {
     departmentId: u.departmentId,
     countyId: u.countyId,
     areaId: u.areaId,
-    areaIds: Array.isArray(u.areaIds) ? u.areaIds : undefined,
+    // Keep malformed explicit restrictions visible to the fail-closed scope
+    // calculation instead of turning them into an absent legacy field.
+    areaIds: u.areaIds,
     status: u.status,
     active: u.active,
     mustChange: u.mustChange,
@@ -1424,8 +1452,12 @@ function buildStateHead(state) {
     loginFailures: state.loginFailures || {},
     sessions: state.sessions || {},
     revokedSessions: state.revokedSessions || {},
+    selfSignedOutSessions: state.selfSignedOutSessions || {},
     audit: (Array.isArray(state.audit) ? state.audit : []).slice(-100),
     users: compactUsers,
+    /* An absent row proves a credential-only account only if the head really
+       contains the entire directory. Older heads have no such guarantee. */
+    usersComplete: cleanUsers.length <= compactUsers.length,
     ...(() => {
       const allDeltas = Array.isArray(state.deltas) ? state.deltas : [];
       const recent = allDeltas.slice(-16);
@@ -1453,7 +1485,8 @@ function getClientFastPack(state, targetRev = 0, sess = null) {
   const workspaceDrafts = principal ? state.db?.workspaceDrafts : null;
   const scopeVersion = principal ? sha256Hex(JSON.stringify([Boolean(account),account?.permOverrides || null,patientScope,notes,conditions,workspaceDrafts])) : '';
   const scopeKey = principal
-    ? `referral-report-welfare-recognition-pharmacy-containment-v5|${String(sess.username || 'anonymous').toLowerCase()}|${sess.sessionEpoch || ''}|${principal.roleId}|${principal.countyId}|${principal.areaIds.slice().sort().join(',')}|${scopeVersion}`
+    ? JSON.stringify(['referral-report-welfare-recognition-pharmacy-containment-v6',principal.userId,principal.username,
+        sess.sessionEpoch || '',principal.roleId,principal.countyId,principal.areaIds.slice().sort(),scopeVersion])
     : 'anonymous';
   if (targetRev > 0 && (!state.rebuildRevision || targetRev >= state.rebuildRevision)) {
     const hit = _clientFastPackRing.find((e) => e.rev === targetRev && e.scopeKey === scopeKey);
@@ -1524,6 +1557,7 @@ async function loadCloudHead() {
         loginFailures: h.loginFailures || {},
         sessions: h.sessions || {},
         revokedSessions: h.revokedSessions || {},
+        selfSignedOutSessions: h.selfSignedOutSessions || {},
         audit: Array.isArray(h.audit) ? h.audit.slice() : [],
         db: {
           users: Array.isArray(h.users) ? h.users : [],
@@ -1543,6 +1577,7 @@ async function loadCloudHead() {
           },
         },
         _headOnly: true,
+        _headUsersComplete: h.usersComplete === true && Array.isArray(h.users),
         _hasLargeCollections: Boolean(h.hasLargeCollections),
         deltas: Array.isArray(h.deltas) ? h.deltas : [],
         _headDeltasTruncated: h.deltasComplete === false,
@@ -1570,6 +1605,7 @@ async function loadCloudHead() {
         loginFailures: h.loginFailures || {},
         sessions: h.sessions || {},
         revokedSessions: h.revokedSessions || {},
+        selfSignedOutSessions: h.selfSignedOutSessions || {},
         audit: Array.isArray(h.audit) ? h.audit.slice() : [],
         db: {
           users: Array.isArray(h.users) ? h.users : [],
@@ -1589,6 +1625,7 @@ async function loadCloudHead() {
           },
         },
         _headOnly: true,
+        _headUsersComplete: h.usersComplete === true && Array.isArray(h.users),
         _hasLargeCollections: Boolean(h.hasLargeCollections),
         deltas: Array.isArray(h.deltas) ? h.deltas : [],
         _headDeltasTruncated: h.deltasComplete === false,
@@ -1843,7 +1880,7 @@ async function saveCloudState(state, { ownerRecovery = false, onProgress = null 
       ...(keepPrev.length ? { prevShardKeys: keepPrev } : {}),
       saved: state.saved,
       rev: revTag,
-      head: { ...headObj, users: [] },
+      head: { ...headObj, users: [], usersComplete: false },
     });
   }
   await commitCloudSnapshot(manifestPayload, { timeoutMs: ownerRecovery ? 90000 : 10000 });
@@ -1880,6 +1917,7 @@ async function saveCloudAuthMetadata(state) {
       loginFailures: state.loginFailures || {},
       sessions: state.sessions || {},
       revokedSessions: state.revokedSessions || {},
+      selfSignedOutSessions: state.selfSignedOutSessions || {},
       // A head-only login can append events not yet present in any shard.
       // Keeping only the last 100 would silently erase earlier head events.
       audit: state.audit,
@@ -1900,6 +1938,7 @@ async function saveCloudAuthMetadata(state) {
       _decodedCache.state.loginFailures = updatedHead.loginFailures;
       _decodedCache.state.sessions = updatedHead.sessions;
       _decodedCache.state.revokedSessions = updatedHead.revokedSessions;
+      _decodedCache.state.selfSignedOutSessions = updatedHead.selfSignedOutSessions;
       _decodedCache.state.audit = Array.isArray(_decodedCache.state.audit) ? _decodedCache.state.audit : [];
       for (const entry of updatedHead.audit) {
         if (entry && !_decodedCache.state.audit.some((a) => a && a.hash === entry.hash)) _decodedCache.state.audit.push(entry);
@@ -1908,6 +1947,29 @@ async function saveCloudAuthMetadata(state) {
     return;
   }
   await saveCloudState(state);
+}
+
+/* A browser may report what happened; it may not decide how the report is
+   attributed. These four fields are stripped from whatever the client sent and
+   written here, so a stored row's provenance is the server's statement and not
+   the reporter's. Everything else in the row - the actor it names, the action,
+   the detail, its own hash - is kept verbatim, because hiding a claim would be
+   worse than labelling it: a forged row is then visible as a client claim by a
+   named session rather than passing as an attested event. */
+function attributedAuditRow(incoming, submittedBy, submittedAt, submittedRole = '') {
+  const source = safeObject(incoming);
+  delete source.source;
+  delete source.attestedAt;
+  delete source.submittedBy;
+  delete source.submittedRole;
+  delete source.submittedAt;
+  return {
+    ...source,
+    source: 'client',
+    submittedBy: String(submittedBy || 'unknown'),
+    submittedRole: String(submittedRole || ''),
+    submittedAt: String(submittedAt || nowISO()),
+  };
 }
 
 function appendServerAudit(state, actor, action, entity, entityId, detail, meta = {}) {
@@ -1923,6 +1985,10 @@ function appendServerAudit(state, actor, action, entity, entityId, detail, meta 
     detail: detail || '',
     meta,
     prevHash,
+    /* Written by this process, not reported by a browser: the field is set here
+       and never accepted from a client patch, so it cannot be minted. */
+    source: 'server',
+    attestedAt: nowISO(),
   };
   entry.hash = sha256Hex(`${entry.seq}|${entry.ts}|${entry.actor}|${entry.action}|${entry.entity}|${entry.entityId}|${entry.detail}|${entry.prevHash}`).slice(0, 16);
   state.audit.push(entry);
@@ -2426,60 +2492,66 @@ function approvalRefusal(state, sess, patch) {
  * The table is server-owned (clients cannot patch it) and bounded, so it
  * cannot be used to grow the state without limit.
  * ------------------------------------------------------------------ */
-/* Bounded, and the bound is a fail-closed retention boundary rather than an
-   implementation detail. Never evict a receipt to make room: an evicted ID can
-   turn a lost-response retry into a fresh write. Exact retries are checked
-   before the limit; only a genuinely new receipt-bearing write pauses once the
-   ledger is full. This is not a retention/archive, backup or recovery design.
-
-   The deletion tombstones below remain a narrow defence for an older or
-   externally rolled-back snapshot where a historical receipt is already
-   absent. A delete carries no content, so the tombstone can distinguish a
-   stale replay from a new instruction that happens to name the same row. */
+/* Bounded, and the bound is a real limit rather than an implementation detail:
+   once a receipt is evicted by 5,000 later writes, a replay of that old id is
+   applied again. The window is deliberately far wider than any plausible retry
+   (a retry is seconds, not thousands of writes), but a client must not treat
+   the identifier as an eternal one-shot receipt, and the docs say so.
+   Eviction is not equally bad for every kind of write, and the difference is
+   what the deletion tombstones below are for. Replaying an evicted create or
+   edit re-asserts values the client believed it had written: the record keeps
+   existing and the replay is the same last-write-wins the endpoint already
+   documents for concurrent edits. Replaying an evicted *delete* is not that.
+   It carries no content, only a record name, so it cannot tell "finish
+   deleting the row I deleted a moment ago" from "delete the row that has been
+   written since my first attempt". The second destroys work that was never in
+   the replaying client's history, so each delete leaves behind the identifier
+   that performed it, per record rather than per write. That is the same
+   actor/digest-bound receipt idea narrowed to the one operation where a
+   duplicate is destructive, and it is bounded by how many records have ever
+   been deleted rather than by how much is written. */
 const STATE_WRITE_RECEIPT_MAX = 5000;
 const STATE_WRITE_ID = /^[A-Za-z0-9_-]{12,100}$/;
 /* One tombstone per deleted (collection, record), not per write, so the table
    is bounded by how many records have ever been deleted rather than by how
-   much is written. Its bound is also fail-closed: dropping an old tombstone
-   would let an older/recovered delete retry destroy a record recreated later. */
+   much is written. */
 const STATE_DELETE_TOMBSTONE_MAX = 5000;
 
-/* The two ledgers distinguish an unknown result from a safe duplicate only
-   while their own contents are trustworthy. Resetting a malformed ledger to an
-   empty array would silently turn a duplicate into a fresh command, which is
-   especially unsafe for a delete when an older or recovery snapshot is already
-   missing its normal receipt. Missing pre-feature ledgers may start empty; a
-   present but malformed one pauses the dependent operation for authorized
-   recovery instead. */
-function validStateWriteReceipts(rows) {
-  if (!Array.isArray(rows) || rows.length > STATE_WRITE_RECEIPT_MAX) return false;
-  const ids = new Set();
-  return rows.every((row) => {
-    if (!row || typeof row !== 'object' || Array.isArray(row) ||
-        typeof row.id !== 'string' || !STATE_WRITE_ID.test(row.id) || ids.has(row.id) ||
-        typeof row.actor !== 'string' || !row.actor || row.actor.length > 160 ||
-        typeof row.digest !== 'string' || !/^[a-f0-9]{64}$/.test(row.digest) ||
-        !Number.isSafeInteger(row.commitRev) || row.commitRev < 0 ||
-        typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) ||
-        !Number.isSafeInteger(row.applied) || row.applied < 0 ||
-        !Number.isSafeInteger(row.rejected) || row.rejected < 0) return false;
-    ids.add(row.id);
-    return true;
-  });
-}
-
 function stateWriteReceipts(db) {
-  if (!Object.hasOwn(db, 'stateWriteReceipts')) {
-    db.stateWriteReceipts = [];
-    return db.stateWriteReceipts;
-  }
-  return validStateWriteReceipts(db.stateWriteReceipts) ? db.stateWriteReceipts : null;
+  if (!Object.hasOwn(db, 'stateWriteReceipts')) db.stateWriteReceipts = [];
+  if (!Array.isArray(db.stateWriteReceipts))
+    throw new CloudStorageError('kv_receipts_invalid', 'Write receipts are malformed. The online data was not replaced.');
+  return db.stateWriteReceipts;
 }
 
-function deleteTombstoneKey(collection, id) {
-  return `${String(collection)}\u0000${String(id)}`;
+/* Older receipts stored an untyped `userId || username`. That string alone
+   cannot prove which kind of identity it represents; even an equal string may
+   be another account's handle. Preserve those rows, but do not turn one into
+   proof or silently replay its identifier. New receipts bind both canonical
+   username and credential ID, with an explicit version. */
+function stateReceiptMatchesPrincipal(receipt, scope) {
+  return Boolean(receipt && scope && scope.userId && scope.username &&
+    receipt.actorBinding === 'user-id-and-username-v1' &&
+    receipt.actor === scope.userId && receipt.actorUsername === scope.username);
 }
 
+/* A missing receipt is not evidence of a missing write. A bounded table can
+   evict it, and a watermark stored in the same snapshot cannot detect an
+   external restore or rollback. Revision equality is useful only for work the
+   browser independently knows was never sent; it is not a receipt guarantee. */
+function stateReceiptRevision(currentRev, writeId) {
+  const rev = Number.isSafeInteger(currentRev) && currentRev >= 0 ? currentRev : 0;
+  const match = /^op-(\d+)-(\d+)-[a-f0-9]{16}$/.exec(String(writeId || ''));
+  const base = match ? Number(match[1]) : NaN;
+  return {unchangedSinceBase:Number.isSafeInteger(base) && base >= 0 && base === rev};
+}
+
+/* A malformed destructive-operation ledger must never be replaced by an empty
+   one, because that would silently disarm the delete-replay guard: a replayed
+   delete would then take a row written after it. Absent means "first use" and is
+   created; present-but-unreadable returns null, which callers must refuse on.
+   Ported from the closed-by-supersession branch behind PR #142, whose guard was
+   never carried across to this line. */
 function validDeleteTombstoneIdentity(collection, id) {
   return typeof collection === 'string' && SAFE_COLLECTION.test(collection) && !FORBIDDEN_KEYS.has(collection) &&
     typeof id === 'string' && Boolean(id) && id.length <= 240;
@@ -2509,14 +2581,19 @@ function stateDeleteTombstones(db) {
   return validStateDeleteTombstones(db.stateDeleteTombstones) ? db.stateDeleteTombstones : null;
 }
 
+function deleteTombstoneKey(collection, id) {
+  return `${String(collection)}\u0000${String(id)}`;
+}
+
 /* The newest destructive operation for a record, or null if it has never been
-   deleted. The table never evicts an older record to make room: a caller must
-   have passed the whole-batch retention preflight before it reaches this point.
-   A later delete of the same record replaces that record's tombstone in place. */
+   deleted. Oldest entries are the ones dropped when the table is full: a later
+   delete of the same record replaces the older entry in place, so a live
+   tombstone is never the one evicted. */
 function deleteTombstoneFor(db, collection, id) {
   const key = deleteTombstoneKey(collection, id);
-  const tombstones = stateDeleteTombstones(db);
-  if (!tombstones) return null;
+  /* A null ledger means "malformed, refuse elsewhere". Reading must not crash
+     here first: the refusal belongs at the request boundary with a code. */
+  const tombstones = stateDeleteTombstones(db) || [];
   for (let i = tombstones.length - 1; i >= 0; i -= 1) {
     const entry = tombstones[i];
     if (entry && deleteTombstoneKey(entry.c, entry.id) === key) return entry;
@@ -2524,34 +2601,16 @@ function deleteTombstoneFor(db, collection, id) {
   return null;
 }
 
-/* A whole request can contain several deletes. Count its new record keys up
-   front so the final delete cannot discover capacity after an earlier patch has
-   committed. Existing record keys are replacements, not additional retention. */
-function deleteTombstoneRetentionWouldOverflow(tombstones, patches) {
-  const records = new Set(tombstones.map((entry) => deleteTombstoneKey(entry.c, entry.id)));
-  for (const patch of patches) {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !patch.del ||
-        !validDeleteTombstoneIdentity(patch.c, patch.id)) continue;
-    const key = deleteTombstoneKey(patch.c, patch.id);
-    if (records.has(key)) continue;
-    if (records.size >= STATE_DELETE_TOMBSTONE_MAX) return true;
-    records.add(key);
-  }
-  return false;
-}
-
 function recordDeleteTombstone(db, collection, id, opId, actor, at) {
-  if (!validDeleteTombstoneIdentity(collection, id)) return null;
   const key = deleteTombstoneKey(collection, id);
-  const tombstones = stateDeleteTombstones(db);
-  if (!tombstones) return null;
+  const tombstones = stateDeleteTombstones(db) || [];
   const existing = tombstones.findIndex((entry) => entry && deleteTombstoneKey(entry.c, entry.id) === key);
-  /* The preflight normally makes this unreachable. Keep the no-eviction
-     invariant here too, so a future caller cannot silently age out protection. */
-  if (existing < 0 && tombstones.length >= STATE_DELETE_TOMBSTONE_MAX) return null;
   const entry = { c: String(collection), id: String(id), op: opId || '', actor: actor || '', at: at || '' };
   if (existing >= 0) tombstones.splice(existing, 1);
   tombstones.push(entry);
+  if (tombstones.length > STATE_DELETE_TOMBSTONE_MAX) {
+    tombstones.splice(0, tombstones.length - STATE_DELETE_TOMBSTONE_MAX);
+  }
   return entry;
 }
 
@@ -2560,7 +2619,7 @@ function recordDeleteTombstone(db, collection, id, opId, actor, at) {
    a write that may since have fallen outside the account's scope. */
 function stateWriteReceiptResponse(receipt) {
   return {
-    ok: true, duplicate: true, refreshRequired: true,
+    ok: true, duplicate: true, refreshRequired: true, opId: receipt.id,
     rev: receipt.commitRev, saved: receipt.at,
     applied: receipt.applied, rejected: receipt.rejected, patches: [],
   };
@@ -2692,6 +2751,41 @@ function collectionWriteRefusal(state, sess, collection, patch = null) {
   return 'collection_authority_required';
 }
 
+/* A visit is what happened on a day, recorded by the person who was there, and
+   a form record is a sheet a patient or family signed. The generic path let any
+   clinical writer delete an encounter or move one - or a verified form - onto a
+   different patient. The patient record already refuses an identity rewrite and
+   the episode ledger refuses a patient re-bind; these collections had neither.
+   A delete is only half the hazard: the same writer who was refused the delete
+   of a verified form could still re-bind it, which silently credits one
+   patient's signed evidence to another.
+
+   So: an encounter cannot be deleted at all (there is no screen that does it),
+   and neither an encounter, a form record nor a document upload may be moved to
+   another patient or given another identifier. A form that was entered against
+   the wrong person is discarded - the existing lifecycle rule allows that for an
+   unverified form - and re-entered, which leaves a gap in numbering but no
+   evidence attached to the wrong household. Field edits are still accepted: a
+   correction trail for an edited record does not exist yet, and that is stated
+   as open rather than papered over. */
+const RECORD_BOUND_COLLECTIONS = new Set(['visits', 'encounters', 'formRecords', 'documents']);
+const UNDELETABLE_HISTORY = new Set(['visits', 'encounters']);
+function clinicalHistoryRefusal(patch, db) {
+  if (!patch || !RECORD_BOUND_COLLECTIONS.has(patch.c)) return '';
+  const rows = Array.isArray(db[patch.c]) ? db[patch.c] : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id));
+  if (!current) return '';
+  const isForm = patch.c === 'formRecords';
+  if (patch.del) return UNDELETABLE_HISTORY.has(patch.c) ? 'clinical_history_retained' : '';
+  const set = safeObject(patch.set);
+  const same = (a, b) => String(a == null ? '' : a) === String(b == null ? '' : b);
+  if (Object.hasOwn(set, 'patientId') && !same(set.patientId, current.patientId))
+    return isForm ? 'form_patient_rebind_denied' : 'clinical_record_rebind_denied';
+  if (Object.hasOwn(set, 'id') && !same(set.id, patch.id))
+    return isForm ? 'form_identity_rewrite_denied' : 'clinical_record_identity_rewrite_denied';
+  return '';
+}
+
 function clinicalPatchPolicy(patch, db, sess) {
   const current=(Array.isArray(db[patch.c])?db[patch.c]:[]).find(r=>r?.id===patch.id);
   const set=safeObject(patch.set), next={...(current||{}),...set};
@@ -2701,6 +2795,8 @@ function clinicalPatchPolicy(patch, db, sess) {
   if(patch.c==='dqIssues') return 'quality_command_required';
   if(careWorkflow.OWNED.includes(patch.c)||patch.c==='pdcas') return 'clinical_command_required';
   if(patch.c==='calendarEvents' && (current?.careReviewId || next.careReviewId || /pdca/i.test(String(current?.kind||'')+String(next.kind||'')) || next.source==='care-review')) return 'clinical_command_required';
+  const historyRefusal=clinicalHistoryRefusal(patch, db);
+  if (historyRefusal) return historyRefusal;
   if(patch.c!=='patients') return '';
   if(set.id && set.id!==patch.id) return 'immutable_patient_identity';
   const locked=['careCycleId','cycleStartedAt','enrolledAt','enrolDate','enrolledBy','enrolledDecisionAt','enrolmentOfficeConfirmed',
@@ -2761,20 +2857,62 @@ function sanitizeDbForClient(db) {
   return copy;
 }
 
+/* When two server-owned account records disagree, neither may silently widen
+   the other's current geographic authority. A missing legacy field may fall
+   back to the present one; an explicit empty array means no areas. */
+function accountGeography(cred, user) {
+  const present=(obj,key)=>Boolean(obj && Object.hasOwn(obj,key) && obj[key]!==undefined);
+  // Missing legacy fields may fall back to the other authority. An explicit
+  // empty or malformed field is not evidence of permission to widen scope.
+  const county=obj=>!present(obj,'countyId')?null:typeof obj.countyId==='string'?obj.countyId:'';
+  const areas=obj=>{
+    let values=null;
+    if(present(obj,'areaIds')){
+      if(!Array.isArray(obj.areaIds) || obj.areaIds.some(a=>typeof a!=='string'))return [];
+      values=[...new Set(obj.areaIds.filter(Boolean))];
+    }
+    if(present(obj,'areaId')){
+      if(typeof obj.areaId!=='string')return [];
+      // A populated legacy single-area field is an additional restriction.
+      if(obj.areaId)values=values===null?[obj.areaId]:values.filter(a=>a===obj.areaId);
+      else if(values===null)values=[];
+    }
+    return values;
+  };
+  const cCounty=county(cred),uCounty=county(user);
+  const countyId=cCounty===null?(uCounty||''):uCounty===null?(cCounty||''):(cCounty===uCounty?cCounty:'');
+  const cAreas=areas(cred),uAreas=areas(user);
+  const areaIds=cAreas && uAreas ? cAreas.filter(a=>uAreas.includes(a)) : (cAreas || uAreas || []);
+  return {countyId,areaIds};
+}
+/* The directory is useful for display, but its self row is not the authority
+   for the current session. Project the principal's effective role/geography
+   so login, resume and subsequent state reads do not present a wider scope
+   than the credentials and directory jointly permit. */
+function scopedSelfUser(row,scope) {
+  if(!row || !scope || row.id!==scope.userId ||
+     String(row.username||'').toLowerCase()!==scope.username) return row;
+  const result={...row,roleId:scope.roleId,countyId:scope.countyId,areaIds:[...scope.areaIds]};
+  if(typeof result.areaId!=='string' || !scope.areaIds.includes(result.areaId))delete result.areaId;
+  return result;
+}
+function projectScopedSelf(users,scope) {
+  return Array.isArray(users) ? users.map(row=>scopedSelfUser(row,scope)) : users;
+}
 /* Server-side clinical data scope. The browser's RBAC is presentation only;
    every initial, full, paged and delta read must use this boundary. */
 function principalScope(state, sess) {
   const username = String(sess && sess.username || '').toLowerCase();
   const user = (state.db && Array.isArray(state.db.users) ? state.db.users : [])
-    .find((u) => String(u.username || '').toLowerCase() === username) || {};
+    .find((u) => u && String(u.username || '').toLowerCase() === username) || {};
   const cred = state.creds && state.creds[username] || {};
-  const areas = Array.isArray(user.areaIds) ? user.areaIds : (Array.isArray(cred.areaIds) ? cred.areaIds : []);
+  const geography=accountGeography(cred,user);
   return {
     userId: String((sess && sess.userId) || cred.id || user.id || ''),
     username,
     roleId: String((sess && sess.roleId) || cred.roleId || user.roleId || 'staff'),
-    countyId: String((sess && sess.countyId) || cred.countyId || user.countyId || ''),
-    areaIds: areas.map(String),
+    countyId: geography.countyId,
+    areaIds: geography.areaIds,
   };
 }
 
@@ -3140,6 +3278,7 @@ function notificationPatchAllowed(patch, state, sess) {
 function scopedDbForSession(db, state, sess) {
   if(BOARD_ROLES.has(sess.roleId)){
     const board=boardSnapshot(db||{},sess);
+    board.users=projectScopedSelf(board.users,principalScope(state,sess));
     board.credits={};board.rewardEvents=[];
     for(const name of ['stockLots','stockMoves','tbStockCounts','tbFindings'])board[name]=[];
     board.meta={...(board.meta||{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true,referralHistoryUnavailable:true,reportArchiveUnavailable:true,welfareHistoryUnavailable:true,recognitionHistoryUnavailable:true,pharmacyStockHistoryUnavailable:true};
@@ -3159,6 +3298,7 @@ function scopedDbForSession(db, state, sess) {
   // path answers a replay from the server's own copy, so there is nothing to
   // gain by publishing them and an activity record to lose.
   if(Object.hasOwn(copy,'stateWriteReceipts'))copy.stateWriteReceipts=[];
+  delete copy.stateWriteReceiptWindow;
   if(Object.hasOwn(copy,'mergeJournal'))copy.mergeJournal=[];
   // Historical browser backups serialize entire snapshots (including audit,
   // clinical fields and other counties), and have no trustworthy audience.
@@ -3166,6 +3306,7 @@ function scopedDbForSession(db, state, sess) {
   copy.backups=[];
   copy.meta={...(copy.meta && typeof copy.meta==='object' && !Array.isArray(copy.meta)?copy.meta:{}),auditHistoryUnavailable:true,backupHistoryUnavailable:true};
   const scope = principalScope(state, sess);
+  copy.users=projectScopedSelf(copy.users,scope);
   for(const name of ['devotionRosters','devotionMeetings','mondaySittingMinutes'])if(Array.isArray(copy[name]))
     copy[name]=copy[name].filter(r=>devotionRules.visible({...scope,id:scope.userId},r,name));
   if(Array.isArray(copy.devotionCommandReceipts))copy.devotionCommandReceipts=[];
@@ -3418,6 +3559,15 @@ function scopedPatchesForSession(patches, state, sess) {
     else if (deltaCap && !collectionCaps.allowed.has(deltaCap) && !deltaRowOwned(patch)) return [];
     if(['audit','mergeJournal','backups','cccReferrals','reports','welfareActs','contributions','credits','rewardEvents','stockLots','stockMoves','tbStockCounts','tbFindings'].includes(patch.c))return [];
     if(BOARD_ROLES.has(sess.roleId)&&!['personalPrefs'].includes(patch.c))return [];
+    if(patch.c==='users'){
+      // A historical user patch can contain old scope or verifier fields.
+      // Send only the unique current sanitized row, projected for the caller.
+      const rows=(Array.isArray(state.db?.users)?state.db.users:[]).filter(u=>u && String(u.id)===String(patch.id));
+      if(rows.length>1)return [];
+      if(!rows.length)return [{c:'users',id:patch.id,del:true}];
+      const row=sanitizeDbForClient({users:[rows[0]]}).users[0];
+      return [{c:'users',id:row.id,set:scopedSelfUser(row,scope),replace:true}];
+    }
     if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
       if (['pendingActivations','emergencyCodes'].includes(patch.c)) return [];
       if (['accountRequests','recoveryRequests'].includes(patch.c)) {
@@ -3497,6 +3647,23 @@ function scopedPatchesForSession(patches, state, sess) {
       return [{ c: 'calendarEvents', id: patch.id, del: true }];
     }
     return visibleTo.includes(scope.userId) ? [patch] : [];
+  });
+}
+
+/* A scoped delta can omit a row which this browser used to see, or contain
+   only a fragment of a row which has just entered scope. A revision advance
+   alone cannot revoke the old in-memory copy. Return only an invalidation bit,
+   never the hidden identifier or values; the client must fetch a new complete
+   scoped view. This can cause conservative extra downloads for unrelated rows. */
+function scopedDeltaNeedsRefresh(patches,visible) {
+  const extras=new Set(['messages','notifications','teamCalls','calendarEvents','devotionRosters','devotionMeetings','mondaySittingMinutes']);
+  const delivered=new Set((visible||[]).filter(p=>p && typeof p.c==='string' && p.id!=null)
+    .map(p=>JSON.stringify([p.c,String(p.id)])));
+  const ownershipFields=['countyId','areaId','patientId','ownerId','userId','visibleTo','from','to','participants'];
+  return (patches||[]).some(p=>{
+    if(!p || typeof p.c!=='string' || !(PATIENT_LINKED_COLLECTIONS.has(p.c) || COUNTY_AREA_SCOPED_COLLECTIONS.has(p.c) || extras.has(p.c)))return false;
+    if(p.id==null || !delivered.has(JSON.stringify([p.c,String(p.id)])) || p.del)return true;
+    return p.set && typeof p.set==='object' && ownershipFields.some(field=>Object.hasOwn(p.set,field));
   });
 }
 
@@ -3678,6 +3845,10 @@ async function getSession(state, req) {
     const username = String(s.username || '').toLowerCase();
     const cred = state.creds && state.creds[username] || null;
     if (!cred || cred.revokedAt || cred.active === false || !accountIsActive(state,username) || (cred.sessionEpoch && s.sessionEpoch !== cred.sessionEpoch)) return null;
+    /* Refresh role and scope, never the account itself: a recreated username may
+       have a different ID even when old session metadata was not rotated. */
+    if (!credentialIdentityConsistent(state,username,cred) || typeof s.userId !== 'string' || s.userId !== cred.id ||
+        !directoryIdentityConsistent(state,username,cred.id)) return null;
     if (!approvedSessionDevice(state, req, s.deviceId) || !validTemporarySession(cred, s.sessionId, s.deviceId)) return null;
     const user = state.db && Array.isArray(state.db.users)
       ? state.db.users.find((u) => String(u.username || '').toLowerCase() === username)
@@ -3690,9 +3861,8 @@ async function getSession(state, req) {
       token: tok, ...s, username,
       userId: (cred && cred.id) || (user && user.id) || s.userId,
       roleId: (cred && cred.roleId) || (user && user.roleId) || s.roleId,
-      countyId: (cred && cred.countyId) || (user && user.countyId) || s.countyId,
-      areaIds: (cred && Array.isArray(cred.areaIds) ? cred.areaIds : null)
-        || (user && Array.isArray(user.areaIds) ? user.areaIds : s.areaIds),
+      countyId: accountGeography(cred,user).countyId,
+      areaIds: accountGeography(cred,user).areaIds,
       lastSeen: nowISO(),
     };
   }
@@ -3708,17 +3878,22 @@ async function getSession(state, req) {
     ? state.creds[verified.u]
     : null;
   if (!cred || cred.revokedAt || cred.active === false || !accountIsActive(state,verified.u) || (cred.sessionEpoch && verified.e !== cred.sessionEpoch)) return null;
+  if (!credentialIdentityConsistent(state,verified.u,cred) || typeof verified.uid !== 'string' || verified.uid !== cred.id ||
+      !directoryIdentityConsistent(state,verified.u,cred.id)) return null;
   /* The revocation check above is what retires a superseded session id; nothing
      further is read here, so an unchanged poll still costs one primary check. */
   if (!approvedSessionDevice(state, req, verified.d) || !validTemporarySession(cred, verified.sid, verified.d)) return null;
   rememberActingSession({ username: verified.u, sessionEpoch: cred.sessionEpoch || '', sessionId: verified.sid || null });
+  const user=(Array.isArray(state.db?.users) ? state.db.users : []).find(u=>u && String(u.username||'').toLowerCase()===verified.u);
+  const geography=accountGeography(cred,user);
   return {
     token: tok,
     username: verified.u,
     sessionEpoch: cred.sessionEpoch || '',
     userId: (cred && cred.id) || verified.uid,
     roleId: (cred && cred.roleId) || verified.r,
-    countyId: (cred && cred.countyId) || verified.c || 'kisumu',
+    countyId: geography.countyId,
+    areaIds: geography.areaIds,
     sessionId: verified.sid || null,
     deviceId: verified.d,
     createdAt: new Date(verified.iat * 1000).toISOString(),
@@ -4377,6 +4552,23 @@ function approvedSessionDevice(state, req, expected) {
   const record = state.devices && state.devices[id];
   return id === expected && record && record.status === 'approved';
 }
+/* A credential ID identifies a staff account across state, receipts and
+   sessions. Two credential names or two directory rows claiming that ID are
+   ambiguous even when one of them is inactive. Never guess between them. */
+function credentialIdentityConsistent(state, username, cred) {
+  if (!cred || typeof cred.id !== 'string' || !cred.id || typeof cred.username !== 'string' ||
+      cred.username.toLowerCase() !== username || typeof cred.roleId !== 'string' || !cred.roleId) return false;
+  return !Object.entries(state.creds || {}).some(([name,other]) => name !== username && other && other.id === cred.id);
+}
+function directoryIdentityCandidates(state, username, id) {
+  return (Array.isArray(state.db?.users) ? state.db.users : []).filter(u => u &&
+    (String(u.username || '').toLowerCase() === username || u.id === id));
+}
+function directoryIdentityConsistent(state, username, id) {
+  const candidates=directoryIdentityCandidates(state,username,id);
+  return candidates.length <= 1 && (!candidates.length ||
+    (String(candidates[0].username || '').toLowerCase() === username && candidates[0].id === id));
+}
 function accountIsActive(state,username) {
   const user=(state.db && state.db.users || []).find(u=>u && String(u.username||'').toLowerCase()===username);
   return !user || (!user.unconfirmed && user.active!==false && !['inactive','unconfirmed','revoked'].includes(user.status));
@@ -4574,7 +4766,7 @@ async function handleRequest(req, res) {
   if(['admin/referral-seat/confirm','admin/referral-seat/recover'].includes(route)&&
      (TRIAL_MODE||process.env.VERCEL_ENV!=='production'||process.env.CARELINK_HOSTED_REFERRALS==='disabled-v1'))
     return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
-  if(['workspace-flows','workspace-flows/patients','workspace-flows/receipt','workspace-flows/cancel'].includes(route)){
+  if(['workspace-flows','workspace-flows/patients','workspace-flows/receipt','workspace-flows/confirm','workspace-flows/cancel'].includes(route)){
     const trialEnabled=TRIAL_MODE&&process.env.CARELINK_WORKSPACE_FLOWS_TRIAL==='experimental-v1';
     const hostedEnabled=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&process.env.CARELINK_HOSTED_REFERRALS!=='disabled-v1';
     if(!trialEnabled&&!hostedEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
@@ -4589,6 +4781,15 @@ async function handleRequest(req, res) {
   let { state, driver } = isHeadRoute
     ? await loadCloudHead()
     : await loadCloudState({ readOnly: method === 'GET' });
+  /* A truncated or legacy head cannot establish that a principal is unique
+     or still active. Hydrate the verified full snapshot for plausible session
+     tokens before any gate or scoped read. Random invalid tokens do not trigger
+     shard downloads. A login does its own hydration after password verification. */
+  if (state._headOnly && !state._headUsersComplete && route !== 'auth/login') {
+    const token=extractRequestToken(req);
+    const plausible=token && ((state.sessions && Object.hasOwn(state.sessions,token)) || verifySignedSessionToken(token));
+    if (plausible) ({state,driver}=await loadCloudState({readOnly:false}));
+  }
 
   /* One-time isolated trial initialization. The secret is server-configured,
      never a default or a URL parameter; an existing root is never replaced.
@@ -4664,7 +4865,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.5',
+      version: '6.11.17',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -4749,7 +4950,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.5' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.17' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -4892,7 +5093,11 @@ async function handleRequest(req, res) {
       return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; nothing was saved.'});
     const tempPassword=generateStrongPassword(),{salt,digest}=hashPassword(tempPassword),now=nowISO();
     const temporary=temporaryMetadata(state,sess.username);
-    state.creds[username]={id:user.id,username,name,roleId:seat.roleId,countyId:seat.countyId,areaIds:[],departmentId:seat.dept,
+    /* The credential must carry the same geography as the confirmed seat. An
+       explicit empty list is a real restriction, so writing one here would deny
+       the clinician every record in their own area. */
+    state.creds[username]={id:user.id,username,name,roleId:seat.roleId,countyId:seat.countyId,
+      areaIds:Array.isArray(seat.areas)?seat.areas.map(a=>clipString(a,80)).slice(0,20):[],departmentId:seat.dept,
       email:'',salt,digest,mustChange:true,temporary,sessionEpoch:crypto.randomBytes(16).toString('hex'),issuedAt:now,issuedBy:sess.username,updatedAt:now};
     Object.assign(user,{name,unconfirmed:false,status:'active',active:true,mustChange:true,mustChangePassword:true,dpaFirstLoginRequired:true,provisioned:true,demo:false,seatConfirmedBy:sess.userId,seatConfirmedAt:now});
     const issued={username,name,tempPassword,expiresAt:new Date(temporary.expiresAt).toISOString()};
@@ -5091,7 +5296,13 @@ async function handleRequest(req, res) {
         name: clipString(acc.name || uname, 240),
         roleId: clipString(acc.roleId || 'staff', 80),
         countyId: clipString(acc.countyId || 'kisumu', 80),
-        areaIds: Array.isArray(acc.areaIds) ? acc.areaIds.map((id) => clipString(id, 80)).slice(0, 20) : [],
+        /* An activation request need not repeat every directory field. When it
+           omits the areas, carry them from the directory row instead of writing
+           an empty credential scope that the intersection would read as "no
+           area at all" and deny every clinical record. */
+        areaIds: Array.isArray(acc.areaIds) ? acc.areaIds.map((id) => clipString(id, 80)).slice(0, 20)
+          : (Array.isArray(state.db?.users?.find(u=>u && u.username===uname)?.areaIds)
+            ? state.db.users.find(u=>u && u.username===uname).areaIds.map((id) => clipString(id, 80)).slice(0, 20) : []),
         departmentId: clipString(acc.departmentId || '', 80),
         email: rosterMailbox(state,{username:uname}),
         salt,
@@ -5199,8 +5410,32 @@ async function handleRequest(req, res) {
       return sendJson(res, 401, { ok: false, code: 'invalid_credentials', error: preActHint });
     }
     mark('password_verify');
+    /* A head containing only the first 500 rows, or a legacy head without a
+       completeness marker, cannot prove that another row does not conflict.
+       Gzip login also needs a full state to update auth metadata. Re-read it
+       before examining the directory and retry if the root changed meanwhile. */
+    if (state._headOnly && (!state._headUsersComplete || !state._shardedManifest)) {
+      const verifiedRoot=requestSnapshot.getStore()?.snapshot;
+      ({state,driver}=await loadCloudState({readOnly:false}));
+      if (requestSnapshot.getStore()?.snapshot !== verifiedRoot) {
+        return sendJson(res,409,{ok:false,code:'state_conflict',error:'The account changed while signing in. Please retry.'});
+      }
+      cred=state.creds && state.creds[username];
+      if (!cred) return sendJson(res,409,{ok:false,code:'state_conflict',error:'The account changed while signing in. Please retry.'});
+    }
     if (cred.revokedAt || cred.active === false) return sendJson(res, 403, { ok:false, code:'account_revoked', error:'This account has been revoked. Ask the Chief System Administrator.' });
-    const candidateUser = (state.db && state.db.users || []).find(u => u && String(u.username || '').toLowerCase() === username);
+    const candidates = directoryIdentityCandidates(state,username,cred.id);
+    const candidateUser = candidates[0];
+    /* The token and scope are issued from credentials, not from the display
+       directory. A conflicting or duplicate row must not give the browser a
+       different identity/role from the principal that will own its writes. */
+    if (!credentialIdentityConsistent(state,username,cred) ||
+        candidates.length > 1 || (candidateUser && (String(candidateUser.username || '').toLowerCase() !== username ||
+          candidateUser.id !== cred.id || candidateUser.roleId !== cred.roleId ||
+          (cred.countyId && candidateUser.countyId && cred.countyId !== candidateUser.countyId)))) {
+      return sendJson(res, 409, { ok:false, code:'account_identity_inconsistent',
+        error:'The online account and staff record do not agree. No session was opened; arrange authorised account review.' });
+    }
     if (candidateUser && (candidateUser.unconfirmed || candidateUser.active === false || ['inactive','unconfirmed','revoked'].includes(candidateUser.status))) {
       return sendJson(res, 403, { ok:false, code:'account_inactive', error:'This staff seat is not active.' });
     }
@@ -5240,22 +5475,20 @@ async function handleRequest(req, res) {
       await saveCloudAuthMetadata(state);
     }
     const token = mintSignedSessionToken(cred, username, sessionId, admission.deviceId);
-    const dbUsers = (state.db && Array.isArray(state.db.users)) ? state.db.users : [];
-    const dbMatch = dbUsers.find((u) => String(u.username).toLowerCase() === username)
-      || (cred.roleId === 'chief' ? dbUsers.find((u) => u && u.roleId === 'chief') : null);
+    const dbMatch = candidateUser || null, geography=accountGeography(cred,dbMatch);
+    const selfScope={userId:cred.id,username:String(username).toLowerCase(),roleId:cred.roleId,...geography};
     const userRec = sanitizeDbForClient({
-      users: [dbMatch
-        ? { ...dbMatch, username: cred.username, mustChange: Boolean(cred.mustChange) }
+      users: [scopedSelfUser(dbMatch
+        ? { ...dbMatch, id:cred.id, roleId:cred.roleId, username:cred.username, mustChange:Boolean(cred.mustChange) }
         : {
             id: cred.id,
             username: cred.username,
             name: cred.name,
             roleId: cred.roleId,
-            countyId: cred.countyId || 'kisumu',
             status: 'active',
             active: true,
             mustChange: Boolean(cred.mustChange),
-          }],
+          },selfScope)],
     }).users[0];
     /* Include non-paged initial state directly in the login response when under
        512 KB total so post-setup Chief sign-in adopts Primary state in a single
@@ -5271,7 +5504,7 @@ async function handleRequest(req, res) {
       (state.db && Array.isArray(state.db.pdcas) && state.db.pdcas.length > 800)
     );
     if (!obviouslyLarge && !((cred.temporary || cred.sessionEpoch) && cred.mustChange)) {
-      const loginScope = { username, userId: cred.id, roleId: cred.roleId, countyId: cred.countyId || userRec.countyId || 'kisumu' };
+      const loginScope = { username, userId: cred.id, roleId: cred.roleId, ...geography };
       const cleanClientDb = scopedDbForSession(state.db || {}, state, loginScope);
       if (state.setup && cleanClientDb && typeof cleanClientDb === 'object') {
         cleanClientDb.settings = {
@@ -5283,7 +5516,7 @@ async function handleRequest(req, res) {
       if (split.pagedCollections.length === 0) {
         const dbBytes = Buffer.byteLength(JSON.stringify(split.db || {}));
         if (dbBytes <= 512 * 1024) {
-          inlineState = { db: split.db, rev: state.rev || 0, saved: state.saved, pagedCollections: [] };
+          inlineState = { db: split.db, rev: state.rev || 0, saved: state.saved, effectiveScope:loginScope, pagedCollections: [] };
         }
       }
     }
@@ -5400,6 +5633,9 @@ async function handleRequest(req, res) {
       saved: state.saved,
       user: userRec,
       username,
+      /* This is the same credential principal used to mint the token and
+         scope the inline snapshot. It does not depend on a browser username. */
+      principal: { username, userId:cred.id, roleId:cred.roleId, countyId:geography.countyId, areaIds:geography.areaIds },
       mustChange: Boolean(cred.mustChange),
       passwordBeforeWorkspace: Boolean((cred.temporary || cred.sessionEpoch) && cred.mustChange),
       idleSeconds: IDLE_SECONDS,
@@ -5473,6 +5709,40 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,id:entity.id,rev:state.rev});
   }
 
+  /* A sign-out control must exist on the shared source, not merely in the
+     browser array that is discarded with the session. This is explicitly a
+     report by the authenticated client: the server cannot inspect the tab or
+     independently certify that it has no pending work. The request id makes a
+     retry after a lost response idempotent within this session. */
+  if (route === 'session/save-control' && method === 'POST') {
+    const sess = await getSession(state, req);
+    if (!sess) return sendJson(res, 401, {ok:false, error:'Sign in to record the session-save control.'});
+    const body = await readJsonBody(req);
+    const controlId = typeof body.controlId === 'string' ? body.controlId : '';
+    const reportedRev = body.rev;
+    if (!/^[A-Za-z0-9_-]{16,100}$/.test(controlId) || !Number.isSafeInteger(reportedRev) || reportedRev < 0) {
+      return sendJson(res, 400, {ok:false, code:'save_control_invalid', error:'A valid save-control identifier and revision are required.'});
+    }
+    const actor = sess.userId || sess.username;
+    const sessionFingerprint = sha256Hex(String(sess.sessionId || sess.token));
+    /* Full snapshots retain the server trail in state.audit; the mirrored
+       db.audit can also contain client claims, so it must not mint a receipt. */
+    const previous = (state.audit || []).find(a => a && a.source === 'server' && a.action === 'sync.session_saved' && a.meta && a.meta.controlId === controlId);
+    if (previous) {
+      if (previous.actor !== actor || previous.meta.sessionFingerprint !== sessionFingerprint || previous.meta.reportedRev !== reportedRev) {
+        return sendJson(res, 409, {ok:false, code:'save_control_conflict', error:'The save-control identifier was already used for a different request.'});
+      }
+      return sendJson(res, 200, {ok:true, controlId, duplicate:true});
+    }
+    if (reportedRev > (Number(state.rev) || 0))
+      return sendJson(res, 409, {ok:false, code:'save_control_revision_invalid', error:'The reported revision is newer than the online source. Check the session and retry.'});
+    appendServerAudit(state, actor, 'sync.session_saved', 'session', 'browser',
+      'Authenticated browser reported that its changes were confirmed before requesting sign-out; the server cannot inspect the browser for unsent work.',
+      {controlId, sessionFingerprint, reportedRev});
+    await saveCloudState(state);
+    return sendJson(res, 200, {ok:true, controlId, duplicate:false});
+  }
+
   if (route === 'auth/logout' && method === 'POST') {
     const token = extractRequestToken(req);
     let sess = await getSession(state, req);
@@ -5512,9 +5782,9 @@ async function handleRequest(req, res) {
         }
       }
     }
-    if (!state._shardedManifest) {
-      appendServerAudit(state, sess.userId || sess.username, 'auth.logout', 'user', sess.userId || sess.username, 'Signed out from online database');
-    }
+    /* The sharded head is durable metadata too. Omitting the event there made
+       successful sign-outs disappear from the server audit for large stores. */
+    appendServerAudit(state, sess.userId || sess.username, 'auth.logout', 'user', sess.userId || sess.username, 'Signed out from online database');
     // Never free an account for a second client before the former token is
     // durably revoked. A failed release is retryable through the branch above.
     await saveCloudAuthMetadata(state);
@@ -5540,7 +5810,7 @@ async function handleRequest(req, res) {
     const body = await readJsonBody(req);
     const cred = (state.creds || {})[sess.username];
     if (!cred || !verifyPassword(String(body.password || ''), cred.salt, cred.digest)) {
-      return sendJson(res, 401, { ok: false, error: 'Incorrect password.' });
+      return sendJson(res, 401, { ok: false, code: 'invalid_unlock_password', error: 'Incorrect password.' });
     }
     return sendJson(res, 200, { ok: true });
   }
@@ -5602,7 +5872,18 @@ async function handleRequest(req, res) {
          dropping the person at a sign-in form. */
       return sendJson(res, 401, { ok: false, error: 'Not signed in' });
     }
-    return sendJson(res, 200, { ok: true, session: sess, rev: state.rev });
+    /* Some migrated accounts have credentials but no directory row. Provide
+       a minimal credential-derived user so a verified reload can reopen them;
+       the client still checks the complete scoped snapshot before using it. */
+    const cred = state.creds && state.creds[sess.username];
+    const matchingRows = (Array.isArray(state.db?.users) ? state.db.users : []).filter(u => u &&
+      (String(u.username || '').toLowerCase() === sess.username || u.id === sess.userId));
+    const credentialUser = matchingRows.length === 0 && cred ? {
+      id:sess.userId, username:sess.username, roleId:sess.roleId, countyId:sess.countyId || '', areaIds:sess.areaIds || [],
+      name:typeof cred.name === 'string' && cred.name ? cred.name : sess.username,
+      status:'active', active:true, mustChange:Boolean(cred.mustChange),
+    } : null;
+    return sendJson(res, 200, { ok: true, session: sess, rev: state.rev, ...(credentialUser ? {user:credentialUser} : {}) });
   }
 
   if (route === 'auth/change-password' && method === 'POST') {
@@ -5722,7 +6003,13 @@ async function handleRequest(req, res) {
         name: acc.name || uname,
         roleId: acc.roleId || 'staff',
         countyId: acc.countyId || 'kisumu',
-        areaIds: Array.isArray(acc.areaIds) ? acc.areaIds.map((id) => clipString(id, 80)).slice(0, 20) : [],
+        /* An activation request need not repeat every directory field. When it
+           omits the areas, carry them from the directory row instead of writing
+           an empty credential scope that the intersection would read as "no
+           area at all" and deny every clinical record. */
+        areaIds: Array.isArray(acc.areaIds) ? acc.areaIds.map((id) => clipString(id, 80)).slice(0, 20)
+          : (Array.isArray(state.db?.users?.find(u=>u && u.username===uname)?.areaIds)
+            ? state.db.users.find(u=>u && u.username===uname).areaIds.map((id) => clipString(id, 80)).slice(0, 20) : []),
         departmentId: clipString(acc.departmentId || '', 80),
         sessionEpoch: crypto.randomBytes(16).toString('hex'),
         salt,
@@ -6172,19 +6459,53 @@ async function handleRequest(req, res) {
     // returned: missing, out-of-scope, different and unsupported all look alike.
     const allowed = new Set(['patients','visits','patientConditions','support','supportIssues','requests','concerns','encounters','referrals','clinicalRx','omahaPlans']);
     const visible = scopedDbForSession(state.db || {}, state, sess);
+    const reviewable=[], details=[]; let detailBytes=0;
     const results = patches.map((p) => {
-      if (!p || !allowed.has(p.c) || typeof p.id !== 'string' || p.del || !p.set || typeof p.set !== 'object' || Array.isArray(p.set)) return 'needs_review';
-      const keys = Object.keys(p.set);
+      const eligible=p && allowed.has(p.c) && typeof p.id === 'string';
+      const current=eligible ? (Array.isArray(visible[p.c]) ? visible[p.c] : []).find(r=>r && String(r.id) === p.id) : null;
+      /* Only identify a record or return its current values if it is already
+         in this account's scoped snapshot. Missing and out-of-scope records
+         are indistinguishable. Values are bounded and never sent for deletes. */
+      reviewable.push(Boolean(current));
+      const keys=current && !p.del && p.set && typeof p.set==='object' && !Array.isArray(p.set) ? Object.keys(p.set) : [];
+      const valid=Boolean(current && keys.length && keys.length<=40 && !keys.some(k=>FORBIDDEN_KEYS.has(k) || p.set[k]===null));
+      let detail=null;
+      if(body.includeValues===true && valid){
+        const fields=keys.map(field=>({field,present:Object.hasOwn(current,field),...(Object.hasOwn(current,field)?{value:current[field]}:{})}));
+        const proposed=Buffer.byteLength(JSON.stringify(p.set));
+        const size=Buffer.byteLength(JSON.stringify(fields));
+        if(proposed<=32*1024 && size<=32*1024 && detailBytes+size<=256*1024){detail={fields};detailBytes+=size;}
+      }
+      details.push(detail);
       // A top-level null can mean field deletion on an update, but a null
-      // value on creation. Equality cannot establish which operation happened,
-      // so retain the entire held item for manual review in either case.
-      if (!keys.length || keys.some(k=>FORBIDDEN_KEYS.has(k) || p.set[k] === null)) return 'needs_review';
-      const current = (Array.isArray(visible[p.c]) ? visible[p.c] : []).find(r=>r && String(r.id) === p.id);
-      if (!current) return 'needs_review';
+      // value on creation. Equality cannot establish which operation happened.
+      if (!valid) return 'needs_review';
       const matches = keys.every(k => Object.hasOwn(current,k) && JSON.stringify(current[k]) === JSON.stringify(p.set[k]));
       return matches ? 'matches_shared' : 'needs_review';
     });
-    return sendJson(res, 200, {ok:true,rev:state.rev || 0,results});
+    if(body.confirm === true){
+      const controlId=typeof body.controlId==='string' ? body.controlId : '';
+      if(!/^[A-Za-z0-9_-]{16,100}$/.test(controlId) || !Number.isSafeInteger(body.expectedRev) || body.expectedRev<0)
+        return sendJson(res,400,{ok:false,code:'held_review_invalid',error:'A valid review identifier and revision are required.'});
+      if(body.expectedRev!==(state.rev||0) || results.some(value=>value!=='matches_shared'))
+        return sendJson(res,409,{ok:false,code:'held_review_changed',error:'The shared records changed or do not all match. Nothing was cleared; compare again.'});
+      const actor=sess.userId||sess.username;
+      const fingerprint=sha256Hex(String(sess.sessionId||sess.token));
+      const digest=sha256Hex(JSON.stringify(patches));
+      const prior=(state.audit||[]).find(a=>a && a.source==='server' && a.action==='sync.held_matches_reviewed' && a.meta?.controlId===controlId);
+      if(prior){
+        if(prior.actor!==actor || prior.meta.sessionFingerprint!==fingerprint || prior.meta.digest!==digest || prior.meta.reportedRev!==body.expectedRev)
+          return sendJson(res,409,{ok:false,code:'held_review_conflict',error:'The review identifier was already used for a different request.'});
+        return sendJson(res,200,{ok:true,rev:state.rev||0,results,controlId,duplicate:true});
+      }
+      appendServerAudit(state,actor,'sync.held_matches_reviewed','sync','held-work',
+        'Authenticated browser accepted that its held values currently match the scoped shared records; this comparison does not prove that an earlier write occurred.',
+        {controlId,sessionFingerprint:fingerprint,digest,reportedRev:body.expectedRev,count:patches.length});
+      await saveCloudState(state);
+      return sendJson(res,200,{ok:true,rev:state.rev||0,results,controlId,duplicate:false});
+    }
+    return sendJson(res, 200, {ok:true,rev:state.rev || 0,results,...(body.includeReviewable===true ? {reviewable} : {}),
+      ...(body.includeValues===true ? {details} : {})});
   }
 
   if (route === 'state/collection' && method === 'GET') {
@@ -6215,6 +6536,7 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, {
       ok: true, name, offset, nextOffset, done: nextOffset >= source.length,
       total: source.length, records, bytes, rev: state.rev || 0, saved: state.saved,
+      effectiveScope: principalScope(state,sess),
     });
   }
 
@@ -6233,6 +6555,7 @@ async function handleRequest(req, res) {
         unchanged: true,
         rev: state.rev || 0,
         saved: state.saved,
+        effectiveScope: principalScope(state,sess),
       });
     }
     if (since > 0 && since < (state.rev || 0)) {
@@ -6246,11 +6569,14 @@ async function handleRequest(req, res) {
       }
       const deltas = (state.deltas || []).filter((d) => d.rev > since).sort((a, b) => a.rev - b.rev);
       if (deltas.length > 0 && deltas[0].rev <= since + 1) {
+        const changes=deltas.flatMap((d) => d.patches || []), visible=scopedPatchesForSession(changes,state,sess);
         return sendJson(res, 200, {
           ok: true,
           rev: state.rev,
           saved: state.saved,
-          patches: scopedPatchesForSession(deltas.flatMap((d) => d.patches || []), state, sess),
+          effectiveScope: principalScope(state,sess),
+          ...(scopedDeltaNeedsRefresh(changes,visible) ? {requiresScopedRefresh:true} : {}),
+          patches: visible,
         });
       }
       if (urlObj.searchParams.get('deltaOnly') === '1') {
@@ -6259,6 +6585,7 @@ async function handleRequest(req, res) {
           deltaMiss: true,
           rev: state.rev || 0,
           saved: state.saved,
+          effectiveScope: principalScope(state,sess),
         });
       }
       if (state._headOnly) {
@@ -6282,6 +6609,7 @@ async function handleRequest(req, res) {
           fastPack: true,
           rev: pack.rev,
           saved: pack.saved,
+          effectiveScope: principalScope(state,sess),
           part: partIdx,
           totalParts: pack.parts.length,
           data: pack.parts[partIdx],
@@ -6292,6 +6620,7 @@ async function handleRequest(req, res) {
         fastPack: true,
         rev: pack.rev,
         saved: pack.saved,
+        effectiveScope: principalScope(state,sess),
         totalParts: pack.parts.length,
         part0: pack.parts[0],
       });
@@ -6301,6 +6630,7 @@ async function handleRequest(req, res) {
       ok: true,
       rev: state.rev || 0,
       saved: state.saved,
+      effectiveScope: principalScope(state,sess),
       db: split.db,
       ...(split.pagedCollections.length ? { pagedCollections: split.pagedCollections, pageMaxBytes: STATE_PAGE_MAX_BYTES } : {}),
     });
@@ -6379,26 +6709,27 @@ async function handleRequest(req, res) {
     return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
   }
 
-  /* Reserve a pending request ID as cancelled using the same root CAS as
-     command commits. A concurrent commit wins or conflicts; it is never undone. */
+  /* A separate confirmation-only route cannot accidentally execute a command
+     on an older server. The salted fingerprint contains no patient details. */
+  if(route==='workspace-flows/confirm' && method==='POST'){
+    if(!workspaceFlowsEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+    const sess=await getSession(state,req);
+    if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
+    const body=await readJsonBody(req);
+    const result=confirmWorkspaceFlow(state.workspaceFlowLedger,principalScope(state,sess),state.db||{},body.requestId,body.command,body.fingerprint);
+    return sendJson(res,result.ok?200:result.status,result.ok?result:{ok:false,code:result.code,error:result.msg});
+  }
+
+  /* Cancellation cannot prove that a missing receipt was never committed
+     before a restore, so this endpoint preserves the marker and fails closed. */
   if(route==='workspace-flows/cancel' && method==='POST'){
     if(!workspaceFlowsEnabled)
       return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
     const scope=principalScope(state,sess),body=await readJsonBody(req),requestId=String(body.requestId||'');
-    const result=cancelWorkspaceFlow(state.workspaceFlowLedger,scope,state.db||{},requestId,nowISO());
-    if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
-    if(result.changed){
-      if(!Array.isArray(state.audit)||state.audit.length>=5000||
-         (state.db.audit!==undefined&&(!Array.isArray(state.db.audit)||state.db.audit.length>=5000)))
-        return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; no changes were saved.'});
-      state.workspaceFlowLedger=result.ledger;state.rev=(state.rev||0)+1;state.deltas=state.deltas||[];
-      state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
-      appendServerAudit(state,scope.userId,'workspace_flow.cancel','workspace_flow','request','Pending request cancelled.');
-      await saveCloudState(state);
-    }
-    return sendJson(res,200,{ok:true,requestId,outcome:result.outcome,command:result.command});
+    const result=cancelWorkspaceFlow(state.workspaceFlowLedger,scope,state.db||{},requestId);
+    return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
   }
 
   /* Authenticated, scoped paged patient lookup for referral forms. */
@@ -6433,7 +6764,7 @@ async function handleRequest(req, res) {
       requestId,digest:sha256Hex(JSON.stringify(payload)),now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID()
     });
     if(!result.ok)return sendJson(res,result.status,{ok:false,code:result.code,error:result.msg});
-    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,requestId});
     if(!Array.isArray(state.audit) || state.audit.length>=5000 ||
        (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
       return sendJson(res,503,{ok:false,code:'workflow_audit_capacity',error:'Audit retention requires review; no changes were saved.'});
@@ -6441,12 +6772,12 @@ async function handleRequest(req, res) {
     state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:[]});if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,'workspace_flow.'+command,'workspace_flow',result.id,'Workflow action recorded.');
     await saveCloudState(state);
-    return sendJson(res,200,{ok:true,id:result.id,rev:state.rev});
+    return sendJson(res,200,{ok:true,id:result.id,rev:state.rev,requestId});
   }
 
   /* The equipment-loan ledger is server-owned and not part of generic sync or
      the library. The explicit custodian appointment starts empty. */
-  if(route==='equipment-loans' && (method==='GET'||method==='POST')){
+  if((route==='equipment-loans' && (method==='GET'||method==='POST')) || (route==='equipment-loans/receipt' && method==='POST')){
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to use equipment loans.'});
     // Disabled by default: no production use until backup/recovery, account
@@ -6460,7 +6791,7 @@ async function handleRequest(req, res) {
     const body=await readJsonBody(req),command=clipString(body.command||'',80),payload=safeObject(body.payload),requestId=String(body.requestId||'');
     const now=nowISO();
     const result=equipmentLoanCommand(state.equipmentLoanLedger,scope,command,payload,{
-      requestId,digest:sha256Hex(JSON.stringify(payload)),now,today:careRules.programDate(now),id:prefix=>prefix+'-'+crypto.randomUUID(),
+      requestId,digest:sha256Hex(JSON.stringify(payload)),confirmOnly:route==='equipment-loans/receipt'||body.confirmOnly===true,now,today:careRules.programDate(now),id:prefix=>prefix+'-'+crypto.randomUUID(),
       existingInventoryItem:id=>(state.db.inventoryItems||[]).some(item=>item && String(item.id)===id),
       activeStaff:(id,county)=>{
         const user=activeServerUser(state,id);
@@ -6470,7 +6801,7 @@ async function handleRequest(req, res) {
       }
     });
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
-    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true});
+    if(result.duplicate)return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,requestId});
     // The legacy audit append truncates history at capacity. Preserve the
     // existing entries and refuse a new pilot command instead of discarding
     // history to manufacture room; duplicate acknowledgements remain readable.
@@ -6483,7 +6814,7 @@ async function handleRequest(req, res) {
     if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,'equipment_loan.'+command,'equipment_loan',String(result.record.id||'office-equipment'),'Office equipment loan action; details remain in the separate ledger.');
     await saveCloudState(state);
-    return sendJson(res,200,{ok:true,record:result.record,rev:state.rev,saved:state.saved});
+    return sendJson(res,200,{ok:true,record:result.record,rev:state.rev,saved:state.saved,requestId});
   }
 
   /* Isolated development command: the legacy browser SOAP editor stays paused.
@@ -6524,19 +6855,21 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,duplicate:false,record:result.note,rev:state.rev,saved:state.saved});
   }
 
-  if(route==='devotions/command'&&method==='POST'){
+  if((route==='devotions/command'||route==='devotions/receipt')&&method==='POST'){
+    const confirmOnly=route==='devotions/receipt';
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in online to continue.'});
     const body=await readJsonBody(req),command=clipString(body.command||'',80),payload=safeObject(body.payload);
-    const requestId=clipString(body.requestId||'',100),scope=principalScope(state,sess),user={...scope,id:scope.userId};
+    const requestId=typeof body.requestId==='string'?body.requestId:'',scope=principalScope(state,sess),user={...scope,id:scope.userId};
     if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return sendJson(res,400,{ok:false,code:'request_id_required',error:'A unique request identifier is required.'});
     if(!validDevotionStorage(state.db))return sendJson(res,503,{ok:false,code:'devotion_storage_invalid',error:'Staff workflow storage needs authorized review; no changes were saved.'});
     const digest=sha256Hex(JSON.stringify(payload)),receipt=(state.db.devotionCommandReceipts||[]).find(r=>r.id===requestId);
     if(receipt){
-      if(receipt.actor!==scope.userId||receipt.command!==command||receipt.digest!==digest)return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used.'});
+      if(!stateReceiptMatchesPrincipal(receipt,scope)||receipt.command!==command||receipt.digest!==digest)return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used or needs authorized review.'});
       if(!devotionRules.inCounty(user,receipt.countyId))return sendJson(res,403,{ok:false,code:'devotion_scope_denied',error:'This county is no longer in your scope.'});
-      return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,rev:state.rev,saved:state.saved,patches:[]});
+      return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,requestId,rev:state.rev,saved:state.saved,patches:[]});
     }
+    if(confirmOnly)return sendJson(res,409,{ok:false,code:'receipt_unavailable',error:'The earlier action could not be confirmed. Keep this page and arrange authorized review.'});
     const result=devotionRules.run(state.db,user,command,payload,{now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)});
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
     if(!Number.isSafeInteger(state.rev) || state.rev<0 || state.rev>=Number.MAX_SAFE_INTEGER ||
@@ -6556,7 +6889,8 @@ async function handleRequest(req, res) {
         return sendJson(res,503,{ok:false,code:'devotion_storage_invalid',error:'Staff workflow storage needs authorized review; no changes were saved.'});
     }
     devotionRules.apply(staged,result.patches);
-    staged.devotionCommandReceipts.push({id:requestId,actor:scope.userId,command,digest,countyId:result.rec.countyId,at:nowISO()});
+    staged.devotionCommandReceipts.push({id:requestId,actor:scope.userId,actorBinding:'user-id-and-username-v1',actorUsername:scope.username,
+      command,digest,countyId:result.rec.countyId,at:nowISO()});
     if(!validDevotionStorage(staged))return sendJson(res,503,{ok:false,code:'devotion_storage_invalid',error:'Staff workflow storage needs authorized review; no changes were saved.'});
     for(const name of devotionRules.OWNED)state.db[name]=staged[name];
     state.rev+=1;state.deltas=state.deltas||[];
@@ -6564,34 +6898,38 @@ async function handleRequest(req, res) {
     if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,result.event,'devotion',result.rec.id,'Staff devotion action; notes excluded from audit.');
     await saveCloudState(state);
-    return sendJson(res,200,{ok:true,rec:result.rec,rev:state.rev,saved:state.saved,patches:scopedPatchesForSession(result.patches,state,sess)});
+    return sendJson(res,200,{ok:true,requestId,rec:result.rec,rev:state.rev,saved:state.saved,patches:scopedPatchesForSession(result.patches,state,sess)});
   }
 
   /* Every enrollment / cycle / PDCA decision is validated against the current
      primary record and atomically committed. Client role, `before`, author,
      workflow status, timestamps and claimed approval are NEVER trusted. */
-  if (route === 'care/command' && method === 'POST') {
+  if ((route === 'care/command' || route === 'care/receipt') && method === 'POST') {
+    const confirmOnly=route==='care/receipt';
     const sess=await getSession(state,req);
     if(!sess)return sendJson(res,401,{ok:false,code:'sign_in_required',error:'Sign in required.'});
     const body=await readJsonBody(req), command=clipString(body.command||'',80);
     const payload=safeObject(body.payload), scope=principalScope(state,sess);
-    const requestId=clipString(body.requestId||'',100);
+    const requestId=typeof body.requestId==='string'?body.requestId:'';
     if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return sendJson(res,400,{ok:false,code:'request_id_required',error:'Reopen this form to obtain a command request identifier.'});
     if(!validClinicalReceipts(state.db))return sendJson(res,503,{ok:false,code:'clinical_receipts_invalid',error:'Clinical receipts require authorized storage review. No action was saved.'});
     const receipt=(state.db.careCommandReceipts||[]).find(r=>r.id===requestId);
     if(receipt){
-      if(receipt.actor!==scope.userId || receipt.command!==command || receipt.payloadDigest!==sha256Hex(JSON.stringify(payload)))return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used.'});
-      const patient=(state.db.patients||[]).find(p=>p.id===receipt.patientId);
+      if(!stateReceiptMatchesPrincipal(receipt,scope) || receipt.command!==command || receipt.payloadDigest!==sha256Hex(JSON.stringify(payload)))return sendJson(res,409,{ok:false,code:'request_id_conflict',error:'This command identifier has already been used or needs authorized review.'});
       const internationalCommand=['international_review','dossier_comment','dossier_reply'].includes(command) && scope.roleId==='intl.medical';
-      const dossier=internationalCommand&&(state.db.intlPdcaDossiers||[]).find(d=>d.id===payload.id);
-      if(!(internationalCommand?authorizedDossier(dossier,state.db):patientInPrincipalScope(patient,scope)))
+      const dossiers=Array.isArray(state.db.intlPdcaDossiers)?state.db.intlPdcaDossiers.filter(d=>d && d.id===payload.id):[];
+      const dossier=internationalCommand&&dossiers.length===1?dossiers[0]:null;
+      if(!(internationalCommand?dossier && dossier.patientId===receipt.patientId && authorizedDossier(dossier,state.db):
+        unambiguousPatientScope(state,scope)(receipt.patientId)))
         return sendJson(res,403,{ok:false,code:'clinical_scope_denied',error:'The saved command is no longer in this account’s clinical scope.'});
       // A receipt acknowledges the operation, not a snapshot. The client must
       // read from its previous revision to reconcile a lost response safely.
-      return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,rev:state.rev,saved:state.saved,patches:[]});
+      return sendJson(res,200,{ok:true,duplicate:true,refreshRequired:true,requestId,rev:state.rev,saved:state.saved,patches:[]});
     }
+    if(confirmOnly)return sendJson(res,409,{ok:false,code:'receipt_unavailable',error:'The earlier clinical action could not be confirmed. Keep this page and arrange authorized review.'});
+    const inScope=unambiguousPatientScope(state,scope);
     const result=careWorkflow.run(state.db,{...scope,id:scope.userId},command,payload,{
-      visible:p=>patientInPrincipalScope(p,scope), now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)
+      visible:p=>Boolean(p && inScope(p.id)), now:nowISO(),id:prefix=>prefix+'-'+crypto.randomUUID(),randomInt:upper=>crypto.randomInt(upper)
     });
     if(!result.ok)return sendJson(res,result.status||400,{ok:false,code:result.code,error:result.msg});
     // The legacy audit ring truncates at 5,000. Do not apply a new clinical
@@ -6602,7 +6940,8 @@ async function handleRequest(req, res) {
        (state.db.audit!==undefined && (!Array.isArray(state.db.audit) || state.db.audit.length>=5000)))
       return sendJson(res,503,{ok:false,code:'clinical_audit_or_revision_unavailable',error:'Clinical decisions are paused for authorized storage review; no changes were saved.'});
     careWorkflow.apply(state.db,result.patches);
-    (state.db.careCommandReceipts=state.db.careCommandReceipts||[]).push({id:requestId,actor:scope.userId,command,
+    (state.db.careCommandReceipts=state.db.careCommandReceipts||[]).push({id:requestId,actor:scope.userId,
+      actorBinding:'user-id-and-username-v1',actorUsername:scope.username,command,
       patientId:result.rec.patientId||result.rec.id,payloadDigest:sha256Hex(JSON.stringify(payload)),at:nowISO()});
     state.rev=(state.rev||0)+1;
     state.deltas=state.deltas||[];state.deltas.push({rev:state.rev,at:nowISO(),actor:scope.username,patches:result.patches});
@@ -6610,7 +6949,7 @@ async function handleRequest(req, res) {
     appendServerAudit(state,scope.userId,result.event,'clinical_workflow',payload.patientId||payload.id,
       'Server-validated clinical decision; clinical content retained only in scoped record revisions.');
     await saveCloudState(state);
-    return sendJson(res,200,{ok:true,rec:result.rec,rev:state.rev,saved:state.saved,
+    return sendJson(res,200,{ok:true,requestId,rec:result.rec,rev:state.rev,saved:state.saved,
       patches:scopedPatchesForSession(result.patches,state,sess)});
   }
 
@@ -6623,28 +6962,34 @@ async function handleRequest(req, res) {
      used to probe for another account's write identifiers. It is deliberately
      read-only - it never writes, never replays and never returns patch contents,
      because the answer a caller needs is "did it apply", not "what did I send". */
-  if (route === 'state/receipt' && method === 'GET') {
+  if (route === 'state/receipt' && (method === 'GET' || method === 'POST')) {
     const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to check a write receipt.' });
-    const requested = String(urlObj.searchParams.get('opId') || '');
+    const query = method === 'POST' ? await readJsonBody(req) : null;
+    const requested = String(query ? query.opId || '' : urlObj.searchParams.get('opId') || '');
     if (!STATE_WRITE_ID.test(requested)) {
       return sendJson(res, 400, { ok:false, code:'request_id_invalid',
         error:'A write identifier must be 12-100 characters of letters, digits, dash or underscore.' });
     }
+    if (query && (!Array.isArray(query.patches) || !query.patches.length || query.patches.length > 1200 || Buffer.byteLength(JSON.stringify(query.patches)) > 4 * 1024 * 1024)) {
+      return sendJson(res, 400, {ok:false, code:'receipt_batch_invalid', error:'A bounded copy of the original write is required to check its receipt.'});
+    }
     const scopeForLookup = principalScope(state, sess);
-    const receiptActor = scopeForLookup.userId || scopeForLookup.username;
-    const receipts = stateWriteReceipts(state.db);
-    if (!receipts) return sendJson(res, 503, { ok:false, code:'state_receipts_invalid',
-      error:'Write receipt storage needs authorized review. No outcome was confirmed.' });
-    const receipt = receipts
-      .find((r) => r && r.id === requested && r.actor === receiptActor);
-    /* Unknown covers "never arrived", "belongs to another account" and any
-       historical receipt absent after an older deployment or recovery event.
-       A caller must treat it as "do not assume it applied" in every case. */
-    if (!receipt) return sendJson(res, 200, { ok:true, known:false, opId:requested,
-      note:'No receipt for this identifier under the current account. It may never have been applied, or retained history may need authorized recovery.' });
+    if (!scopeForLookup.userId || !scopeForLookup.username)
+      return sendJson(res, 409, {ok:false, code:'receipt_identity_unavailable', error:'The account identity could not be verified. No receipt was confirmed.'});
+    const receipt = stateWriteReceipts(state.db)
+      .find((r) => r && r.id === requested && stateReceiptMatchesPrincipal(r, scopeForLookup));
+    /* Unknown includes never-arrived, evicted, restored, or belonging to
+       another actor. Never advertise a missing receipt as safe to replay. */
+    if (!receipt) {
+      const revision=stateReceiptRevision(state.rev, requested);
+      return sendJson(res, 200, { ok:true, known:false, opId:requested,
+        safeToRetry:false, unchangedSinceBase:revision.unchangedSinceBase,
+        note:'No receipt for this account. It may have aged out or been lost to a restore; compare the held work rather than assuming it was never applied.' });
+    }
     return sendJson(res, 200, { ok:true, known:true, opId:requested,
-      rev: receipt.commitRev, saved: receipt.at, applied: receipt.applied, rejected: receipt.rejected });
+      rev: receipt.commitRev, saved: receipt.at, applied: receipt.applied, rejected: receipt.rejected,
+      ...(query ? {matches:receipt.digest === sha256Hex(JSON.stringify(query.patches))} : {}) });
   }
 
   if (route === 'state' && method === 'PUT') {
@@ -6660,13 +7005,12 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.5' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.17' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
        at-least-once behaviour and are told so in the response. */
     const scopeForReceipt = principalScope(state, sess);
-    const receiptActor = scopeForReceipt.userId || scopeForReceipt.username;
     const suppliedId = body.opId !== undefined && body.opId !== null;
     if (suppliedId && !(typeof body.opId === 'string' && STATE_WRITE_ID.test(body.opId))) {
       return sendJson(res, 400, { ok:false, code:'request_id_invalid',
@@ -6674,46 +7018,45 @@ async function handleRequest(req, res) {
     }
     const writeId = suppliedId ? body.opId : '';
     const writeDigest = writeId ? sha256Hex(JSON.stringify(patches)) : '';
-    let receipts = null;
+    const receiptBaseRev = Number.isSafeInteger(state.rev) && state.rev >= 0 ? state.rev : 0;
     if (writeId) {
-      receipts = stateWriteReceipts(state.db);
-      if (!receipts) return sendJson(res, 503, { ok:false, code:'state_receipts_invalid',
-        error:'Write receipt storage needs authorized review. No changes were applied.' });
+      if (!scopeForReceipt.userId || !scopeForReceipt.username)
+        return sendJson(res, 409, {ok:false, code:'receipt_identity_unavailable', error:'The account identity could not be verified. No changes were applied.'});
+      const receipts = stateWriteReceipts(state.db);
       const prior = receipts.find((r) => r && r.id === writeId);
       if (prior) {
-        if (prior.actor !== receiptActor || prior.digest !== writeDigest) {
+        if (!stateReceiptMatchesPrincipal(prior, scopeForReceipt) || prior.digest !== writeDigest) {
           return sendJson(res, 409, { ok:false, code:'request_id_conflict',
             error:'This write identifier was already used for different content; no changes were applied.' });
         }
         return sendJson(res, 200, stateWriteReceiptResponse(prior));
       }
+      /* A snapshot-local retention watermark cannot prove safety after a
+         restore. Do not accept a request that relies on that false guarantee. */
+      if (body.requireReceiptCoverage === true) {
+        return sendJson(res, 409, {ok:false, code:'receipt_proof_unavailable',
+          error:'A missing receipt cannot establish that this write was not applied. No changes were made; compare the held work with the shared records.'});
+      }
+      if (body.requireUnchangedRevision !== undefined &&
+          (!Number.isSafeInteger(body.requireUnchangedRevision) || body.requireUnchangedRevision !== receiptBaseRev)) {
+        return sendJson(res, 409, {ok:false, code:'recovery_revision_changed',
+          error:'The shared record changed while this older work was being checked. Nothing was applied; review the affected records.'});
+      }
+    } else if (body.requireReceiptCoverage === true || body.requireUnchangedRevision !== undefined) {
+      return sendJson(res, 400, {ok:false, code:'request_id_invalid', error:'Recovery requires a write identifier; no changes were applied.'});
     }
-    /* A malformed destructive-operation ledger must not be replaced by an
-       empty one while processing a fresh delete. Check before the patch loop so
-       a mixed batch cannot apply an earlier edit and then discover that its
-       delete replay guard was unavailable. */
-    const idempotentDelete = Boolean(writeId && patches.some((p) => p && typeof p === 'object' && !Array.isArray(p) && p.del &&
-      validDeleteTombstoneIdentity(p.c, p.id)));
-    const deleteTombstones = idempotentDelete ? stateDeleteTombstones(state.db) : null;
-    if (idempotentDelete && !deleteTombstones) {
+    /* A malformed destructive-operation ledger must be detected before the patch
+       loop, so a mixed batch cannot apply an earlier edit and only then discover
+       that its delete-replay guard was unavailable. Only a delete that carries a
+       write identifier needs the ledger; ordinary writes are unaffected. */
+    const idempotentDelete = Boolean(writeId && patches.some((p) => p && typeof p === 'object' && !Array.isArray(p) &&
+      p.del && validDeleteTombstoneIdentity(p.c, p.id)));
+    if (idempotentDelete && !stateDeleteTombstones(state.db)) {
       return sendJson(res, 503, { ok:false, code:'state_delete_tombstones_invalid',
         error:'Delete replay protection needs authorized review. No changes were applied.' });
     }
-    /* The duplicate branch above intentionally comes first. A committed write
-       must remain safely retryable at capacity; only a genuinely new operation
-       pauses until receipt retention has authorized recovery. */
-    if (writeId && receipts.length >= STATE_WRITE_RECEIPT_MAX) {
-      return sendJson(res, 503, { ok:false, code:'state_receipt_retention_capacity',
-        error:'Write paused because receipt retention needs authorized review. No changes were applied.' });
-    }
-    /* Tombstones retain the destructive-operation identity when an older or
-       recovered state no longer has its ordinary receipt. Like receipts, never
-       evict that identity: evaluate the entire batch before its first mutation
-       and pause if a new record key would exceed retained capacity. */
-    if (idempotentDelete && deleteTombstoneRetentionWouldOverflow(deleteTombstones, patches)) {
-      return sendJson(res, 503, { ok:false, code:'state_delete_tombstone_retention_capacity',
-        error:'Delete paused because replay-protection retention needs authorized review. No changes were applied.' });
-    }
+    if(body.reviewedHeld===true && (!writeId || body.requireUnchangedRevision!==receiptBaseRev || patches.length>100))
+      return sendJson(res,400,{ok:false,code:'held_review_invalid',error:'A reviewed update requires a write identifier, the displayed revision and at most 100 changes.'});
 
     const canAdminAccounts = ACCOUNT_ADMIN_ROLES.has(sess.roleId);
     const applied = [];
@@ -6726,7 +7069,7 @@ async function handleRequest(req, res) {
         rejected.push({index, c:'invalid', id:null, reason:'invalid_patch'}); continue;
       }
       if(BOARD_ROLES.has(sess.roleId)&&p.c!=='personalPrefs'){rejected.push({index, c:p.c,id:p.id,reason:'oversight_read_only'});continue;}
-      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts','stateDeleteTombstones'].includes(p.c)) {
+      if (['devices','devicesPending','devicePolicyInstalled','creds','credentialExports','passwordVault','system','config','reactivationPack','referralSeatPacks','mailboxes','equipmentLoanLedger','soapCommandReceipts','syncReceiptTrial','syncBatchTrial','syncDeviceBatchTrial','stateWriteReceipts','stateWriteReceiptWindow','stateDeleteTombstones'].includes(p.c)) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
@@ -6799,11 +7142,21 @@ async function handleRequest(req, res) {
         continue;
       }
       if (p.c === 'audit') {
+        /* The trail is not a place a browser mints evidence. A client row is
+           still kept - a person may honestly report what they did - but it
+           carries who submitted it, taken from the session and not from the
+           patch, and it is marked as self-reported. `source:'server'` is only
+           ever written by this process, so a browser cannot launder its own
+           claim into an attested entry. Deleting an entry is refused outright:
+           the trail is append-only, and a silent no-op would leave the caller
+           believing the entry was gone. */
+        if (p.del) { rejected.push({index, c:p.c, id:p.id, reason:'audit_append_only'}); continue; }
         state.db.audit = state.db.audit || [];
-        if (p.set && !state.db.audit.some((a) => JSON.stringify(a) === JSON.stringify(p.set))) {
-          state.db.audit.push(safeObject(p.set));
+        const stamped = attributedAuditRow(p.set, sess.userId || sess.username, nowISO(), sess.roleId);
+        if (!state.db.audit.some((a) => JSON.stringify(a) === JSON.stringify(stamped))) {
+          state.db.audit.push(stamped);
         }
-        applied.push(p);
+        applied.push({ ...p, set: stamped });
         continue;
       }
       /* The provision/recovery queues are written by the server's own public
@@ -7010,19 +7363,18 @@ async function handleRequest(req, res) {
       }
 
       if (p.del) {
-        /* A retry from an older or recovery snapshot missing its delete receipt
-           must not take a row that has been written since. The delete carries
-           no content, so the only thing that can tell the two apart is our own
-           record of which operation last removed this record: if it is this
-           operation, this is the same delete arriving twice, not a new
-           instruction. */
-        const tombstone = writeId ? deleteTombstoneFor(state.db, p.c, p.id) : null;
+        /* A retry of a delete whose receipt has aged out must not take a row
+           that has been written since. The delete carries no content, so the
+           only thing that can tell the two apart is our own record of which
+           operation last removed this record: if it is this operation, this is
+           the same delete arriving twice, not a new instruction. */
+        const tombstone = deleteTombstoneFor(state.db, p.c, p.id);
         if (writeId && tombstone && tombstone.op === writeId) {
           rejected.push({index, c:p.c, id:p.id, reason:'stale_operation_replayed'});
           continue;
         }
         if (idx >= 0) col.splice(idx, 1);
-        if (writeId) recordDeleteTombstone(state.db, p.c, p.id, writeId, receiptActor, nowISO());
+        if (writeId) recordDeleteTombstone(state.db, p.c, p.id, writeId, scopeForReceipt.userId || scopeForReceipt.username, nowISO());
         applied.push(p);
         continue;
       }
@@ -7086,6 +7438,11 @@ async function handleRequest(req, res) {
       appendServerAudit(state, sess.userId || sess.username, 'sync.patch_rejected', 'collection', collections.join(','),
         `${rejected.length} patch(es) refused for role ${sess.roleId}; reason(s): ${reasons.join(', ')}.`);
     }
+    if(body.reviewedHeld===true){
+      appendServerAudit(state,sess.userId||sess.username,'sync.held_reviewed_update','sync','held-work',
+        'Authenticated browser submitted a new update after displaying a held-work comparison. The server cannot attest what the person read.',
+        {opId:writeId,comparedRev:receiptBaseRev,applied:patches.length-rejected.length,rejected:rejected.length});
+    }
     // These indexed processing outcomes describe this response only; they let
     // clients account for each input even when several patches share the same
     // collection and record ID.
@@ -7098,12 +7455,15 @@ async function handleRequest(req, res) {
        applied with no receipt - exactly the unknown outcome a receipt exists
        to remove. */
     if (writeId) {
+      const receipts = stateWriteReceipts(state.db);
       receipts.push({
-        id: writeId, actor: receiptActor,
+        id: writeId, actor: scopeForReceipt.userId, actorUsername: scopeForReceipt.username,
+        actorBinding: 'user-id-and-username-v1',
         digest: writeDigest, commitRev: state.rev, at: state.saved || nowISO(),
         applied: results.filter((r) => r.status === 'processed').length,
         rejected: rejected.length,
       });
+      if (receipts.length > STATE_WRITE_RECEIPT_MAX) receipts.splice(0, receipts.length - STATE_WRITE_RECEIPT_MAX);
     }
     await saveCloudState(state);
     return sendJson(res, 200, { ok: true, rev: state.rev, merged, rejected, results, saved: state.saved,

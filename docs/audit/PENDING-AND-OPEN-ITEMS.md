@@ -1,0 +1,91 @@
+# Pending and open items — in order
+
+Recorded after the **v6.11.10** release (PR #157 merged as `7ef691f`), updated for
+**v6.11.11–v6.11.16** (PR #159 merged as `08aa99c`) and **v6.11.17** (donor gate
+and delete-ledger guard). This is a sequencing record, not a claim of completion,
+security, clinical acceptance or production readiness.
+
+The platform calls the target "production" because that is the Vercel environment
+name. For this project it is a **shared development, testing and demonstration
+deployment**. It becomes production only when the acceptance conditions in items
+4–14 below are met.
+
+---
+
+## A. Engineering work still open (in dependency order)
+
+These are the open engineering items from
+[SEQUENTIAL-OUTSTANDING-WORK.md](SEQUENTIAL-OUTSTANDING-WORK.md), restated in the
+order they should be approached. None is closed by v6.11.10.
+
+| # | Item | State after v6.11.10 | Blocks |
+|---|---|---|---|
+| 1 | **Shared synchronization and safety foundations** | Hardened, not finished. Attempts are now bound to the read context that started them, refusals roll back atomically, and receipts are typed and credential-bound. Still open: durable encrypted recovery, an encrypted vault, migration off legacy untyped receipts, and multi-client conflict proof. **Do not rely on it for durable or confidential clinical work.** | 2, 5, 13, 22 |
+| 2 | **Patient and clinical source integrity** | Paused. SOAP entry and the home-visit shortcut remain disabled. Needs an authorised private review of previously generated notes before anything is signed. | 17, 18 |
+| 3 | **Secure document evidence and sharing** | Blocked on item 10 (supplier). Legacy standalone file routes still lack per-document authorization and malware scanning. | — |
+| 4 | **Public health and disease surveillance** | Open. Needs validated Kenya-priority case definitions and statutory reporting; current suppression can be differenced. | 20 |
+| 5 | **Staff inventory borrowing** | Development-mode ledger only, with in-page retry. Durable recovery, backups and real-account validation open. | — |
+| 6 | **Adult and child nutrition** | Open. Needs qualified Kenyan clinical review of BMI and paediatric thresholds. | — |
+| 7 | **Food procurement, issuance and budget reconciliation** | Monday Procurement Protocol ships with working prices. Waits on items 3b and 3c (basket contents, bag split) before any figure is a commitment. | — |
+| 8 | **Hospital episode status and focal console** | Open. Current form categories are historical, not admission status. | — |
+| 9 | **Print, previews and document identity** | Stylesheet pagination and snapshots implemented; physical printer behaviour unverified (item 12d). | 12d, 14 |
+| 10 | **Assessment and home-visit authority** | Partial. Generic form writes are gated on explicit `form.create` denial; the full lifecycle and capability matrix are not enforced. | 2, 3 |
+| 11 | **Monday departmental updates and decisions** | Open. The random-selection source is incomplete and must not be guessed. | — |
+| 12 | **Leave and delegation** | Open. Needs county-admin approval linkage, bounded delegate access and printable signed handover. | — |
+| 13 | **Platform and offline security** | Paused by design. Hosted offline sign-in is deliberately unavailable until a managed-device proof and encrypted scoped vault exist. | 1, 8 |
+| 14 | **Special budgets and finance/evidence** | Open. Needs server-owned budget lines and reconciled period history. | — |
+| 15 | **Navigation, visual and accessibility audit** | Large parts shipped (tab reveal, ink solving, three-band identity, wide-table hint). Waits on item 3 (16→11 departments) for the landing graphic and on item 4 for real-device acceptance. | 4 |
+| 16 | **Handwritten notes and signatures** | Capture exists with pointer events; real stylus feel and printed ink unverified (item 7). A captured stroke is never presented as a verified signature. | 7 |
+| 17 | **Care plans, PDCA and international medical** | Pattern review only. It is not a clinical model and must not be presented as one (item 11 review). | 11, 12 |
+| 18 | **Clinical archive, referrals and exports** | Referral ledgers and recovery exist; immutable care-cycle files, consent/redaction and legally reviewed print/download are open. | 3 |
+| 19 | **Calendar, devotions, minutes and paper receipts** | Waits on item 1 (official 52-week calendar). Late paper-receipt corrections are not yet auditable. | 1 |
+| 20 | **Public statistics and real register** | The 4,000-record reference is synthetic. Waits on item 2 (4,444 reconciliation) and item 12b (named reviewer). | 2, 12b |
+| 21 | **Search, assistant, announcements and coins** | Open. Coins scores are governance review, not measured performance. | — |
+| 22 | **Sessions, performance and release assurance** | Single-client lease, recovery and latency instrumentation shipped. Security, privacy, clinical, legal and accessibility sign-off open. | 13 |
+
+## B. Pull requests and branch state
+
+| Item | State | Action |
+|---|---|---|
+| PR **#157** — v6.11.10, a save is proved against the context it started in | **MERGED** as `7ef691f`; deployed READY/PROMOTED | none |
+| PR **#159** — *Structural improvements: batches 1–6 (v6.11.11 → v6.11.16)* | **MERGED** as `08aa99c` after an independent local `test:all` (EXIT=0) | none |
+| PR **#142** — *Fail closed on malformed generic write ledgers*, branch `arena/64bdf6d9-carelink-dims-dev` | **CLOSED as superseded** on 2026-12-10. Its distinctive guard (`validStateDeleteTombstones`) had **never** been carried onto this line, so the risk it fixed was still live: a malformed ledger was silently replaced by `[]`, disarming the delete-replay guard. The guard was **ported, not rebased** (the branch is 27 ahead / 20 behind with 127 files of unrelated divergence) and now lives at `api/index.js:2560`, covered by `v6123-malformed-delete-ledger.mjs` (8 checks) | none |
+| Branch `arena/64bdf6d9-carelink-dims-dev` | Backs the closed PR #142; was deployed once to production at `4bbb50d` | Kept for history; nothing on it is needed |
+
+There are **no open GitHub issues**.
+
+## C. Needs a person, not a commit
+
+The full list with the exact wording stays in
+[PENDING-ON-YOUR-SIDE.md](../PENDING-ON-YOUR-SIDE.md). Summary in order:
+
+1. **Official 52-week calendar and boundary rule** — every weekly report keeps the word *(provisional)* until this arrives.
+2. **4,444-patient reconciliation** — authorised private records, or a written instruction that the 4,000 contract stands. Fabricating rows is prohibited.
+3. **16 → 11 department structure** — the mapping, and which 8 appear on the landing graphic. Merging changes RBAC, reporting and palettes.
+4. **Confirm foodbag contents and prices**, and the **Bag 1 / Bag 2 split** (default 34%).
+5. **Sign in on the Samsung Tab A11+ and a desktop** and tap through every workspace tab.
+6. **Two browsers, one account** — confirm the refusal, the takeover, and that the first browser says *why* it was signed out.
+7. **Print a report and a discharge summary** wired and wireless; print one long table and confirm headings repeat on page 2.
+8. **Stylus** — sign a SOAP encounter on the tablet and print it, after a reviewed workflow exists.
+9. **Offline access design** — choose the managed-device proof and trusted-time approach; do not retry the retired *Remember this device* flow.
+10. **Visual confirmations** — the console banner height, motion and reduced motion, the current-role chip on the dark console, the install pill placement, the selected-tab contrast on the Samsung, the metric cards, the three-band identity block, and the wide-table slide hint.
+11. **Which themes to keep** — all 45 palettes pass the readability gate; several sit close together. Nothing is removed without your word.
+12. **Sign-in latency on the phone** — say whether it is now acceptable, and if not, how long it waits and what the progress line says.
+13. **Bible translation licence** — only public-domain KJV is displayed today.
+14. **Private storage + malware scanning supplier or budget** — document sharing stays blocked until this exists.
+15. **Clinical / privacy review** of the PDCA pattern engine, and **120 real MCM-reviewed cycles** if you want a real engine rather than a pattern check.
+16. **Whether the 4,000-patient demonstration register should be loaded** on the live host at `care-link-dims-dev-three`.
+17. **A named reviewer** for each public statistic (`settings.publicStatistics.<figure>.reviewedBy`), or the portal keeps printing labelled cumulative totals without a live number.
+18. **Try to break the delete protections once** on a real browser and tell me whether the refusal message reads clearly.
+19. **Tell me whether anything filed between midnight and 03:00 reads a day early** — those dates were never migrated and need your authorised correction.
+20. **Real-patient completeness verification** through the approved private process — never in this repository.
+21. **Android APK signing and store submission** — the keystore and store listing are yours.
+
+## D. Standing rules while this list is worked through
+
+- The **4,000-patient** register is contractual. Do not reseed it to 4,444.
+- **No real patient record** is created or modified in this repository.
+- Do not clear browser storage, reset the installation, or delete held work as a shortcut.
+- Public statistics never show a marketing figure as a counted one, and never expose patient-level data (suppression floor 5 people).
+- A captured stroke is **not** a verified signature and is never presented as one.
+- A green test suite, a green deployment or the platform's "production" label is **not** acceptance.

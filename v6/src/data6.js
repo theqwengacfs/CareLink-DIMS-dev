@@ -713,6 +713,89 @@ function enrichV6Collections(db, T){
   delete db.coWorkState;
   delete db.coWorkBatches;
 
+  /* ---------------------------------------------------------------
+     Foundation-supported admissions (W3 inpatient attendance)
+
+     The admission register has always existed but nothing populated it, so the
+     inpatient half of the attendance report could only ever read zero — and a
+     zero meaning "not seeded" is indistinguishable from a zero meaning "nobody
+     was admitted". Sample admissions are seeded here, inside the same synthetic
+     dataset as every patient, each carrying the case-manager confirmation that
+     makes it credible: a confirmer, a confirmation time and a support reference.
+
+     They are not treatment records and they assert no outcome. The one left
+     without a discharge date is deliberately open, so the report has to render
+     "still admitted" rather than assume a length of stay.
+     --------------------------------------------------------------- */
+  if(!Array.isArray(db.programAdmissions)) db.programAdmissions = [];
+  if(!db.programAdmissions.length && patients.length){
+    const mcmUser = users.find(u=>u.roleId==='mcm') || users[0] || { id:'system', name:'Medical Case Manager' };
+    const pids = patients.slice(0,4).map(pt=>pt.id);
+    pids.forEach((pid, idx)=>{
+      const pt = patients.find(x=>x.id===pid);
+      if(!pt) return;
+      const admitDate = new Date(now.getTime() - (18 + idx*23) * DAY);
+      const stay = 4 + (idx%3)*3;
+      const discharged = idx === 2 ? '' : new Date(admitDate.getTime() + stay*DAY);
+      db.programAdmissions.push({
+        id:'adm-'+pid+'-'+idx,
+        patientId:pid, countyId:pt.countyId, areaId:pt.areaId,
+        admittedAt:iso(admitDate).slice(0,10),
+        dischargedAt: discharged ? iso(discharged).slice(0,10) : '',
+        facility: pt.countyId==='homabay' ? 'Homa Bay County Teaching & Referral Hospital' : 'JOOTRH',
+        ward: ['Medical ward','Surgical ward','Paediatric ward'][idx%3],
+        supportReference:'LOM-ADM-2026-'+String(4100+idx),
+        foundationSupported:true,
+        cost: 9000 + idx*7300,
+        confirmedBy:mcmUser.id, confirmedByName:mcmUser.name,
+        confirmedAt:iso(new Date(admitDate.getTime() - DAY)).slice(0,10),
+        sourceReviewed:true,
+        note:'Sample synthetic admission seeded with the demo dataset; not a treatment record.',
+        demo:true
+      });
+    });
+  }
+
+
+  /* ---------------------------------------------------------------
+     Review queue fixtures (W13)
+
+     The clinical review queue orders reports by submission time, and with no
+     submitted reports it has nothing to order — a state that is correct but
+     untestable. Three synthetic reports are therefore staged in submission
+     order, spread over several days so the ages differ, and labelled as
+     fixtures. They are reports *awaiting review*, which is a work state, not a
+     clinical decision: nothing here is authorized, and no outcome is implied.
+     --------------------------------------------------------------- */
+  {
+    const mcmUser = users.find(u=>u.roleId==='mcm') || users[0];
+    if(!Array.isArray(db.careReviews)) db.careReviews = [];
+    if(!db.careReviews.length && patients.length){
+      const staged = patients.slice(4,7);
+      staged.forEach((pt, idx)=>{
+        const submitted = new Date(now.getTime() - (6 - idx*2) * DAY);
+        const cycle = (typeof CARE_RULES!=='undefined' && CARE_RULES.cycleId) ? CARE_RULES.cycleId(pt) : 'cycle-fixture';
+        db.careReviews.push({
+          id:'review-fixture-'+pt.id,
+          patientId:pt.id, countyId:pt.countyId, areaId:pt.areaId, cycleId:cycle,
+          dueDay:30*(idx+1), dueDate:'', policyDays:30*(idx+1),
+          fields:{}, status: idx===2 ? 'resubmitted' : 'submitted',
+          submittedBy:pt.caregiverId || mcmUser.id,
+          preparedBy:pt.caregiverId || mcmUser.id,
+          preparedRole:'caregiver',
+          submittedAt:submitted.toISOString(), createdAt:submitted.toISOString(),
+          updatedAt:submitted.toISOString(), version:1,
+          /* Labelled twice on purpose: `fixture` says what it is, `demo` is the
+             marker the clinical-workspace guard recognises as "not evidence of
+             care". Without the second, seeding the demo estate would make it
+             permanently unenrichable. */
+          fixture:true, demo:true,
+          note:'Synthetic review-queue fixture. Awaiting review; no decision is recorded.'
+        });
+      });
+    }
+  }
+
   return db;
 }
 
@@ -935,9 +1018,13 @@ function seedOfficial(db, now, opts={}){
     const intakeDate = intakeIso.slice(0, 10);
     const dischargeIso = status==='discharged' ? iso(new Date(T.getTime() - agoDays*DAY)) : null;
     const dischargeDate = dischargeIso ? dischargeIso.slice(0, 10) : null;
-    const pid = 'p' + String(i).padStart(5,'0');
+    /* Three digits, matching the bootstrap register in data.js. The generator
+       used five ('p00001') while the demo register it is merged into uses three
+       ('p001'), so any record keyed to a patient from this loop — an admission,
+       a request, a visit — pointed at an id no lookup could resolve. */
+    const pid = 'p' + String(i).padStart(3,'0');
     /* Keep 2 PMI duplicate-ID candidates on i=5..6 for DQ6 blocking tests, while EVERY SINGLE patient has a complete National ID / Birth Cert and verified Kenyan telephone */
-    const duplicateOf = (i === 5 || i === 6) ? 'p' + String(i - 4).padStart(5,'0') : null;
+    const duplicateOf = (i === 5 || i === 6) ? 'p' + String(i - 4).padStart(3,'0') : null;
     const nationalId = duplicateOf
       ? (patients.find(p=>p.id===duplicateOf)||{}).nationalId || String(int(90000000,99999999))
       : (age < 18 ? 'BC-' + String(10000000 + i) : String(90000000 + (i*7919) % 9999999));
@@ -1744,5 +1831,6 @@ function seedSyntheticDataset(db, now=new Date('2026-11-22T00:00:00.000Z'), opts
   });
   db.meta={...db.meta,created:anchor.toISOString(),installationId:'SYN-'+seed,
     label:'Synthetic evaluation estate — no real patients or staff',synthetic:true,demoMode:true,realPatientData:false,seed,anchor:anchor.toISOString()};
+
   return db;
 }

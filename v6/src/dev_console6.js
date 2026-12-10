@@ -980,7 +980,9 @@ const PROD_SETUP = {
     if(!actor || actor.roleId !== 'chief' || !SYNC.available() || !SYNC.sessionToken) return toast('Chief online session required', '', 'err');
     if(this._reactivating) return;
     const sessionToken=SYNC.sessionToken, epoch=ENTRY_ADMIN.epoch, actorId=actor.id, actorUsername=actor.username;
-    const password = String(document.querySelector('#reactivationPassword')?.value || '');
+    const passwordField=document.querySelector('#reactivationPassword');
+    const reactivationSheet=passwordField?.closest?.('.modal-back');
+    const password = String(passwordField?.value || '');
     const confirmation = String(document.querySelector('#reactivationConfirm')?.value || '');
     if(!password || (!recover && confirmation !== 'REBUILD')) return toast('Confirmation required', 'Enter your password and, when rebuilding, type REBUILD.', 'warn');
     if(!recover && (SYNC._inflight || APPX.dirty)) return toast('Save pending work first', 'Wait for the current save to finish, then retry the rebuild.', 'warn');
@@ -1006,7 +1008,9 @@ const PROD_SETUP = {
         count:rows.length, rows, expiresAt:r.body.expiresAt };
       this.lastWhatsappSheet = '';
       const issuedPack=this.lastPack;
-      closeAllModals();
+      /* Close only the credential sheet; an unrelated unfinished form can be
+         underneath it and must not be dismissed by this response. */
+      if(reactivationSheet) dismissModal(reactivationSheet);
       /* Never discard edits made while the rebuild request was in flight. */
       const hasPending = APPX.dirty || SYNC._inflight;
       const refreshed = !hasPending && await SYNC.pullFull({minRev:r.body.rev});
@@ -1256,6 +1260,33 @@ const SILENT_OVERRIDE = {
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.17', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'The donor summary no longer says more than it does. Every donor-facing figure now passes one gate: a figure resting on fewer than five people is withheld with a reason, a breakdown containing one is withheld in full because the visible cells plus the total would hand back the hidden one, and the programme total is published only when the three care states account for the whole register. The report used to publish raw counts while its own text said no patient was identifiable; a reader scoped to one ministry area received a single small cell describing a small community. The classification now states what the gate did instead of claiming approval it had not been given.'},
+            { tag:'v6.11.16', date:'2026-12-11', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'A mark is a mark, and an index is not a vault',
+      notes:'W15 signature gate: an assessment carries a signature record in three states - signed, draft, unsignable. An unsigned assessment is a draft and is not deliberated, and the refusal says so rather than returning false. The gate records how the mark was made - stylus, touch, or a typed name - and copies the ink record method verbatim. A typed name is stored as evidence that a paper form was signed; it is not itself a signature, and the panel says so. Nothing is compared with a reference, no handwriting analysis runs, and no confidence score exists; verification stays a separate named act. A signature presented against another patient record is refused, and nothing is recorded. Re-signing adds a row naming the mark it replaces; no signature is ever overwritten. W14 assessment evidence bundle: six sections indexed by reference, each present, absent or unreadable with a reason when empty. The installation has a key-value store and Redis and no object store and no scanning service, so the bundle is an index and says on every render that it is not a backup, does not hold copies, and cannot restore. The index hash detects change in the listing; it does not prove a file exists. 74 checks.'},
+            { tag:'v6.11.15', date:'2026-12-10', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'How far along, and how that is known',
+      notes:'W8 progress bars: TB treatment against the regimen the prescriber recorded, and the programme cycle against the care plan own planned length. No protocol length is encoded, because official regimen lengths have not been stated. A missing date means no bar and a stated reason, never an assumed regimen; overdue is a day count, not a rounded 100%; interrupted treatment reads as interrupted. A coverage panel counts how much of the cohort the bars actually describe. W9 home-visit materials: the issued set is derived from the printed visit form and the standard cost table, each entry stating its source; an issue hangs off a real visit, is attributed, additive, and flags nothing without evidence. 84 checks.'},
+{ tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'Where the work waits, an honest forecast, and a blind copy that stays blind',
+      notes:'W6 performance index: timeliness, completion and capture, each with its definition, denominator and record count. It holds no per-person field and no combined score, and the suite checks that mechanically. W17 budget projection: burn rate and month end from recorded spend, refusing to project under three elapsed days or with no registered amount. W16 inbox: To, CC and BCC stored apart, so a CC cannot read what a BCC was sent; attachments by reference, read through the document store. 98 checks.'},
+{ tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Completeness is checked per condition, attributed to the record that should hold the value and never scored against a person; caregivers can write attributed notes on the area register; the clinical review queue is ordered by submission with only the oldest actionable.'},
+    { tag:'v6.11.12', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Hospital attendance is reported only from records that prove a visit; a clinic date (TCA) is recorded once and read by every desk; caregiver reminders are built from those dates and never invented.'},
+    { tag:'v6.11.11', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Work is autosaved to an account-bound device draft while you type; a paused sign-in states whose work is held and how much; a master import writes patients in enrollment order per ministry area.'},
+    { tag:'v6.11.10', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A save that is still being sent can no longer be claimed twice. Every push carries the identity of the workspace it started from, so an answer that arrives after the account, session, token, role, geography or scope changed is kept as a warning instead of being written into someone else\'s session. A read that is refused part-way now leaves the register exactly as it was, a heartbeat cannot carry an old token into a new session, and a screen that was left mid-action can be signed out of honestly once its work is saved. An account activated across the whole foundation now receives the clinical records it was granted, instead of an empty area list that denied every one of them.'},
+    { tag:'v6.11.9', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Held work is no longer a dead end. Work the shared source says it never received is sent again under the identifier it was first written with, so a save finishes without a duplicate row; a session that ended mid-save is finished by signing in, not by an administrator; a browser that refuses lasting storage still keeps the work for its own tab, across a reload; and the sync panel offers "Send held work again" wherever a held copy exists.'},
+    { tag:'v6.11.8', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A session ends saved, or it does not end. Signing out - by button, by inactivity, or by switching account - saves first and tells you the result; a save whose answer was lost is confirmed by server receipt instead of being left as an unexplained warning; a box left by an earlier session clears itself within twenty seconds; and the chip now finally says "Online - all saved" when that is true, including "Saved - this page only" where the browser keeps no copy.'},
+    { tag:'v6.11.7', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A browser that will not keep a copy is no longer confused with a browser holding an unreadable box. In an in-app preview, a private window or a locked-down webview, saving, the sync chip and sign-in now say what is true - the shared source is the only record - instead of pausing everything until an administrator appears. Signing in also finishes a save the person came back for, and a sign-in no longer retires unsaved page work.'},
+    { tag:'v6.11.6', date:'2026-12-08', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Sign-in is never a dead end: work left in the page by one account no longer locks the machine for everybody else. The paused screen offers a recorded handover that names the earlier account, keeps what it can under that account, counts and audits what it must discard, and starts the next person from the shared record.'},
     { tag:'v6.11.5', date:'2026-11-30', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'Dates name the day they mean: a Kenyan civil date is no longer shifted by the device clock or by parsing a bare date as UTC, and a form filled after midnight no longer stores yesterday. A replayed delete says nothing was lost, long tables repeat their headings on every printed page, and the public header reflows at 400% zoom.'},
     { tag:'v6.11.4', date:'2026-11-28', channel:'Production', schema:6, author:'CareLink OS Core Engineering',

@@ -27,7 +27,14 @@ const LOGIN6 = {
      turns it into one explicit takeover button instead of a wait. */
   conflict:null, takeover:false,
   /* Set when this session was opened from the device's own offline credential. */
-  offlineNotice:null
+  offlineNotice:null,
+  /* Set when sign-in was paused by work held in this browser. The held work is
+     kept and checked after sign-in; the form offers that as one explicit step
+     rather than as advice to find an administrator who cannot reach this tab. */
+  recovery:null, resumeHeld:false,
+  /* A shared clinic device changes hands. The panel names what is left behind
+     before anything is replaced, and the handover itself is one deliberate act. */
+  handover:null, handoverFlag:false
 };
 
 const LOGIN_TEAM_SLIDES = [
@@ -502,6 +509,12 @@ function renderLogin6(){
   const host = APPX.host;
   const pCount = (DB.db && DB.db.patients) ? DB.db.patients.length : 0;
   const uCount = (DB.db && DB.db.users) ? DB.db.users.length : 0;
+  /* The sign-in screen must say the one fact this browser can prove about
+     itself: it will not keep a copy. Signing in still works, and saving to the
+     shared source is the only lasting record. */
+  const storageLine = (typeof Store!=='undefined' && Store.durable===false)
+    ? `<div class="lg-host warn">${ic('info',13)}<span>This browser will not keep a copy of your work. Signing in and saving to the shared source still works; nothing typed here survives the page closing.</span></div>`
+    : '';
   const hostLine = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
     ? `<div class="lg-host ok">${ic('database',13)}<span>Development workspace · ${num(pCount)} patients · provisional accounts</span></div>`
     : trialEntryActive()
@@ -512,7 +525,7 @@ function renderLogin6(){
       ? `<div class="lg-host warn">${ic('key',13)}<span>4-Step Online Setup complete — sign in as Chief System Administrator to change password &amp; <b>Activate System Globally</b></span></div>`
       : (host
         ? `<div class="lg-host ok">${ic('database',13)}<span>Shared online source active · rev ${host.rev} · ${num(pCount)} patients &amp; ${num(uCount)} accounts loaded</span></div>`
-        : `<div class="lg-host ${hostedEntryPending()?'warn':'ok'}">${ic(hostedEntryPending()?'refresh':'check',13)}<span>${hostedEntryPending()?'Checking the shared online source — demo and setup remain closed until it answers':`Active dataset ready · ${num(pCount)} patients, ${num(uCount)} staff accounts &amp; 10 ministry areas`}</span></div>`));
+        : `<div class="lg-host ${hostedEntryPending()?'warn':'ok'}">${ic(hostedEntryPending()?'refresh':'check',13)}<span>${hostedEntryPending()?'Checking the shared online source — demo and setup remain closed until it answers':`Active dataset ready · ${num(pCount)} patients, ${num(uCount)} staff accounts &amp; 10 ministry areas`}</span></div>`)) + storageLine;
 
   const slideIdx = ((LOGIN6.slide % LOGIN_TEAM_SLIDES.length) + LOGIN_TEAM_SLIDES.length) % LOGIN_TEAM_SLIDES.length;
   const curSlide = LOGIN_TEAM_SLIDES[slideIdx];
@@ -667,12 +680,34 @@ function renderLogin6(){
         ${LOGIN6.error?(()=>{
           const isKvUnavailable = /refused the (read|write)|could not be read|not configured/i.test(LOGIN6.error) && !/WRONGTYPE/i.test(LOGIN6.error);
           const showOfflineBtn = isKvUnavailable && !isActivated && !demoBlocked;
-          return `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
+          const canResume = Boolean(LOGIN6.recovery && LOGIN6.recovery.canResume);
+          /* Held work gets a panel that states the facts a person needs to act:
+             whose work it is, how much, and the two honest options. The old
+             page said "contact an authorized administrator" — an instruction
+             nobody can follow from a locked sign-in screen. */
+          const held = LOGIN6.recovery;
+          const heldPanel = held ? (() => {
+            const n = Number(held.held) || 0;
+            const who = held.owner ? esc(held.owner) : 'this account';
+            const when = held.at ? new Date(held.at) : null;
+            const whenText = when && !isNaN(when) ? when.toLocaleString() : '';
+            return `<div class="lg6-held" data-login-held>
+              <div class="lg6-held-h">${ic('lock',15)}<b>Sign-in paused by work in this browser</b></div>
+              <p>${n > 0 ? `<b>${n} unsent ${n === 1 ? 'change' : 'changes'}</b>` : 'Unsent changes'} entered as <b>${who}</b>${whenText ? ` at ${esc(whenText)}` : ''} have not been confirmed on the shared source.</p>
+              <p class="lg6-held-q">Signing in again checks them against your records. Nothing is sent, replaced or discarded until you confirm the account and review the comparison.</p>
+              <div class="lg6-held-actions">
+                ${held.canResume ? `<button class="btn btn-sm btn-primary" type="button" data-act="login-resume-held">${ic('lock',13)} Sign in and check the held work</button>` : `<span class="xs">This work can only be checked by ${who}.</span>`}
+                <button class="btn btn-sm btn-ghost" type="button" data-act="login-stay-open">Keep this tab open</button>
+              </div>
+              <p class="xs lg6-held-foot">Do not clear this site's data or reload until the check has run.</p>
+            </div>`;
+          })() : '';
+          return (heldPanel || '') + `<div class="alert crit lg6-alert">${ic('alert',15)}<div style="flex:1"><span>${esc(LOGIN6.error)}</span><div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${canResume ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-resume-held">${ic('lock',12)} Sign in and check held work</button>` : ''}${isKvUnavailable ? `<button class="btn btn-xs btn-primary" type="button" data-act="login-retry-kv">${ic('refresh',12)} Retry Cloud KV Connection</button>` : ''}${showOfflineBtn ? `<button class="btn btn-xs btn-ghost" type="button" data-act="login-offline-device-mode" style="background:#FFFFFF;color:#0F172A;border:1px solid #94A3B8;font-weight:700">${ic('laptop',12)} Open Offline Console on This Device</button>` : ''}</div></div></div>`;
         })():''}
         ${LOGIN6.notice?`<div class="alert ok lg6-alert">${ic('check',15)}<span>${esc(LOGIN6.notice)}</span></div>`:''}
         ${LOGIN6.conflict?`<div class="alert warn lg6-alert" data-login-conflict>${ic('alert',15)}<div style="flex:1">
           <b>This account is open on another browser</b>
-          <div class="xs">Only one browser may hold an account at a time. If that window is yours, take the account over here now — the other window is signed out immediately and anything it had typed but not yet saved is held for it.</div>
+          <div class="xs">Only one browser may hold an account at a time. If that window is yours, take the account over here now — the other window is signed out immediately. Its unconfirmed work may not be retained; ask its owner to check it before taking over when possible.</div>
           <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
             <button class="btn btn-xs btn-primary" type="button" data-act="login-takeover">${ic('logout',12)} Sign out the other browser and continue</button>
             <button class="btn btn-xs btn-ghost" type="button" data-act="login-conflict-dismiss">Not me — cancel</button>
@@ -954,7 +989,10 @@ Object.assign(ACTIONS, {
       }
       return;
     }
-    if (typeof SYNC !== 'undefined') await SYNC.start();
+    if (typeof SYNC !== 'undefined') {
+      if(SYNC.sessionToken && typeof SYNC.retryNow==='function') await SYNC.retryNow();
+      else await SYNC.start();
+    }
   },
   'login-retry-kv': async () => {
     if (typeof SYNC !== 'undefined') {
@@ -1006,6 +1044,28 @@ Object.assign(ACTIONS, {
     } finally { LOGIN6.takeover = false; }
   },
   'login-conflict-dismiss': () => { LOGIN6.conflict = null; LOGIN6.error = ''; render(); },
+  /* Legacy handover controls cannot replace another person's pending page. */
+  'login-handover': () => toast('Sign-in paused', 'The owner must check this page before another account uses it.', 'warn'),
+  /* The one safe action on a paused sign-in: acknowledge and leave everything
+     exactly as it is. It must not reload, clear, or retry. */
+  'login-stay-open': () => toast('Nothing was changed','This tab and its held work are untouched. Sign in with the same account when you are ready to check it.','ok'),
+  'login-handover-cancel': () => { LOGIN6.handover = null; LOGIN6.handoverFlag = false; render(); },
+  'login-handover-confirm': () => { LOGIN6.handover = null; LOGIN6.handoverFlag = false; toast('Sign-in paused', 'The earlier work was not discarded.', 'warn'); },
+  /* Sign in with the same credentials, carrying only the held-work flag. The
+     held box is not sent, resent or cleared here: the server is asked whether
+     each chunk already has a receipt, and only a full confirmation retires it. */
+  'login-resume-held': async () => {
+    const c = LOGIN6.recovery;
+    if (!c || LOGIN6.busy) return;
+    LOGIN6.recovery = null;
+    LOGIN6.error = '';
+    LOGIN6.resumeHeld = true;
+    const btn = $('[data-act="login-resume-held"]');
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy','true'); }
+    try {
+      await FORMS.login6({ get: (k) => (k === 'username' ? c.username : k === 'password' ? c.password : '') });
+    } finally { LOGIN6.resumeHeld = false; }
+  },
   /* Sign in from the device's own credential without waiting for a network call
      to time out first. The password is still required. */
   'login-offline-now': async () => {
@@ -1230,13 +1290,22 @@ Object.assign(FORMS, {
       if(!AUTH.user && typeof SYNC !== 'undefined'){
         clearTimeout(SYNC._timer);
         if(SYNC.stopPolling) SYNC.stopPolling();
-        if(SYNC.storeToken) SYNC.storeToken(null);
+        /* A token retained only for release must survive until login() retries
+           that release. If an old session could not be resumed, release it
+           before starting another sign-in instead of silently forgetting it. */
+        const pending=SYNC.unopenedLoginPending && SYNC.unopenedLoginPending();
+        if(!pending && SYNC.sessionToken && !await SYNC.abandonUnopenedLogin(SYNC.sessionToken)){
+          LOGIN6.busy=false;
+          LOGIN6.error='The previous online session release is unconfirmed. Retry sign-in while connected.';
+          return render();
+        }
+        if(!pending && !SYNC.sessionToken && SYNC.storeToken && !(SYNC.unopenedLoginPending && SYNC.unopenedLoginPending())) SYNC.storeToken(null);
       }
       // Device admission is tied to the server-issued cookie and approval code,
       // not a label typed at sign-in. Do not require staff to name their device.
       let res = typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE
         ? AUTH.login(username,password)
-        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover) });
+        : await AUTH.loginOnline(username, password, CLIENT_UI.snapshot(), { takeover: Boolean(LOGIN6.takeover), resumeHeldWork: Boolean(LOGIN6.resumeHeld) });
       if(res.ok && typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) try{sessionStorage.setItem('carelink.development.user',AUTH.user.username);}catch(_e){}
       if(!res.ok){
         // Never fall back to a cached verifier after *any* server refusal.
@@ -1272,6 +1341,13 @@ Object.assign(FORMS, {
           toast(LOGIN6.offlineNotice.title, LOGIN6.offlineNotice.body, 'warn');
         }
         if(!res.offline) LOGIN6.offlineNotice = null;
+        /* A reload can close a review whose work could not be recovered. Say so
+           once, after the person is through the door, rather than leaving them
+           to believe the earlier edits were saved. */
+        if(typeof SYNC!=='undefined' && SYNC.transitionNotice){
+          if(typeof toast==='function') toast('Earlier work was not recovered', SYNC.transitionNotice, 'warn');
+          SYNC.transitionNotice='';
+        }
         if(res.supersededClient && typeof toast==='function'){
           toast('Earlier window signed out',
             'This account is only open here now. The previous browser window was signed out.', 'info');
@@ -1287,6 +1363,14 @@ Object.assign(FORMS, {
       } else {
         LOGIN6.error = res.error || res.msg || 'That username and password were not accepted.';
         LOGIN6.conflict = null;
+        /* Held work that can cross a sign-in gets a button, not a shrug: the
+           box is kept either way and is checked as soon as the session exists. */
+        /* `at` lets the paused panel say WHEN the work was entered. Without it
+           the person cannot tell whether this is today's work or last week's. */
+        LOGIN6.recovery = res.code==='work_recovery_required'
+          ? { username, password, canResume: Boolean(res.canResume), canHandover: Boolean(res.canHandover),
+              owner: res.owner || '', held: Number(res.held) || 0,
+              at: (() => { try { return SYNC && SYNC.heldOutbox && SYNC.heldAt ? SYNC.heldAt() : ''; } catch(_e){ return ''; } })() } : null;
         render();
       }
     }catch(e){
@@ -1304,6 +1388,7 @@ Object.assign(FORMS, {
   },
 
   mustchange6: async (d) => {
+    if(LOGIN6.mustChangeBusy) return;
     const current = String(d.get('current')||''), next = String(d.get('password')||''), again = String(d.get('password2')||'');
     LOGIN6.error = '';
     if(!current){ LOGIN6.error = 'Enter your current temporary password.'; return render(); }
@@ -1313,7 +1398,11 @@ Object.assign(FORMS, {
     if(policyErr){ LOGIN6.error = policyErr; toast('Privacy password requirement', policyErr, 'err'); return render(); }
     const strength = passwordStrength(next);
     if(strength.n < 2){ LOGIN6.error = 'Use at least 12 characters with uppercase, lowercase, digits and a symbol.'; return render(); }
+    const operation={};
+    LOGIN6._mustChangeOperation=operation;
     LOGIN6.mustChangeBusy = true;
+    let passwordContext=typeof SYNC!=='undefined' && SYNC.readContext ? SYNC.readContext() : null;
+    const samePasswordContext=()=>!passwordContext || SYNC.sameReadContext(passwordContext);
     render();
     try{
       let r = {ok:false};
@@ -1326,6 +1415,7 @@ Object.assign(FORMS, {
         }
         try { r = await AUTH.changeOnServer(current, next); }
         catch(_e) { r = {ok:false, error:'The shared online source could not be reached.'}; }
+        if(!samePasswordContext()) return;
         if(!r.ok){
           LOGIN6.mustChangeBusy = false;
           LOGIN6.error = r.error || 'The shared online source refused the password change. No local password change was made.';
@@ -1335,19 +1425,46 @@ Object.assign(FORMS, {
            it only with a fresh authorised snapshot after the password commits. */
         if(SYNC._passwordBeforeWorkspace){
           clearTimeout(SYNC._timer); APPX.dirty = false;
-          const workspaceToken=SYNC.sessionToken,workspaceUser=AUTH.user;
+          const workspaceToken=SYNC.sessionToken,workspaceUser=AUTH.user,workspaceSession=AUTH.session;
+          const stillOriginal=()=>{
+            const current=SYNC.readContext();
+            return AUTH.user===workspaceUser && AUTH.session===workspaceSession &&
+              (!SYNC.sessionToken || SYNC.sessionToken===workspaceToken) && current.scope===passwordContext.scope &&
+              current.acting===passwordContext.acting && current.online===passwordContext.online;
+          };
           const pulled = await SYNC.pullFull({minRev:r.rev || 0,afterPasswordChange:true});
-          if(SYNC.sessionToken!==workspaceToken || AUTH.user!==workspaceUser){
-            LOGIN6.mustChangeBusy=false;
-            toast('Session changed','The password change may have completed, but the workspace was not opened. Review the current session before continuing.','warn');
-            return;
-          }
+          if(!samePasswordContext()) return;
           if(!pulled){
-            await SYNC.logout(); AUTH.logout({persist:false}); LOGIN6.mustChangeBusy = false;
-            APPX.screen='login'; LOGIN6.error='Your private password was saved, but the workspace could not load. Sign in again with your new password.';
+            const released=await SYNC.logout();
+            if(!stillOriginal()) return;
+            if(!released && SYNC.sessionToken===workspaceToken){
+              LOGIN6.mustChangeBusy=false;
+              LOGIN6.error='Your password may have been saved, but the workspace and session release are not confirmed. Keep this page open and arrange review before continuing.';
+              return render();
+            }
+            AUTH.logout({persist:false}); LOGIN6.mustChangeBusy = false;
+            APPX.screen='login'; LOGIN6.error='Your private password was saved, but the workspace could not load. Sign in again with your new password.'+
+              (released?'':' The previous session release is unconfirmed; retry while connected.');
             return render();
           }
-          AUTH.user = (DB.db.users||[]).find(u=>u.username===AUTH.user.username) || AUTH.user;
+          const principal={username:workspaceUser.username,userId:workspaceUser.id,roleId:workspaceUser.roleId,countyId:workspaceUser.countyId||''};
+          if(!SYNC.scopedIdentityMatches(principal)){
+            const released=await SYNC.abandonUnopenedLogin(workspaceToken);
+            if(!stillOriginal()) return;
+            AUTH.logout({persist:false}); LOGIN6.mustChangeBusy=false; SYNC._passwordBeforeWorkspace=false;
+            APPX.screen='login'; LOGIN6.error='Your private password was saved, but the scoped account did not match the session. No workspace was opened; arrange authorised account review.'+
+              (released?'':' The previous session release is unconfirmed; retry while connected.');
+            return render();
+          }
+          if(!SYNC.finishUnopenedLogin(workspaceToken)){
+            const released=await SYNC.abandonUnopenedLogin(workspaceToken);
+            if(!stillOriginal()) return;
+            AUTH.logout({persist:false}); LOGIN6.mustChangeBusy=false; SYNC._passwordBeforeWorkspace=false;
+            APPX.screen='login'; LOGIN6.error='Your private password was saved, but the workspace could not safely open. Sign in again with your new password.'+
+              (released?'':' The previous session release is unconfirmed; retry while connected.');
+            return render();
+          }
+          AUTH.user = (DB.db.users||[]).find(u=>String(u.username||'').toLowerCase()===String(workspaceUser.username||'').toLowerCase()) || AUTH.user;
           uRec = AUTH.user; SYNC._passwordBeforeWorkspace = false;
         }
       } else if(!r.ok){
@@ -1375,12 +1492,12 @@ Object.assign(FORMS, {
         };
         markActive(AUTH.user);
         if(uRec && uRec !== AUTH.user) markActive(uRec);
-        if(typeof AUTH._rememberVerifier === 'function') AUTH._rememberVerifier(AUTH.user, next);
         AUDIT.append({ actor:AUTH.user.id, action:'account.self_activated', entity:'user', entityId:AUTH.user.id, detail:`${AUTH.user.username} completed first-login password change & self-activated account.` });
         DB.save();
       }
       AUTH.mustChange = false;
       LOGIN6.error='';
+      passwordContext=typeof SYNC!=='undefined' && SYNC.readContext ? SYNC.readContext() : null;
       SESSION.start();
       if(typeof SYNC!=='undefined' && SYNC.sessionToken) SYNC.startPolling();
       NAVH.reset(); NAVH.push('home',{}); APPX.view='home'; APPX.params={};
@@ -1398,9 +1515,11 @@ Object.assign(FORMS, {
           if (hosted && typeof SYNC !== 'undefined') {
             clearTimeout(SYNC._timer);
             if (APPX.dirty && SYNC.push) await SYNC.push();
+            if(!samePasswordContext()) return;
           }
           render();
           const fed = await REFERENCE_MASTER.autoFeedFromCloud({ silent: true });
+          if(!samePasswordContext()) return;
           if (fed && fed.ok) {
             toast(`Password Saved & ${num(DEMO_REGISTER.patients)}-Patient Dataset Loaded`, `All ${num(DEMO_REGISTER.patients)} complete patients and their visits & PDCAs are now live in Cloud KV. Click "Activate System Globally" at the top of your console.`, 'ok');
           } else {
@@ -1415,9 +1534,12 @@ Object.assign(FORMS, {
       LOGIN6.mustChangeBusy = false;
       render();
     }finally{
-      if(LOGIN6.mustChangeBusy){
-        LOGIN6.mustChangeBusy = false;
-        try{ render(); }catch(_e){}
+      if(LOGIN6._mustChangeOperation===operation){
+        delete LOGIN6._mustChangeOperation;
+        if(LOGIN6.mustChangeBusy){
+          LOGIN6.mustChangeBusy = false;
+          if(samePasswordContext()) try{ render(); }catch(_e){}
+        }
       }
     }
   },

@@ -47,10 +47,23 @@ r=await op(mcm,'desk.permit',{id:desk,facilityId},'synthetic-permit-001');assert
 r=await op(admin,'desk.authorize',{id:desk,facilityId},'synthetic-auth-002');assert.equal(r.status,200,JSON.stringify(r.body));
 r=await call('workspace-flows/patients?q=SYNTHETIC-long',clinician);assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.patients[0].id,'long');
 assert.equal((await op(clinician,'referral.submit',{patientId:'long',facilityId:'other',notes:'Synthetic'},'synthetic-ref-bad')).body.code,'facility_scope');
-const payload={patientId:'long',facilityId,notes:'Synthetic private referral details'};
-f.loseNextCommitResponse();r=await op(clinician,'referral.submit',payload,'synthetic-referral-001');assert.equal(r.status,503);
+const payload={patientId:'long',facilityId,notes:'Synthetic private referral details'},requestId='synthetic-referral-001';
+const priorRoot=f.kv.get('carelink_cloud_v66');
+f.loseNextCommitResponse();r=await op(clinician,'referral.submit',payload,requestId);assert.equal(r.status,503);
 r=await call('workspace-flows/receipt?requestId=synthetic-referral-001',clinician);assert.equal(r.body.found,true);assert.equal(r.body.command,'referral.submit');
 assert.equal((await call('workspace-flows/receipt?requestId=synthetic-referral-001',admin)).body.found,false,'receipt is private to its actor');
+const proof={requestId,command:'referral.submit',fingerprint:crypto.createHash('sha256').update(JSON.stringify([requestId,'referral.submit',payload])).digest('hex')};
+r=await call('workspace-flows/confirm',clinician,'POST',proof);assert.equal(r.body.found,true);assert.equal(r.body.matches,true);
+assert.equal((await call('workspace-flows/confirm',clinician,'POST',{...proof,fingerprint:'0'.repeat(64)})).body.found,false);
+assert.equal((await call('workspace-flows/confirm',admin,'POST',proof)).body.found,false);
+// Simulate complete restore of the earlier primary root: missing evidence and
+// cancellation do not establish that the first action was never executed.
+const committedRoot=f.kv.get('carelink_cloud_v66');const {__resetCloudCachesForTests}=await import('../../api/index.js');
+f.kv.set('carelink_cloud_v66',priorRoot);__resetCloudCachesForTests();
+assert.equal((await call('workspace-flows/confirm',clinician,'POST',proof)).body.found,false);
+const restoredRoot=f.kv.get('carelink_cloud_v66');r=await call('workspace-flows/cancel',clinician,'POST',{requestId});
+assert.equal(r.status,409);assert.equal(r.body.code,'workflow_cancellation_requires_review');assert.equal(f.kv.get('carelink_cloud_v66'),restoredRoot);
+f.kv.set('carelink_cloud_v66',committedRoot);__resetCloudCachesForTests();
 const ledger=f.state().workspaceFlowLedger;assert.equal(ledger.referrals.length,1);const referralId=ledger.referrals[0].id;
 assert.equal((await call('workspace-flows',field)).body.referrals.length,0,'field cannot see an unapproved referral');
 r=await op(mcm,'referral.approve',{id:referralId},'synthetic-approve-001');assert.equal(r.status,200,JSON.stringify(r.body));
@@ -78,7 +91,6 @@ assert.equal(JSON.parse(liveRoot).head.workspaceFlowRecoveryDigest,digest(newer.
 const previousJson=JSON.stringify(previous),snapshotDigest=crypto.createHash('sha256').update(previousJson).digest('hex');
 f.kv.set('synthetic-workflow-old-shard',zlib.gzipSync(Buffer.from(previousJson)).toString('base64'));
 const manifest=expected=>JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:newer.rev,saved:newer.saved,shardCount:1,shardKeys:['synthetic-workflow-missing-shard'],shardDigests:['bad'],prevShardKeys:['synthetic-workflow-old-shard'],snapshotDigest,head:{...JSON.parse(liveRoot).head,workspaceFlowRecoveryDigest:expected}});
-const {__resetCloudCachesForTests}=await import('../../api/index.js');
 try{
  const broken=manifest(digest(newer.workspaceFlowLedger));f.kv.set('carelink_cloud_v66',broken);__resetCloudCachesForTests();
  assert.equal((await call('workspace-flows',mcm)).status,503,'a stale decision and receipt must not be recovered');

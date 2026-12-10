@@ -165,8 +165,14 @@ const Store = (()=>{
       try{ return {ok:true, value:localStorage.getItem(k)}; }
       catch(e){ return {ok:false}; }
     },
+    // A browser can refuse writes and still allow reads (a full quota, or a
+    // policy that blocks persistence after the first probe). Ask directly
+    // instead of treating "cannot write" as "cannot know".
+    peek(k){ try{ return {ok:true, value:localStorage.getItem(k)}; }catch(e){ return {ok:false}; } },
     set(k,v){ if(durable){ try{ localStorage.setItem(k,v); return true; }catch(e){ durable=false; } } mem[k]=v; return false; },
-    del(k){ if(durable){ try{ localStorage.removeItem(k); }catch(e){} } delete mem[k]; },
+    // A full quota can make writes fail while reads and removal still work.
+    // Try the actual store even after a failed probe; callers verify retention.
+    del(k){ try{ localStorage.removeItem(k); }catch(e){} delete mem[k]; },
     bytes(){ try{ return new Blob([JSON.stringify(mem)]).size; }catch(e){ return 0; } }
   };
 })();
@@ -196,7 +202,7 @@ const DB = {
         landingTheme:'clinic', consoleTheme:'foundation', workspaceTheme:'foundation', uiEpoch:691,
         sync:{ mode:'auto', live:true, liveMs:500 }
       },
-      careCycles:[], careReferrals:[], careEvidence:[], programAdmissions:[], careReviews:[], careReviewRevisions:[], intlPdcaDossiers:[],
+      careCycles:[], careReferrals:[], careEvidence:[], programAdmissions:[], careNotes:[], reviewQueueReleases:[], careReviews:[], careReviewRevisions:[], intlPdcaDossiers:[],
       users:[], roles:[], patients:[], visits:[], pdcas:[], pdcaDiscussions:[], requests:[], transactions:[],
       documents:[], supportIssues:[], encounters:[], concerns:[], referralEntities:[],
       budgets:[], targets:[], employees:[], leaveRequests:[], welfareActs:[], contributions:[],
@@ -472,7 +478,14 @@ const AUDIT = {
       seq: log.length+1, ts: todayISO(), actor: actor||'system', action, entity: entity||'-',
       entityId: entityId||'-', detail: detail||'',
       before: before===undefined?null:before, after: after===undefined?null:after,
-      reason: reason||'', meta: meta||{}, prevHash: prev
+      reason: reason||'', meta: meta||{}, prevHash: prev,
+      /* Written here, by this browser, on behalf of whoever is signed in. The
+         hosted server re-stamps both fields from the session it authenticated,
+         so a row that arrived from the network cannot claim this one's
+         provenance. Recorded so a reader can tell a report from a record. */
+      source: 'client',
+      submittedBy: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.id) || actor || 'system',
+      submittedRole: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.roleId) || ''
     };
     e.hash = fnv1a([e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash].join('|'));
     log.push(e);
@@ -535,7 +548,11 @@ const AUTH = {
   logout(opts={}){
     // Search results are outside the app root and otherwise survive account changes.
     try{ const panel=document.querySelector('#searchPanel'); if(panel) panel.remove(); }catch(_e){}
-    if(this.user) AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
+    /* Hosted sign-out/expiry has server-side events. Appending a local row
+       after its token has ended would invent a new unsent patch in the old
+       workspace and could block or contaminate the next scoped sign-in. */
+    if(this.user && !(this.online && opts.persist===false))
+      AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(typeof ENTRY_ADMIN !== 'undefined') ENTRY_ADMIN.clear();
     this._pw=null; this.mustChange=false; this.user=null; this.session=null; this.online=false;
@@ -553,19 +570,21 @@ const AUTH = {
   },
   unlock(password){
     if(!this.user) return {ok:false,msg:'No session'};
-    const verifier = this._deviceVerifier(this.user.username);
+    /* A cached verifier cannot validate a hosted session after a password,
+       account or device change. Hosted unlock always goes to the server. */
+    if(this.online) return {ok:false,msg:'Connect to the shared service to unlock.'};
     const localOk = this.user.hash && this.user.salt && this.user.hash===strongHash(password,this.user.salt);
-    const rememberedOk = verifier && verifier.hash===strongHash(password,verifier.salt);
-    if(!localOk && !rememberedOk) return {ok:false,msg:'Incorrect password'};
+    if(!localOk) return {ok:false,msg:'Incorrect password'};
     this.touch();
     if(typeof SESSION !== 'undefined' && SESSION.touch) SESSION.touch();
     AUDIT.append({actor:this.user.id,action:'session.unlock',entity:'user',entityId:this.user.id,detail:'Session resumed'});
     return {ok:true};
   },
   async unlockOnline(password){
-    const local = this.unlock(password);
-    if(local.ok) return local;
-    if(!this.user || typeof SYNC === 'undefined' || !SYNC.available()) return local;
+    if(!this.user || !this.online || typeof SYNC === 'undefined' || !SYNC.available() || !SYNC.sessionToken)
+      return {ok:false,msg:'Connect to the shared service to unlock.'};
+    const user=this.user, context=SYNC.readContext();
+    const same=()=>SYNC.sameReadContext(context);
     try{
       const r = await SYNC._json('api/auth/unlock', {
         method:'POST',
@@ -573,16 +592,17 @@ const AUTH = {
         body: JSON.stringify({ password: String(password||'') }),
         timeoutMs: 12000
       });
-      if(r && r.ok && r.body && r.body.ok){
-        this._rememberVerifier(this.user, String(password||''));
+      if(!same()) return {ok:false,code:'session_changed',msg:'The session changed before unlock completed.'};
+      if(r && r.ok && r.body && r.body.ok===true){
         this.touch();
         if(typeof SESSION !== 'undefined' && SESSION.touch) SESSION.touch();
-        AUDIT.append({actor:this.user.id,action:'session.unlock',entity:'user',entityId:this.user.id,detail:'Session unlocked online'});
+        AUDIT.append({actor:user.id,action:'session.unlock',entity:'user',entityId:user.id,detail:'Session unlocked online'});
         return {ok:true};
       }
-      return {ok:false, msg:(r && r.body && r.body.error) || 'Incorrect password'};
+      return {ok:false, msg:(r && r.body && r.body.error) || 'Unlock was not confirmed by the shared service.'};
     }catch(_e){
-      return local;
+      if(!same()) return {ok:false,code:'session_changed',msg:'The session changed before unlock completed.'};
+      return {ok:false,msg:'The shared service could not confirm unlock.'};
     }
   },
   setPassword(pw){
@@ -628,33 +648,39 @@ const AUTH = {
     if(!r.ok) return r;
     const resolvedName = String(r.username||name).toLowerCase();
     const usersList = (DB.db && Array.isArray(DB.db.users)) ? DB.db.users : (DB.db ? (DB.db.users = []) : []);
-    let u = usersList.find(x=>String(x.username||'').toLowerCase()===resolvedName || String(x.email||'').toLowerCase()===raw.toLowerCase());
-    if(!u && r.user && r.user.roleId === 'chief'){
-      u = usersList.find(x => x && x.roleId === 'chief');
-      if(u && r.user.username) u.username = r.user.username;
+    const principal=r.user && {username:resolvedName,userId:r.user.id,roleId:r.user.roleId,countyId:r.user.countyId||''};
+    const matches=usersList.filter(x=>x && (String(x.username||'').toLowerCase()===resolvedName || (principal && x.id===principal.userId)));
+    /* Email aliases select credentials on the host, not an arbitrary local
+       directory row. Never promote a different row (including another chief)
+       merely because its email or role looks plausible. */
+    if(!principal || !SYNC.sessionIdentityMatches(principal,r.user) || matches.length>1 ||
+       (matches.length===1 && !SYNC.sessionIdentityMatches(principal,matches[0]))){
+      try{ if(SYNC.sessionToken) await SYNC.abandonUnopenedLogin(SYNC.sessionToken); }catch(_e){}
+      return {ok:false,code:'signin_unconfirmed',error:'The account record did not match the authenticated session. No workspace was opened.'};
     }
-    if(!u && r.user){
-      u = Object.assign({}, r.user);
-      usersList.unshift(u);
-    }
-    if(!u){
-      try{ await SYNC.logout(); }catch(e){}
-      return {ok:false, code:'no_record', error:'The online source accepted the sign-in but returned no account record. No local session was opened.'};
-    }
+    let u=matches[0];
+    if(!u){ u=Object.assign({},r.user); usersList.unshift(u); }
     u.status = 'active';
     u.lastLogin = todayISO();
     if(DB.db && DB.db.settings){
       DB.db.settings.onboarding = Object.assign({ complete:true, step:4 }, DB.db.settings.onboarding || {}, { complete:true });
     }
-    this._rememberVerifier(u, password);
     this.user = u; this.online = true; this.mustChange = !!r.mustChange;
     this.session = {started:todayISO(), last:Date.now(), token:'srv', mustChange:this.mustChange};
+    // Check this account's referral marker even when the first view is not the
+    // referral desk. Until the check completes, a clean-session claim is held.
+    try{if(typeof HOSTED_REFERRALS!=='undefined')void HOSTED_REFERRALS.watchSession();}catch(_e){}
     if(!this.mustChange){
       AUDIT.append({actor:u.id, action:'auth.login', entity:'user', entityId:u.id,
         detail:'Signed in — password verified on the shared online source', meta:{role:u.roleId, mustChange:this.mustChange}});
       if(typeof DB.persistState === 'function') DB.persistState(); else DB.saveLocalPrefs();
-      if(typeof SYNC !== 'undefined' && typeof SYNC.rebase === 'function') SYNC.rebase();
-      if(typeof APPX !== 'undefined') APPX.dirty = false;
+      /* Rebase and "clean" would retire changes this page still holds before
+         they were ever sent. That is only true when the sign-in itself says the
+         work is still unsaved; otherwise the snapshot it adopted is the truth,
+         and leaving the old shadow in place would invent a phantom diff. */
+      const pageWorkKept = Boolean(r && r.pageWorkAtRisk);
+      if(!pageWorkKept && typeof SYNC !== 'undefined' && typeof SYNC.rebase === 'function') SYNC.rebase();
+      if(!pageWorkKept && typeof APPX !== 'undefined') APPX.dirty = false;
     } else {
       DB.saveLocalPrefs();
     }
@@ -662,33 +688,23 @@ const AUTH = {
     return {ok:true, user:u, mustChange:this.mustChange};
   },
 
-  /* A device-local verifier, held outside the shared document. It lets the same
-     account sign in on this device when the host cannot be reached, and it is
-     never synchronised to any other device. */
-  _rememberVerifier(u, password){
-    try{
-      const salt = newSalt();
-      const all = JSON.parse(localStorage.getItem('carelink.device.verifiers')||'{}');
-      all[u.username] = {salt, hash:strongHash(password, salt), at:todayISO()};
-      localStorage.setItem('carelink.device.verifiers', JSON.stringify(all));
-    }catch(e){}
-  },
-  _deviceVerifier(username){
-    try{
-      const all = JSON.parse(localStorage.getItem('carelink.device.verifiers')||'{}');
-      return all[username] || null;
-    }catch(e){ return null; }
-  },
+  /* The older local verifier is neither a managed-device grant nor proof that
+     the current hosted credential is valid. Do not create, renew, read or use
+     it. Existing device records are left untouched for authorised review. */
+  _rememberVerifier(_u, _password){ return false; },
+  _deviceVerifier(_username){ return null; },
 
   async changeOnServer(current, next){
-    if(!SYNC.sessionToken) return {ok:false, error:'Not connected to the host'};
+    if(!SYNC.sessionToken || !this.user || !this.session) return {ok:false, error:'Not connected to the host'};
+    const user=this.user,session=this.session,context=SYNC.readContext();
     const r = await SYNC.changePassword(current, next);
+    if(!SYNC.sameReadContext(context))
+      return {ok:false,code:'session_changed',error:'The session changed while the password request was in flight. The change may have completed; verify it before continuing.'};
     if(r.ok){
       this.mustChange = false;
-      if(this.user) this.user.mustChange = false;
-      if(this.session) this.session.mustChange = false;
-      this._rememberVerifier(this.user, next);
-      AUDIT.append({actor:this.user.id, action:'auth.password_changed', entity:'user', entityId:this.user.id,
+      user.mustChange = false;
+      session.mustChange = false;
+      AUDIT.append({actor:user.id, action:'auth.password_changed', entity:'user', entityId:user.id,
         detail:'Password changed and stored on the shared online source'});
       DB.save();
     }

@@ -48,6 +48,7 @@ function renderRequests(user, params){
       ${kpi('Reconciled & closed', num(counts.closed),`${dueFollowUps.length} due clinic follow-up`,'ok','check')}
     </div>`
   + followUpStrip
+  + (typeof CLINIC_APPT_UI!=='undefined' ? CLINIC_APPT_UI.panel(user) : '')
   + card('', `<div class="tabs" style="margin-bottom:14px">
       <button class="tab ${!f?'active':''}" data-act="req-filter" data-status="">All <span class="ct">${rows.length}</span></button>
       ${['submitted','approved','assigned','completed','reconciled','closed','rejected'].map(s=>`<button class="tab ${f===s?'active':''}" data-act="req-filter" data-status="${s}">${WORKFLOW.request.labels[s]} <span class="ct">${rows.filter(r=>r.status===s).length}</span></button>`).join('')}
@@ -59,6 +60,12 @@ function renderRequests(user, params){
       {label:'Facility & Follow-Up',render:r=>`<span class="small">${esc(r.facility)}</span>${r.postFollowUp?`<div style="margin-top:3px">${badge(r.postFollowUp.clinic+' · '+fmtDate(r.postFollowUp.reviewDate), r.postFollowUp.hospitalAck?'b-ok':'b-info','nodot')}</div>`:''}`},
       {label:'Priority',render:r=>badge(titleCase(r.priority),r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-neutral')},
       {label:'Transport',render:r=>r.transport?.required?badge(money(r.transport.fare),'b-info','nodot'):'<span class="muted xs">-</span>'},
+      {label:'Clinic date (TCA)',render:r=>{
+        const a=(typeof CLINIC_APPT!=='undefined')?CLINIC_APPT.forRequest(r):null;
+        if(!a) return `<span class="muted xs">none recorded</span>`;
+        const d=CLINIC_APPT.daysFrom(a.date, todayISO());
+        return `<span class="small mono">${fmtDate(a.date)}</span><span class="xs" style="display:block">${esc(CLINIC_APPT.short(a.clinic)||'clinic not stated')}${d!==null?` · ${d<0?Math.abs(d)+'d overdue':d===0?'today':'in '+d+'d'}`:''}</span>`;
+      }},
       {label:'Status',render:r=>rBadge(r.status)},
       {label:'Submitted',render:r=>`<span class="small">${fmtDate(r.submittedAt)}</span>`},
       {label:'',cls:'act',render:r=>`<div class="row" style="gap:5px;justify-content:flex-end">
@@ -261,7 +268,8 @@ function renderBudget(user){
       {label:'Set by',render:b=>`<span class="small">${esc(userName(b.setBy).replace(/^Demo - /,''))}</span>`}
     ], rows),
     {foot:'<span>Stored version labels and audit entries do not establish approval or immutable historical reporting.</span>'})
-  + (typeof SPECIAL_BUDGETS!=='undefined' ? SPECIAL_BUDGETS_UI.section(user) : '');
+  + (typeof SPECIAL_BUDGETS!=='undefined' ? SPECIAL_BUDGETS_UI.section(user) : '')
+  + (typeof BUDGET_FORECAST!=='undefined' ? `<div style="margin-top:16px">${BUDGET_FORECAST.panel(user, {countyId:user.countyId, period:todayISO().slice(0,7)})}</div>` : '');
 }
 
 const SPECIAL_BUDGETS_UI = {
@@ -878,21 +886,53 @@ function buildReportDocInner(type, params, user){
     const support = Object.values(f.support.reduce((a,s)=>{ (a[s.item]=a[s.item]||{item:s.item,qty:0}).qty+=s.qty; return a; },{}));
     const body = `
       <h4>1. Programme reach</h4>
-      <table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>
-        <tr><td>Patients in the programme</td><td class="tnum">${f.patients.length}</td><td>Verified register at cut-off</td></tr>
-        <tr><td>Currently receiving care</td><td class="tnum">${f.active.length}</td><td>Status active or extended</td></tr>
-        <tr><td>Discharged through the programme</td><td class="tnum">${f.discharged.length}</td><td>Documented discharge only</td></tr>
-        <tr><td>Home visits recorded</td><td class="tnum">${f.visits.length}</td><td>All visits in the register</td></tr>
-        <tr><td>Care plans on file</td><td class="tnum">${f.withPlan}</td><td>Initial plan recorded at enrolment</td></tr>
-        <tr><td>Referrals closed with a clinical report</td><td class="tnum">${f.closed.length}</td><td>Status closed with evidence</td></tr>
-      </tbody></table>
+      ${(()=>{
+        /* Small-cell suppression. Every patient-backed figure is either published
+           above the threshold or withheld with its reason; the breakdown is
+           withdrawn in full when one of its cells must be hidden, because the
+           visible cells plus the total would hand back the hidden one. */
+        const reach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
+        const cellRow = (label, def, cell) => `<tr><td>${esc(label)}</td><td class="tnum">${cell.suppressed?`<span class="muted">— ${esc(cell.reason)}</span>`:esc(String(cell.value))}</td><td>${esc(def)}</td></tr>`;
+        const totalRow = reach.totalPublishable
+          ? `<tr><td><b>Patients in the programme</b></td><td class="tnum"><b>${esc(String(reach.total))}</b></td><td>Verified register at cut-off</td></tr>`
+          : `<tr><td><b>Patients in the programme</b></td><td class="tnum"><span class="muted">— ${esc(reach.totalReason)}</span></td><td>Verified register at cut-off</td></tr>`;
+        const extras = [
+          donorStandalone('Home visits recorded', f.visits.length),
+          donorStandalone('Care plans on file', f.withPlan),
+          donorStandalone('Referrals closed with a clinical report', f.closed.length),
+        ];
+        const extraRows = extras.map((c, k) => cellRow(c.label, ['All visits in the register','Initial plan recorded at enrolment','Status closed with evidence'][k], c)).join('');
+        return `<table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>
+          ${totalRow}
+          ${cellRow('Currently receiving care', 'Status active or extended', reach.cells.find(c=>c.key==='active'))}
+          ${cellRow('Discharged through the programme', 'Documented discharge only', reach.cells.find(c=>c.key==='discharged'))}
+          ${reach.cells.find(c=>c.key==='withdrawn') && reach.cells.find(c=>c.key==='withdrawn').suppressed ? '' : cellRow('Care withdrawn or ended', 'No longer in care', reach.cells.find(c=>c.key==='withdrawn'))}
+          ${extraRows}
+        </tbody></table>
+        <p style="font-size:11px;color:#5F6B7A">${esc(reach.note)} A figure resting on fewer than ${DONOR_FLOOR} people is never shown.</p>`;
+      })()}
       <h4>2. Reach by ministry area</h4>
-      ${chartRows({rows:f.counties.flatMap(c=>c.areas.map(a=>({label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length}))).filter(r=>r.value>0),
-        title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients'})}
+      ${(()=>{
+        const areaCells = f.counties.flatMap(c=>c.areas.map(a=>({label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length})));
+        const part = donorPartition(areaCells);
+        if(!part.cells.length) return `<div class="empty small">No ministry areas are listed for this scope.</div>`;
+        if(part.withdrawn || !part.totalPublishable){
+          return `<div class="alert info" style="font-size:12px">${esc(part.note)} The breakdown is withheld rather than shown in part, because any small area could then be calculated from the figures beside it.</div>`;
+        }
+        return chartRows({rows:part.cells.filter(r=>r.value>0).map(r=>({label:r.label, value:r.value})),
+          title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients', empty:'No ministry area holds five or more patients in this scope.'});
+      })()}
       <h4>3. Support delivered</h4>
-      <table><thead><tr><th>Item</th><th style="text-align:right">Quantity</th></tr></thead><tbody>
-        ${support.map(r=>`<tr><td>${esc(r.item)}</td><td class="tnum">${r.qty}</td></tr>`).join('')||'<tr><td colspan="2">No support recorded in this period</td></tr>'}
-      </tbody></table>
+      ${(()=>{
+        const recipients = new Set(f.support.map(s=>s.patientId)).size;
+        const gate = donorSupportPublishable(recipients);
+        if(!gate.publishable){
+          return `<div class="alert info" style="font-size:12px">${esc(gate.reason)}</div>`;
+        }
+        return `<table><thead><tr><th>Item</th><th style="text-align:right">Quantity</th></tr></thead><tbody>
+          ${support.map(r=>`<tr><td>${esc(r.item)}</td><td class="tnum">${r.qty}</td></tr>`).join('')||'<tr><td colspan="2">No support recorded in this period</td></tr>'}
+        </tbody></table>`;
+      })()}
       <h4>4. Resources</h4>
       ${f.finance? `<table><tbody>
         <tr><td>Approved budget</td><td class="tnum" style="text-align:right">${money(f.finance.budget)}</td></tr>
@@ -900,9 +940,9 @@ function buildReportDocInner(type, params, user){
         <tr><td>Remaining</td><td class="tnum" style="text-align:right">${money(f.finance.remaining)}</td></tr>
       </tbody></table>` : '<p style="font-size:12px">Financial figures are outside the authority of the role that generated this report and are therefore omitted, not estimated.</p>'}
       <h4>5. Limitations</h4>
-      <p style="font-size:12px">These are counts of verified records, not proof that a service caused a health outcome. Where records are missing the corresponding figure is lower than the true position; the data-quality report names the gaps. No patient is identifiable in this document.</p>`;
+      <p style="font-size:12px">These are counts of verified records, not proof that a service caused a health outcome. Where records are missing the corresponding figure is lower than the true position; the data-quality report names the gaps. Figures resting on fewer than ${DONOR_FLOOR} people are withheld, and a breakdown containing one is withheld in full so that no hidden figure can be recovered by subtraction.</p>`;
     return reportShell({ title:'Donor Programme Summary', sub:'Aggregate reach and resources, no identifying detail',
-      meta: metaBase(), body, classification:'Donor-facing (approved)' });
+      meta: metaBase(), body, classification: donorClassification(true) });
   }
 
   if(type==='condition_summary'){
@@ -990,4 +1030,76 @@ function renderReportView(user, params){
         ${exportMenu}
       </div>
     </div>${reconstruction ? '<div class="note no-print" style="margin-bottom:12px">This is a live reconstruction using current data, not a preserved copy of the report at generation time.</div>' : ''}${html}`;
+}
+
+
+/* ------------------------------------------------------------
+   Clinic appointments (TCA) — W4/W5
+   One page, reached from the Hospital operations nav, that shows the same
+   recorded dates to the administrator, the medical case manager, the hospital
+   focal person and the caregiver. The dates themselves are derived by
+   CLINIC_APPT; this function only frames them.
+   ------------------------------------------------------------ */
+function renderAppointments(user){
+  if(typeof CLINIC_APPT_UI==='undefined') return deniedPanel('hosp.request.review');
+  const recording = CLINIC_APPT_UI.canRecord(user);
+  const pending = repo.requests(user).filter(r=>!['closed','rejected','declined'].includes(r.status) && !CLINIC_APPT.bookingFor(r));
+  return pageHead('Clinic appointments (TCA)',
+    'The date a patient was told to return, recorded once and read by every desk that needs it.',
+    recording?`<button class="btn btn-sm btn-ghost" data-act="open-tca" data-id="${pending[0]?pending[0].id:''}" ${pending.length?'':'disabled'}>${ic('calendar',15)} Record a date</button>`:'')
+  + `<div class="alert info" style="margin-bottom:16px">${ic('info',16)}<div>
+      <b>A TCA is a date the patient was told, not a visit that happened</b>
+      <span class="small">Appointments here come from a recorded hospital visit or a post-visit follow-up. Nothing is generated from a request, a status or a passing date. Reminders repeat the date and the clinic; they never assert attendance.</span>
+    </div></div>`
+  + (CLINIC_APPT_UI.reminders(user,{withinDays:21}) || '')
+  + CLINIC_APPT_UI.panel(user)
+  + card('Requests with no appointment date',
+      table([
+        {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc((r.reason||'').slice(0,58))}</span></div>`},
+        {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);
+          return p?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'—';}},
+        {label:'Status', render:r=>rBadge(r.status)},
+        {label:'', cls:'act', render:r=>recording?`<button class="btn btn-xs btn-primary" data-act="open-tca" data-id="${r.id}">${ic('calendar',12)} Record date</button>`:'<span class="xs muted">read only</span>'}
+      ], pending.slice(0,10), {emptyMsg:'Every open request in your scope has an appointment date or needs none.'}),
+      {sub:'Recorded at the visit or at post-visit follow-up. A request with no visit yet legitimately has no date.'});
+}
+
+
+/* ------------------------------------------------------------
+   Clinical review queue — W13
+   The page frames REVIEW_QUEUE; it does not re-order or re-decide anything.
+   ------------------------------------------------------------ */
+function renderReviewQueue(user){
+  if(typeof REVIEW_QUEUE==='undefined') return deniedPanel('pdca.review');
+  const q = REVIEW_QUEUE.build(user);
+  return pageHead('Clinical review queue',
+    'Reports are reviewed in the order they were submitted. Only the oldest is actionable, so no one waits longer because somebody else was easier to open.',
+    `<button class="btn btn-sm btn-ghost" data-act="go" data-v="reports">${ic('file',14)} Report centre</button>`)
+  + `<div class="alert info" style="margin-bottom:16px">${ic('info',16)}<div>
+      <b>The queue is ordered by submission time, not by preference</b>
+      <span class="small">Everything waiting is visible with its position and its age. A report behind the head can be opened only after the head is released with a recorded reason — a safety valve, not a shortcut. A safeguarding note is surfaced separately and never moves anyone up this queue.</span>
+    </div></div>`
+  + REVIEW_QUEUE.panel(user);
+}
+
+/* W6 — the director's index. Reads as a statement about queues, records and
+   steps; there is no per-person figure in it by construction. */
+function renderPerformanceIndex(user){
+  if(typeof PERFORMANCE_INDEX==='undefined') return deniedPanel('report.executive');
+  const mayView = RBAC.has(user,'report.executive') || RBAC.has(user,'report.departmental') || RBAC.has(user,'clinical.mcm') || RBAC.has(user,'cost.view');
+  if(!mayView) return deniedPanel('report.executive');
+  return pageHead('Performance index — where the work waits',
+    'Timeliness, completion and capture, per ministry area and per team. Every figure carries its definition and its denominator; nothing here ranks a person.',
+    `<button class="btn btn-sm btn-ghost" data-act="perf-ledger">${ic('file',14)} Method ledger</button>`)
+    + PERFORMANCE_INDEX.panel(user)
+    + (typeof TREATMENT_PROGRESS!=='undefined' ? `<div style="margin-top:16px">${TREATMENT_PROGRESS.cohortPanel(user)}</div>` : '');
+}
+
+/* W16 — the inbox as a mail handler. */
+function renderMail(user){
+  if(typeof MAIL==='undefined') return deniedPanel('message.use');
+  return pageHead('Inbox',
+    'Mail with To, CC and BCC handled separately, threads, and attachments by reference. A CC cannot read what a BCC was sent.',
+    `<button class="btn btn-sm btn-primary" data-act="compose-message">${ic('plus',14)} Compose</button>`)
+    + MAIL.panel(user);
 }

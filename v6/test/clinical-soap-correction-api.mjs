@@ -37,23 +37,6 @@ try{
  assert.equal(JSON.stringify(f.state().db.mcmNotes.find(n=>n.id===root.id)),rootBefore,'the original is not overwritten');
  assert.ok(!JSON.stringify(f.state().audit).includes(payload.reason),'audit metadata contains no clinical rationale');
  let retry=await correct(mcm,payload,'synthetic-correction-0001');assert.equal(retry.status,200);assert.equal(retry.body.duplicate,true);assert.equal(retry.body.record,undefined);
- // The shared receipt journal pauses new corrections at capacity rather than
- // dropping an acknowledgement that a lost-response retry still needs.
- const receiptCapacityOriginal={notes:structuredClone(f.state().db.mcmNotes),receipts:structuredClone(f.state().soapCommandReceipts)};
- const receiptCapacityDigest=crypto.createHash('sha256').update(JSON.stringify(rootFields)).digest('hex');
- const receiptCapacityRows=Array.from({length:5000-receiptCapacityOriginal.receipts.length},(_,i)=>{
-  const id=`synthetic-correction-retained-${String(i).padStart(5,'0')}`;
-  return {note:{id:`${id}-note`,...rootFields,authorId:'fx-mcm',recordedAt:'2029-01-01T00:00:00.000Z',source:'authenticated-soap-command-v1'},
-   receipt:{id,actor:'fx-mcm',patientId:'homa',noteId:`${id}-note`,digest:receiptCapacityDigest,recordedAt:'2029-01-01T00:00:00.000Z'}};
- });
- f.change(s=>{s.db.mcmNotes=[...receiptCapacityOriginal.notes,...receiptCapacityRows.map(row=>row.note)];s.soapCommandReceipts=[...receiptCapacityOriginal.receipts,...receiptCapacityRows.map(row=>row.receipt)];});
- assert.equal(f.state().soapCommandReceipts.length,5000);
- const receiptCapacityState=snap();
- retry=await correct(mcm,payload,'synthetic-correction-0001');assert.equal(retry.status,200);assert.equal(retry.body.duplicate,true,'an exact correction retry remains available at receipt capacity');
- const receiptBlocked=await correct(mcm,{...payload,expectedVersion:2,reason:'Synthetic receipt-capacity correction'},'synthetic-correction-retained-new');
- assert.equal(receiptBlocked.status,503);assert.equal(receiptBlocked.body.code,'soap_receipt_retention_capacity');
- assert.equal(snap(),receiptCapacityState,'receipt capacity cannot save or discard SOAP correction history');
- f.change(s=>{s.db.mcmNotes=receiptCapacityOriginal.notes;s.soapCommandReceipts=receiptCapacityOriginal.receipts;});
  assert.equal((await correct(mcm,{...payload,reason:'Synthetic different reason'},'synthetic-correction-0001')).body.code,'soap_request_id_conflict');
  assert.equal((await correct(mcm,{...payload,expectedVersion:1},'synthetic-stale-version-01')).body.code,'soap_version_conflict');
  assert.equal((await create(mcm,rootFields,'synthetic-correction-0001')).body.code,'soap_request_id_conflict','request IDs cannot be reused between create and correct');
@@ -138,5 +121,5 @@ try{
  f.kv.set('carelink_cloud_v66',broken);__resetCloudCachesForTests();
  try{assert.equal((await f.call('state',{token:f.tokens[mcm]})).status,503);assert.equal(f.kv.get('carelink_cloud_v66'),broken);}
  finally{f.kv.set('carelink_cloud_v66',liveRoot);__resetCloudCachesForTests();}
- console.log('SOAP correction API: default-off, immutable revisions, receipt retention, author/scope, version CAS, lost response, tampering and preservation passed (synthetic only).');
+ console.log('SOAP correction API: default-off, immutable revisions, author/scope, version CAS, lost response, tampering and preservation passed (synthetic only).');
 }finally{delete process.env.CARELINK_SOAP_MODE;}

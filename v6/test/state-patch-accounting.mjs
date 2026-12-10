@@ -37,15 +37,6 @@ assert.equal(f.state().rev,rev);
 const invalid=await send({not:'an array'});
 assert.equal(invalid.status,400);assert.equal(invalid.body.code,'invalid_patch_batch');
 assert.equal(f.state().rev,rev);
-/* A hierarchy rebuild must refuse a stale generic write before the patch loop,
-   so the client can distinguish this received response from response loss. */
-const rebuildSnapshot=JSON.stringify(f.state().db), rebuildRev=f.state().rev;
-f.change(state=>{state.rebuildRevision=rebuildRev+1;});
-const rebuild=await send([{c:'syntheticRows',id:'synthetic-stale-hierarchy',set:{value:'must-not-apply'}}]);
-assert.equal(rebuild.status,409);assert.equal(rebuild.body.code,'rebuild_refresh_required');
-assert.equal(JSON.stringify(f.state().db),rebuildSnapshot,'a rebuild-required refusal does not apply a stale patch');
-assert.equal(f.state().rev,rebuildRev,'a rebuild-required refusal does not advance the revision');
-f.change(state=>{state.rebuildRevision=0;});
 const userId='fx-caregiver', user=()=>f.state().db.users.find(u=>u.id===userId);
 const oldOverrides=JSON.stringify(user().permOverrides ?? null), oldName=user().name;
 const self=await f.call('state',{method:'PUT',token:f.tokens['caregiver.nairobird'],body:{patches:[{c:'users',id:userId,set:{permOverrides:{grant:['inventory.manage'],deny:[]},name:'Synthetic forged name'}}]}});

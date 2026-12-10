@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.4 |
+| Application | CareLink DIMS v6.11.16 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-11-27 |
+| Build date | 2026-12-11 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,887 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.17 — the donor report may not say more than the code does
+
+### What was wrong
+
+`renderDonor` aggregated correctly but published raw counts. A reader scoped to
+one ministry area received a single cell of 286 patients — a number describing a
+small, identifiable community — beside text that read *"No patient is
+identifiable in this document."* The public portal already enforced a floor of
+five with complementary suppression; the donor report simply never called it.
+That is the one place where a page claimed more than the code did.
+
+### What changed
+
+- **One gate, in one file.** `v6/src/donor_gate.js` holds the rule so no future
+  donor-facing view can forget it: a count below the floor is withheld with a
+  reason, zero is published as zero because nobody is disclosed, and a figure
+  that cannot be counted is withheld rather than shown as zero.
+- **Differencing resistance.** A breakdown containing a withheld cell is
+  withdrawn in full, and its total is not published beside it — otherwise the
+  hidden figure is recoverable by subtraction.
+- **The programme total is a partition total.** It is published only when the
+  three care states (active, discharged, withdrawn) account for every patient.
+  When the register holds unrecorded statuses the total is withheld and says so.
+- **Support quantities are gated too.** "Bags to two people" names those two
+  people, so the block is withheld when the recipient count is too small.
+- **The classification is derived.** It reads *Donor-facing (small-group figures
+  withheld)* when anything was withheld, instead of asserting approval.
+- `donorFigures` now reports `withdrawn`, so the three states can be checked
+  against the register instead of assumed.
+
+### The second surface, and the guard that was never carried across
+
+Two more defects were found while verifying this release, and both are fixed here.
+
+- **There were two donor surfaces.** The screen view (`renderDonor` in
+  `views_care.js`) is separate from the printable report in `views_ops.js`, and
+  it published raw counts in its KPI tiles, its ministry-area chart, its support
+  table and a "care plans on file ... of 50" line. Fixing only the report would
+  have left the screen disclosing exactly what the report withheld. Both now pass
+  every figure through the same gate. `v6/test/v6122-donor-report-renders.js`
+  (**17 checks**) proves it against rendered HTML, including a deliberately
+  shrunk three-patient register and a one-ministry-area reader — the original
+  reported case.
+
+- **A malformed delete ledger silently disarmed the replay guard.** On this line
+  `stateDeleteTombstones()` replaced any non-array value with `[]`, so a corrupt
+  destructive-operation ledger *disappeared* and a replayed delete could take a
+  row written after it. The guard existed on the diverged branch behind PR #142
+  and was never carried across; it is ported here, with its validator, plus a
+  refusal at the request boundary **before** the patch loop so a mixed batch
+  cannot apply an edit and only then discover its guard was unavailable. A delete
+  that carries no write identifier is unaffected, and an ordinary write is
+  unaffected. `v6/test/v6123-malformed-delete-ledger.mjs` (**8 checks**) drives
+  the real handler: absent ledger, replay refused, malformed refused with
+  `state_delete_tombstones_invalid`, the malformed value left untouched, a mixed
+  batch refused whole, and an over-capacity ledger refused rather than trimmed.
+
+### Build notes
+
+- `v6/test/v6121-donor-gate.js` — **39 checks**: primary suppression, the exact
+  threshold boundary, differencing resistance, the partition-total rule, a
+  support-block refusal, the derived classification, builder registration, and a
+  planted-disclosure negative control proving the assertions can fail.
+- Writing the test found two real defects in the first draft and both were fixed
+  in the code rather than the assertions: `donorReach` accepted arrays through
+  `Number()` coercion (where `Number([])` is 0 and `Number([x])` is NaN, silently
+  misreporting figures), and the view would have thrown on `f.withdrawn`.
+- Threshold is 5, matching `SUPPRESSION_FLOOR` in `api/public-statistics.mjs`.
+  **Q1 (the legal basis and whether anything should be released at all) remains
+  the Foundation's decision**; this makes a release safe once given, and does not
+  decide that a release should happen.
+
+## v6.11.16 — batch 6: a mark is a mark, and an index is not a vault
+
+W15 and W14 were both recorded as blocked on Q6 — where the signed assessment
+and its attachments are stored. That turned out to be half true, and the half
+that was false mattered.
+
+A signature record is small. It is a statement that somebody made a mark, how
+the mark was made, on what record, in which session. It lives in the workspace
+document next to the assessment it belongs to and needs no object store at all.
+So W15 was not blocked on Q6; it was blocked on nothing, and should have been
+built two batches ago.
+
+`signature_gate.js` gives an assessment exactly three states — `signed`,
+`draft`, `unsignable` — and one pipeline question, `deliberable()`. An unsigned
+assessment is a draft, and a draft is not deliberated. The refusal returns a
+sentence explaining that, because a pipeline downstream of `false` will render
+a blank where a reason belongs.
+
+The gate records **how** the mark was made: stylus, finger on a touch screen, or
+a typed name. It copies the ink record's `method` verbatim rather than
+re-deriving it, so the record cannot drift from the thing it describes. A typed
+name is accepted as `typed:true` and is described on the page as *evidence that a
+paper form was signed* — **not itself a signature**. That distinction comes
+straight from `ink.js`, which already refused to present a typed name as a
+signature; the gate inherits the refusal rather than relaxing it.
+
+Prompt 21 asks for AI signature recognition. This does not do that, and the
+module says so in the record it writes: `verification:'unverified'`,
+`comparedWith:null`, `recognition:'not attempted — …'`. The software does not
+know what a person's handwriting looks like, so it cannot say whether two marks
+match, and a confidence score would be a number invented to look like evidence.
+Verification, where it happens, is a separate named act by a second person.
+
+Refusals: a signature presented against another patient's record is refused
+(`signature_patient_mismatch`) and nothing is recorded; an untouched pad is
+refused (`signature_empty`) rather than stored as an empty signature; a stale
+session capture is refused (`signature_capture`); a signature with no record to
+attach to is refused (`signature_record`). Re-signing adds a row and names the
+mark it replaces — no signature is ever overwritten, because overwriting a
+signature is editing history.
+
+W14 is where Q6 actually landed, and it has now been answered by the
+installation rather than by a decision. The Vercel project carries `KV_URL`,
+`KV_REST_API_*` and `REDIS_URL`. There is no private blob store and no malware
+scanning service. A bundle that implied either would be describing a different
+system, so `assessment_bundle.js` builds an **index by reference**: six sections
+— photographs, identification, signed form, clinical notes, medication,
+prescription notes — each `present`, `absent` or `unreadable`, each item a
+`ref` plus a metadata hash, never a copy of the file.
+
+Every section says why it is empty. That is not decoration: before a
+deliberation, "absent" with no reason is indistinguishable from a bug. The
+first run of the suite caught two sections that returned `absent` with a blank
+reason, and the module was fixed rather than the assertion.
+
+The panel states on every render that the bundle is **not a backup**, does not
+hold copies of anything, and cannot restore. The index hash is FNV-1a over the
+listing: it detects that the listing changed, and the page says it does **not**
+prove the underlying file exists tomorrow. Scope is the reader's own — a patient
+outside it is refused with `bundle_scope`.
+
+**A defect found after the first commit, and fixed.** The identification section
+reported "absent — no ID-card or clinic-card copy is attached" for patients whose
+`ccc_card` was in fact on file. The section filter read
+`classification || type || kind`, which stops at the first truthy value; a card
+classified `hospital` never had its own `kind` consulted. An index that says a
+document is missing when it is present is worse than no index, so the filter now
+joins every field that could name a document, and the suite checks coverage
+across forty patients rather than one convenient record: **60 of 60** patients
+holding a card now show it. Batch 6 suite went from 74 to **77 checks**.
+
+`npm run test:all` → **EXIT=0**; batch 6 suite **77 checks**, of which the
+majority are refusals. Bundle 5764.0 KB. Version audit 16/16 on v6.11.16.
+
+W12 was examined again this batch and found **already satisfied**:
+`CARE_RULES.classify` returns `repeat` at exactly twelve months inclusive,
+`returning` at one day past, and clamps a 29-February anniversary to 28
+February. `renderRepeatCheck` in `pmi.js` already renders it. The only part of
+W12 still open is the *programme default* length, which is Q3 — a decision, not
+code. It is recorded here as satisfied rather than rebuilt.
+
+## v6.11.15 — batch 5: how far along, and how that is known
+
+Portion 2 closes properly here. W8 was the last item held in it, waiting on
+Q4 — TB regimen lengths and the programme cycle length. Q4 is still unanswered,
+and this batch does not answer it by picking the textbook figure. Both bars are
+built to *read* a length rather than *assume* one, which is the only defensible
+choice while the programme has not stated its protocols.
+
+### W8 — a bar carries its own denominator, or it is not drawn
+
+A progress bar is the most confident thing on a page: a filled green line reads
+as success even when it is measuring the wrong thing. So the rules are strict.
+
+- **No protocol length is encoded.** No 180 days, no six months, no four. The
+  TB length is `tbTreatmentStartedAt` → `tbExpectedCompletionAt`, the two dates
+  the prescriber recorded. The cycle length is `plannedDays`, the estimate the
+  case manager wrote and signed. Both are labelled as such on the bar.
+- **A missing date means no bar.** Not a half bar, not a bar at an assumed
+  regimen: a stated reason naming which date is missing, plus the sentence
+  explaining why no length is substituted. The absence is styled deliberately
+  (`.prog-absent`), so it reads as a decision rather than a rendering fault.
+- **Overdue is a day count, not a rounding.** A passed completion date marks the
+  bar overdue, clamps at 100% so the bar stays readable, and states how many
+  days late it is. Capping at 100 without the count would let "arrived" and
+  "should have arrived three months ago" look identical.
+- **Interrupted is not nearly-done.** A regimen recorded as interrupted reads
+  "Interrupted", not 94%.
+
+The estimator fixes a class of related dishonesty: **coverage**. The index now
+carries a panel counting how many people in scope can be measured at all, how
+many cannot, and why. A dashboard showing twelve bars drawn from a cohort of
+three hundred is not lying about the twelve; it is lying by omission about the
+two hundred and eighty-eight.
+
+On the seeded estate: TB bars are computable for all 38 records in a caregiver's
+scope (13 overdue), cycle bars for all 284 (56 past their plan, 50 closed).
+
+### W9 — the issued set is derived, not invented
+
+Q5 (the confirmed home-visit medicine list beyond Septrin and Pyridoxine) is
+also unanswered. Inventing the list would have been easy and wrong: a flag that
+appears for a medicine nobody supplies teaches people to ignore flags.
+
+So the catalogue is **read from what the workspace already records**, and each
+entry prints its source:
+
+| Entry | Derived from |
+|---|---|
+| Septrin | the printed visit form's "Septrin" field |
+| Pyridoxine (B6) | the standard cost table's PYR10 / PYR14 / PYR30 |
+| TB medication | the printed visit form's TB medicine field |
+| ARVs | the form's ARV list and the cost table's ARV refill |
+| Wound dressings, saline | the form's wound-care fields |
+
+Nothing outside those six is included, and the panel says so in words. An
+entry that turns out to be unbacked is reported as unbacked rather than used.
+
+Recording hangs off a **real visit**: an issue against a visit that is not in
+the register is refused, because a medicine handed over on a day the foundation
+has no visit for is exactly the record that cannot be defended later. Rows are
+attributed, additive, one per item per visit, and there is no edit path — a
+correction is a new row naming what it corrects. A flag is raised only where
+there is evidence (a recorded row, or a positive printed-form answer); the
+panel states that a blank is a fact about the record, not about the care.
+
+### Verification
+
+`npm run test:all` **EXIT=0**; `v6119-progress-and-visit-materials.js`
+**84 checks**, roughly two thirds refusals; version audit 16/16 at 6.11.15;
+bundle rebuilt.
+
+## v6.11.14 — batch 4: where the work waits, an honest forecast, mail
+
+Portion 2 closes here. W6 was held because it needed W10's data completeness;
+batch 3 delivered that, so the director's index can now be built on a real
+scanner instead of a second one. Portion 6 (W17) and portion 5 (W16) are single
+items and independent of the clinical chain, so the three travel together.
+
+They share one rule, which is why they are one batch: **a figure that cannot be
+computed is absent with its reason, never a zero.** An empty register is not a
+good month. An unprojectable line is not on budget. A message with no visible
+recipients is not confidential — it is broken.
+
+### W6 — performance index, built so it cannot score a person
+
+The prompt asked for efficiency, timeliness and completion "per team and per
+ministry area". Built literally that is a staff scoreboard, and a scoreboard
+against a thin register punishes everyone at once. So the index measures
+queues, records and steps instead, and three properties are enforced rather
+than promised:
+
+- **No per-person field exists.** No account id appears anywhere in the output,
+  and the suite asserts that against every user in the database.
+- **No combined score exists.** The area table carries a literal
+  "not computed, by design" column, because adding a queue age to a cycle count
+  would produce a number nobody could defend in a meeting.
+- **An unavailable figure is null with its reason**, never zero. A zero reads as
+  "all clear", which is the opposite of "the register cannot answer this".
+
+`scoringViolations()` walks the payload for forbidden keys and the test plants a
+score to prove the checker works. Capture findings are read from `DQ_RULES`
+rather than recomputed — one definition of a gap.
+
+### W17 — budget projection that refuses when it cannot be defended
+
+`special_budgets.js` deliberately does not forecast; that is right for a ledger
+and useless in week three of a month. The projection composes from the county
+administrator's own `budgets` register, sums spend from the same transaction
+records the ledger uses, and refuses in three cases: fewer than three elapsed
+days, no registered amount for the line, or a period that has not started.
+Every projection states its elapsed days, its daily rate, its month length and
+how much is left to spend per remaining day. The one-way / two-way transport
+distinction is a declared reading with a warning when the wrong declaration
+would overstate.
+
+The suite caught one real defect here: a reader with no finance capability was
+being handed an **empty** projection, which reads as a county that has
+registered nothing. It is now a capability refusal.
+
+### W16 — mail, where a blind copy stays blind
+
+`bcc` is stored apart from `to` and `cc` and filtered on every read, because if a
+blind recipient is in the stored `to` list then any CC can reveal them. A CC
+recipient sees "1 recipient is hidden from you" rather than a silently trimmed
+list; a blind recipient sees only themselves; nobody unaddressed sees the
+message at all, **including an administrator**, since administering mail is not
+reading it. The visible recipient list is computed before send. Attachments are
+references, opened through the document store's own patient scoping — a pointer
+is not a permission.
+
+The suite caught a second real defect: an address on two lists was dropped from
+both and reported twice. Resolution is now decided once per address, most
+hidden list wins, with the override reported.
+
+### Verification
+
+`npm run test:all` **EXIT=0**; `v6118-index-budget-and-mail.js` **98 checks**;
+version audit 16/16 at 6.11.14; bundle rebuilt.
+
+Also seeded: November 2026 budget lines for both counties, labelled
+`synthetic:true`, because the current-month register held nothing and the
+projection had nothing to compose against. October keeps its single closed
+version.
+
+## v6.11.13 — batch 3: completeness, caregiver notes, review queue
+
+Verification at close of work: `npm run test:all` **EXIT=0** across every suite,
+`node tools/audit-version.cjs` 16/16, bundle rebuilt at 5642.1 KB.
+
+Three integration faults surfaced only under the full suite, and each is recorded
+because it is a class of mistake, not a typo:
+
+1. **Fixtures in a guarded collection.** The three synthetic `careReviews` rows
+   were labelled `fixture:true` but not `demo:true`, so seeding the estate tripped
+   `synthetic-patient-enrichment.cjs` — "Refusing to modify an existing clinical
+   workspace". Anything synthetic that lands in a collection the enrichment pass
+   treats as evidence of care must carry both markers.
+2. **An emitted control without a handler.** The queue's primary button emitted
+   `mcm-review`, which nothing handled. It now routes into `CARE_REVIEW.openReport`
+   — the same report modal the report list opens — so there is one review path,
+   not a second one with its own rules.
+3. **A new clinical nav group without bespoke labels.** `chief` and `homestay`
+   fell back to the generic `·` label. Both now read as review-queue oversight in
+   their own domain language.
+
+`v6/test/quality-integrity.js` was narrowed, not weakened: it now asserts that the
+receipt waiver cannot hide the `receipt-missing` finding specifically, because the
+stub record legitimately attracts the new completeness rules (no area, no sex) and
+the assertion's intent was always about the receipt.
+
+
+The three items in portion 3 that did not need an answer from the field. W9
+(home-visit medicines) and W12 (repeat vs returning) are held: W9 needs the
+confirmed medicine list in Q5, and W12's rule already exists in
+`CARE_RULES.classify` but the policy boundary in Q3 is unsigned — building the
+classification without the policy would fix a number nobody agreed to.
+
+### W10 · data completeness — a finding, not a score
+
+> *"…gaps logged as a failure or inefficiency on that responsible account."*
+
+Built literally, that sentence turns a missing phone number into a disciplinary
+record, and within a month nobody trusts the completeness report. What ships is
+a **data-quality finding**:
+
+* **what** is missing, on which record, with the rule that produced it;
+* **which account should have captured it** — taken from the record itself (the
+  account named on the clinical assessment, the account that enrolled the
+  record, the assigned caregiver) and never from a role table;
+* **why that account**, shown next to the name so the attribution can be
+  disputed rather than merely resented;
+* **why the field is required**, so a reader can argue with the rule instead of
+  the verdict.
+
+Three construction rules keep it from crying wolf:
+
+1. **A condition rule applies only when the condition is recorded.** A patient
+   with no TB diagnosis is never asked for a TB completion date. Twenty
+   infectious cases in the demo estate produced forty findings only because
+   those fields were genuinely empty; the four rules that do not apply produced
+   nothing.
+2. **A pipeline record is not asked for an enrolment date.** A record still in
+   assessment has not been enrolled; flagging it would be a finding about the
+   future.
+3. **When the record names nobody, the finding says "unattributed".** It never
+   blames the reader's role.
+
+Incompleteness is never `block`. The existing blocking rules — missing intake,
+inverted dates, duplicate identifiers — are untouched.
+
+A scan that finds nothing says **how many rules were applied to how many
+records**, and explicitly does not claim completeness on that basis.
+
+The rules live in `dq6_rules.js` and are folded into the existing `DQ6` scan, so
+one list of findings keeps the page, the waivers, the counts and the CSV export
+in agreement. The data-quality page gained a catalogue of every rule and its
+basis, so the method is auditable rather than implied.
+
+### W11 · caregiver notes on the ministry-area register
+
+A caregiver sees what no form asks for: the grandmother who stopped cooking, the
+road that floods, the neighbour willing to escort. That observation now has a
+home beside the patient.
+
+* **attributed** to the account that wrote it, with a time;
+* **filed per cycle**, so next cycle's team does not inherit last cycle's
+  circumstances as though they were current;
+* **immutable** — there is no edit path. A correction is a second note that
+  names what it corrects, because a note that silently changes is worthless as
+  evidence of what someone saw;
+* **scoped** through the same patient check as the record: a caregiver outside
+  the area cannot read another area's notes;
+* **an observation, not a decision** — it cannot change a status, close a
+  review or discharge anyone.
+
+The register gained a note column and a filter (any note, or one kind), and
+safeguarding notes are listed together in their own lane, because one that is
+only visible by opening a patient record is not a safeguard.
+
+### W13 · review queue ordered by submission
+
+The unfairness this fixes looks like efficiency: with twenty reports waiting,
+the natural move is to open the easiest one, and the report submitted first then
+waits longest.
+
+* ordered by **submission time, oldest first**;
+* **only the head is actionable** — the action buttons render for it alone;
+* everything behind it is **visible with its position and its age**, so nothing
+  is hidden;
+* the head may be **released with a stated reason**, which is recorded against
+  it — a safety valve, not a shortcut. A release does not remove the head or
+  promote the next report; it keeps its place and its age.
+
+Two honest exceptions are stated on the page rather than hidden: a report sent
+back for correction is not re-queued at the back (the person asked to correct it
+goes to the front of the work), and a safeguarding note is surfaced separately
+without ever making a report actionable or moving anyone up the clinical queue.
+
+A submission with no recorded time sorts **last** and is labelled, rather than
+being presented as the newest.
+
+### Verification
+
+`v6/test/v6117-dq-notes-and-review-queue.js` — **64 checks**. Again roughly half
+are refusals: no condition rule fires without the condition; a pipeline record
+is not flagged; ownership is empty rather than guessed; a three-word note is
+refused; an out-of-scope caregiver cannot write or read; a release with a token
+reason is refused, as is releasing anything but the head, as is releasing
+without review authority; a submission with no time sorts last.
+
+## v6.11.12 — batch 2: attendance, TCA tagging and reminders
+
+Portion 2 of the structural list, minus the two items still waiting on an answer
+from the field (W6's performance index and W8's TB regimen lengths). These three
+are a dependent chain: a date recorded once (W4), a reminder built from it (W5),
+and a report that counts only what the records can prove (W3).
+
+### W3 · hospital attendance — a referral is not an attendance
+
+> *"…inpatient, outpatient, MOPC, SOPC, POPC, GOPC… how many are female, how many
+> male, which ministry area has the highest attendance, which patient has the
+> highest bill, how many patients annually, quarterly, mid-year, average caseload
+> per ministry area, overall weekly/monthly/yearly average attendance."*
+
+All six questions are answered. The work was in **which records are allowed to
+answer them.** This database holds far more evidence of referral than of
+attendance, and the team's own gate document is explicit that "a referral is not
+evidence of attendance, admission or completed treatment". So:
+
+* **outpatient** counts a hospital request only where someone wrote a clinical
+  report *after* the visit. A status of `completed` with no note is not
+  attendance — it is a gap, and it is reported as one with its count.
+* **inpatient** counts only an admission the medical case manager confirmed
+  (`programAdmissions` with a confirmer). Ward admissions outside that register
+  are not in this database, so the inpatient figure is labelled **a floor, not a
+  total** rather than presented as complete.
+* **cost** says whether a figure is settled or estimated. The highest-cost
+  patient is flagged when any contributing amount is an estimate.
+* **sex** has a not-recorded line. It is never inferred from a name.
+* **clinic type** has an `Other / not recorded` bucket. An unstated clinic is
+  never assigned to the nearest guess.
+* **averages** divide by elapsed days, not by a hard-coded 52 weeks, so a short
+  window is not silently inflated.
+
+The empty-admission problem was real: the register existed but nothing ever
+populated it, so inpatient could only ever read zero — and a zero meaning
+"not seeded" is indistinguishable from a zero meaning "nobody was admitted".
+Four clearly-labelled synthetic admissions are now seeded with the rest of the
+demo dataset, one of them deliberately still open so the report has to render
+"still admitted" instead of assuming a length of stay.
+
+This also uncovered a genuine data defect: the demo generator numbered patients
+`p00001` while the register it merges into uses `p001`, so every record keyed to
+a generated patient — admissions, but equally other collections — pointed at an
+id no lookup could resolve. The generator now uses the same three-digit scheme.
+
+### W4 · TCA tagging — one date, four desks
+
+The clinic date (TCA) previously existed only inside a single post-visit
+follow-up entry, so the caregiver, the medical case manager, the hospital focal
+person and the administrator each saw a different slice of it, or none.
+
+`CLINIC_APPT` now derives the date **once**, from the sources in a stated
+precedence, and labels where it came from. It is never duplicated. Rules:
+
+* **one active appointment per request**; revising supersedes and keeps the date
+  it replaced in `history`, so a patient told one date and then another is not
+  silently rewritten into always having been told the second;
+* **nothing is generated** — with no source, `date` is `''` and the row says so;
+* **a part-day is called a part-day** — a stored timestamp reports `approx` with
+  the reason, because a booking time is not a booking date;
+* `Home_Recovery` books no clinic and is refused; a requested date is shown but
+  marked *not a booking* and is never counted as one.
+
+It surfaces as a nav tab, a column and panel on the Hospital requests page, a
+modal, and a tab in the caregiver and clinical console strips under one shared
+name — the same fact, named the same way, everywhere.
+
+### W5 · reminders from dates, never invented
+
+A reminder is created only when a date exists, and it names the date, the clinic
+and the place. The card states plainly that a reminder is not a booking and not
+a diagnosis, and tells the reader to confirm with the hospital before
+travelling. Rendering the reminder list creates no notification of its own.
+
+### Verification
+
+`v6/test/v6116-attendance-tca-and-reminders.js` — **59 checks**. Roughly half of
+them are refusals: a served status with no note is not attendance; an
+unconfirmed admission is not counted; `Home_Recovery` cannot be booked; a
+missing date is refused; a finance account cannot book a clinic; a requested
+date is not promoted to a booking; an empty window produces no reminder; no
+appointment outside the reader's patient scope is listed.
+
+## v6.11.11 — batch 1: the work-safety net
+
+The first batch of the structural-improvement list. Three items, chosen because
+none of them needs an answer from the field and all three reduce the chance that
+a person loses work.
+
+### W1 · autosave — a second of typing is never worth losing
+
+> *"Can a measure be put in place where the user is asked to save work first
+> before logging out, or work can autosave every second."*
+
+There was already a proven, account-bound device draft (`saveDraft`): it refuses
+secrets, signatures, files, rich text and record identity, verifies every write
+by reading it back, and refuses to replace a draft another tab changed. It was
+only ever called when someone pressed **Save draft**.
+
+`v6/src/autosave.js` calls that same writer on a debounce:
+
+* **1200 ms** after the last keystroke, and **never later than 6000 ms** after
+  the first unsaved keystroke — a literal 1-second timer restarted on every key
+  would never fire for a fast typist, which is the usual autosave bug;
+* **cancelled on submit**, so a draft can never land on an accepted record, and
+  **flushed on `pagehide`**, because closing the tab is the common departure;
+* **flushed then paused** before sign-out, so a departure cannot race a write;
+* excluded entirely for login, unlock, activation and emergency forms, and for
+  the read-only synthetic preview.
+
+The status line reports one of three facts and never says "saved":
+
+| state | what it says |
+|---|---|
+| kept | a device draft was written and read back, at HH:MM — *the record is not saved until you submit* |
+| partial | the text is kept; a signature, file or drawn mark is **not** |
+| refused | this device could not keep a draft — keep the form open and save deliberately |
+
+The distinction matters: a draft cannot reconstruct a drawn signature, so a
+green tick would be a lie on exactly the forms where losing work hurts most.
+
+### W2 · the paused sign-in states facts a person can act on
+
+The old page said *"keep this page and browser data open and contact an
+authorized administrator"* — an instruction nobody can follow from a locked
+screen. It now renders a panel that says **whose** work is held, **how many**
+changes, **when** they were entered, and offers two honest choices: sign in and
+check them, or keep the tab open. Both guarantees are composed once and applied
+to all three branches — the message cannot drift per branch again:
+
+* the authenticated identity will be verified before anything is sent or replaced;
+* nothing will be discarded.
+
+`SYNC.heldAt()` reads the outbox's own `savedAt` and returns `''` rather than
+inventing a time.
+
+### W7 · a master import writes patients in enrollment order
+
+> *"patients per ministry area should be arranged in order of date of enrollment."*
+
+Workbook row order is an artefact of how the file was assembled. `commit()` now
+writes rows grouped by ministry area and ordered by enrollment date, earliest
+first, with a **stable** sort so two rows on the same date keep their workbook
+order. A row with no readable intake date sorts **last within its area** — never
+first, and never silently dated today, because inventing a date would move a
+patient to the front of the register they did not earn.
+
+### Verification
+
+`v6/test/v6115-work-safety-and-import-order.js` — **31 checks**, including the
+negative cases that matter (a submit cancels the pending write; an
+authentication form is never autosaved; a wrong password still authenticates
+nobody; an unknown date never outranks a known one). `npm run test:all` →
+**EXIT=0**. Three pre-existing assertions were tightened or repaired where the
+new wording was better than the old: the held-work message now names the account
+instead of saying "its owner", and the identity-verification and
+nothing-discarded promises are asserted on all three branches.
+
+## v6.11.10 — a save is proved against the context it started in
+
+### What was reported
+
+Two things kept coming back from the field. An account activated across the
+whole foundation was granted clinical work but opened a register with nothing
+in it, because activation stored an empty area list. And a save that had been
+sent could still be re-sent, or applied on top of a session that was no longer
+the one that began it — the receipt named the work, but not the workspace.
+
+### What changed
+
+- **A refused read leaves nothing behind.** `applyPatchList()` records a
+  reference snapshot of exactly the rows it is about to write, so a directory
+  row refused part-way through a list rolls back the rows and shadow entries
+  already applied — including the authenticated principal — instead of leaving
+  a half-applied workspace. Only rows named by the list are copied, so a
+  4,000-row scoped register still refuses in well under half a second.
+- **A push belongs to the read that began it.** `_runPush()` freezes the
+  attempt and binds the whole initiating read context — account, session,
+  token, role, geography, status, online state, acting principal, scope flag
+  and opening-login token. An answer that arrives after any of those changed is
+  kept as a warning in the page that made it, never written into the
+  replacement workspace. Multi-group retries stop before the next group, and a
+  lost answer after the first group is retained as uncertain rather than resent.
+- **A heartbeat is bound to the same context.** `SYNC.beat()` carries the full
+  twelve-kind read context, so a rotated token from an old context is not
+  installed into a session that happens to still hold the token.
+- **Sign-out and session saves are bound too.** `settleBeforeLeaving()`,
+  `logout()` and `recordSessionSave()` resolve against the context they were
+  raised in; a save that settles everything the host holds clears a stale
+  page-exit review flag, while the flag keeps refusing sign-out while any work
+  may remain unconfirmed.
+- **Receipts are typed.** Generic receipts bind the credential ID and canonical
+  username to a SHA-256 fingerprint of the frozen attempt and are committed
+  with the state under a compare-and-set. An absent, evicted, legacy-untyped or
+  mismatched receipt does **not** prove the write failed and does not authorise
+  replay; only a copy independently marked definitely unsent may be retried.
+- **Activation grants the area it says it grants.** `setup` and both
+  `setup/activate-global` paths write the seat's `areas`, so an account
+  activated across the foundation receives the clinical records it was granted
+  instead of an empty list that denied every one of them.
+- **Self rows are projected to the effective intersection.**
+  `accountGeography()` intersects credential and directory `areaIds` and an
+  empty intersection means no area scope, rather than silently meaning "all".
+  `credentialIdentityConsistent()` refuses a self row whose role or geography
+  disagrees with the verified principal.
+
+### Build notes
+
+- **Evidence.** `sync-recovery-safety.js` (changed-context single-group pushes,
+  additional in-page attempts, multi-group stop-before-next-group, multi-group
+  lost answer, stale heartbeats across twelve context changes, held receipt
+  checks under a scope flag, the opening-login exemption and stale review-flag
+  resolution), `scope-read-races.js` (atomic refusal of a partly applied
+  directory read, including 4,000 rows), `clinical-sync.js` (40 groups),
+  `equipment-recovery-safety.mjs`, `referral-session-safety.js`,
+  `session-and-single-client.js` (90 checks), `session-save-and-signout.js`
+  (73 checks), `v6100-sync-outbox.js` (110 checks) and `first-password-races.js`
+  all pass.
+- **Full suite.** `npm run test:all` ran to completion on this exact patch:
+  every command passed, ending at `accessibility-audit: 17 checks passed`.
+  `npm run test:safety` exits 0. `node tools/sync-lovable.mjs` and
+  `python3 v6/build.py` rebuilt both bundles and `cmp` reports
+  `public/carelink-v6.html` and `v6/LOMAMO-CareLink-DIMS-v6.0.html`
+  byte-identical; `npm run build` passes; `npm run test:version` reports 16
+  checks agreeing on 6.11.10.
+- **Still open.** These guarantees require the new client and server together;
+  older cached clients, older servers and legacy untyped receipts do not
+  acquire the protocol. A detached attempt from a changed-context push lives
+  only in the page and a reload can lose it. The generic receipt register keeps
+  5,000 entries. Rollout ordering, offline caches, version skew, real accounts,
+  production data, Android devices and printers remain unvalidated.
+
+## v6.11.9 — held work can be sent again, so a pause is not a dead end
+
+### Release notes
+
+v6.11.8 made a session end saved. It did not make a *held* save finish. Work
+that the shared source had never received stayed in the browser while the chip
+said *Held on this device* and the only remaining action was to wait for a
+receipt that would never exist — because the write had never landed, not
+because the answer was lost. The same screen appeared for a session that ended
+mid-save: correct that nothing had been applied, wrong that nothing could be
+done about it without an administrator.
+
+- **No receipt is an answer, and it means "send it".** `attemptOutbox()` now
+  reads `known:false` from the receipt endpoint as the server saying it has no
+  record of that write. The held chunks are re-sent under the identifier they
+  were first written with (`opIds`), so a chunk that did land is answered
+  `duplicate` and the register does not gain a second row. Only silence - an
+  unreachable or unparseable answer - keeps the box untouched.
+- **A refusal is still a refusal.** A content refusal (`refused`, and not an
+  ended session) is never auto-sent: the source answered about that work, and
+  the row must be corrected. An ended session (`authFailed`) is known *not* to
+  have been applied, so signing in sends it instead of pausing on it.
+- **The identifier is carried, never recomputed.** `resendHeldWork()` sends each
+  chunk with its stored `opId`; a chunk without one is not sent at all, because
+  sending it again could apply it twice.
+- **A partial answer keeps the whole copy.** If some rows are refused or the
+  answer is incomplete, the box remains, says so, and does not claim a save.
+- **The sync panel offers the remedy.** Wherever a held box exists the panel
+  shows **Send held work again**, which calls `resendHeldWork()`, records
+  `sync.held_resent` / `sync.held_resend_failed` in the audit trail, and pushes
+  any remaining page diff afterwards.
+- **A browser that keeps no lasting copy still keeps the tab.** `writeOutbox()`
+  falls back to `sessionStorage` and reads the value back before claiming it;
+  the box records `tabOnly`, the chip reads **Held in this tab**, and the
+  explanation says the work survives a reload of this tab but not closing it.
+  Only when both stores refuse is the honest *this page only* state used.
+- **Where the work is is one phrase.** `heldPhrase()` is used by every message
+  that reports held work, so no screen promises a lasting copy the browser
+  cannot keep, or hides one it can.
+
+### Build notes
+
+- **Evidence.** `v6/test/session-save-and-signout.js` **70 checks** (a lost
+  answer confirmed by receipt, a 401 held and then finished by signing in with
+  `resumeHeldWork`, a box re-sent under its stored identifier, a duplicate
+  answered rather than applied, the audit row, and the panel button);
+  `v6/test/session-only-signin.js` **35 checks** (blocked storage keeps a tab
+  copy across a reload of that tab, the chip distinguishes it from a device
+  copy, the reload wording, and sending the held work actually saves it);
+  `v6/test/v6100-sync-outbox.js` **109** (held work offered again only under its
+  stored identifier; an unknown outcome still pauses; an in-memory unknown
+  outcome survives the deletion of the stored box); `clinical-sync` 33 policy
+  groups (a preflight still refuses while work is unsettled, and a box the
+  source has no record of is re-sent rather than abandoned); `held-work-signin`
+  64; `v6110-signin-latency`, `offline-signin`, `session-and-single-client`
+  clean. `node tools/sync-lovable.mjs` rebuilt (v6.11.9); `npm run test:all`
+  EXIT=0.
+- **Negative controls** (`v6/test/negative-controls-hold-and-resend.py`, 10
+  cases, each applied alone and reverted, every one caught by its own named
+  check): no resend when the source has no receipt; a fresh identifier instead
+  of the stored one; a duplicate treated as a new application; the resend not
+  recorded; the panel button removed; an ended session recorded as a content
+  refusal; a session refusal treated like a content refusal; nothing kept for
+  the tab; the tab copy unreadable after a reload; the chip no longer
+  distinguishing a tab copy.
+- **Still open.** The tab copy is bounded by the tab itself; a browser that
+  keeps nothing at all still depends on the shared source being reachable
+  before the page closes. Receipt lookups are one GET per held chunk, which a
+  server that does not implement `state/receipt` answers as silence - such a
+  deployment is still paused rather than guessed at. All evidence is synthetic;
+  no production device or account was used.
+
+## v6.11.8 — a session ends saved, or it does not end
+
+### What was reported
+
+After v6.11.7 shipped, sign-in was reachable again, but the console reported
+**"Work unconfirmed"** and **"Save outcome unconfirmed"** and never once said
+online or saved. The two warnings were not the cause of the problem; they were
+the visible end of a loop the safety machinery had built around itself.
+
+### The loop
+
+1. A save whose answer never arrived set the unknown-outcome flag, raised a
+   transition review and moved the work into the held box - correctly.
+2. Signing out did not settle either flag, so both outlived the session.
+3. The next sign-in of the *same* account found its own unconfirmed work,
+   refused the snapshot, and answered `ok:false, canResume:true`. The person
+   was told to hand over or resume - and resuming led back to step 1.
+
+Nothing could say "saved", because no settled state existed. The chip's
+vocabulary had "saving", "reconciled", "error" and "unconfirmed" - but no word
+for the ordinary case where everything really was on the shared source.
+
+### What changed
+
+- **A settled state exists.** `SYNC.settled()` is true only when there is no
+  page diff, no held box, no unknown outcome, no review flag and the console is
+  connected. It is the *only* condition under which the chip reads
+  "Online · all saved" (or "Saved · this page only" where the browser keeps no
+  copy). The live chip reads "Live · all saved" under the same condition.
+- **Sign-out saves first.** Every route out - the Sign out button, the
+  inactivity timer, an account switch - now calls `settleBeforeLeaving()`: send
+  the page's outstanding work, confirm any held box by server receipt (never by
+  resending), then report. If it cannot be saved the person is offered Stay,
+  Save and sign out, or Sign out anyway - and "anyway" is recorded in the audit
+  trail (`auth.logout_unsaved`) rather than done quietly. A confirmed sign-out
+  records `sync.session_saved`.
+- **Leftovers clear themselves.** `tick()` reconciles a held box belonging to
+  the signed-in account at most once every twenty seconds, and `login()`
+  reconciles its own box before deciding whether to accept the snapshot. That
+  breaks the loop at step 3: the account no longer finds its own work
+  unconfirmed after a successful recovery.
+- **No administrator-only advice on any of these paths.** The idle-expiry toast
+  and the account-switch refusal now name an action the person can take.
+
+### Evidence
+
+`v6/test/session-save-and-signout.js` - 40 checks through the real `SYNC`,
+`LIVE`, `ACTIONS` and `SESSION.expire`: the settled labels and tone; a lost
+answer confirmed by receipt without a resend; an unconfirmable change reported
+as unsaved with the work kept; offline as a reason rather than a dead end; the
+inactivity path saving while a server-ended session does not pretend to; the
+next sign-in of the same account accepted and settled; the audit rows for both
+outcomes; and another account never being sent after this one's held work.
+Nine reverted negative controls confirm each check fails without its fix.
+
+**Still open:** a page-only browser still loses unsaved work on reload once the
+shared source is unreachable; a genuinely unreadable box still needs a person
+or the recorded handover; all evidence is synthetic, not from a production
+device.
+
+## v6.11.7 — a browser that will not keep a copy is not a browser with an unreadable box
+
+### Release notes
+
+The report after 6.11.6 came with screenshots, and they named the cause: one console told the operator **"Browser work cannot be checked"** with a panel saying *"Sync is paused because earlier work is unconfirmed or cannot be checked … contact an authorized administrator"*, the sign-in screen said *"Sign-in is paused because work from an earlier session may not be confirmed"*, and the same page displayed the app's own banner: **"This browser has blocked persistent storage, so changes are held for this session only."** Nothing saved in real time, and no account could get in.
+
+The app knew the browser could not keep a copy, and read that as *"there may be an older box I cannot read"* — a state nothing in the browser could ever resolve. So every such browser paused sync on the first hiccup, refused every later save, and answered every sign-in with an administrator who could not help. Three of the four screenshots come from an in-app webview, which is exactly where this happens.
+
+- **Three states, not two.** `readOutbox()` now separates *"the box may exist but cannot be read"* (`unavailable`/`invalid`) from *"this browser will not keep a copy at all"* (`nopersist`, proven by the storage probe, and checked again with a direct read in case an older box is still readable). The second no longer counts as held, unconfirmed or at risk.
+- **Nothing is held in a browser that cannot hold.** `holdWork()` records the work as in-this-page-only, keeps nothing, and — crucially — no longer sets the sticky failure flag that stopped every later save for the life of the tab. The next save runs.
+- **The chip tells the truth.** A non-persistent browser shows *Session-only saving*, or *Unsaved — this page only* while work is pending, with a line that says the shared source is the only lasting record and to retry now. The word "administrator" is gone from these paths.
+- **Signing in finishes the save.** `{resumeHeldWork:true}` now, after the identity is verified, confirms what is held by receipt (never a resend), sends what is still only in this page, closes the review, and only then adopts a snapshot. A resume-save is idempotent by chunk identifier, so it cannot duplicate a write. If work in the page is still unconfirmed, the sign-in succeeds with a warning instead of logging the person out again.
+- **A review flag does not outlive its purpose.** With nothing left in the page it is settled, with a plain statement that the earlier work was not saved; while work is still only in the page it keeps its one honest job (stopping a snapshot from replacing it, and making the sign-in screen offer resume or handover).
+- **A sign-in no longer retires unsaved page work.** `AUTH.loginOnline` used to rebase and clear the dirty flag unconditionally; it now keeps the page's own pending diff tracked so it can actually be sent.
+- **The page remembers whose it is.** `rebase()` records the owner while the identity is certain, so a person returning after an expired session is recognised as the person who typed the work rather than as "another account".
+- **The panel's overlap is fixed**, and it now offers **Save this page's changes again** next to Retry now — the remedy it keeps recommending.
+
+### Build notes
+
+- **Evidence.** New `v6/test/session-only-signin.js`, **31 checks**, driving the real SYNC object, the real sync panel and the real `AUTH.loginOnline` against a storage that refuses every persistent call: the browser is reported as `nopersist` (not unreadable); the chip reads *Session-only saving* and the detail names the browser, never an administrator; a lost response leaves the work in the page and the chip says *Unsaved — this page only*; the retry sends exactly one write and clears the claim; `holdWork` keeps nothing, claims nothing, sets no sticky flag and leaves the next save allowed; a review with nothing in the page is settled with a statement that the earlier work was not saved, while a review protecting page work is kept; another account is offered the handover rather than an administrator; the account that typed the work signs in and the save actually reaches the server (one PUT), the review closes, and the snapshot is adopted afterwards; a durable browser with no box can still finish its own save through the review; a refused row stays a refusal; the panel renders the honest label with the save action and no administrator. `held-work-signin.js` 64, `v6100-sync-outbox.js` 109, `v6103-entry-ui`, `offline-signin`, `modals`, `views` re-run clean.
+- **Negative controls, each applied alone and reverted (all exit 1 by name):** the nopersist read removed → *a browser that cannot keep a copy is not reported as an unreadable box*; the session-only chip removed → *the chip says what is true rather than "cannot be checked"*; the holdWork branch removed → *the chip says the page is the only copy*; the unconfirmed exemption removed → *so nothing is claimed to be held, unknown or at risk*; the resume save removed → *the work is actually saved by that sign-in*; the resume-save bypass removed → *that same person can still sign in and save that work*; the login rebase guard removed → *the page still knows it has work to send*; the panel's save action removed → *the panel offers the save that can actually fix it*; the review settlement removed → *it says the earlier work was not saved rather than assumed*.
+- **Still open.** A browser that will not persist cannot keep anything between reloads: work survives only if it reaches the shared source first, and the app now says so instead of pretending. The `unavailable`/`invalid` cases (a box that genuinely cannot be read) still need a person, and still offer the recorded handover. Synthetic evidence only; no real device, webview or account was used.
+
+## v6.11.6 — a shared device can be handed over, so a pause is never a dead end
+
+### Release notes
+
+The first fix (below) let a browser out of a *stale* review and let the person who typed the work back in. It did not cover the case reported next: **work left in the page by one account blocked sign-in for every other account on that machine**, with no action on the screen at all — only advice to "contact an authorized administrator", who is often the person locked out. A clinic tablet where the chief's session ended with unsaved work could not be used by the coordinator, or by anyone, until somebody remembered to sign back in as the chief.
+
+- **The pause now always offers a way forward.** Every refusal carries `canHandover`, and the paused panel shows **Sign in on this device anyway**. It opens a panel that names the earlier account and what is being left: how many changes are already held for that account, what will be kept, what cannot be kept and will be discarded, and that the next session starts from the shared record rather than from the previous person's page. Nothing is replaced until **Sign in and leave it for its owner** is pressed.
+- **What can be kept, is kept.** Before the handover the previous page's unsaved work is written to the browser-held box under **that account's** username, marked as not applied, so it is never attributed to the person who takes over. A box belonging to a different account is never replaced — the work that cannot be kept is counted instead of glossed over.
+- **What cannot be kept is counted and recorded.** The handover writes an audit entry (`sync.device_handover`) with the owner and how much was kept or discarded, and the new session is told once, in a toast, what stayed behind. A handover that discarded anything says so in red.
+- **The check step is not a shortcut for other accounts.** "Sign in and check held work" is offered to the owner of the box, or to a device with no page work of its own; another account with both a box and unsaved page work must take the handover. The handover flag cannot be smuggled in by the check step and vice versa.
+
+### Build notes
+
+- **Evidence.** `v6/test/held-work-signin.js` now **64 checks**: the shared-device pause names the owner, offers `canHandover` and leaks no content; the handover signs the next person in, keeps the chief's work in the box under `chief.synthetic` marked `refused`, records the audit entry with the owner, starts the new session blank (`visits` 0), clears the review, and says "nothing discarded" when it all fitted; a box belonging to somebody else is untouched and one change is recorded as discarded; another account cannot use the check step (`canResume` false, forced call still refused) while the owner still can; the panel renders with the owner and held count, cancel leaves the form as it was, and the confirm step re-posts the same credentials with only `handover:true`.
+- **Negative controls, each run and reverted (all exit 1):** remove the handover route → *"the handover signs the next person in"*; stop preserving the work → *"the chief's work is kept in this browser under the chief's account"*; keep the previous page instead of a clean session → *"the new session starts from the shared record, not the previous page"*; skip the audit entry → *"the handover is written into the audit trail with what was left"*; stop counting discards → *"and the discarded work is counted in the record and the audit"*; remove the button → *"a device whose work belongs to another account offers the handover, not a dead end"*.
+- **Also re-validated.** `v6100-sync-outbox.js` (109), `views.js`, `wiring.js`, `clinical-ui.js` (31), `v61.js` (616/616), `hosted-clients.js`, `one-live-source.js`, `session-and-single-client.js` (86), `offline-signin.js`, `v6103-entry-ui.js`.
+- **Still open.** Held work is not replayed automatically: a box kept for its owner is a record that the work was not applied, not a way to put it back. The owner must re-enter it (or an administrator may inspect the box server-side). The handover does not ask for a typed confirmation, only a two-step panel — a determined person can still discard another account's page work deliberately, which is why it is audited. Synthetic evidence only.
+
+## v6.11.5ag — the sign-in screen can no longer be left shut by held work
+
+### Release notes
+
+Reported from production: the sign-in screen said *"Sign-in is paused because work from an earlier session may not be confirmed. Keep this page and browser data open and contact an authorized administrator; closing or reloading may lose work."* — and **no account could sign in on that browser again**. The only way out was to close the tab, which is also the one action the message warned could lose the work it was protecting. The console showed the same state as *Work unconfirmed* / *Save outcome unconfirmed*.
+
+- **A refused row is not an unknown outcome.** A `200` with per-row refusals was recorded as an unknown save outcome, which raised a permanent session-transition review. The server had answered plainly: those rows were not applied. Refusals are now recorded as refusals (`refusedWork()`), the chip reads **Refused — not saved**, and the console says what was refused and why. A status-code response (`401`, `403`, `413`, quota, validation) is now treated the same way: the rows in that request were not applied, and only a failure to *retain* the copy raises the transition warning.
+- **A review flag protects something, or it is cleared.** `resolveStaleTransition()` clears the review when there is no held box, no work pending in the page and no storage failure — and says, once, that earlier unsaved work could not be recovered, instead of pretending it was saved. The flag no longer outlives the work it was raised for, and `attemptOutbox()` now closes it when every held chunk has a server receipt (it used to clear the outcome flag but leave the review, so the screen stayed shut).
+- **Held work crosses the sign-in.** Instead of being told to find an administrator who cannot reach the browser, the screen offers **Sign in and check held work**: the same credentials plus one explicit flag. Held work is confirmed against the server by receipt — never resent — and cleared only when every chunk is proven. If a receipt cannot be found, the box and the review stay and the console keeps saying so.
+- **Work still in this page belongs to the account that typed it.** That person may sign back in to finish their own save (the pull already refuses to replace pending local work); another account still cannot take it. The pause message now names the case it is in.
+- **The page's own work is not the same as the box's.** A hold caused by a definite answer is marked `refused`, so a session that simply ended no longer reads as "may have been saved".
+
+### Build notes
+
+- **Evidence.** `v6/test/held-work-signin.js` (**40 checks**): refusal → no review, chip and message say refused, held copy described as a copy; sign-out over refused work warns but does not block the next sign-in, box byte-identical after it; a lost response is held as unknown, sign-in pauses with the offered step, a receipt per chunk clears box and review and says nothing was resent; an unconfirmed receipt keeps both and still lets the person in; a session that ends holds the work as not applied; unsaved work in the page admits its own account and refuses another; a stale flag clears with a notice; `attemptOutbox()` closes a review on confirmation and on an empty box; the sign-in screen renders the step only when it can be taken and re-posts the same credentials with only that flag.
+- **One existing assertion changed deliberately.** `v6100-sync-outbox.js` asserted that a reloaded tab stays shut for *every* account after a transition warning. That is the defect reported here: with no box and nothing pending in the page, the earlier work is already gone from the browser and refusing sign-in protects nothing while stopping all clinical work. It now asserts that the reload does not resume the session or adopt a snapshot, and that the person is told the earlier work was not recovered. 109 checks still pass.
+- **Negative controls, each run and reverted:** restore the blanket refusal → *"but that warning does not block the sign-in it was raised for"*; raise the review for refusals again → *"a refused row is recorded as refused, not as an unknown save outcome"*; stop marking a status-code hold as not-applied → *"a save that ends the session holds the work and knows it was not applied"*; drop the review clear on confirmation → *"a recovery check that finds a receipt for every chunk closes the review by itself"*; remove the same-account step → *"the same account is told the step exists rather than that it is shut out"*; remove the button → *"the paused screen offers Sign in and check held work"*. All exit 1.
+- **Also re-validated.** `views.js`, `wiring.js`, `clinical-ui.js` (31), `v61.js` (616/616), `hosted-clients.js` (26), `one-live-source.js` (16), `session-and-single-client.js` (86), `offline-signin.js`, `client-login-and-themes-e2e.js`, `kv-recovery-and-autofeed.js`, `v6103-entry-ui.js`.
+- **Still open.** Held work is never replayed automatically, so a box whose fate stays unknown must still be settled by a person: receipts can prove it landed, and nothing here can undo a duplicate if it did not. The transition warning is still tab-scoped (`sessionStorage`), so a different tab does not inherit it. Nothing here is a claim that an interrupted save reached the shared record. Synthetic evidence only; no real account or device was used.
+
+## v6.11.5af — item 20: the audit trail says who wrote the entry, and refuses to be rewritten
+
+### Release notes
+
+- **The trail recorded whatever the reporter said.** The policy text on the audit screen has always read *"append-only and hash-chained; no role may edit or delete an entry"*, and the append-only half held. The attribution half did not: any signed-in writer could post an `audit` row naming **another person** — `actor:'chief.admin', action:'support.issued'` — and it was stored as if the chief had done it. A trail that records the reporter's claim is a report, not a record.
+- **A browser can no longer decide how its row is attributed.** The server strips any `source`, `attestedAt`, `submittedBy`, `submittedRole` or `submittedAt` the patch carries and writes its own: `source:'client'`, `submittedBy` from the **session**, `submittedRole` from the session's role, `submittedAt` from the server clock. `source:'server'` is only ever written by the server itself, so a browser cannot launder a claim into an attested entry — the check confirmed a patch asking for server attestation is stored as a client claim naming the session that submitted it. Rows the server writes (`sync.patch_rejected`, `auth.logout`, device and account events) now carry `source:'server'` and `attestedAt`, including rows replayed from offline deltas, which are attributed to the delta's recorded author.
+- **The claim is preserved, not hidden.** The `actor`, `action`, `detail` and the row's own hash stay exactly as reported. Hiding a claim would be worse than labelling it: a forged row is now visible as *chief.admin named, by a caregiver session*, and the screen says so.
+- **A delete is refused by name.** It used to fall through as a silent no-op; a caller could believe the entry was gone. It now returns `audit_append_only`, the entry stays, and the refusal itself is recorded by the server. A rewrite cannot replace an entry either — a patch can only add another claim beside it.
+- **The screen tells the reader which is which.** The audit trail gains an Origin column (*Recorded by the server* / the submitting session with *self-reported* / *origin not recorded* for rows written before entries were stamped), a *named by the reporter* marker where a self-reported row names a real person other than its submitter, and a foot that counts each kind. The same event arriving twice — the browser's own row and the server's stamped copy — is shown once. Local rows written by this browser are stamped by `AUDIT.append` with the session they were written under.
+
+### Build notes
+
+- **Evidence.** `v6/test/audit-attribution.mjs` (**22 checks**, hosted API) and `v6/test/audit-attribution-ui.js` (**14 checks**, the real `renderHistory` and `AUDIT.append`). Hosted API: a forged row survives as a client claim with the session's identity and role, no attestation timestamp, a server-clock stamp, and the claim intact; a second session stamps itself on a row claiming the same actor; a delete is refused `audit_append_only` with the entry present and the trail grown only by the server's own refusal record; a rewrite lands as a second self-reported claim beside the original; every role is still handed no shared trail and the absence is labelled. Screen: attested / self-reported / legacy rows are labelled distinctly, the misattribution marker appears once and never for `system`, the duplicate copy is shown once, the foot counts, local appends carry their session, a session-less append falls back to its actor, and `AUDIT.verify()` still passes with the added fields.
+- **Negative controls, each run and reverted.** Storing the client row verbatim fails *"it is stored as a client claim, not as server attestation — server"*. Dropping the delete refusal fails *"a delete is refused by name rather than silently ignored — []"*. Stamping with the name the row claims fails *"the server stamps the session that submitted it, not the name the row carries — chief.admin vs fx-caregiver"*. Removing the local stamp fails *"a row appended by this browser records the session that wrote it"*. Making the Origin column always say server fails *"a server-written row is labelled as recorded by the server — 3"*. Removing the duplicate collapse fails *"a browser-written row names the session that submitted it and is marked self-reported — 0"*. All exit 1.
+- **Also re-validated.** `views.js` (all renders), `wiring.js`, `clinical-ui.js` (31 policy groups), `v61.js` (616/616), `api-security.mjs` (31).
+- **Still open.** Attribution makes a forgery visible; it does not make the trail tamper-evident against someone who can rewrite the stored register, because the hash chain is `fnv1a` and its `prevHash` is supplied by the same writer — the honest claim is "bytes unchanged since they were written", not "nobody could have changed them". Hosted browsers are still handed no shared history at all (`auditHistoryUnavailable`), so the Origin column is exercised on local and imported rows and the hosted trail must be read server-side. Rows written before this build carry no origin and are labelled as such rather than guessed at. Synthetic evidence only; no real account, patient or event was used.
+
+## v6.11.5ae — items 2/18: an encounter is history, and a form belongs to the patient who signed it
+
+### Release notes
+
+- **Deleting a visit was allowed; deleting a verified form was not.** `clinicalPatchPolicy` refused a delete of a patient record once support had started (`clinical_history_retained`), and the form lifecycle refused the delete of a verified sheet, but nothing applied to `visits` or `encounters`: any clinical writer could delete a home visit and its summary with one patch, and the row left no history. Both are now refused with `clinical_history_retained`, and the row is returned unchanged in the state a client reads.
+- **The half of the hazard that was still open.** The same writer who was refused the *delete* of a verified form could still **re-bind** it: `{patientId: other}` on an existing `formRecords` row moved a signed LMMK 001 sheet onto a different patient while leaving the row, its status and its verifier intact. That is worse than a delete, because nothing looks wrong afterwards. An encounter, a form record and a document upload now refuse a patient re-bind (`clinical_record_rebind_denied` / `form_patient_rebind_denied`) and an identifier rewrite (`…_identity_rewrite_denied`), for every status including `verified`. A sheet entered against the wrong person is **discarded and re-entered** — the existing lifecycle rule still allows discarding an unverified form — which leaves a gap in numbering but no evidence attached to the wrong household.
+- **The rule is precise.** Re-stating the same patient on an update is not a re-bind (the client's re-intake loop rewrites a row's `cycleId` and re-sends `patientId`), an ordinary field correction is still accepted and stored, a new encounter can still be recorded, and collections outside the rule keep their existing behaviour. History is not a privilege: an MCM and a county administrator are refused the same delete. A refusal names the reason and does not echo the attempted values.
+
+### Build notes
+
+- **Evidence.** `v6/test/clinical-record-identity.mjs` (**36 checks**, hosted API): visit and encounter delete refused with the row byte-identical afterwards; re-bind and identifier rewrite refused for both; a form at draft/returned/submitted/verified cannot be re-bound or renamed, while the verified one's delete still fails by the lifecycle rule and an unverified one may still be discarded; a document cannot be moved; same-patient updates, field corrections and new records still work; `requests` deletion unchanged; MCM and county administrator refused alike; no echo, and the refused row still present in client reads. In `test:all`.
+- **Negative controls, each run and reverted.** Not applying the rule fails *"visits: a recorded encounter cannot be deleted"* with an empty rejection list. Keeping the delete rule but removing the re-bind rule fails *"visits: an encounter cannot be moved to another patient"*. Giving the form its generic reason fails *"a draft form cannot be re-bound to another patient"* with `clinical_record_rebind_denied`. All three exit 1.
+- **Also re-validated.** `api-security.mjs` (31), `clinical-api.mjs` (32 policy groups), `collection-authority.mjs` (21 governed collections), `cycle-file-api.mjs`, `volunteer-form-authority.mjs` (21 groups).
+- **Still open.** Field edits to an existing encounter are still accepted and no correction trail exists for them — the audit records *that* a patch was applied, not what the earlier values were, so a silently rewritten summary remains possible. `formRecords` evidence is still a row in the shared state rather than server-owned storage, documents have no malware scanning or per-document audience, and nothing here is a clinical review of whether a recorded visit is accurate. Synthetic evidence only; no real visit, form, patient, account or device was used.
 
 ## v6.11.5ad — item 8: an admission ledger, so a closed episode is still answerable
 
@@ -310,277 +1191,6 @@ production only after the remaining development features and their applicable
 privacy, security, clinical, backup/recovery and real-device acceptance gates
 are completed and recorded.
 
-## Current safety corrections to historical release notes below
-
-This file retains historical build notes, some of which describe experiments or
-behaviour that later safety work deliberately paused. The current controls and
-limitations take precedence over older release language:
-
-- **Browser close is not definitive logout.** `pagehide`/`visibilitychange` may
-  attempt a keepalive release, but a browser may suppress the event or abandon
-  the request. Only explicit **Sign out** or the disclosed current-password
-  takeover has the verified owner-bound release/revocation path. See
-  `docs/SESSION-HANDOFF-DESIGN-GATE.md`; do not rely on closure to free an
-  account immediately.
-- **Legacy held work is not a durable or encrypted outbox.** Automatic replay
-  remains paused. The current client may only ask for actor-bound receipts for a
-  genuinely unknown outcome. It considers removing a held duplicate only when
-  every original chunk has complete, zero-refusal accounting, the same stored
-  bytes still re-read after the checks, and the delete re-reads absent; every
-  other result is retained for authorized review. This is not a cross-tab lock.
-  It does not migrate, decrypt, resend or erase unconfirmed legacy browser
-  storage automatically; see `docs/audit/SYNC-OUTBOX-INVESTIGATION.md` and
-  `docs/OFFLINE_SECURITY_REQUIREMENTS.md`.
-- **Browser-local offline sign-in is paused.** The older local verifier is a
-  hard refusal in the updated client; stored legacy material is retained for
-  authorized review, not accepted as an offline authorization. Managed-device
-  proof, trusted time, an encrypted scoped vault, safe commands/reconnect and
-  real-device/security/clinical review remain required before any future
-  offline access can be enabled.
-
-These corrections are containment evidence for the shared development/testing/
-demonstration system, not a claim of operational or clinical production
-readiness.
-
-## v6.11.5u — retain server-proven stale-hierarchy and oversized-batch refusals as non-commits
-
-The selected hosted `sync6.js` client now treats two additional, exact
-first-chunk generic response pairs as definite refused local work:
-`409 rebuild_refresh_required` and `413 patch_batch_too_large`. The server
-returns both before its generic patch loop—respectively when a hierarchy rebuild
-invalidates the supplied base revision, and when the batch exceeds the maximum
-before a prefix can apply. The isolated accounting fixture proves a stale,
-non-empty hierarchy write leaves both state and revision unchanged; its existing
-oversized-batch case proves the same atomicity boundary.
-
-Like the four previously admitted ledger `503` pairs, either exact response
-retains the local diff with `unknownOutcome:false`, makes no receipt request,
-and is not resent through push, reconnect or Retry. The status is intentionally
-part of the allow-list: a wrong status, unknown code, malformed body, transport
-loss or later-chunk result remains a possible commit and follows the existing
-receipt-confirmation-only boundary. The client does not automatically refresh a
-stale workspace or split a batch, because either action could overwrite or
-misrepresent unsaved work.
-
-Synthetic `clinical-sync` covers all six positive status/code pairs plus
-wrong-status/code and later-chunk controls; `state-patch-accounting` covers the
-new non-empty stale-hierarchy atomicity assertion. Focused authority/receipt
-checks, regenerated standalone bundles, `npm run build`, bundle boot (45
-checks), complete `npm run test:all`, and `npm audit --audit-level=low` (zero
-vulnerabilities) passed. This is containment evidence for the shared
-development/testing/demonstration system—not encrypted recovery, a safe rebase
-workflow, browser-storage durability, or operational/clinical production
-readiness.
-
-## v6.11.5t — distinguish verified generic ledger-integrity pauses from unknown writes
-
-The generic handler's `503 state_receipts_invalid` and
-`503 state_delete_tombstones_invalid` replies are also received, atomic
-pre-mutation pauses: handler tests prove each leaves the snapshot and revision
-unchanged. The selected hosted `sync6.js` client now includes these two exact
-ledger-integrity codes alongside the two retention-capacity codes in its
-first-chunk no-mutation allow-list. It retains the local diff as definite
-refused work (`unknownOutcome:false`) without receipt lookup or automatic
-resend, rather than describing it as possibly committed.
-
-The rule remains deliberately exact: a wrong status, unrecognised body/code,
-malformed response, transport/session loss, or any pause after an earlier chunk
-remains unknown and follows the receipt-confirmation-only boundary. Synthetic
-client coverage drives all four codes, including true local delete patches for
-the tombstone paths, and retains the earlier no-replay and negative controls.
-This does not repair the server ledger, retain data outside the existing
-best-effort unencrypted browser box, provide a recovery or operator workflow,
-or claim operational or clinical readiness.
-
-Focused `clinical-sync` (35 policy groups), `collection-authority`,
-`state-patch-accounting` and `sync-ack-api` passed. Both generated bundles were
-rebuilt; `npm run build`, bundle boot (45 checks), complete `npm run test:all`
-and `npm audit --audit-level=low` (zero vulnerabilities) passed. This remains
-containment evidence for the shared development/testing/demonstration system.
-
-## v6.11.5s — distinguish verified generic capacity pauses from unknown writes
-
-The selected hosted `sync6.js` client now recognizes exactly two received
-first-chunk generic responses as definite no-mutation pauses:
-`503 state_receipt_retention_capacity` and
-`503 state_delete_tombstone_retention_capacity`. It retains the unsent local
-diff as refused legacy work with `unknownOutcome:false`, does not mark it as a
-possibly committed session transition, does not issue a receipt lookup, and
-will not automatically resend it through push, reconnect, or the Retry control.
-The user-facing state calls this a refusal rather than suggesting that this
-narrow server-declared no-mutation response may have committed.
-
-The allow-list is intentionally exact. A different status or code, malformed
-response, transport loss, session change, or the same capacity code after an
-earlier 1,200-patch chunk remains unknown and keeps the existing
-receipt-confirmation-only boundary. Synthetic `clinical-sync` coverage proves
-both pause codes, no confirmation request or automatic replay, wrong-status and
-unrecognised-code controls, and the later-chunk negative control. It does not
-create an encrypted durable queue, automatic replay/recovery protocol, operator
-workflow, archive/retention service, or clinical/operational readiness claim.
-
-Focused `clinical-sync` (35 policy groups), `collection-authority`,
-`state-patch-accounting`, `sync-ack-api`, and legacy `sync-outbox` (108 checks)
-passed, as did `npm run build`, `bundle-boot` (45 checks), and the complete
-`npm run test:all` suite. This is containment evidence for the shared
-development/testing/demonstration system only.
-
-## v6.11.5r — preserve delete replay tombstones at retention capacity
-
-The server-owned per-record delete-tombstone ledger no longer drops its oldest
-record when it reaches 5,000 retained record keys. In the narrow older/recovery
-case where the ordinary write receipt is already absent, a new identifier-bearing
-delete needing another record's tombstone now receives
-`503 state_delete_tombstone_retention_capacity` before any patch, revision,
-audit entry, receipt or existing tombstone changes. A new delete for a record
-that already has a retained tombstone can still replace that record's destructive
-operation identity without consuming another slot.
-
-Synthetic handler coverage fills a valid tombstone journal to the boundary,
-proves a capacity-blocked mixed batch is byte-for-byte unchanged, and proves an
-existing record's tombstone can still be updated without evicting another
-record. A reversible negative control makes the focused suite fail with HTTP
-200 instead of the expected 503 when the capacity guard is disabled, then
-restores the source. `npm run test:all`, `npm run build`, the post-build bundle
-boot check, `npm audit --audit-level=low` (zero advisories) and staged
-`git diff --check` passed. Repository-only privacy scanning found no completed
-finding, but full privacy clearance remains blocked: this checkout has shallow
-history and no authorized workbook was read. This is fail-closed replay-
-protection containment for the shared development/testing/demonstration system
-only—not an authorized retention or archive service, backup/recovery workflow,
-encrypted browser queue or clinical/operational release approval.
-
-## v6.11.5q — preserve generic write receipts at retention capacity
-
-The generic authenticated `PUT /api/state` receipt ledger no longer evicts its
-oldest entry when it reaches 5,000 retained receipts. The handler validates and
-acknowledges an exact existing actor/digest-bound retry before it evaluates
-capacity. A genuinely new receipt-bearing write at that boundary now receives
-`503 state_receipt_retention_capacity`; no patches, revision, audit entries or
-receipts are saved or removed. Identifier-less legacy writes retain their
-existing weaker compatibility behavior because they do not claim a receipt.
-
-Synthetic handler coverage fills a valid receipt journal to the boundary, proves
-an exact retry remains an acknowledgement, proves a new write is refused without
-mutation, and preserves the older/rollback missing-receipt delete-tombstone
-scenario separately. This is a fail-closed capacity guard, not a retention or
-archive service, backup/restore, encrypted browser persistence, durable replay,
-conflict policy or clinical authorization. The browser outbox remains paused for
-unknown legacy work.
-
-Focused generic-write, patch-accounting, receipt acknowledgement and clinical
-sync suites passed. `npm run build`, complete `npm run test:all`, `npm run
-privacy:repository`, `npm audit --audit-level=low` (zero vulnerabilities) and
-`git diff --check` also passed. The repository-only privacy scan covered 512
-text files but did not read or compare the authorized workbook, so it is not
-full privacy clearance. Disabling the capacity check made the new-write
-assertion receive HTTP 200 instead of 503 and fail as expected; the source was
-restored. No real accounts, browser storage or clinical data are used in this
-work.
-
-## v6.11.5p — preserve default-off SOAP idempotency at retention capacity
-
-The isolated, disabled-by-default SOAP create and append-only correction
-commands now share a 5,000-receipt boundary. The server checks an existing
-actor- and payload-bound receipt first, so an exact authorized retry remains a
-safe duplicate acknowledgement. It refuses a genuinely new create or
-correction at the boundary with `soap_receipt_retention_capacity` and never
-trims a receipt to manufacture room.
-
-Synthetic authenticated handler coverage constructs complete synthetic
-note/receipt pairs at the boundary for each command path. It proves both an
-existing create and an existing correction retry are acknowledged, and a new
-create/correction is refused without changing notes, receipts, audit history or
-revision. This is a fail-closed capacity guard only—not a clinical retention or
-archive policy, independent backup/restore, durable client retry, correction
-review workflow, real-account validation or clinical release. The endpoints and
-legacy SOAP editor remain off by default.
-
-Focused create, correction and pure correction-history suites passed. `npm run
-build`, complete `npm run test:all`, `npm run privacy:repository`, `npm audit
---audit-level=low` (zero vulnerabilities) and `git diff --check` also passed.
-The repository-only privacy scan covered 512 text files but neither read nor
-compared the authorized workbook, so it is not full privacy clearance. Disabling
-each boundary check made its new-command assertion return HTTP 200 instead of
-503 and fail as expected; both source checks were restored. No authorized
-workbook or real clinical record is read by these tests.
-
-## v6.11.5o — preserve equipment-loan idempotency at retention capacity
-
-The disabled-by-default, server-owned office-equipment pilot now refuses a new
-command once it contains 5,000 request receipts. It does **not** trim receipts
-to create space: losing one could turn a response-loss retry into a duplicate
-loan action. The exact existing request ID remains available at capacity after
-actor, command and payload-digest verification; only a genuinely new command is
-paused with `receipt_retention_capacity`.
-
-Synthetic authenticated API coverage fills a structurally valid ledger to the
-boundary, proves the exact retry returns the duplicate acknowledgement, proves a
-new action makes no ledger change, and restores the synthetic state. This is a
-capacity guard, not a receipt archive, backup/restore design, inventory
-reconciliation, durable browser retry, operational appointment or production
-release. The existing client feature remains disabled by default.
-
-Verification for this increment: the focused API and UI pilot suites passed,
-as did `npm run build`, the complete `npm run test:all`,
-`npm run privacy:repository`, `npm audit --audit-level=low` (zero
-vulnerabilities) and `git diff --check`. Removing the receipt-capacity guard
-made the new-action assertion return HTTP 200 instead of 503, causing the
-negative control to fail as expected; the source was restored. The repository
-privacy scan covered 512 text files but did not read or compare the authorized
-workbook, so it is not full privacy clearance.
-
-## v6.11.5n — bind a receipt response to the held chunk that requested it
-
-Receipt-only confirmation now requires the hosted response to echo the exact
-operation ID queried by the browser. A `known:true` response with full
-zero-refusal accounting but an absent or different ID cannot establish that this
-held chunk was applied, so it is treated as unconfirmed and the entire legacy
-box remains intact. This is an additional fail-closed guard around the existing
-receipt-only deletion path; it does not transmit the box, reveal its patches, or
-make browser storage durable.
-
-`v6/test/clinical-sync.js` now models the endpoint's operation-ID echo and has a
-negative case for a complete-looking receipt for a different operation. It
-proves the client retains that box and reports it as uncheckable. The hosted API
-already echoes the queried ID and its generic receipt contract remains
-actor-bound. This does not solve receipt expiry, encrypted per-account storage,
-atomic multi-tab ownership, migration, explicit recovery, device management or
-clinical acceptance.
-
-Verification for this increment: `node v6/test/clinical-sync.js` passed all 33
-policy groups; focused outbox (108 checks), receipt-authority and session (57
-checks) suites passed; `npm run build`, the complete `npm run test:all`,
-`npm run privacy:repository` and `git diff --check` passed. Removing the echoed-
-ID equality guard made the mismatched-receipt regression fail as expected, then
-the source was restored. Repository-only privacy scanned 512 text files; it did
-not read or compare the authorised workbook and is not full privacy clearance.
-
-## v6.11.5m — do not clear partially acknowledged legacy held work
-
-A generic receipt's `known:true` means that its request reached the server; it
-does **not** mean every patch was accepted. The former receipt-only cleanup path
-could clear a held box after checking only `known`, so a response-lost batch with
-one or more refusals could lose the browser copy that the operator still needed
-to review. It also did not detect a same-key replacement while its asynchronous
-receipt GETs were pending, and trusted legacy `Store.del()` despite its
-best-effort, no-result API.
-
-The selected `sync6.js` client now requires a valid unique operation ID for each
-original 1,200-patch chunk and exact `applied` accounting with `rejected:0` from
-every receipt before considering the held data a duplicate. It re-reads the exact
-stored bytes before removal, then verifies that the key reads absent afterward.
-Known partial/refused, malformed, changed, unreadable or undeleted cases keep
-work and remain paused; nothing is resent. `clinical-sync` now tests partial and
-contradictory receipt outcomes, malformed ID lists, concurrent key replacement
-and swallowed deletion failure. The named negative control removes the
-zero-refusal check; the test then fails because a complete-looking receipt with a
-rejection is incorrectly cleared. The deliberate mutation was restored.
-
-This detects a replacement during the receipt check, but does **not** provide an
-atomic cross-tab compare-and-delete, encrypted persistence, a durable queue,
-conflict resolution, automatic legacy recovery or clinical/offline acceptance.
-
 ## v6.11.5j — exercise retired tokens beyond the main state read
 
 A takeover already recorded the losing signed session ID in the same cloud-state
@@ -629,32 +1239,6 @@ removing the public artefact's `sync6` marker fails its named assertion.
 This is an assembly regression guard, not offline security or migration. It
 cannot encrypt existing browser work, recover an ambiguous operation, revoke an
 older downloaded artefact or make the legacy local outbox clinically safe.
-
-## v6.11.5l — fail closed when generic write-receipt bookkeeping is malformed
-
-Generic hosted writes that carry an operation ID have actor-bound, digest-bound
-outcome receipts, plus a per-record tombstone guard for destructive retries.
-Those structures are safety state: treating a malformed present ledger as an
-empty list could turn a duplicate into a fresh command or allow an aged-out
-stale delete to remove a newer row.
-
-`api/index.js` now validates both ledgers before using them. A malformed receipt
-ledger makes `GET /api/state/receipt` and ID-bearing writes return
-`state_receipts_invalid` without changing state. A malformed delete-tombstone
-ledger returns `state_delete_tombstones_invalid` before an ID-bearing delete or
-mixed batch runs. A missing pre-feature ledger may begin empty; a present
-invalid one is retained for authorized review rather than reset. The expanded
-`v6/test/collection-authority.mjs` injects malformed ledger rows and proves both
-503 refusals leave the database snapshot and revision unchanged. As a named
-negative control, restoring the old accept-any-array receipt accessor makes the
-receipt test fail at its expected 503 (it instead receives 200); the deliberate
-mutation was restored.
-
-This is narrow state-corruption containment, not durable offline recovery:
-receipt/tombstone tables are bounded, older identifier-less clients have weaker
-behavior, and nothing here encrypts browser storage, guarantees a client can
-retain an operation ID, resolves conflicts, makes a clinical semantic
-acknowledgement, or authorizes replay of legacy held work.
 
 ## v6.11.5g — contain the Capacitor wrapper before it contains data
 

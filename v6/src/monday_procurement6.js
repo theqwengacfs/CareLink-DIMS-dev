@@ -174,8 +174,8 @@ const MONDAY_PROC = {
       {sub:`Paper received ${fmtDate(period.start)} – ${fmtDate(period.last)} for the ${fmtDate(period.week)} meeting. Only an assistant can confirm receipt, draw once and advance. After the draw, late receipts cannot be added to this order. Preserve the paper and arrange an authorized manual correction; an auditable late-receipt workflow is not yet available. Recorded entry times determine order within each drawn area; missing times follow. Visibility remains limited to your patient scope.`});
   },
   devotionRetryNotice(){
-    if(!CARE_REVIEW.devotionPending())return '<p class="small">If a staff action is unconfirmed, keep this page open; retries are not retained after reload.</p>';
-    return `<div class="alert warn" role="status">An earlier staff action is unconfirmed. Keep this page open; do not start another action. ${CARE_REVIEW.devotionCanRetry()?'<button type="button" class="btn btn-xs btn-primary" data-act="devotion-retry">Retry the same action</button>':'Arrange authorized review; the original session is no longer active.'}</div>`;
+    if(!CARE_REVIEW.devotionPending())return '<p class="small">If a staff action is unconfirmed, keep this page open; its recovery details are not retained after reload.</p>';
+    return `<div class="alert warn" role="status">An earlier staff action is unconfirmed. Keep this page open; do not start another action. ${CARE_REVIEW.devotionCanRetry()?'<button type="button" class="btn btn-xs btn-primary" data-act="devotion-retry">Check original receipt</button>':'Arrange authorized review; the original session is no longer active.'} A missing receipt does not prove the action was not saved.</div>`;
   },
   devotionPanel(user,county,period,year=Number(period.week.slice(0,4))){
     const roster=(DB.db.devotionRosters||[]).find(r=>r.countyId===county&&r.year===year);
@@ -584,16 +584,22 @@ const MONDAY_PROC = {
   }
 };
 
+function redrawAfterStaffCommand(exceptForm=null){
+  if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending(exceptForm)){SYNC.pendingRemote=true;return;}
+  render();
+}
 Object.assign(ACTIONS, {
   'devotion-retry':async()=>{
-    const r=await CARE_REVIEW.retryDevotion();
+    const context=SYNC.readContext(),r=await CARE_REVIEW.retryDevotion();
+    if(!SYNC.sameReadContext(context))return;
     if(!r.ok)return toast('Staff action unconfirmed',r.msg,'err');
-    toast(r.duplicate?'Earlier action recognized':'Staff action confirmed',r.msg,r.duplicate?'warn':'ok');render();
+    toast(r.duplicate?'Earlier action recognized':'Staff action confirmed',r.msg,r.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'devotion-generate': async d=>{
-    const r=await CARE_REVIEW.command('generate',{countyId:d.county,year:Number(d.year)},CARE_REVIEW.token(),'devotion');
+    const context=SYNC.readContext(),r=await CARE_REVIEW.command('generate',{countyId:d.county,year:Number(d.year)},CARE_REVIEW.token(),'devotion');
+    if(!SYNC.sameReadContext(context))return;
     if(!r.ok)return toast('Roster not confirmed',r.msg,'err');
-    toast(r.duplicate?'Earlier action recognized':'Roster generated',r.duplicate?r.msg:'The provisional rotation is saved.',r.duplicate?'warn':'ok');render();
+    toast(r.duplicate?'Earlier action recognized':'Roster generated',r.duplicate?r.msg:'The provisional rotation is saved.',r.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'devotion-prepare':d=>{
     const roster=(DB.db.devotionRosters||[]).find(r=>r.countyId===d.county&&r.year===Number(d.date.slice(0,4))),a=roster?.assignments.find(x=>x.date===d.date);
@@ -628,16 +634,20 @@ Object.assign(ACTIONS, {
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="devotion-save">Save assignment</button>`});
   },
   'devotion-save':async()=>{
-    const form=document.querySelector('#devotionForm');if(!form||form.dataset?.saving||form.reportValidity&&!form.reportValidity())return;
-    const fd=new FormData(form),kind=String(fd.get('kind')||''),payload={countyId:String(fd.get('countyId')),date:String(fd.get('date')),version:Number(fd.get('version'))};
+    const form=document.querySelector('#devotionForm');if(!form||form.dataset?.saving||!canSubmitUnconfirmedForm(form)||form.reportValidity&&!form.reportValidity())return;
+    const fd=new FormData(form),submitted=captureSubmittedForm(form),kind=String(fd.get('kind')||''),payload={countyId:String(fd.get('countyId')),date:String(fd.get('date')),version:Number(fd.get('version'))};
     if(kind==='save')payload.translation=String(fd.get('translation')||'niv');
     for(const key of kind==='save'?['reference','prayerNotes','discussion','actions']:kind==='assign'?['leaderId','reason']:['closingId'])payload[key]=String(fd.get(key)||'');
     if(form.dataset)form.dataset.saving='true';const r=await CARE_REVIEW.command(kind,payload,String(fd.get('requestId')),'devotion');if(form.dataset)delete form.dataset.saving;
-    if(!r.ok)return toast('Devotion not confirmed',r.msg,'err');closeModal(true);toast(r.duplicate?'Earlier action recognized':'Devotion saved',r.msg,r.duplicate?'warn':'ok');render();
+    if(!submittedFormSameSession(submitted))return;
+    if(!r.ok)return toast('Devotion not confirmed',r.msg,'err');
+    if(!completeSubmittedForm(submitted))return;
+    toast(r.duplicate?'Earlier action recognized':'Devotion saved',r.msg,r.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'devotion-share':async d=>{
-    const r=await CARE_REVIEW.command('share',{countyId:d.county,date:d.date,version:Number(d.version)},CARE_REVIEW.token(),'devotion');
-    if(!r.ok)return toast('Share not confirmed',r.msg,'err');toast(r.duplicate?'Earlier action recognized':'Devotion shared',r.duplicate?r.msg:'Minutes are available to the scoped staff team.',r.duplicate?'warn':'ok');render();
+    const context=SYNC.readContext(),r=await CARE_REVIEW.command('share',{countyId:d.county,date:d.date,version:Number(d.version)},CARE_REVIEW.token(),'devotion');
+    if(!SYNC.sameReadContext(context))return;
+    if(!r.ok)return toast('Share not confirmed',r.msg,'err');toast(r.duplicate?'Earlier action recognized':'Devotion shared',r.duplicate?r.msg:'Minutes are available to the scoped staff team.',r.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'monday-paper-open': d=>{
     if(AUTH.user.roleId!=='assistant'||AUTH.user.countyId!==d.county)return toast('Not permitted','The county assistant records physical receipt.','err');
@@ -655,25 +665,29 @@ Object.assign(ACTIONS, {
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="monday-paper-save">Confirm physical receipt</button>`});
   },
   'monday-paper-save': async()=>{
-    const form=document.querySelector('#mondayPaperForm');if(!form||form.dataset?.saving||form.reportValidity&&!form.reportValidity())return;
-    const data=new FormData(form),[sourceType,sourceId]=String(data.get('source')||'').split('|');
+    const form=document.querySelector('#mondayPaperForm');if(!form||form.dataset?.saving||!canSubmitUnconfirmedForm(form)||form.reportValidity&&!form.reportValidity())return;
+    const data=new FormData(form),submitted=captureSubmittedForm(form),[sourceType,sourceId]=String(data.get('source')||'').split('|');
     const source=(DB.db[sourceType]||[]).find(r=>r.id===sourceId);
     if(!source)return toast('Not saved','Assessment source is no longer available.','err');
     if(form.dataset)form.dataset.saving='true';
     const result=await CARE_REVIEW.command('monday_receipt',{patientId:source.patientId,sourceType,sourceId,week:String(data.get('week')),receivedDate:String(data.get('receivedDate')),physicalConfirmed:data.get('confirmed')==='on'},String(data.get('requestId')));
     if(form.dataset)delete form.dataset.saving;
+    if(!submittedFormSameSession(submitted))return;
     if(!result.ok)return toast('Receipt not confirmed',result.msg,'err');
-    closeModal(true);toast(result.duplicate?'Earlier action recognized':'Physical receipt recorded',result.msg,result.duplicate?'warn':'ok');render();
+    if(!completeSubmittedForm(submitted))return;
+    toast(result.duplicate?'Earlier action recognized':'Physical receipt recorded',result.msg,result.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'monday-paper-draw': async d=>{
-    const result=await CARE_REVIEW.command('monday_draw',{patientId:d.patient,id:d.id,week:d.week},CARE_REVIEW.token());
+    const context=SYNC.readContext(),result=await CARE_REVIEW.command('monday_draw',{patientId:d.patient,id:d.id,week:d.week},CARE_REVIEW.token());
+    if(!SYNC.sameReadContext(context))return;
     if(!result.ok)return toast('Order not confirmed',result.msg,'err');
-    toast(result.duplicate?'Earlier action recognized':'Area order drawn',result.duplicate?result.msg:'The secretary can now guide each presentation.',result.duplicate?'warn':'ok');render();
+    toast(result.duplicate?'Earlier action recognized':'Area order drawn',result.duplicate?result.msg:'The secretary can now guide each presentation.',result.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'monday-paper-advance': async d=>{
-    const result=await CARE_REVIEW.command('monday_advance',{patientId:d.patient,id:d.id,week:d.week,version:Number(d.version)},CARE_REVIEW.token());
+    const context=SYNC.readContext(),result=await CARE_REVIEW.command('monday_advance',{patientId:d.patient,id:d.id,week:d.week,version:Number(d.version)},CARE_REVIEW.token());
+    if(!SYNC.sameReadContext(context))return;
     if(!result.ok)return toast('Advance not confirmed',result.msg,'err');
-    toast(result.duplicate?'Earlier action recognized':'Presentation recorded',result.duplicate?result.msg:'The next assessment is now current, if any.',result.duplicate?'warn':'ok');render();
+    toast(result.duplicate?'Earlier action recognized':'Presentation recorded',result.duplicate?result.msg:'The next assessment is now current, if any.',result.duplicate?'warn':'ok');redrawAfterStaffCommand();
   },
   'monday-note-save': () => {
     const f = document.querySelector('#mondayNoteForm');
@@ -828,14 +842,16 @@ Object.assign(ACTIONS, {
 
   'monday-minutes-save': async () => {
     const f=document.querySelector('#mondayMinutesForm');
-    if(!f||f.dataset?.saving||f.reportValidity&&!f.reportValidity())return;
-    const fd=new FormData(f),payload={countyId:String(fd.get('countyId')),week:String(fd.get('week')),version:Number(fd.get('version'))};
+    if(!f||f.dataset?.saving||!canSubmitUnconfirmedForm(f)||f.reportValidity&&!f.reportValidity())return;
+    const fd=new FormData(f),submitted=captureSubmittedForm(f),payload={countyId:String(fd.get('countyId')),week:String(fd.get('week')),version:Number(fd.get('version'))};
     for(const key of ['secretaryName','attendanceSummary','keyResolutions','customNotes'])payload[key]=String(fd.get(key)||'');
     if(f.dataset)f.dataset.saving='true';
     const r=await CARE_REVIEW.command('monday_minutes',payload,String(fd.get('requestId')),'devotion');
     if(f.dataset)delete f.dataset.saving;
+    if(!submittedFormSameSession(submitted))return;
     if(!r.ok)return toast('Minutes not confirmed',r.msg,'err');
-    toast(r.duplicate?'Earlier action recognized':'Provisional minutes saved',r.msg,r.duplicate?'warn':'ok');render();
+    if(!completeSubmittedForm(submitted))return;
+    toast(r.duplicate?'Earlier action recognized':'Provisional minutes saved',r.msg,r.duplicate?'warn':'ok');redrawAfterStaffCommand(f);
   },
 
   'monday-minutes-word': (d={}) => {

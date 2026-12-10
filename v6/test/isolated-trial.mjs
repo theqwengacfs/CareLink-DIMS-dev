@@ -146,15 +146,17 @@ r=await workflow(referralAdmin.b,referralAdmin.t,'desk.authorize',{id:deskId,fac
 r=await referralCcc.b.call('workspace-flows/patients?q='+encodeURIComponent(testPatient.id),{token:referralCcc.t});
 assert.equal(r.status,200,JSON.stringify(r.body));assert.ok(r.body.patients.some(p=>p.id===testPatient.id));
 const referralPayload={patientId:testPatient.id,facilityId:facility.id,notes:'Synthetic referral'};
-const cancel=await referralCcc.b.call('workspace-flows/cancel',{method:'POST',token:referralCcc.t,body:{requestId:'synthetic-cancel-001'}});
-assert.deepEqual(cancel.body,{ok:true,requestId:'synthetic-cancel-001',outcome:'cancelled',command:'referral.cancelled'});
-assert.equal((await workflow(referralCcc.b,referralCcc.t,'referral.submit',referralPayload,'synthetic-cancel-001')).body.code,'request_id_reused');
-loseCasResponse=true;
-let lostCancel=await referralCcc.b.call('workspace-flows/cancel',{method:'POST',token:referralCcc.t,body:{requestId:'synthetic-cancel-002'}});assert.equal(lostCancel.status,503);
-let cancelledReceipt=await referralCcc.b.call('workspace-flows/receipt?requestId=synthetic-cancel-002',{token:referralCcc.t});
-assert.equal(cancelledReceipt.body.command,'referral.cancelled');
-lostCancel=await referralCcc.b.call('workspace-flows/cancel',{method:'POST',token:referralCcc.t,body:{requestId:'synthetic-cancel-002'}});assert.equal(lostCancel.body.outcome,'cancelled');
-assert.equal((await workflow(referralCcc.b,referralCcc.t,'referral.submit',referralPayload,'synthetic-cancel-002')).body.code,'request_id_reused');
+// Cancellation is no longer a tombstone: an absent receipt after restore does
+// not establish that an earlier action was never applied. Repeated attempts
+// must fail without modifying the isolated trial state or inventing a receipt.
+const beforeCancel=kv.get('carelink_trial_cloud_v1');
+for(let i=0;i<2;i++){
+ const cancelled=await referralCcc.b.call('workspace-flows/cancel',{method:'POST',token:referralCcc.t,body:{requestId:'synthetic-cancel-001'}});
+ assert.equal(cancelled.status,409);assert.equal(cancelled.body.code,'workflow_cancellation_requires_review');
+ assert.equal(kv.get('carelink_trial_cloud_v1'),beforeCancel,'cancellation does not rewrite the trial ledger');
+}
+const cancelledReceipt=await referralCcc.b.call('workspace-flows/receipt?requestId=synthetic-cancel-001',{token:referralCcc.t});
+assert.deepEqual(cancelledReceipt.body,{ok:true,found:false});
 loseCasResponse=true;
 r=await workflow(referralCcc.b,referralCcc.t,'referral.submit',referralPayload,'synthetic-referral-001');assert.equal(r.status,503);
 let receipt=await referralCcc.b.call('workspace-flows/receipt?requestId=synthetic-referral-001',{token:referralCcc.t});

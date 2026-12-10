@@ -25,61 +25,71 @@ const REFERRAL_RECOVERY = (()=>{
     return {
       get:account=>transact('readonly',(s,done)=>{const r=s.get(account);r.onsuccess=()=>done(r.result||null);}),
       add:row=>transact('readwrite',(s,done)=>{const r=s.add(row);r.onsuccess=()=>done(true);}),
-      remove:row=>transact('readwrite',(s,done)=>{const r=s.get(row.account);r.onsuccess=()=>{if(r.result?.requestId===row.requestId){s.delete(row.account);done(true);}else done(false);};})
+      remove:row=>transact('readwrite',(s,done)=>{const r=s.get(row.account);r.onsuccess=()=>{
+        // Do not remove a different marker installed while confirmation was in flight.
+        if(r.result && JSON.stringify(r.result)===JSON.stringify(row)){s.delete(row.account);done(true);}else done(false);
+      };})
     };
   }
   const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-  function create({store,crypto,account,sameSession,post,receipt,cancel}){
+  function create({store,crypto,account,sameSession,post,receipt}){
     async function fingerprint(id,command,payload){
       if(!crypto?.subtle || typeof TextEncoder!=='function')throw Error('Secure recovery is unavailable.');
       const bytes=new TextEncoder().encode(JSON.stringify([id,command,payload]));
       return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
     }
     async function pending(){return store.get(account);}
+    const validRow=row=>Boolean(row && row.account===account && typeof row.requestId==='string' &&
+      /^[A-Za-z0-9_-]{12,100}$/.test(row.requestId) && typeof row.command==='string' && row.command &&
+      typeof row.fingerprint==='string' && /^[a-f0-9]{64}$/.test(row.fingerprint));
     async function send(command,payload){
       if(!sameSession())return {ok:false,code:'session_changed'};
       const snapshot=JSON.parse(JSON.stringify(payload));
-      let row=await pending();
+      let row=await pending(),created=false;
       if(!row){
         if(!crypto || typeof crypto.getRandomValues!=='function')throw Error('Secure recovery is unavailable.');
         const requestId=hex(crypto.getRandomValues(new Uint8Array(24)));
-        row={account,requestId,command,fingerprint:await fingerprint(requestId,command,snapshot)};
+        // The marker denotes an attempted/possibly attempted request even if
+        // the page closes before transmission. A later page must never guess.
+        row={account,requestId,command,fingerprint:await fingerprint(requestId,command,snapshot),version:'referral-recovery-v2'};
         if(!sameSession())return {ok:false,code:'session_changed'};
-        // IndexedDB add, not put: competing tabs cannot overwrite a pending ID.
-        try{await store.add(row);}catch(_e){row=await pending();if(!row)throw Error('The recovery marker could not be saved; nothing was sent.');}
+        // IndexedDB add commits atomically; only the winner may issue the POST.
+        try{await store.add(row);created=true;}catch(_e){row=await pending();if(!row)throw Error('The recovery marker could not be saved; nothing was sent.');}
       }
+      if(!validRow(row))return {ok:false,code:'marker_invalid'};
       if(row.command!==command||row.fingerprint!==await fingerprint(row.requestId,command,snapshot))return {ok:false,code:'different_action'};
       if(!sameSession())return {ok:false,code:'session_changed'};
+      // A missing receipt can also mean a restored or rolled-back server. Even
+      // re-entering identical details does not authorize a second execution.
+      if(!created)return {ok:false,code:'unconfirmed'};
       let response;try{response=await post({command,payload:snapshot,requestId:row.requestId});}catch(_e){return {ok:false,code:'unconfirmed'};}
       if(!sameSession())return {ok:false,code:'session_changed'};
       const b=response?.body;
-      const ack=response?.ok && b?.ok===true && ((b.duplicate===true&&b.refreshRequired===true)||((b.duplicate===undefined||b.duplicate===false)&&typeof b.id==='string'&&b.id.length>0&&Number.isSafeInteger(b.rev)&&b.rev>0));
+      const ack=response?.ok && b?.ok===true && b.requestId===row.requestId &&
+        ((b.duplicate===true&&b.refreshRequired===true)||((b.duplicate===undefined||b.duplicate===false)&&typeof b.id==='string'&&b.id.length>0&&Number.isSafeInteger(b.rev)&&b.rev>0));
       if(!ack)return {ok:false,code:'unconfirmed'};
-      await store.remove(row);
+      if(!await store.remove(row))return {ok:false,code:'marker_changed'};
       return {ok:true,duplicate:b.duplicate===true};
     }
     async function check(){
       if(!sameSession())return {ok:false,code:'session_changed'};
       const row=await pending();if(!row)return {ok:true,found:false,pending:false};
-      let response;try{response=await receipt(row.requestId);}catch(_e){return {ok:false,code:'unconfirmed'};}
+      if(!validRow(row))return {ok:false,code:'marker_invalid'};
+      if(!sameSession())return {ok:false,code:'session_changed'};
+      let response;try{response=await receipt({requestId:row.requestId,command:row.command,fingerprint:row.fingerprint});}catch(_e){return {ok:false,code:'unconfirmed'};}
       if(!sameSession())return {ok:false,code:'session_changed'};
       const b=response?.body;
-      if(!response?.ok||b?.ok!==true||typeof b.found!=='boolean')return {ok:false,code:'unconfirmed'};
+      if(!response?.ok||b?.ok!==true||b.protocol!=='referral-recovery-v2'||b.requestId!==row.requestId||
+        b.command!==row.command||typeof b.found!=='boolean')return {ok:false,code:'unconfirmed'};
       if(!b.found)return {ok:true,found:false,pending:true};
-      if(b.requestId!==row.requestId||![row.command,'referral.cancelled'].includes(b.command))return {ok:false,code:'receipt_mismatch'};
-      await store.remove(row);
-      return {ok:true,found:true,pending:false,cancelled:b.command==='referral.cancelled'};
+      if(b.matches!==true)return {ok:false,code:'receipt_mismatch'};
+      if(!await store.remove(row))return {ok:false,code:'marker_changed'};
+      return {ok:true,found:true,pending:false};
     }
     async function cancelPending(){
       if(!sameSession())return {ok:false,code:'session_changed'};
       const row=await pending();if(!row)return {ok:true,pending:false};
-      let response;try{response=await cancel(row.requestId);}catch(_e){return {ok:false,code:'unconfirmed'};}
-      if(!sameSession())return {ok:false,code:'session_changed'};
-      const b=response?.body;
-      if(!response?.ok||b?.ok!==true||b.requestId!==row.requestId||
-        !((b.outcome==='cancelled'&&b.command==='referral.cancelled')||(b.outcome==='completed'&&b.command===row.command)))
-        return {ok:false,code:'unconfirmed'};
-      await store.remove(row);return {ok:true,outcome:b.outcome,pending:false};
+      return {ok:false,code:'review_required',pending:true};
     }
     return {pending,send,check,cancelPending};
   }

@@ -590,11 +590,16 @@ const WORKSPACE_DRAFTS = {
       out.push({ ...d, source: 'workspace' });
     });
 
-    /* 2. Auto-saved Form Drafts in DB.db.drafts belonging to user */
-    const rawDrafts = db.drafts || {};
+    /* 2. Form drafts may be in a legacy workspace snapshot or in independent
+       per-form device keys. The latter survive a scoped pull/reload. Prefer a
+       readable independent copy when both exist, and list only the owner. */
+    const rawDrafts = Object.assign({}, db.drafts || {});
+    const device = typeof deviceDraftsFor==='function' ? deviceDraftsFor(user) : {ok:false,entries:[]};
+    device.entries.forEach(({key,value})=>{ rawDrafts[key]=value; });
     Object.entries(rawDrafts).forEach(([key, val]) => {
-      if (!val || !key.startsWith(user.id + ':')) return;
-      const formName = val.form || key.split(':').slice(1).join(':');
+      if (typeof draftOwnerMatches!=='function' || !draftOwnerMatches(val,user) || !Array.isArray(val.context) ||
+          typeof val.form!=='string' || draftKeyFromContext(val.ownerId,val.ownerUsername,val.form,val.context)!==key) return;
+      const formName = val.form;
       const kind = /visit/i.test(formName) ? 'visit'
         : /message/i.test(formName) ? 'message'
         : /request|procure|leave/i.test(formName) ? 'request' : 'form';
@@ -608,7 +613,9 @@ const WORKSPACE_DRAFTS = {
         dept: user.departmentId || 'ministry',
         targetView: kind === 'visit' ? 'visits' : kind === 'message' ? 'messages' : kind === 'request' ? 'requests' : 'home',
         targetParams: {},
-        summary: Object.entries(val.values || {}).filter(([k,v]) => v && k !== 'password').slice(0, 3).map(([k,v]) => `${k}: ${String(v).slice(0,32)}`).join(' · ') || 'Held locally until submitted.',
+        /* A previously authorized draft may refer to a record outside the
+           user's current scope. Do not display its contents in this list. */
+        summary: 'Held locally; reopen the original form and check whether it was submitted.',
         updatedAt: val.at || todayISO(),
         status: 'draft',
         source: 'form'
@@ -675,9 +682,13 @@ const WORKSPACE_DRAFTS = {
       form:    { label: 'Saved Form', tone: 'b-info', icon: 'edit' }
     }[k] || { label: 'Draft Item', tone: 'b-neutral', icon: 'edit' });
 
+    const deviceStatus=typeof deviceDraftsFor==='function' ? deviceDraftsFor(user) : {ok:false};
+    const legacyWorkspace=Object.values(DB.db?.drafts||{}).some(d=>d && !d.ownerBinding);
     return pageHead('Unified Workspace Drafts',
       'Review held messages, visit notes, requests and reports. Visit, request and report drafts are not submissions: use the appropriate workflow and retain the draft until you have confirmed the result.',
       `<button class="btn btn-sm btn-primary" data-act="draft-new-modal">${ic('plus',15)} New Workspace Draft</button>`)
+    + (deviceStatus.ok ? '' : `<div class="alert warn" role="status"><div><b>Device drafts could not all be checked</b><span class="small">This list may be incomplete. Keep browser data and restore storage access before relying on it.</span></div></div>`)
+    + (deviceStatus.legacyHeld || legacyWorkspace ? `<div class="alert warn" role="status"><div><b>Older draft copies are retained</b><span class="small">Their account ownership cannot be verified from the old format, so they are not listed or restored. Preserve browser data and arrange authorised review.</span></div></div>` : '')
     + `<div class="grid g4" style="margin-bottom:14px">
         ${kpi('Total Open Drafts', num(items.length), 'Across your authorised workspace', items.length?'info':'ok', 'edit')}
         ${kpi('Draft Messages', num(byKind('message')), 'Team, area & global chat notes', 'info', 'send')}
@@ -737,14 +748,21 @@ if (typeof ACTIONS !== 'undefined') {
       const id = String(d.id || '');
       if (!AUTH.user) return;
       if (id.startsWith('formdraft:')) {
-        const rawKey = id.slice(10);
-        if (!rawKey.startsWith(AUTH.user.id + ':') || !DB.db.drafts || !DB.db.drafts[rawKey]) return;
-        delete DB.db.drafts[rawKey];
-      } else {
-        const item = (DB.db.workspaceDrafts || []).find(x => x.id === id);
-        if (!item || item.ownerId !== AUTH.user.id || item.status !== 'draft') return;
-        item.status = 'discarded';
+        const item=WORKSPACE_DRAFTS.itemsFor(AUTH.user).find(x=>x.id===id && x.source==='form');
+        if(!item || typeof discardDraftByKey!=='function') return;
+        const expected=Store.peek(DRAFT_STORAGE_PREFIX+sha256Hex(item.rawKey));
+        if(!expected || expected.ok!==true) return toast('Draft not discarded','The device copy cannot be checked; retain browser data and retry.','warn');
+        const expectedWorkspace=JSON.stringify((DB.db.drafts && DB.db.drafts[item.rawKey])||null);
+        confirmDialog('Discard this device draft?',
+          'This removes the checked device copy. It may be out of date or already submitted; other copies cannot be ruled out.',()=>{
+            if(!discardDraftByKey(item.rawKey,expected.value,expectedWorkspace)) return toast('Draft not discarded','The copy changed or its removal could not be confirmed; retain browser data and retry.','warn');
+            toast('Device draft removed','The checked device copy was removed; other copies are not ruled out.','warn'); render();
+          },'Discard draft',true);
+        return;
       }
+      const item = (DB.db.workspaceDrafts || []).find(x => x.id === id);
+      if (!item || item.ownerId !== AUTH.user.id || item.status !== 'draft') return;
+      item.status = 'discarded';
       DB.save();
       toast('Draft discarded', 'Removed from your active Workspace Drafts.', 'info');
       render();
