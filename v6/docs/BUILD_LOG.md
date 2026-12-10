@@ -26,6 +26,11 @@ distinct hostnames in play for one application. `vercel.json` now denies a
 preview deployment for every branch (`deploymentEnabled['*'] = false`), so a
 branch push no longer mints a shareable link.
 
+Config stops *new* links. It does not silence the ones already answering, so
+eight existing preview deployments were deleted live — every `-git-arena-*`
+branch alias and its immutable URL. The only remaining hostnames belong to
+production.
+
 **I had this wrong once, in the same turn.** My first attempt set
 `deploymentEnabled: false` at the top level — which disables *all* git
 deployments including production, killing the one link this system needs. Caught
