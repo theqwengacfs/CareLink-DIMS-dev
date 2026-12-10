@@ -570,32 +570,36 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     assert.equal(anonLookup.status, 401, 'the lookup requires a session');
   }
 
-  /* A document row is created by an uploader. The client gates the upload on
-     `media.upload`, but the generic endpoint let any signed-in role forge a
-     document row - including one marked approved - for any patient in its own
-     scope. */
+  /* Preserve existing document references but pause every generic document
+     mutation. The hosted service has no approved document-byte store,
+     document-level authorisation, malware scanning or publication workflow, so
+     even an uploader cannot forge metadata that resembles an uploaded file or
+     a publication decision. The same refusal before a scope check also avoids
+     turning the route into a patient-scope oracle. */
   {
-    const docPatch = (id) => [{ c: 'documents', id, set: { id, patientId: 'long', countyId: 'kisumu', title: `SYNTH-${id}` } }];
-    const upload = await fixture.call('state', {
-      method: 'PUT', token: fixture.tokens[caregiver], body: { patches: docPatch('synthetic-doc-upload') },
-    });
-    assert.deepEqual(reasons(upload), [], 'a field role holding media.upload can attach a document in scope');
-
-    for (const [user, label] of [[countyAdmin, 'a county administrator'], ['synthetic-director.localtest', 'a director']]) {
+    const docPatch = (id, patientId = 'long') => [{ c: 'documents', id,
+      set: { id, patientId, countyId: patientId === 'homa' ? 'homabay' : 'kisumu', title: `SYNTH-${id}`, publication: 'approved' } }];
+    for (const [user, label] of [[caregiver, 'a field uploader'], [countyAdmin, 'a county administrator'], ['synthetic-director.localtest', 'a director']]) {
       const attempt = await fixture.call('state', {
         method: 'PUT', token: fixture.tokens[user], body: { patches: docPatch(`synthetic-doc-${user.replace(/\W/g, '-')}`) },
       });
-      assert.ok(reasons(attempt).includes('collection_authority_required'),
-        `${label} cannot create a document row without the upload capability`);
+      assert.ok(reasons(attempt).includes('document_workflow_paused'),
+        `${label} cannot create a document row while document storage is paused`);
     }
 
-    /* Scope still applies to the role that may upload. */
     const outOfScope = await fixture.call('state', {
-      method: 'PUT', token: fixture.tokens[caregiver],
-      body: { patches: [{ c: 'documents', id: 'synthetic-doc-far', set: { id: 'synthetic-doc-far', patientId: 'homa', countyId: 'homabay', title: 'SYNTH-DOC-FAR' } }] },
+      method: 'PUT', token: fixture.tokens[caregiver], body: { patches: docPatch('synthetic-doc-far', 'homa') },
     });
-    assert.ok(reasons(outOfScope).includes('clinical_scope_denied'),
-      'an uploader still cannot attach a document to a patient outside its scope');
+    assert.ok(reasons(outOfScope).includes('document_workflow_paused'),
+      'the paused path refuses before revealing whether the patient is in scope');
+
+    for (const [method, suffix] of [['GET', ''], ['POST', '']]) {
+      const files = await fixture.call(`files${suffix}`, { method, token: fixture.tokens[caregiver], body: {} });
+      assert.equal(files.status, 503, `hosted file ${method} is explicitly unavailable rather than a retryable legacy route`);
+      assert.equal(files.body.code, 'document_storage_unavailable');
+      assert.doesNotMatch(JSON.stringify(files.body), /SYNTH-|fileId|patientId/i,
+        'the unavailable file route does not reveal document metadata');
+    }
   }
 
   /* A notice is addressed *to* people. Following the publish capability for
@@ -784,15 +788,18 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   const delOpId = 'op-synthetic-delete-0001';
   const recreateOpId = 'op-synthetic-recreate-01';
   const laterDeleteOpId = 'op-synthetic-delete-0002';
-  const deleteRow = { c: 'documents', id: 'synthetic-delete-doc', del: true };
+  /* Use an ordinary scoped concern row rather than a document: Item 3 now
+     deliberately pauses document mutations, while this block tests generic
+     receipt/tombstone behaviour independent of the document workflow. */
+  const deleteRow = { c: 'concerns', id: 'synthetic-delete-concern', del: true };
   const createRow = (title) => ({
-    c: 'documents', id: 'synthetic-delete-doc',
-    set: { id: 'synthetic-delete-doc', patientId: 'long', title },
+    c: 'concerns', id: 'synthetic-delete-concern',
+    set: { id: 'synthetic-delete-concern', patientId: 'long', countyId: 'kisumu', title },
   });
   const receiptWrite = (opId, patches) => fixture.call('state', {
     method: 'PUT', token: fixture.tokens[caregiver], body: { patches, opId },
   });
-  const rowOf = () => (fixture.state().db.documents || []).find((r) => r && r.id === 'synthetic-delete-doc');
+  const rowOf = () => (fixture.state().db.concerns || []).find((r) => r && r.id === 'synthetic-delete-concern');
   const tombstones = () => fixture.state().db.stateDeleteTombstones || [];
   /* Simulate a legacy/rollback snapshot where this old receipt is absent. Keep
      enough free slots for the stale retry, real second delete and forge test;
@@ -830,7 +837,7 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   const realSecondDelete = await receiptWrite(laterDeleteOpId, [deleteRow]);
   assert.deepEqual(reasons(realSecondDelete), [], 'a new delete of the same row is a new instruction, not a replay');
   assert.equal(rowOf(), undefined, 'the new delete applies');
-  assert.equal(tombstones().find((entry) => entry.id === 'synthetic-delete-doc').op, laterDeleteOpId,
+  assert.equal(tombstones().find((entry) => entry.id === 'synthetic-delete-concern').op, laterDeleteOpId,
     'the record keeps only the newest destructive operation');
 
   /* The bookkeeping names another account's operation, so it is server-only. */
@@ -839,7 +846,7 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'the deletion ledger is withheld from snapshots');
   assert.ok(!JSON.stringify(snapshot.body).includes(laterDeleteOpId),
     'a deletion identifier is not disclosed to clients');
-  const paged = await fixture.call('state/collection?name=documents', { method: 'GET', token: fixture.tokens[caregiver] });
+  const paged = await fixture.call('state/collection?name=concerns', { method: 'GET', token: fixture.tokens[caregiver] });
   assert.ok(!JSON.stringify(paged.body).includes('stateDeleteTombstones'),
     'the deletion ledger is withheld from paged reads');
   const forgeTombstone = await receiptWrite('op-synthetic-forge-00001', [
@@ -853,27 +860,27 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
      exact stale-delete risk this guard exists to contain. Unlike a receipt,
      replacing the tombstone for the same record needs no new retained slot. */
   const tombstonesBeforeCapacity = structuredClone(fixture.state().db.stateDeleteTombstones || []);
-  const documentsBeforeCapacity = structuredClone(fixture.state().db.documents || []);
+  const concernsBeforeCapacity = structuredClone(fixture.state().db.concerns || []);
   const fullTombstoneId = (i) => `synthetic-full-tombstone-${String(i).padStart(4, '0')}`;
   const capacityTarget = 'synthetic-tombstone-capacity-target';
   const replacementTarget = fullTombstoneId(0);
   fixture.change((state) => {
     state.db.stateWriteReceipts = []; // model an older/recovery state with receipts already absent
     state.db.stateDeleteTombstones = Array.from({ length: 5000 }, (_, i) => ({
-      c: 'documents', id: fullTombstoneId(i),
+      c: 'concerns', id: fullTombstoneId(i),
       op: `op-synthetic-full-tombstone-${String(i).padStart(4, '0')}`,
       actor: 'synthetic-actor', at: '2026-01-01T00:00:00.000Z',
     }));
-    state.db.documents = [...documentsBeforeCapacity,
+    state.db.concerns = [...concernsBeforeCapacity,
       { id: capacityTarget, patientId: 'long', countyId: 'kisumu', title: 'SYNTHETIC-TOMBSTONE-CAPACITY-TARGET' },
       { id: replacementTarget, patientId: 'long', countyId: 'kisumu', title: 'SYNTHETIC-TOMBSTONE-REPLACEMENT-TARGET' },
     ];
   });
   const tombstoneCapacityState = JSON.stringify(fixture.state());
   const blockedAtTombstoneCapacity = await receiptWrite('op-synthetic-tombstone-capacity-01', [
-    { c: 'documents', id: 'synthetic-tombstone-capacity-first',
+    { c: 'concerns', id: 'synthetic-tombstone-capacity-first',
       set: { id: 'synthetic-tombstone-capacity-first', patientId: 'long', countyId: 'kisumu', title: 'SYNTHETIC-TOMBSTONE-UNAPPLIED' } },
-    { c: 'documents', id: capacityTarget, del: true },
+    { c: 'concerns', id: capacityTarget, del: true },
   ]);
   assert.equal(blockedAtTombstoneCapacity.status, 503,
     'a new delete tombstone pauses when retained delete protection is full');
@@ -884,7 +891,7 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
     'the refusal does not echo attempted record contents');
 
   const replacementAtCapacity = await receiptWrite('op-synthetic-tombstone-replace-01', [
-    { c: 'documents', id: replacementTarget, del: true },
+    { c: 'concerns', id: replacementTarget, del: true },
   ]);
   assert.deepEqual(reasons(replacementAtCapacity), [],
     'a new delete for a record with an existing tombstone replaces it without needing another slot');
@@ -897,7 +904,7 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
   fixture.change((state) => {
     state.db.stateWriteReceipts = receiptBeforeLegacySimulation;
     state.db.stateDeleteTombstones = tombstonesBeforeCapacity;
-    state.db.documents = documentsBeforeCapacity;
+    state.db.concerns = concernsBeforeCapacity;
   });
 }
 

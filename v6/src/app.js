@@ -2384,7 +2384,9 @@ function clinicalActions(){ return {
     DB.save(); closeModal(true); toast('Request submitted','Awaiting clinical review by the Medical Case Manager.','ok'); go('requests');
   },
   'open-request':(d)=>openRequestModal(d.id),
-  'upload-doc':(d)=>openUploadModal(d.patient),
+  /* Existing document metadata remains visible in its scoped record, but no
+     browser action may send more bytes to the unauthorised legacy file route. */
+  'upload-doc':()=>toast('Document transfer paused',FILEVAULT.unavailableMessage,'warn'),
   'new-pdca':(d)=>ACTIONS['care-review-new'](d),
   'submit-newpdca':()=>toast('Use the editable template','Legacy note-only reports cannot be submitted as reviewed PDCAs.','warn'),
   'discharge-review':()=>{
@@ -2615,7 +2617,7 @@ function mediaActions(){ return {
       <div class="grid g2">
         <div><div class="label">Asset</div>
           <div style="height:150px;border-radius:12px;background:repeating-linear-gradient(45deg,#F4F6F9,#F4F6F9 10px,#EDF0F4 10px,#EDF0F4 20px);display:grid;place-items:center;color:var(--muted-2)">${ic('image',34)}</div>
-          <div class="xs muted" style="margin-top:6px">Preview placeholder - the encrypted original is held in local storage.</div></div>
+          <div class="xs muted" style="margin-top:6px">No original file is opened or previewed here. This is retained metadata only; secure document storage and publication review are unavailable.</div></div>
         <div><dl class="dl">
           <dt>Patient</dt><dd>${esc(p?.name||'-')}</dd>
           <dt>Classification</dt><dd>${esc(titleCase(doc.classification))}</dd>
@@ -2625,26 +2627,14 @@ function mediaActions(){ return {
         </dl></div>
       </div>
       <div class="divider"></div>
-      ${gate.ok?alertBox('ok','Publication permitted','Consent covers public storytelling, the consent form has been verified, and approval will be recorded against your account.'):alertBox('crit','Publication blocked',esc(gate.reason))}
+      ${gate.ok?alertBox('warn','Publication workflow paused','Consent metadata may be complete, but this installation has no approved secure document store, document-level authorization, scanning or publication receipt. No publication decision can be recorded here.'):alertBox('crit','Publication blocked',esc(gate.reason))}
       ${p?`<div class="xs muted" style="margin-top:8px">Purposes on record: ${GOV.PURPOSES.map(x=>`<span class="consent-purpose ${GOV.purposesOf(p)[x.id]?'on':'off'}">${esc(x.l)}</span>`).join(' ')}</div>`:''}
       ${p?`<div class="row" style="margin-top:12px"><button class="btn btn-sm btn-ghost" data-act="edit-consent" data-id="${p.id}">${ic('shield',14)} Open consent record</button></div>`:''}`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
-        <button class="btn btn-primary" data-act="approve-publish" data-id="${doc.id}" ${gate.ok?'':'disabled'}>Approve publication</button>`});
+        <button class="btn btn-primary" disabled>Publication workflow paused</button>`});
   },
-  'approve-publish':(d)=>{
-    const doc=DB.db.documents.find(x=>x.id===d.id);
-    const gate=GOV.canPublish(doc);
-    if(!gate.ok){ toast('Publication blocked',gate.reason,'err'); return; }
-    doc.publication='approved'; doc.publishedBy=AUTH.user.id; doc.publishedAt=todayISO();
-    AUDIT.append({actor:AUTH.user.id,action:'media.published',entity:'document',entityId:doc.id,detail:titleCase(doc.kind)+' approved for publication'});
-    DB.save(); closeModal(); toast('Publication approved','Consent and ethics checks recorded.','ok'); render();
-  },
-  'reject-publish':(d)=>{
-    const doc=DB.db.documents.find(x=>x.id===d.id);
-    doc.publication='rejected';
-    AUDIT.append({actor:AUTH.user.id,action:'media.declined',entity:'document',entityId:doc.id,detail:'Publication declined'});
-    DB.save(); toast('Publication declined','','warn'); render();
-  },
+  'approve-publish':()=>toast('Publication workflow paused','No publication decision was recorded. Secure document storage, document-level authorization, scanning and an approved publication process are required first.','warn'),
+  'reject-publish':()=>toast('Publication workflow paused','No publication decision was recorded. Preserve the existing document reference for an authorized review process.','warn'),
   'view-doc':(d)=>{
     const doc=repo.documents(AUTH.user).find(x=>x.id===d.id);
     if(!doc) return toast('Not available','This document is not available in your current scope.','err');
