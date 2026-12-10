@@ -83,7 +83,7 @@ const ASSESSMENT_BUNDLE = (() => {
         'scan an upload for malware — no scanning service is configured',
         'guarantee an underlying file still exists — the index records what was present when it was built, nothing more',
         'restore a document from this bundle — it holds references, not copies',
-        'serve a signed PDF into a shared deliberation — the PDF is produced and read through the form module on the reader\'s own authority'
+        'serve a signed PDF into a shared deliberation on anyone else\'s behalf — the printable document is produced in this page, under the reader\'s own authority, and is never attached to the bundle, mailed or stored'
       ],
       statement: 'This bundle is an index of evidence the workspace already holds. It is not a backup, not a vault and not a store of copies.'
     };
@@ -208,6 +208,42 @@ const ASSESSMENT_BUNDLE = (() => {
     };
   }
 
+  /* --- printing the signed form (B3) ------------------------------------- */
+
+  /* The prompt asks for the signed physical form "as a clean PDF". Before this,
+     the bundle could say the form was present and hand the reader nothing they
+     could print or file.
+
+     The fix reuses the form module's printable document rather than growing a
+     second renderer: a second renderer would be a second place for the ink, the
+     provenance and the reproduction note to drift out of step. What it must NOT
+     do is let a patient id stand in for authority. `build()` is already scoped,
+     but this re-checks through FORMSX.printable on the record it actually found,
+     so the printable route can never be a way around the record page's own
+     refusal.
+
+     It prints nothing itself — it returns the record and the reason, and the
+     caller decides. A module that printed would be a module that could print for
+     the wrong reader. */
+  function printableForm(user, patientId) {
+    const db = DB.db;
+    const p = (typeof repo !== 'undefined' && repo.patient) ? repo.patient(user, patientId) : null;
+    if (!p) return { ok: false, reason: 'That patient is outside your scope, or does not exist.', rec: null };
+    const forms = (db.formRecords || []).filter(r => r && r.patientId === p.id);
+    if (!forms.length) return { ok: false, reason: 'No assessment form is recorded against this patient, so there is nothing to print.', rec: null };
+    /* Newest first: a re-signed or corrected form is the live one. */
+    const sorted = forms.slice().sort((a, b) => String(b.submittedAt || b.createdAt || '').localeCompare(String(a.submittedAt || a.createdAt || '')));
+    const rec = sorted[0];
+    /* The authority check, through the one function that owns it. */
+    const gate = (typeof FORMSX !== 'undefined' && FORMSX.printable) ? FORMSX.printable(user, rec) : { ok: false, reason: 'Form printing is unavailable on this client.' };
+    if (!gate.ok) return { ok: false, reason: gate.reason, rec: null };
+    const ink = (typeof SIGNATURE_GATE !== 'undefined' && SIGNATURE_GATE.state) ? SIGNATURE_GATE.state(db, rec.id) : { id: 'unknown' };
+    /* `signed` is the only state that may be described as signed. A draft stays
+       printable — a person may need the paper — but the caller is told the truth
+       about what is on it. */
+    return { ok: true, rec, reason: '', ink: ink.id, signed: ink.id === 'signed', otherForms: forms.length - 1 };
+  }
+
   /* --- presentation ------------------------------------------------------ */
   function panel(user, patientId) {
     const b = build(user, patientId);
@@ -250,11 +286,24 @@ const ASSESSMENT_BUNDLE = (() => {
         </div>
         <p class="xs muted" style="margin-top:6px">The second column is not a disclaimer added for caution. Private object storage and malware scanning are not configured on this installation, so a bundle that claimed to provide them would be describing a different system.</p>`;
 
+    /* The printable form. Offered only when there is a form to print, and
+       labelled with what the gate actually says about it — a reader is never
+       invited to print "the signed form" when the record is a draft. */
+    const printable = printableForm(user, patientId);
+    const printAction = printable.ok
+      ? `<button class="btn btn-sm btn-primary" data-act="print-form" data-id="${esc(printable.rec.id)}">${ic('download', 15)} ${printable.signed ? 'Print the signed form' : 'Print the form (not signed)'}</button>`
+      : '';
+    const printNote = printable.ok
+      ? (printable.signed
+          ? `<span class="xs muted">A finished document, not a working draft.</span>`
+          : `<span class="xs" style="color:#92400e">This record is <b>not signed</b>. It can be printed, but it is a draft and is not deliberated.</span>`)
+      : `<span class="xs muted">${esc(printable.reason)}</span>`;
+
     return card(`Assessment evidence bundle — ${esc(b.patientName)} (${esc(b.patientCode)})`, body, {
       sub: 'The evidence a deliberation needs, gathered by reference — not a copy, and not a backup',
-      actions: `<span class="xs muted mono">built ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>`
+      actions: `${printAction}${printAction ? printNote : ''}<span class="xs muted mono">built ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>`
     });
   }
 
-  return { SECTIONS, custody, build, panel, hashOf };
+  return { SECTIONS, custody, build, panel, printableForm, hashOf };
 })();

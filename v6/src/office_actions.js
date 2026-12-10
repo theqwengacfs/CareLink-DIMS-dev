@@ -142,8 +142,11 @@ const FORMS_ACTIONS = {
     closeModal(true); toast('Returned',r.msg,'warn'); render();
   },
   'print-form':(d)=>{
+    /* Printing requires the same authority as reading the record. Previously
+       this searched the register by id and printed whatever it found. */
     const rec=(DB.db.formRecords||[]).find(r=>r.id===d.id);
-    if(!rec) return;
+    const gate=FORMSX.printable(AUTH.user, rec);
+    if(!gate.ok) return toast('Not printed', gate.reason, 'err');
     printDoc(FORM_KINDS[rec.kind]?.title||'Form', formDoc(rec));
   },
   'do-print':()=>PRINT_CONTROL.open('document'),
