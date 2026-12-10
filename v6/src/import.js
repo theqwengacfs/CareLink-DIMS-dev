@@ -197,6 +197,10 @@ const REFERENCE_MASTER = {
       this.error='Only the Chief System Administrator can import the full reference master.';
       this.phase='ready'; render(); return;
     }
+    if(SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal()){
+      this.error='Pending or unconfirmed browser work prevents this import. Keep the page and browser data; resolve the sync warning before importing.';
+      this.phase='ready'; render(); return;
+    }
     this.phase='uploading'; this.error='';
     if(typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
     render();
@@ -256,6 +260,12 @@ const REFERENCE_MASTER = {
       this.error=msg;
       if(!silent){ toast('Online connection required', msg, 'warn'); render(); }
       return {ok:false, error:msg};
+    }
+    if(SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal()){
+      const msg='Pending or unconfirmed browser work prevents this import. Keep the page and browser data; resolve the sync warning before importing.';
+      this.error=msg;
+      if(!silent){ toast('Import paused',msg,'warn'); render(); }
+      return {ok:false,error:msg};
     }
     this.phase='loading'; this.error='';
     if(typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
@@ -352,7 +362,7 @@ function renderImport(user){
       ${ic('upload',30)}
       <div class="bold" style="margin:6px 0 4px">Choose a file to import</div>
       <div class="small muted">CSV from the master workbook, or <span class="mono">lomamo_master.json</span> produced by the offline engine.</div>
-      <input type="file" id="importFile" accept=".csv,.json,.xlsx" style="display:none">
+      <input type="file" id="importFile" accept=".csv,.json,.xlsx" aria-label="Choose a master data file to import" style="display:none">
       <div class="row" style="justify-content:center;margin-top:14px">
         <span class="btn btn-sm btn-primary" data-act="trigger-file">${ic('file',14)} Select file</span>
         <span class="btn btn-sm btn-ghost" data-act="download-template">${ic('download',14)} CSV template</span>

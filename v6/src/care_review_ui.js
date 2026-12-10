@@ -9,32 +9,116 @@ const CARE_REVIEW = (()=>{
   const button=(act,label,attrs='',primary=false)=>`<button type="button" class="btn btn-sm ${primary?'btn-primary':'btn-ghost'}" data-act="${act}" ${attrs}>${label}</button>`;
   const hidden=(k,v)=>`<input type="hidden" name="${k}" value="${esc(v)}">`;
   const token=()=>`care-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}`;
+  // Open-page containment only: not durable storage, a receipt, or a backup.
+  let pendingDevotion=null,pendingClinical=null;
+  const devotionScope=()=>JSON.stringify([AUTH.user?.id||'',AUTH.user?.username||'',AUTH.user?.roleId||'',AUTH.user?.countyId||'',AUTH.user?.areaIds||[],AUTH.user?.permOverrides||null]);
+  const ownsPending=p=>!!p && !!SYNC.sessionToken && p.token===SYNC.sessionToken && p.session===AUTH.session && p.scope===devotionScope();
+  const ownsPendingDevotion=()=>ownsPending(pendingDevotion);
+  const devotionPending=()=>!!pendingDevotion;
+  const devotionCanRetry=()=>ownsPendingDevotion();
+  const clinicalPending=()=>!!pendingClinical;
+  const clinicalCanRetry=()=>ownsPending(pendingClinical);
+  async function retryClinical(){
+    if(!clinicalCanRetry())return {ok:false,msg:'An earlier clinical action is unconfirmed in another session. Keep this page and browser data and arrange authorized review.'};
+    const saved=JSON.parse(pendingClinical.body);
+    return command(saved.command,saved.payload,saved.requestId);
+  }
+  function clinicalRetryNotice(){
+    if(!clinicalPending())return '';
+    return `<div class="alert warn" role="status">An earlier clinical action is unconfirmed. Keep this page open; do not start another clinical action. ${clinicalCanRetry()?'<button type="button" class="btn btn-xs btn-primary" data-act="care-retry-command">Retry the same action</button>':'Arrange authorized review; the original session is no longer active.'}</div>`;
+  }
+  async function retryDevotion(){
+    if(!ownsPendingDevotion())return {ok:false,msg:'An earlier staff action is unconfirmed in another session. Keep this page and browser data and arrange authorized review.'};
+    const saved=JSON.parse(pendingDevotion.body);
+    return command(saved.command,saved.payload,saved.requestId,'devotion');
+  }
   const sourceFields=()=>`<div class="grid g2">${field('Medical document date','sourceDate','date',{required:true})}${field('Hospital / medical facility','facility','text',{required:true})}</div>${field('New medical document reference / physical file location','reference','text',{required:true,hint:'Cite an actual hospital or medical document. A reference is not a digitally stored scan.'})}`;
   const sourcePayload=d=>({sourceDate:d.get('sourceDate'),facility:d.get('facility'),reference:d.get('reference')});
   const scoped=(user,id)=>(DB.db.patients||[]).find(p=>p.id===id&&W.canSee(user,p))||null;
   const synthetic=()=>!!DB.db?.meta&&(DB.db.meta.demoMode||DB.db.meta.demoSeeded||/synthetic|demonstration/i.test(DB.db.meta.label||''))&&
     (DB.db.patients||[]).every(p=>p.demo===true||p.synthetic===true);
   function localCommand(user,command,payload){
+    if(pendingClinical)return {ok:false,code:'clinical_pending',msg:'An earlier clinical action is unconfirmed. Keep this page and browser data and arrange authorized review.'};
     if(SYNC.sessionToken||!synthetic())return {ok:false,msg:'This clinical decision requires a live, authorized office session. Offline forms do not enrol or authorize sharing.'};
     const r=W.run(DB.db,user,command,payload);
     if(r.ok){W.apply(DB.db,r.patches);AUDIT.append({actor:user.id,action:r.event,entity:'patient',entityId:payload.patientId,detail:'Synthetic preview clinical decision; no live enrolment or transmission.'});DB.save();}
     return r;
   }
-  async function command(name,payload,requestId){
-    if(!SYNC.sessionToken)return localCommand(AUTH.user,name,payload);
+  async function command(name,payload,requestId,kind='clinical'){
+    if(!SYNC.sessionToken && (kind==='devotion'?pendingDevotion:pendingClinical))
+      return {ok:false,code:kind==='devotion'?'devotion_pending':'clinical_pending',msg:'An earlier action is unconfirmed. Keep this page and browser data and arrange authorized review.'};
+    if(!SYNC.sessionToken){
+      if(kind!=='devotion')return localCommand(AUTH.user,name,payload);
+      if(!synthetic())return {ok:false,msg:'This staff action requires a live authorized session.'};
+      const result=DEVOTION_RULES.run(DB.db,AUTH.user,name,payload);
+      if(result.ok){DEVOTION_RULES.apply(DB.db,result.patches);DB.save();}
+      return result;
+    }
     if(SYNC._clinicalBusy||SYNC._pulling||SYNC._ticking)return {ok:false,msg:'The shared source is updating. Keep this form open and retry in a moment.'};
+    const commandToken=SYNC.sessionToken,commandSession=AUTH.session,
+      commandUserId=String(AUTH.user?.id||''),commandUsername=String(AUTH.user?.username||'');
+    let commandBody=null,commandSignature=null,commandScopeAtSend=null,wasUncertain=false;
+    const sameSession=()=>Boolean(commandToken && SYNC.sessionToken===commandToken && AUTH.user &&
+      String(AUTH.user.id||'')===commandUserId && String(AUTH.user.username||'')===commandUsername && AUTH.session===commandSession &&
+      devotionScope()===commandScopeAtSend);
+    try{
+      commandSignature=JSON.stringify({command:name,payload});
+      const snapshot=JSON.parse(commandSignature);
+      if(!snapshot || !snapshot.payload || typeof snapshot.payload!=='object' || Array.isArray(snapshot.payload))throw new Error('invalid payload');
+      commandScopeAtSend=devotionScope();
+      const pending=kind==='devotion'?pendingDevotion:pendingClinical;
+      if(pending){
+        if(!ownsPending(pending) || pending.signature!==commandSignature)
+          return {ok:false,code:kind==='devotion'?'devotion_pending':'clinical_pending',msg:'An earlier action is unconfirmed. Retry that exact action from the open page or arrange authorized review; do not start another action.'};
+        wasUncertain=true;commandBody=pending.body;
+      }else commandBody=JSON.stringify({...snapshot,requestId:requestId||token()});
+    }catch(_e){return {ok:false,msg:'The action could not be prepared. Nothing was sent.'};}
+    let commandSent=false;
     // Reserve before the first await: two clicks, a manual refresh, or a
     // polling tick must not slip into the preflight-save / command gap.
     SYNC._clinicalBusy=true;
     try{
-      if(SYNC.heldOutbox())return {ok:false,msg:'Work is held in this account’s outbox. Reconnect and confirm it before an office decision; it has not been discarded.'};
+      if(SYNC.unconfirmedOutbox())return {ok:false,msg:'Browser work is unconfirmed or cannot be checked. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
       await SYNC.push({clinicalPreflight:true});
-      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.heldOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Reconnect / resolve it before an office decision; this form is still open.'};
+      if(!sameSession())return {ok:false,code:'session_changed',msg:'The session changed before this action was sent. Review the current session before continuing.'};
+      if(SYNC._inflight||SYNC.kvBlocked()||SYNC.patches().length||SYNC.unconfirmedOutbox())return {ok:false,msg:'Pending work has not been confirmed by the shared source. Keep this form open and browser data intact; contact an authorized administrator before an office decision.'};
       const previousRev=SYNC.rev;
-      const r=await SYNC._json('api/care/command',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({command:name,payload,requestId:requestId||token()})});
-      if(!r?.ok)return {ok:false,msg:r?.body?.error||'The clinical save was not confirmed. Keep the form open and retry with the same values.',code:r?.body?.code};
-      SYNC.applyCommandPatches(r.body.patches||[]);
+      const pending={token:commandToken,session:commandSession,scope:commandScopeAtSend,signature:commandSignature,body:commandBody};
+      if(kind==='devotion'){if(!pendingDevotion)pendingDevotion=pending;}
+      else if(!pendingClinical)pendingClinical=pending;
+      commandSent=true;
+      const r=await SYNC._json(kind==='devotion'?'api/devotions/command':'api/care/command',{method:'POST',headers:{'Content-Type':'application/json'},body:commandBody});
+      if(!sameSession()){
+        SYNC.markTransitionReview();
+        return {ok:false,code:'session_changed',msg:'The session changed while the action was in flight. It may have completed; keep this page and browser data and arrange authorized review.'};
+      }
+      if(!r?.ok){
+        const knownRefusals=kind==='devotion'
+          ? new Set(['devotion_policy_denied','devotion_scope_denied','devotion_assistant_required','devotion_leader_required',
+            'devotion_roster_exists','devotion_conflict','devotion_shared_locked','request_id_required','request_id_conflict'])
+          : new Set(['clinical_policy_denied','clinical_role_required','clinical_scope_denied','clinical_version_conflict','mcm_office_required',
+            'pending_assessment_exists','discharge_authority_required','mcm_required','international_scope_denied','pdca_preparer_required',
+            'scheduled_review_exists','mcm_repreparation_required','caregiver_corrections_required','pdca_review_chain_required',
+            'pdca_mcm_repreparation_required','pdca_authorization_required','pdca_mcm_review_required','monday_secretary_required',
+            'monday_draw_locked','monday_progress_conflict','request_id_required','request_id_conflict']);
+        const definitelyRefused=!wasUncertain && Number.isInteger(r?.status) && r.status>=400 && r.status<500 &&
+          r.status!==408 && r.status!==429 && r.body?.ok===false && knownRefusals.has(r.body.code);
+        if(definitelyRefused){if(kind==='devotion')pendingDevotion=null;else pendingClinical=null;}
+        else return {ok:false,code:kind==='devotion'?'devotion_unconfirmed':'clinical_unconfirmed',msg:'The action may have been saved. Keep this page open and retry the same action; do not start another action. If retry is refused, arrange authorized review.'};
+        return {ok:false,msg:r.body?.error||'The action was refused.',code:r.body?.code};
+      }
+      // A success status alone is not a usable acknowledgement. Validate the
+      // entire patch envelope before mutating any part of the workspace.
+      const ack=r.body,seen=new Set(),forbidden=new Set(['__proto__','constructor','prototype']);
+      const validAck=ack && ack.ok===true && Number.isSafeInteger(ack.rev) && ack.rev>0 && Array.isArray(ack.patches) &&
+        (ack.duplicate===undefined || typeof ack.duplicate==='boolean') &&
+        (!ack.duplicate || ack.refreshRequired===true && ack.patches.length===0) && ack.patches.every(p=>{
+          if(!p || typeof p!=='object' || Array.isArray(p) || typeof p.c!=='string' || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(p.c) || forbidden.has(p.c) ||
+             typeof p.id!=='string' || !p.id || forbidden.has(p.id) || !p.set || typeof p.set!=='object' || Array.isArray(p.set) || p.del)return false;
+          const key=JSON.stringify([p.c,p.id]);if(seen.has(key))return false;seen.add(key);return true;
+        });
+      if(!validAck)return {ok:false,code:'command_response_incomplete',msg:'The action response was incomplete. It may already have been applied; keep this form and browser data and arrange authorized review.'};
+      SYNC.applyCommandPatches(ack.patches);
       // A concurrent client's intervening revisions must still be read. Do
       // not skip the delta range just because our own command returned a rev.
       // A receipt-only replay contains no state. Even a one-revision gap
@@ -42,10 +126,20 @@ const CARE_REVIEW = (()=>{
       if(!r.body.duplicate&&r.body.rev===previousRev+1){SYNC.rev=r.body.rev;DB.db.meta.serverRev=r.body.rev;}
       SYNC.saved=r.body.saved;APPX.dirty=SYNC.patches().length>0;
       if(typeof DB.persistState==='function')DB.persistState();
-      SYNC.state='connected';SYNC.message='Clinical decision confirmed by the shared source';SYNC.bump();
+      SYNC.state='connected';SYNC.message=kind==='devotion'?'Devotion action confirmed by the shared source':'Clinical decision confirmed by the shared source';SYNC.bump();
       if(r.body.duplicate)SYNC.pendingRemote=true;
-      return {ok:true,rec:r.body.rec,duplicate:r.body.duplicate,msg:r.body.duplicate?'This decision was already saved. Refresh the record.':'Clinical record and revision saved.'};
-    }catch(e){return {ok:false,msg:'The online save is unconfirmed. No local approval was created. Keep the form open, reconnect and retry; do not start a second assessment.'};}
+      if(kind==='devotion')pendingDevotion=null;else pendingClinical=null;
+      return {ok:true,rec:r.body.rec,duplicate:r.body.duplicate,msg:r.body.duplicate?'This action was already saved. Refresh the record.':kind==='devotion'?'Devotion record saved.':'Clinical record and revision saved.'};
+    }catch(e){
+      if(!sameSession()){
+        if(commandSent)SYNC.markTransitionReview();
+        return {ok:false,code:'session_changed',msg:commandSent
+          ? 'The session changed while the action was in flight. It may have completed; keep this page and browser data and arrange authorized review.'
+          : 'The session changed before this action was sent. Review the current session before continuing.'};
+      }
+      if(commandSent)return {ok:false,code:kind==='devotion'?'devotion_unconfirmed':'clinical_unconfirmed',msg:'The action may have been saved. Keep this page open and retry the same action; do not start another action. If retry is refused, arrange authorized review.'};
+      return {ok:false,msg:'The action was not sent. Pending browser changes may still be unconfirmed; keep this page open and check the connection.'};
+    }
     finally{SYNC._clinicalBusy=false;}
   }
   function flag(p,at=new Date().toISOString()){
@@ -63,8 +157,17 @@ const CARE_REVIEW = (()=>{
     let cycles=(DB.db.careCycles||[]).filter(c=>c.patientId===p.id);
     if(!cycles.some(c=>c.id===R.cycleId(p))&&R.supported(p))cycles=cycles.concat([{id:R.cycleId(p),startedAt:R.cycleStart(p),
       dischargedAt:R.lastDischarge(p,DB.db),status:p.status==='discharged'?'discharged':'active',legacy:true,snapshot:W.snapshot(p)}]);
+    const allCycles=cycles.slice();
     if(priorOnly&&p.status!=='discharged')cycles=cycles.filter(c=>c.id!==R.cycleId(p));
-    const linked=(name,cycle)=>(DB.db[name]||[]).filter(r=>r.patientId===p.id&&R.recordCycle(r,p,DB.db)===cycle.id);
+    const linked=(name,cycle)=>(DB.db[name]||[]).filter(r=>{
+      if(r.patientId!==p.id)return false;
+      if(r.cycleId)return r.cycleId===cycle.id;
+      const day=R.programDate(r.evaluatedAt||r.date||r.visitDate||r.completedAt||r.uploadedAt||r.createdAt||r.due);
+      if(!day)return false;
+      const matches=allCycles.filter(c=>R.programDate(c.startedAt) && R.programDate(c.startedAt)<=day &&
+        (!c.dischargedAt || (R.programDate(c.dischargedAt) && day<=R.programDate(c.dischargedAt))));
+      return matches.length===1 && matches[0].id===cycle.id;
+    });
     const html=cycles.sort((a,b)=>String(b.startedAt).localeCompare(String(a.startedAt))).map(c=>{
       const s=c.snapshot||{},visits=linked('visits',c),support=linked('support',c).concat(linked('supportIssues',c));
       const reviews=linked('careReviews',c),legacy=linked('pdcas',c);
@@ -83,14 +186,15 @@ const CARE_REVIEW = (()=>{
     const referrals=(DB.db.careReferrals||[]).filter(r=>r.patientId===p.id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
     return card('Support-cycle history & reassessment reports',`${html||'<p class="muted">No previous supported cycle recorded.</p>'}
       ${referrals.map(r=>`<div class="care-referral-row">${flag({...p,status:'active',assessmentKind:r.kind})}<span>${esc(fmtDateTime(r.evaluatedAt))} · ${esc(statusText(r.status))}</span>${button('care-referral-open','Open assessment report',`data-id="${esc(r.id)}"`)}</div>`).join('')}`,
-      {sub:'One patient identity. Every support cycle, prior PDCA, summary and office decision is retained.'});
+      {sub:'Visible history only; records may be unassigned or unavailable in your scope.',
+       actions:SYNC.sessionToken?button('care-cycle-manifest','Open scoped source manifest',`data-patient="${esc(p.id)}"`):''});
   }
   function panel(user,p){
     if(!W.canSee(user,p))return note('The care-review history is restricted to the authorized clinical team.');
     const rows=(DB.db.careReviews||[]).filter(r=>r.patientId===p.id&&r.cycleId===R.cycleId(p)).sort((a,b)=>b.evaluatedAt.localeCompare(a.evaluatedAt));
     const plan=p.carePlan,admissions=(DB.db.programAdmissions||[]).filter(a=>a.patientId===p.id&&a.confirmedBy);
     const sched=PDCAX.schedule(p);
-    return `<div class="alert info"><div><b>Editable PDCA · supplied three-page format</b><p class="small">An on-demand report can be recorded at any evaluation or home visit. Scheduled milestones stay at days ${R.REVIEW_DAYS.join(', ')}. Actual evaluation date and time are separate from the due date. Blank findings are never invented.</p>
+    return clinicalRetryNotice()+`<div class="alert info"><div><b>Editable PDCA · supplied three-page format</b><p class="small">An on-demand report can be recorded at any evaluation or home visit. Scheduled milestones stay at days ${R.REVIEW_DAYS.join(', ')}. Actual evaluation date and time are separate from the due date. Blank findings are never invented.</p>
       <p class="small">Below 120 days: caregiver / ministry-area coordinator prepares; county MCM reviews before scheduling / Beneficiary Archive. All 120+ reports: MCM comments → caregiver re-edit → resubmit → MCM authorization → international sharing. MCM prepares when foundation-supported hospitalization is recorded, including past admissions.</p></div></div>
       <div class="row care-toolbar">${R.supported(p)&&p.status!=='discharged'?button('care-review-new','On-demand evaluation',`data-patient="${esc(p.id)}"`,true):''}${p.status==='discharged'?button('care-assess-return','Assess for support again',`data-id="${esc(p.id)}"`,true):''}
         ${user.roleId==='mcm'?button('care-admission','Confirm supported hospitalization',`data-patient="${esc(p.id)}"`):''}</div>
@@ -120,11 +224,27 @@ const CARE_REVIEW = (()=>{
     const permitted=r?correcting?(r.policyDays>=120?AUTH.user.roleId==='caregiver':['caregiver','coordinator'].includes(AUTH.user.roleId)):W.writer(AUTH.user,p,r,DB.db):W.writer(AUTH.user,p,{dueDay,evaluatedAt:new Date().toISOString()},DB.db);
     if(!permitted)return toast('Required preparer','The caregiver / coordinator prepares non-admission cases. The MCM prepares 120+ reports where foundation-supported hospitalization has occurred. Caregiver corrections are a separate step.','warn');
     const values=r?.fields||initialFields(p);
-    const renderFields=section=>`<fieldset class="care-editor-section"><legend>${esc(section.title)}</legend>${section.fields.map(([key,label,type,required])=>field(label,key,type||'text',{value:values[key]??'',required:!!required,hint:type==='textarea'?'Record documented findings; enter not assessed or not applicable explicitly. Maximum 4,000 characters per field; longer text is refused, never silently shortened.':''})).join('')}</fieldset>`;
+    const policyDays=correcting?Number(r.policyDays):R.reportDays(p,r||{dueDay,evaluatedAt:new Date().toISOString()},DB.db);
+    const normal=policyDays<120;
+    const renderFields=section=>{
+      const visible=section.fields.filter(([key])=>!normal||!R.EXTENSION_FIELDS.includes(key));
+      const kept=section.fields.filter(([key])=>normal&&R.EXTENSION_FIELDS.includes(key)).map(([key])=>hidden(key,values[key]||'')).join('');
+      const title=normal&&section.title==='Justification & discharge'?'Estimated discharge':section.title;
+      return kept+`<fieldset class="care-editor-section"><legend>${esc(title)}</legend>${visible.map(([key,label,type,required])=>field(label,key,type||'text',{value:values[key]??'',required:!!required,hint:type==='textarea'?'Record documented findings; enter not assessed or not applicable explicitly. Maximum 4,000 characters per field; longer text is refused, never silently shortened.':''})).join('')}</fieldset>`;
+    };
     openModal({title:correcting?'Caregiver corrections · PDCA':'Editable PDCA evaluation',sub:p.code+' · '+(r?.dueDay||dueDay?'Scheduled day '+(r?.dueDay||dueDay):'On demand'),wide:true,
       body:`<form id="careEditorForm">${hidden('patientId',p.id)}${hidden('id',r?.id||'')}${hidden('version',r?.version||'')}${hidden('dueDay',r?.dueDay??dueDay??'')}${hidden('requestId',token())}
       <p class="small">Values copied below are recorded source values, not new findings. Check them at this evaluation. Nothing is inferred from a diagnosis, age, prior visit or demonstration default.</p>
+      ${normal?'<p class="small">Normal PDCA: extended-stay justification is not requested. If this draft reaches day 120 before submission, reopen it to complete the extended-stay section. Any previously saved information is retained.</p>':''}
       ${r?.reviewComment?`<div class="alert warn"><div><b>MCM comments</b><p class="care-pre">${esc(r.reviewComment)}</p></div></div>`:''}
+      <details class="care-history-cycle"><summary>Caregiver / ministry-area review prompts</summary>
+        <p class="small">A fixed, local checklist to support your own thinking; it is not trained on MCM records, does not interpret the patient's details, and is not an MCM review or clinical advice. It does not change or save any field. Discuss clinical questions with the MCM.</p>
+        <ul class="small"><li>Have you described the patient's own priorities, circumstances and specific challenges in their own context?</li>
+          <li>For each selected action, what exactly will be done, by whom, when, for how long, and how will progress be checked?</li>
+          <li>If education or counselling is planned, which individual topics and practical follow-up are relevant to this patient?</li>
+          <li>Where relevant, have you specified the details of SHA, nutrition, medication adherence, hygiene, transport, referral, psychosocial or spiritual support, prayers, net or Bible? Include only what is agreed and appropriate.</li>
+          <li>Are any unknowns or evidence gaps clearly identified for the MCM, without guessing or changing the household's account?</li></ul>
+      </details>
       ${correcting?hidden('evaluatedAt',isoInput(r.evaluatedAt))+'<p>Original actual evaluation: '+esc(fmtDateTime(r.evaluatedAt))+'. Corrections retain that evaluation; create an on-demand report for a new evaluation.</p>':field('Actual evaluation date & time','evaluatedAt','datetime-local',{value:isoInput(r?.evaluatedAt),required:true,hint:'Your device timezone; stored as an absolute timestamp. Programme days use Africa/Nairobi. The scheduled due date never changes.'})}
       <div class="care-editor-grid"><div>${renderFields(R.SECTIONS[0])}</div><div>${R.SECTIONS.slice(1).map(renderFields).join('')}</div></div>
       ${correcting?field('Corrections made in response to MCM comments','correctionNote','textarea',{required:true,value:r.correctionNote||''}):''}</form>`,
@@ -140,7 +260,7 @@ const CARE_REVIEW = (()=>{
     const records=(DB.db.careReviews||[]).filter(r=>r.patientId===p.id&&r.cycleId===R.cycleId(p)).sort((a,b)=>b.evaluatedAt.localeCompare(a.evaluatedAt));
     const report=opts.reviewId?records.find(r=>r.id===opts.reviewId):records[0];
     const fields=report?.fields||initialFields(p);
-    const title=mode==='discharge'?'Patient PDCA Discharge Summary Report':'Patient PDCA 120-Day Report';
+    const title=mode==='discharge'?'Patient PDCA Discharge Summary Report':!report?'Patient PDCA — Blank Template':Number(report.policyDays)>=180?'Patient PDCA 180-Day Report':Number(report.policyDays)>=120?'Patient PDCA 120-Day Report':'Patient PDCA Review Report';
     return {careTemplate:true,patientId:p.id,patient_code:p.code||p.id,patient_name:fields.patientName,mode,report_title:title,
       report:report||null,fields,cycleId:R.cycleId(p),status:report?.status||'blank_template',evaluatedAt:report?.evaluatedAt||'',
       programmeDay:report?.programmeDay??'',dueDate:report?.dueDate||'',dueDay:report?.dueDay??null,
@@ -148,27 +268,32 @@ const CARE_REVIEW = (()=>{
       treatments:fields.treatment?[fields.treatment]:[],check_findings:fields.resolvedSymptoms?[fields.resolvedSymptoms]:[],act_actions:fields.nextSteps?[fields.nextSteps]:[],
       dischargeDate:mode==='discharge'?R.date(p.dischargedAt||p.discharge):'',dischargeProtocol:mode==='discharge'?p.dischargeProtocol||{}:null};
   }
-  // Three-page, two-column structure derived from the supplied blank template.
+  // Two balanced spreads retain the supplied template fields and reading order.
   // Text can flow beyond a page when needed; it is never clipped to force fit.
   function pageContent(d){
     const f=d.fields||{},v=k=>f[k]||'Not recorded';
     const block=(title,keys,cls='')=>`<section class="care-template-block ${cls}"><h3>${esc(title)}</h3>${keys.map(k=>`<p class="care-pre"><b>${esc(R.FIELDS.find(([key])=>key===k)?.[1]||k)}:</b><br>${esc(v(k))}</p>`).join('')}</section>`;
     const left=`<h3>PATIENT DATA / CAREGIVER DATA</h3><dl>${R.SECTIONS[0].fields.map(([k,label])=>`<dt>${esc(label)}</dt><dd>${esc(v(k))}</dd>`).join('')}<dt>Actual evaluation date & time</dt><dd>${esc(d.evaluatedAt?fmtDateTime(d.evaluatedAt)+' · '+d.evaluatedAt:'Not recorded')}</dd><dt>Days in program at evaluation</dt><dd>${esc(d.programmeDay??'Not recorded')}</dd><dt>Scheduled due date (not evaluation)</dt><dd>${esc(d.dueDate||'On-demand / no scheduled milestone')}</dd></dl>`;
     const right1=block('Aim (SMART)',['aimDate','aimOutcome','aimFunction'])+block('Diagnosis',['diagnoses'],'cdims-stage-dx')+block('Major symptoms WITH durations',['symptoms'])+block('PLAN (Challenges)',['plan'],'cdims-stage-p')+block('DO — actions, monitoring, additional support',['actions'],'cdims-stage-d');
-    const right2=block('Treatment & indications',['treatment','procedures','educationCounselling'],'cdims-stage-rx')+block('CHECK (Based on DO)',['resolvedSymptoms','newComplaints','adherence','anthropometry','actionStatus'],'cdims-stage-c')+block('ACT (Based on CHECK) — next steps & durations',['nextSteps'],'cdims-stage-a')+block('JUSTIFICATION',['clinicalReasons','labsStatus','recoveryNeeds']);
-    const right3=block('JUSTIFICATION (continued) — external delays',['externalDelays'])+block('ESTIMATED DATE OF DISCHARGE',['estimatedDischargeDate']);
-    return [[left,right1],['',right2],['',right3]];
+    const right2=block('Treatment & indications',['treatment','procedures','educationCounselling'],'cdims-stage-rx')+block('CHECK (Based on DO)',['resolvedSymptoms','newComplaints','adherence','anthropometry','actionStatus'],'cdims-stage-c');
+    const days=d.report?.policyDays;
+    const extended=days==null||!Number.isFinite(Number(days))||Number(days)>=120;
+    const retained=!extended&&R.EXTENSION_FIELDS.some(k=>String(f[k]||'').trim());
+    const extension=extended?block('JUSTIFICATION',['clinicalReasons','labsStatus','recoveryNeeds'])+block('JUSTIFICATION (continued) — external delays',['externalDelays']):
+      retained?block('Previously recorded extended-stay information (retained)',['clinicalReasons','labsStatus','recoveryNeeds','externalDelays']):'';
+    const right3=block('ACT (Based on CHECK) — next steps & durations',['nextSteps'],'cdims-stage-a')+extension+block('ESTIMATED DATE OF DISCHARGE',['estimatedDischargeDate']);
+    return [[left,right1],[right2,right3]];
   }
   function template(d){
     if(!d)return note('No authorized clinical record is available.');
-    const r=d.report||{},f=d.fields||{};
+    const r=d.report||{},f=d.fields||{},provenance=d.outputProvenance||reportProvenance();
     return `<article class="care-template" id="dischargeSummaryPrint" data-review="${esc(r.id||'blank')}">
-      ${pageContent(d).map(([left,right],i)=>`<section class="care-template-page"><header><span>${i+1} | Page</span><h2>${esc(d.report_title)}<br><small>${esc(f.ministryArea||'Ministry area not recorded')} MINISTRY AREA</small></h2><p>${esc(d.patient_code)} · ${esc(statusText(d.status))} · revision ${r.version||0}${!r.id?' · BLANK TEMPLATE — NOT A COMPLETED CLINICAL REPORT':''}</p></header><div class="care-template-columns"><div>${left}</div><div>${right}</div></div>
-      <footer>Confidential clinical record · cycle ${esc(d.cycleId)} · ${esc(r.id||'No saved evaluation')}<br>Prepared: ${esc(r.preparedBy?userName(r.preparedBy):'Not recorded')} · MCM reviewed: ${esc(r.reviewedAt?fmtDateTime(r.reviewedAt):'Not recorded')} · Sharing authorization: ${esc(r.authorizedAt?fmtDateTime(r.authorizedAt):'Not authorized')}</footer></section>`).join('')}
+      ${pageContent(d).map(([left,right],i)=>`<section class="care-template-page"><header><div class="care-letterhead">${window.LOGO?`<img src="${esc(window.LOGO)}" alt="LOMAMO Foundation Kenya logo">`:''}<div><b>LOMAMO Foundation Kenya</b><br><span>CareLink · Clinical quality &amp; continuity of care</span></div></div><span>CONFIDENTIAL CLINICAL DOCUMENT · SPREAD ${i+1} / 2</span><h2>${esc(d.report_title)}<br><small>${esc(f.ministryArea||'Ministry area not recorded')} MINISTRY AREA</small></h2><p>${esc(d.patient_code)} · ${esc(statusText(d.status))} · revision ${r.version||0}${!r.id?' · BLANK TEMPLATE — NOT A COMPLETED CLINICAL REPORT':''}</p></header><div class="care-cycle-guide" aria-label="PDCA cycle"><span>01 PLAN</span><span>02 DO</span><span>03 CHECK</span><span>04 ACT</span></div><div class="care-template-columns"><div>${left}</div><div>${right}</div></div>
+      <footer>${reportProvenanceHTML(provenance)}Confidential clinical record · cycle ${esc(d.cycleId)} · ${esc(r.id||'No saved evaluation')}<br>Prepared: ${esc(r.preparedBy?userName(r.preparedBy):'Not recorded')} · MCM reviewed: ${esc(r.reviewedAt?fmtDateTime(r.reviewedAt):'Not recorded')} · Sharing authorization: ${esc(r.authorizedAt?fmtDateTime(r.authorizedAt):'Not authorized')}</footer></section>`).join('')}
       ${d.mode==='discharge'?`<section class="care-physical-signatures"><h3>PATIENT ACKNOWLEDGEMENT &amp; PHYSICAL SIGNATURES — discharge acknowledgement</h3><p>Obtain signatures on paper. Electronic approval and typed names do not replace physical signatures; this printout does not prove signatures or consent.</p><p>Patient / Guardian signature · date: _________________________________</p><p>Caregiver signature · date: _________________________________________</p><p>MCM signature · date: ______________________________________________</p><p>Witness signature · date: ___________________________________________</p><p>CONFIRMED DATE OF DISCHARGE: ${esc(d.dischargeDate||'Not recorded')}</p></section>`:''}</article>`;
   }
   function reportData(r,p){return {careTemplate:true,patientId:p?.id||r.patientId,patient_code:p?.code||r.patientCode||r.patientId,fields:r.fields,report:r,
-    cycleId:r.cycleId,status:r.status,programmeDay:r.programmeDay??r.policyDays,evaluatedAt:r.evaluatedAt,dueDay:r.dueDay,dueDate:r.dueDate,mode:'120day',report_title:'Patient PDCA 120-Day Report'};}
+    cycleId:r.cycleId,status:r.status,programmeDay:r.programmeDay??r.policyDays,evaluatedAt:r.evaluatedAt,dueDay:r.dueDay,dueDate:r.dueDate,mode:'120day',report_title:Number(r.policyDays)>=180?'Patient PDCA 180-Day Report':Number(r.policyDays)>=120?'Patient PDCA 120-Day Report':'Patient PDCA Review Report'};}
   function openReport(id,revisionId=''){
     const r=(DB.db.careReviews||[]).find(x=>x.id===id),p=r&&scoped(AUTH.user,r.patientId);
     if(!r||!p)return toast('Not available','Outside your clinical scope.','err');
@@ -181,14 +306,15 @@ const CARE_REVIEW = (()=>{
       if(r.status==='draft'&&W.writer(AUTH.user,p,r,DB.db))controls+=button('care-review-edit','Edit draft',attrs,true)+button('care-review-step','Submit to county MCM',attrs+' data-command="submit_review"');
       if(['corrections_requested','correcting'].includes(r.status)&&(r.policyDays>=120?cg:['caregiver','coordinator'].includes(AUTH.user.roleId)))controls+=button('care-review-edit','Re-edit caregiver corrections',attrs,true)+(r.status==='correcting'?button('care-review-step','Resubmit to MCM',attrs+' data-command="resubmit_review"'):'');
       if(['submitted','resubmitted'].includes(r.status)&&mcm)controls+=button('care-review-step','MCM review & comments',attrs+' data-command="review_report"',true);
-      if(r.status==='resubmitted'&&mcm&&r.policyDays>=120)controls+=button('care-review-step','Authorize international sharing',attrs+' data-command="authorize_review"',true);
-      if(r.status==='authorized'&&mcm)controls+=button('care-review-step','Share authorized revision',attrs+' data-command="share_review"',true);
+      if(mcm&&((r.status==='resubmitted'&&r.policyDays>=120)||(r.status==='reviewed'&&r.policyDays<120)))controls+=button('care-review-step','Authorize international sharing',attrs+' data-command="authorize_review"',true);
+      if(r.status==='authorized'&&(mcm||(cg&&p.caregiverId===AUTH.user.id)))controls+=button('care-review-step','Share authorized revision',attrs+' data-command="share_review"',true);
       if(r.policyDays<120&&r.status==='reviewed'&&['mcm','caregiver','coordinator'].includes(AUTH.user.roleId))controls+=button('care-review-step','Schedule reviewed follow-up',attrs+' data-command="schedule_review"');
-      if((r.policyDays<120&&['reviewed','scheduled'].includes(r.status)||r.policyDays>=120&&r.status==='shared')&&['mcm','caregiver','coordinator'].includes(AUTH.user.roleId))controls+=button('care-review-step','Mark for Beneficiary Archive',attrs+' data-command="archive_review"');
+      if((r.policyDays<120&&['reviewed','scheduled','shared'].includes(r.status)||r.policyDays>=120&&r.status==='shared')&&['mcm','caregiver','coordinator'].includes(AUTH.user.roleId))controls+=button('care-review-step','Mark for Beneficiary Archive',attrs+' data-command="archive_review"');
     }
     const d=reportData(selected?{...(selected.reportSnapshot||selected),fields:selected.fields,id:r.id}:r,p);
+    const shared=(DB.db.intlPdcaDossiers||[]).filter(x=>x.reviewId===r.id&&x.sharedAt&&x.authorizedRevisionId);
     openModal({title:`PDCA · ${p.code} · ${statusText(selected?.status||r.status)}`,wide:true,
-      body:`<div class="row care-toolbar">${controls}</div>${r.reviewComment?`<div class="alert info"><div><b>MCM review comments</b><p class="care-pre">${esc(r.reviewComment)}</p></div></div>`:''}
+      body:`<div class="row care-toolbar">${controls}${shared.map(x=>button('care-dossier-open',`International discussion (${(x.comments||[]).length})`,`data-id="${esc(x.id)}"`)).join('')}</div>${r.reviewComment?`<div class="alert info"><div><b>MCM review comments</b><p class="care-pre">${esc(r.reviewComment)}</p></div></div>`:''}
       <details class="care-history-cycle"><summary>Retained revisions & decision history (${revisions.length})</summary>${revisions.map((v,i)=>{
         const prior=revisions[i+1],changes=prior?R.FIELDS.filter(([k])=>prior.fields[k]!==v.fields[k]).map(([,label])=>label):[];
         return `<p class="small">v${v.version} · ${esc(statusText(v.event))} · ${esc(userName(v.by))} · ${esc(fmtDateTime(v.at))}<br><span class="care-pre">${esc(v.comment||'')}</span>${changes.length?'<br>Edited: '+esc(changes.join(', ')):''} ${button('care-review-version','View exact revision',attrs+` data-revision="${esc(v.id)}"`)}</p>`;
@@ -204,29 +330,38 @@ const CARE_REVIEW = (()=>{
   }
   function wordBytes(d){
     const p=text=>DOCX.para(text),section=(label,keys)=>DOCX.para(label,'Heading2')+keys.map(k=>p((R.FIELDS.find(([key])=>key===k)?.[1]||k)+': '+(d.fields[k]||'Not recorded'))).join('');
+    const days=d.report?.policyDays;
+    const extended=days==null||!Number.isFinite(Number(days))||Number(days)>=120;
+    const retained=!extended&&R.EXTENSION_FIELDS.some(k=>String(d.fields[k]||'').trim());
+    const extension=extended?section('JUSTIFICATION',['clinicalReasons','labsStatus','recoveryNeeds'])+section('JUSTIFICATION (continued)',['externalDelays']):
+      retained?section('Previously recorded extended-stay information (retained)',R.EXTENSION_FIELDS):'';
     const right=[section('Aim (SMART)',['aimDate','aimOutcome','aimFunction'])+section('Diagnosis',['diagnoses'])+section('Major symptoms WITH durations',['symptoms'])+section('PLAN (Challenges)',['plan'])+section('DO — actions / monitoring',['actions']),
-      section('Treatment AND indications',['treatment','procedures','educationCounselling'])+section('CHECK (Based on DO)',['resolvedSymptoms','newComplaints','adherence','anthropometry','actionStatus'])+section('ACT — next steps AND durations',['nextSteps'])+section('JUSTIFICATION',['clinicalReasons','labsStatus','recoveryNeeds']),
-      section('JUSTIFICATION (continued)',['externalDelays'])+section('Estimated date of discharge',['estimatedDischargeDate'])];
+      section('Treatment AND indications',['treatment','procedures','educationCounselling'])+section('CHECK (Based on DO)',['resolvedSymptoms','newComplaints','adherence','anthropometry','actionStatus']),
+      section('ACT — next steps AND durations',['nextSteps'])+extension,
+      section('Estimated date of discharge',['estimatedDischargeDate'])];
     const left=R.SECTIONS[0].fields.map(([k,label])=>p(label+': '+(d.fields[k]||'Not recorded'))).join('')+p('Actual evaluation: '+(d.evaluatedAt||'Not recorded'))+p('Programme day: '+(d.programmeDay??'Not recorded'))+p('Scheduled due: '+(d.dueDate||'On demand'));
     const cell=xml=>`<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${xml||p('')}</w:tc>`;
-    const body=right.map((col,i)=>(i?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+DOCX.para(d.report_title,'Title')+p(`${d.fields.ministryArea||'Ministry area not recorded'} MINISTRY AREA · ${d.patient_code} · ${statusText(d.status)} · v${d.report?.version||0}`)+
-      `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell(i?'':left)}${cell(col)}</w:tr></w:tbl>`+p(`Confidential clinical record · cycle ${d.cycleId} · ${i+1} | Page`)).join('');
-    const r=d.report||{},attribution=p(`Prepared by: ${r.preparedBy||'Not recorded'} · MCM reviewed: ${r.reviewedBy||'Not recorded'} at ${r.reviewedAt||'Not recorded'}`)+
+    const balanced=[{left,right:right[0]},{left:right[1],right:right.slice(2).join('')}];
+    const logo=DOCX.logoBytes();
+    const letterhead=i=>(logo?DOCX.logoDrawing(i+1):'')+DOCX.para('LOMAMO FOUNDATION KENYA','Heading1')+p('CareLink · Clinical quality & continuity of care')+p('CONFIDENTIAL CLINICAL DOCUMENT  |  PLAN · DO · CHECK · ACT');
+    const body=balanced.map((col,i)=>(i?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+letterhead(i)+DOCX.para(d.report_title,'Title')+p(`${d.fields.ministryArea||'Ministry area not recorded'} MINISTRY AREA · ${d.patient_code} · ${statusText(d.status)} · v${d.report?.version||0}`)+
+      `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell(col.left)}${cell(col.right)}</w:tr></w:tbl>`+p(`Confidential clinical record · cycle ${d.cycleId} · ${i+1} | Page`)).join('');
+    const r=d.report||{},attribution=p(reportProvenanceText(d.outputProvenance||reportProvenance()))+p(`Prepared by: ${r.preparedBy||'Not recorded'} · MCM reviewed: ${r.reviewedBy||'Not recorded'} at ${r.reviewedAt||'Not recorded'}`)+
       p(`Sharing authorization: ${r.authorizedBy||'Not authorized'} at ${r.authorizedAt||'Not authorized'} · revision ${r.authorizedRevisionId||'Not recorded'}`);
     const signatures=d.mode==='discharge'?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+DOCX.para('Patient acknowledgement & physical signatures','Heading1')+
       p('Obtain signatures on paper. Typed names and electronic approval do not prove physical signatures or consent.')+
       ['Patient / Guardian','Caregiver','MCM','Witness'].map(who=>p(who+' signature and date: _____________________________')).join('')+p('Confirmed discharge date: '+(d.dischargeDate||'Not recorded')):'';
     const documentXml=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}${attribution}${signatures}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:bottom="900" w:left="900" w:right="900"/></w:sectPr></w:body></w:document>`;
-    return zipStore([{name:'[Content_Types].xml',data:UTF8.encode(DOCX.contentTypes)},{name:'_rels/.rels',data:UTF8.encode(DOCX.rels)},
-      {name:'word/document.xml',data:UTF8.encode(documentXml)},{name:'word/styles.xml',data:UTF8.encode(DOCX.styles)},{name:'word/_rels/document.xml.rels',data:UTF8.encode(DOCX.docRels)}]);
+    return DOCX.packageDocument(documentXml,logo);
   }
   function output(d,format){
     if(!d)return toast('Not available','No scoped report selected.','err');
+    d={...d,outputProvenance:reportProvenance()};
     if(format==='docx')return downloadBytes(`CareLink-PDCA-${String(d.patient_code).replace(/[^A-Za-z0-9_-]/g,'_')}-v${d.report?.version||0}.docx`,wordBytes(d),'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     if(format==='json')return downloadBytes('CareLink-PDCA-fields.json',UTF8.encode(JSON.stringify(d,null,2)),'application/json');
     const w=window.open('','_blank','width=940,height=920');if(!w)return toast('Allow print window','Your browser blocked the report window.','warn');
     const css=Array.from(document.querySelectorAll('style')).map(s=>s.textContent).join('\n');
-    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Confidential PDCA</title><style>${css}</style></head><body class="care-print-document">${template(d)}</body></html>`);w.document.close();
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Confidential PDCA</title><style>${css}</style></head><body class="care-print-document">${reportProvenanceHTML(d.outputProvenance,'Print requested')}${template(d)}</body></html>`);w.document.close();
     setTimeout(()=>{w.focus();w.print();},150);
   }
   function outputReport(id,revision,format){
@@ -242,9 +377,9 @@ const CARE_REVIEW = (()=>{
     const referrals=(DB.db.careReferrals||[]).filter(r=>ids.has(r.patientId)&&r.status==='pending_mcm');
     const find=id=>patients.find(p=>p.id===id);
     return pageHead('Official CareLink C-DIMS PDCA Register',
-      'Editable three-page reports, fixed day-30 through day-360 milestones and on-demand evaluations. Current and prior support cycles are never combined.',
+      'Editable two-spread reports, fixed day-30 through day-360 milestones and on-demand evaluations. Current and prior support cycles are never combined.',
       button('care-review-new','On-demand PDCA','',true))+
-      card('County MCM · repeat / returning assessment decisions',referrals.map(r=>`<div class="care-referral-row">${flag({...find(r.patientId),status:'active',assessmentKind:r.kind})}<b>${esc(find(r.patientId)?.code)}</b><span>${esc(fmtDateTime(r.evaluatedAt))}</span>${button('care-referral-open','Open office decision report',`data-id="${esc(r.id)}"`)}</div>`).join('')||'<p class="muted">No repeat / returning report awaits an office decision in your scope.</p>')+
+      clinicalRetryNotice()+card('County MCM · repeat / returning assessment decisions',referrals.map(r=>`<div class="care-referral-row">${flag({...find(r.patientId),status:'active',assessmentKind:r.kind})}<b>${esc(find(r.patientId)?.code)}</b><span>${esc(fmtDateTime(r.evaluatedAt))}</span>${button('care-referral-open','Open office decision report',`data-id="${esc(r.id)}"`)}</div>`).join('')||'<p class="muted">No repeat / returning report awaits an office decision in your scope.</p>')+
       card('Clinical reports & Beneficiary Archive',table([
         {label:'Patient / cycle',render:r=>`<b>${esc(find(r.patientId)?.name)}</b><div class="xs">${esc(find(r.patientId)?.code)} · ${esc(r.cycleId)}</div>`},
         {label:'Actual evaluation / due',render:r=>`${esc(fmtDateTime(r.evaluatedAt))}<div class="xs">${r.dueDay?'Day '+r.dueDay+' · due '+esc(r.dueDate):'On demand'}</div>`},
@@ -261,11 +396,12 @@ const CARE_REVIEW = (()=>{
       (user.roleId==='intl.medical'||scoped(user,d.patientId)));
     const shown=dossiers.filter(d=>!params.status||params.status==='all'||d.intlStatus===params.status);
     return pageHead('International Medical Team · MCM-authorized PDCA reports',
-      'Only the exact 120+ day revisions authorized and shared by the MCM appear here. No unshared patient history or automatic clinical concurrence is supplied.')+
+      'Only the exact revisions authorized by the MCM and explicitly shared by the MCM or assigned caregiver appear here. No unshared patient history or automatic clinical concurrence is supplied.')+
       card('Authorized international review queue',shown.map(d=>`<div class="care-history-cycle"><h3>${esc(d.patientCode)} · ${esc(d.patientName)}</h3><p class="small">Actual evaluation ${esc(fmtDateTime(d.evaluatedAt))} · ${esc(d.daysInProgram)} programme days · ${esc(statusText(d.intlStatus))}</p><p class="small">MCM authorization ${esc(fmtDateTime(d.authorizedAt))} · shared ${esc(fmtDateTime(d.sharedAt))} · immutable revision ${esc(d.authorizedRevisionId)}</p>
       <div class="care-pre small">${esc(d.fields?.diagnoses||'Not recorded')}</div>
       <div class="row care-toolbar">${button('care-dossier-open','Read authorized report',`data-id="${esc(d.id)}"`)}${user.roleId==='intl.medical'?button('intl-review-modal','Record specialist advisory',`data-id="${esc(d.id)}"`,true):''}</div>
-      ${(d.advisories||[]).map(a=>`<p class="small care-pre">${esc(fmtDateTime(a.at))} · ${esc(userName(a.by))} · ${esc(statusText(a.decision))}\n${esc(a.recommendation)}</p>`).join('')}</div>`).join('')||emptyState('No authorized shared reports','Reports appear only after MCM comments, caregiver corrections, resubmission, MCM authorization and explicit sharing.','shield'));
+      <p class="small">${(d.comments||[]).length} line discussion thread(s)</p>
+      ${(d.advisories||[]).map(a=>`<p class="small care-pre">${esc(fmtDateTime(a.at))} · ${esc(userName(a.by))} · ${esc(statusText(a.decision))}\n${esc(a.recommendation)}</p>`).join('')}</div>`).join('')||emptyState('No authorized shared reports','Reports appear only after MCM authorization and explicit sharing. 120+ reports also require the existing correction and resubmission chain.','shield'));
   }
   function dossierData(id){
     const d=(DB.db.intlPdcaDossiers||[]).find(d=>d.id===id&&d.sharedAt&&d.authorizedRevisionId&&d.authorizedBy);
@@ -273,6 +409,26 @@ const CARE_REVIEW = (()=>{
     return reportData({id:d.reviewId,patientId:d.patientId,patientCode:d.patientCode,fields:d.fields,cycleId:d.cycleId,
       status:'shared',policyDays:d.daysInProgram,programmeDay:d.programmeDay,evaluatedAt:d.evaluatedAt,dueDay:d.dueDay,dueDate:d.dueDate,
       reviewedBy:d.reviewedBy,reviewedAt:d.reviewedAt,authorizedBy:d.authorizedBy,authorizedAt:d.authorizedAt,preparedBy:d.preparedBy||'',version:d.reportVersion||'',authorizedRevisionId:d.authorizedRevisionId});
+  }
+  function discussion(d){
+    const isIntl=AUTH.user?.roleId==='intl.medical';
+    const patient=!isIntl&&scoped(AUTH.user,d.patientId);
+    const canReply=isIntl || (patient&&(AUTH.user.roleId==='mcm'||(AUTH.user.roleId==='caregiver'&&patient.caregiverId===AUTH.user.id)));
+    const comments=Array.isArray(d.comments)?d.comments:[];
+    return `<section class="pdca-discussion"><h3>Line-by-line professional discussion</h3>
+      <p class="small">Comments are tied to the exact authorized revision. They are advisory; they do not amend or approve the report. Reopen if someone else has updated the discussion.</p>
+      ${R.SECTIONS.map(section=>`<details class="pdca-discussion-section"><summary>${esc(section.title)}</summary>
+        ${section.fields.map(([key,label])=>{
+          const lines=String(d.fields?.[key]||'').split(/\r?\n/);
+          return `<div class="pdca-discussion-field"><h4>${esc(label)}</h4>${lines.map((line,i)=>{
+            const found=comments.filter(c=>c.field===key&&c.line===i);
+            return `<div class="pdca-discussion-line"><div class="pdca-line-content"><span class="xs muted">Line ${i+1}</span><span class="care-pre">${esc(line||'Blank / not recorded')}</span>
+              ${isIntl?button('pdca-comment-open','Comment / question',`data-id="${esc(d.id)}" data-field="${esc(key)}" data-line="${i}"`):''}</div>
+              ${found.map(c=>`<div class="pdca-thread"><b>${esc(statusText(c.kind))}</b> · ${esc(userName(c.by))} · ${esc(fmtDateTime(c.at))}<p class="care-pre">${esc(c.message)}</p>
+                ${(c.replies||[]).map(r=>`<div class="pdca-reply"><b>${esc(userName(r.by))}</b> · ${esc(fmtDateTime(r.at))}<p class="care-pre">${esc(r.message)}</p></div>`).join('')}
+                ${canReply?button('pdca-reply-open','Reply',`data-id="${esc(d.id)}" data-comment="${esc(c.id)}"`):''}</div>`).join('')}</div>`;
+          }).join('')}</div>`;
+        }).join('')}</details>`).join('')}</section>`;
   }
   function internationalReview(id){
     const d=(DB.db.intlPdcaDossiers||[]).find(d=>d.id===id);
@@ -288,8 +444,8 @@ const CARE_REVIEW = (()=>{
     const d=new FormData(f);if(f.dataset)f.dataset.saving='true';
     const r=await command(name,makePayload(d),d.get('requestId'));
     if(f.dataset)delete f.dataset.saving;
-    if(!r.ok)return toast('Not saved',r.msg,'err');
-    closeModal(true);toast(r.duplicate?'Already saved':'Saved',r.msg,'ok');
+    if(!r.ok)return toast('Not confirmed',r.msg,'err');
+    closeModal(true);toast(r.duplicate?'Earlier action recognized':'Saved',r.msg,r.duplicate?'warn':'ok');
     if(after)after(r);else render();
   }
   function assessmentHint(){
@@ -300,16 +456,59 @@ const CARE_REVIEW = (()=>{
     box.innerHTML=res.matches.length?`<p class="small">A match is a prompt, not an identity decision. Confirm the person; never merge on a shared name or phone.</p>${res.matches.map(p=>`<div class="care-referral-row">${flag(p,at)}<b>${esc(p.name)}</b><span>${esc(p.code)} · ${esc(statusText(p.status))}</span>${p.status==='discharged'?button('care-assess-return','Same person — reassess existing record',`data-id="${esc(p.id)}"`,true):button('pmi-open','Open existing assessment / case',`data-id="${esc(p.id)}"`)}</div>`).join('')}`:
       `<div class="care-referral-row">${flag(null)}<p class="small">No match in your authorized register. This does not certify identity in other scopes; the server also checks exact identifiers. Final enrollment belongs to the county MCM at the office.</p></div>`;
   }
-  return {command,localCommand,scoped,synthetic,flag,history,panel,editor,data,template,reportData,openReport,patientSheet,wordBytes,output,outputReport,
-    token,hidden,button,sourceFields,sourcePayload,planFields,isoInput,toInstant,submitForm,assessmentHint,statusText,internationalPanel,internationalReview,dossierData,register};
+  return {command,localCommand,devotionPending,devotionCanRetry,retryDevotion,clinicalPending,clinicalCanRetry,retryClinical,clinicalRetryNotice,scoped,synthetic,flag,history,panel,editor,data,template,reportData,openReport,patientSheet,wordBytes,output,outputReport,
+    token,hidden,button,sourceFields,sourcePayload,planFields,isoInput,toInstant,submitForm,assessmentHint,statusText,internationalPanel,internationalReview,dossierData,discussion,register};
 })();
 
 Object.assign(ACTIONS,{
+  'care-cycle-manifest':async d=>{
+    const p=CARE_REVIEW.scoped(AUTH.user,d.patient);
+    if(!p || !SYNC.sessionToken || !SYNC.available())return toast('File unavailable','A live authorized clinical session is required.','warn');
+    let r;const token=SYNC.sessionToken, username=AUTH.user.username;
+    try{r=await SYNC._json('api/care/cycle-file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({patientId:p.id})});}
+    catch(e){return toast('File unavailable','The source manifest could not be opened; no result is claimed.','err');}
+    if(SYNC.sessionToken!==token || AUTH.user?.username!==username)return;
+    if(!r?.ok || !r.body?.ok)return toast('File unavailable',esc(r?.body?.error||'The source manifest could not be opened.'),'warn');
+    const labels={visits:'Visits',support:'Support',supportIssues:'Support issues',careReviews:'Care reviews',careReviewRevisions:'Review revisions',pdcas:'Legacy PDCAs',careReferrals:'Reassessments',careEvidence:'Evidence references',documents:'Document references',requests:'Requests',encounters:'Encounters',programAdmissions:'Supported admissions'};
+    const counts=x=>r.body.sources.map(k=>`<span class="badge b-neutral nodot">${esc(labels[k]||k)}: ${num(x?.[k]||0)}</span>`).join(' ');
+    const groups=r.body.cycles.map(c=>`<section class="card" style="margin:12px 0"><div class="card-b"><b>${esc(c.startedAt||'Date not recorded')} → ${esc(c.dischargedAt||'Ongoing / undated')}</b> · ${esc(c.status||'Not recorded')}<p>${counts(c.counts)}</p></div></section>`).join('');
+    openModal({title:'Scoped care-cycle source manifest',sub:esc(p.code||''),wide:true,
+      body:`<div class="note"><span>This is a live count of selected records currently visible to your account, not a complete or immutable archive. Evidence and document references are not stored scans. A zero may mean unavailable in your scope, not that no record exists.</span></div>
+        ${groups||'<p>No recorded cycles were available in this account’s scope.</p>'}<h4>Unassigned / ambiguous cycle</h4><p>${counts(r.body.unassigned)}</p>
+        <p class="small muted">Dated records are grouped only when exactly one recorded cycle covers the date. Explicit cycle links are used when available; unknown or overlapping dates remain unassigned. This open was recorded by the server; its access-event retention is limited to ${num(r.body.auditRetentionLimit)} entries.</p>`,
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
+  'care-retry-command':async()=>{
+    const r=await CARE_REVIEW.retryClinical();
+    if(!r.ok)return toast('Clinical action unconfirmed',r.msg,'err');
+    toast(r.duplicate?'Earlier action recognized':'Clinical action confirmed',r.msg,r.duplicate?'warn':'ok');render();
+  },
   'care-dossier-open':d=>{
     const data=CARE_REVIEW.dossierData(d.id);if(!data)return;
-    openModal({title:'Authorized shared clinical revision',wide:true,body:CARE_REVIEW.template(data),
+    const dossier=(DB.db.intlPdcaDossiers||[]).find(x=>x.id===d.id);if(!dossier)return;
+    openModal({title:'Authorized shared clinical revision',wide:true,body:CARE_REVIEW.discussion(dossier)+CARE_REVIEW.template(data),
       footer:CARE_REVIEW.button('close-modal','Close')+CARE_REVIEW.button('care-dossier-print','Print / save PDF',`data-id="${esc(d.id)}"`)+CARE_REVIEW.button('care-dossier-docx','Word (.docx)',`data-id="${esc(d.id)}"`)});
   },
+  'pdca-comment-open':d=>{
+    const item=(DB.db.intlPdcaDossiers||[]).find(x=>x.id===d.id);
+    const fieldDef=CARE_RULES.FIELDS.find(([key])=>key===d.field),line=Number(d.line);
+    const lines=String(item?.fields?.[d.field]||'').split(/\r?\n/);
+    if(!item||!CARE_REVIEW.dossierData(d.id)||AUTH.user.roleId!=='intl.medical'||!fieldDef||!Number.isInteger(line)||line<0||line>=lines.length)return;
+    openModal({title:'Comment on an authorized PDCA line',body:`<p><b>${esc(fieldDef[1])} · line ${line+1}</b></p><blockquote class="care-pre">${esc(lines[line]||'Blank / not recorded')}</blockquote>
+      <form id="pdcaCommentForm">${CARE_REVIEW.hidden('id',item.id)}${CARE_REVIEW.hidden('version',item.version)}${CARE_REVIEW.hidden('field',d.field)}${CARE_REVIEW.hidden('line',line)}${CARE_REVIEW.hidden('requestId',CARE_REVIEW.token())}
+      ${field('Type','kind','select',{required:true,options:[{v:'comment',l:'Comment'},{v:'question',l:'Question'},{v:'clarification',l:'Clarification requested'},{v:'evidence_request',l:'Supporting evidence requested'}]})}
+      ${field('Professional comment or request','message','textarea',{required:true})}</form>`,
+      footer:CARE_REVIEW.button('close-modal','Cancel')+CARE_REVIEW.button('pdca-comment-save','Save comment','',true)});
+  },
+  'pdca-comment-save':()=>CARE_REVIEW.submitForm('pdcaCommentForm','dossier_comment',d=>({id:d.get('id'),version:Number(d.get('version')),field:d.get('field'),line:Number(d.get('line')),kind:d.get('kind'),message:d.get('message')}),r=>r.duplicate?render():ACTIONS['care-dossier-open']({id:r.rec.id})),
+  'pdca-reply-open':d=>{
+    const item=(DB.db.intlPdcaDossiers||[]).find(x=>x.id===d.id),thread=(item?.comments||[]).find(x=>x.id===d.comment);
+    const p=item&&CARE_REVIEW.scoped(AUTH.user,item.patientId);
+    if(!item||!thread||!CARE_REVIEW.dossierData(d.id)||!(AUTH.user.roleId==='intl.medical'||p&&(AUTH.user.roleId==='mcm'||AUTH.user.roleId==='caregiver'&&p.caregiverId===AUTH.user.id)))return;
+    openModal({title:'Reply to PDCA discussion',body:`<blockquote class="care-pre">${esc(thread.message)}</blockquote><form id="pdcaReplyForm">${CARE_REVIEW.hidden('id',item.id)}${CARE_REVIEW.hidden('version',item.version)}${CARE_REVIEW.hidden('commentId',thread.id)}${CARE_REVIEW.hidden('requestId',CARE_REVIEW.token())}${field('Response','message','textarea',{required:true})}</form>`,
+      footer:CARE_REVIEW.button('close-modal','Cancel')+CARE_REVIEW.button('pdca-reply-save','Save reply','',true)});
+  },
+  'pdca-reply-save':()=>CARE_REVIEW.submitForm('pdcaReplyForm','dossier_reply',d=>({id:d.get('id'),version:Number(d.get('version')),commentId:d.get('commentId'),message:d.get('message')}),r=>r.duplicate?render():ACTIONS['care-dossier-open']({id:r.rec.id})),
   'care-dossier-print':d=>CARE_REVIEW.output(CARE_REVIEW.dossierData(d.id),'print'),
   'care-dossier-docx':d=>CARE_REVIEW.output(CARE_REVIEW.dossierData(d.id),'docx'),
   'care-review-new':d=>{

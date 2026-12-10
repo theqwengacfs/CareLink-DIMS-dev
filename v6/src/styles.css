@@ -23,9 +23,12 @@
   --accent:#1E3A8A; --accent-soft:#EFF6FF;
   --tap:44px;
 }
-html,body{height:100%}
+html,body{height:100%;overscroll-behavior-y:none;-webkit-touch-callout:none}
 body{margin:0;font-family:var(--font);background:var(--bg);color:var(--ink);
-  -webkit-font-smoothing:antialiased;font-size:15px;line-height:1.5;overscroll-behavior:none}
+  -webkit-font-smoothing:antialiased;font-size:15px;line-height:1.5;overscroll-behavior:none;
+  padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+button,.btn,.nav,.header,.card-h,.tab,.np-i,.wt-card,[role="button"]{
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 h1,h2,h3,h4,h5{margin:0;font-weight:650;letter-spacing:-.015em;line-height:1.25}
 p{margin:0 0 10px}
 a{color:var(--info);text-decoration:none}
@@ -126,7 +129,7 @@ select.input{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg 
 .switch .track{width:44px;height:26px;background:#CBD2DB;border-radius:99px;transition:.2s;flex:0 0 auto}
 .switch .track::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .switch input:checked+.track{background:var(--accent)}
-.switch input:checked+.track::after{transform:translateX(18px)}
+.switch input:checked+.track::after{transform:translateX(20px)}
 .checkline{display:flex;gap:10px;align-items:flex-start;padding:10px 0}
 .checkline input{width:19px;height:19px;margin-top:2px;accent-color:var(--accent)}
 .checkline span{font-size:13.5px}
@@ -873,7 +876,7 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
 .form-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
 
 /* ---------- Paper forms: printed document ---------- */
-.print-area{position:fixed;inset:0;z-index:200;background:#fff;overflow:auto;padding:24px}
+.print-area{position:static;background:#fff;overflow:visible;padding:24px}
 .form-doc{max-width:760px;margin:0 auto;color:#111;font-size:12.5px;line-height:1.5}
 .form-doc .doc-head{display:flex;gap:14px;align-items:center;border-bottom:2px solid #1F3864;padding-bottom:10px;margin-bottom:12px}
 .form-doc .doc-head img{width:54px;height:54px;object-fit:contain;flex:none}
@@ -974,7 +977,11 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
    The preview sits inside a modal. Printing must show the document only,
    never the console behind it, so a copy of the document is kept at body
    level and the console is hidden while the print dialogue is open. */
-.print-area{max-height:62vh;overflow:auto;padding:6px 2px}
+.print-area{max-height:none;overflow:visible;padding:6px 2px}
+/* A printable sheet scrolls inside the dialog, not in a fixed inset strip. */
+.modal.document-preview{width:min(96vw,1400px);max-width:1400px;height:94dvh;max-height:94dvh}
+.modal.document-preview .modal-b{min-height:0;overflow:auto;background:var(--surface-2)}
+.modal.document-preview .print-area{max-width:1000px;margin:0 auto;padding:clamp(16px,3vw,32px);box-shadow:0 3px 20px rgba(15,23,42,.12)}
 .print-root{display:none}
 @media print{
   body.print-mode #root{display:none!important}
@@ -1125,7 +1132,7 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
 
 /* Print preview and long tables keep their own scroll, not the page's. */
 @media(max-width:700px){
-  .print-area{max-height:58vh}
+  .print-area{max-height:none}
   .cov-week{overflow-x:auto}
 }
 
@@ -1273,3 +1280,53 @@ html[data-calm="on"] *{animation:none!important;transition:none!important;scroll
 }
 @media(prefers-reduced-motion:reduce){.call-ringer-icon{animation:none}}
 @media print{.call-ringer,.call-stage{display:none !important}}
+
+/* Returning-patient workspace: focused search, then progressive disclosure. */
+.return-check{max-width:1080px;margin:0 auto;padding:8px 0 32px;color:var(--ink)}
+.return-check__header{display:flex;align-items:center;justify-content:space-between;gap:24px;margin-bottom:28px}
+.return-check__eyebrow,.return-check__step{display:block;font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--muted);margin-bottom:10px}
+.return-check__header h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.035em}
+.return-check__header p{color:var(--muted);margin:10px 0 0;max-width:58ch}
+.return-check__search{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:30px;box-shadow:var(--shadow-sm)}
+.return-check h2{font-size:20px;letter-spacing:-.02em}
+.return-check__intro{margin:10px 0 24px;color:var(--muted);max-width:65ch;font-size:14px}
+.return-check .pmi-search{display:flex;gap:12px;align-items:flex-end;max-width:none}
+.return-check .pmi-search .field{flex:1;min-width:0;margin:0}
+.return-check .pmi-search .input{min-height:50px;font-size:16px;width:100%}
+.return-check .pmi-search .btn{min-height:50px;padding:12px 22px;white-space:nowrap}
+.return-check__help{display:flex;gap:8px;align-items:center;margin-top:16px;color:var(--muted);font-size:12px}
+.return-check__results{margin-top:30px}
+.return-check__results-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.return-check__results-head h2{font-size:17px}
+.return-check__empty{display:flex;align-items:center;justify-content:center;gap:20px;min-height:170px;padding:28px;border:1px dashed var(--border-strong);border-radius:16px;color:var(--muted)}
+.return-check__empty h3{font-size:16px;color:var(--ink);margin-bottom:8px}
+.return-check__empty p{font-size:14px;max-width:45ch;margin:0}
+.return-check__matches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
+.return-check__patient{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px;min-width:0}
+.return-check__identity{display:flex;gap:12px;align-items:center}
+.return-check__identity>div{min-width:0;flex:1;overflow-wrap:anywhere}
+.return-check__identity h3{font-size:16px;margin-bottom:4px}
+.return-check__avatar{display:grid;place-items:center;flex-shrink:0;width:42px;height:42px;border-radius:12px;background:var(--surface-2);color:var(--muted)}
+.return-check__patient dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:22px 0}
+.return-check__patient dt{font-size:11px;color:var(--muted);margin-bottom:4px}
+.return-check__patient dd{font-size:14px;margin:0;overflow-wrap:anywhere}
+.return-check__patient-foot{border-top:1px solid var(--line);padding-top:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.return-check__guidance{display:flex;gap:10px;align-items:flex-start;color:var(--muted);font-size:13px;line-height:1.65;margin:22px 0}
+.return-check__guidance svg,.return-check__help svg{flex-shrink:0}
+.return-check__secondary{border-top:1px solid var(--line);margin-top:28px}
+.return-check__disclosure{border-bottom:1px solid var(--line)}
+.return-check__disclosure>summary{padding:20px 4px;cursor:pointer;font-weight:600;font-size:14px;min-height:48px}
+.return-check__disclosure>summary span{display:inline-block;font-weight:400;font-size:12px;color:var(--muted);margin-left:14px}
+.return-check__disclosure>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.return-check__disclosure-body{padding-bottom:20px;overflow-x:auto}
+.return-check__verdict .rb{flex-wrap:wrap}
+@media(max-width:700px){
+  .return-check__header{align-items:flex-start;flex-direction:column;gap:14px;margin-bottom:20px}
+  .return-check__search{padding:20px;border-radius:14px}
+  .return-check .pmi-search{flex-direction:column;align-items:stretch}
+  .return-check .pmi-search .field{flex:auto}
+  .return-check__matches{grid-template-columns:1fr}
+  .return-check__empty{justify-content:flex-start;padding:22px 18px}
+  .return-check__disclosure>summary span{display:block;margin:6px 0 0 18px}
+  .return-check__identity{flex-wrap:wrap}
+}

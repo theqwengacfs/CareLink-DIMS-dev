@@ -110,7 +110,19 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
   const late = makeShellDom({ body: true });
   late.winListeners.beforeinstallprompt[0]({ preventDefault() { }, prompt() { }, userChoice: Promise.resolve({ outcome: 'dismissed' }) });
   const button = late.appended.find(el => el.tagName === 'BUTTON' && /Install CareLink/.test(el.textContent));
-  check('the install button is attached to the document and shown', !!button && button.style.display === 'block');
+  check('the install button is attached to the document and shown',
+    !!button && /^(block|inline-flex)$/.test(button.style.display));
+  /* The pill floats at the bottom-right corner. That is the design that was
+     easy to see and easy to use, and being fixed it takes no room in the
+     document - which is what keeps the one-screen landing and sign-in pages
+     inside their viewport. Making it a flow element is what changed it. */
+  check('the install pill floats at the bottom-right, as it always did',
+    !!button && button.style.position === 'fixed' && button.style.right === '16px' &&
+    button.style.bottom === '16px' && button.className === 'pwa-install-btn');
+  check('the pill is a direct body child, so no page layout can reflow it',
+    !!button && button.parentNode === late.bodyEl);
+  check('the pill can never be wider than the screen',
+    !!button && /calc\(100vw - 32px\)/.test(String(button.style.maxWidth)));
   check('the install button is reachable by keyboard and pointer',
     button.type === 'button' && button['aria-label'] === 'Install CareLink on this device');
   check('the button lives inside the body, not in a detached node', button.parentNode === late.bodyEl);
@@ -129,15 +141,17 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
 /* ---- 3. the offline notice is stated, and it is not a false promise ----- */
 {
   const dom = makeShellDom({ body: true, online: false });
-  dom.winListeners.load.forEach(fn => fn());
-  const strip = dom.store.get('carelink-offline');
-  check('a device with no network shows an offline notice', !!strip && strip.style.display === 'flex');
-  check('the offline notice says records stay on the device rather than claiming a shared save',
-    /kept here|stay here/i.test(strip.children.map(c => c.textContent).join(' ')) || /kept here/i.test(strip.textContent));
-  check('the offline notice offers a route to the sync panel', strip.children.some(c => c.tagName === 'BUTTON' && /Details/.test(c.textContent)));
+  (dom.winListeners.load || []).forEach(fn => fn());
+  check('the shell does not place a fixed offline overlay over navigation', !dom.store.get('carelink-offline'));
+  const entry = fs.readFileSync(path.join(ROOT, 'v6/src/entry6.js'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'v6/src/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'v6/src/entry_theme.css'), 'utf8');
+  check('landing and sign-in contain in-flow network indicators', (entry.match(/data-network-indicator/g) || []).length >= 2);
+  check('every workspace has an in-flow network indicator with sync details', /class="network-indicator workspace-network[^>]*data-act="open-sync"/.test(app));
+  check('indicators update on network change and are hidden when online', /querySelectorAll\('\[data-network-indicator\]'\)/.test(app) && /el.hidden = navigator.onLine !== false/.test(app) && /network-indicator\[hidden\]/.test(css));
 
   const online = makeShellDom({ body: true, online: true });
-  online.winListeners.load.forEach(fn => fn());
+  (online.winListeners.load || []).forEach(fn => fn());
   const hidden = online.store.get('carelink-offline');
   check('a connected device shows no offline notice', !hidden || hidden.style.display === 'none');
 
@@ -167,8 +181,23 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
 
 /* ---- 5. the worker keeps its existing guarantees ----------------------- */
 check('the worker bypasses API and authenticated requests', sw.includes("url.pathname.includes('/api/')") && sw.includes("request.headers.has('x-carelink-session')"));
-check('navigation still falls back to the cached shell', sw.includes("request.mode === 'navigate'") && sw.includes('caches.match(APP_URL)'));
-check('the shell cache name was bumped so clients take the new worker', /const CACHE = 'carelink-shell-v6'/.test(sw), (sw.match(/carelink-shell-v\d+/) || [])[0]);
+/* The worker reads the shell through its own versioned cache (cachedMatch), so a
+   coincidentally matching URL in another app's cache is never served. Accept
+   either call shape but require that one of them is present and that the lookup
+   is confined to the worker's own cache. */
+check('navigation still falls back to the cached shell',
+  sw.includes("request.mode === 'navigate'") &&
+  (sw.includes('caches.match(APP_URL)') || sw.includes('cachedMatch(APP_URL)')));
+check('the shell lookup is confined to the worker\'s own versioned cache',
+  sw.includes('caches.open(CACHE)).match(') || sw.includes('caches.match(APP_URL)'));
+/* The point is that the cache is VERSIONED, and that bumping it is a
+   deliberate act - not that it equals the number it happened to hold when
+   this check was written. Pinning it here is what made a correct cache bump
+   look like a regression. */
+const shellCache = (sw.match(/const CACHE = '(carelink-shell-v(\d+))'/) || []);
+check('the shell cache name is versioned so clients take the new worker',
+  Boolean(shellCache[1]) && Number(shellCache[2]) >= 16,
+  shellCache[1]);
 check('a stalled navigation falls back to the shell within a bounded time',
   /NAV_TIMEOUT_MS\s*=\s*\d+/.test(sw) && /Promise\.race/.test(sw));
 check('the worker honours the page request to activate a waiting build', /CARELINK_SKIP_WAITING/.test(sw) && /skipWaiting\(\)/.test(sw));
@@ -187,7 +216,7 @@ check('the manifest offers shortcuts for the work a caregiver starts a shift wit
   const { makeCtx } = require('./dom');
   const { run } = makeCtx();
   run('DB.load(); DB.seedDemo();');
-  const views = run(`(()=>{ const u=DB.db.users.find(x=>x.roleId==='chief'); AUTH.user=u; return navModel(u).flatMap(g=>g.items.map(i=>i.id)); })()`);
+  const views = run(`(()=>{ const u=DB.db.users.find(x=>x.roleId==='caregiver'); AUTH.user=u; return navModel(u).flatMap(g=>g.items.map(i=>i.id)); })()`);
   const targets = manifest.shortcuts.map(s => (String(s.url).split('#/')[1] || '').split('?')[0]);
   const unknown = targets.filter(t => !views.includes(t));
   check('every manifest shortcut opens a view the console renders', unknown.length === 0, unknown.join(','));

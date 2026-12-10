@@ -124,12 +124,12 @@ const ROLE_CONSOLES_68 = {
             { v:'devconsole', icon:'flow', title:'CareLink Development Console', sub:'Cloud shards, Redis health & SMS packs', count:'LIVE', tone:'ok' },
             { v:'users', icon:'userplus', title:'Seat Directory & Silent View', sub:`${num(usersCount)} configured accounts`, count:num(usersCount) },
             { v:'dualcheck', icon:'key', title:'Dual-Control Approvals', sub:'Exports, restores & 4-officer resets', count:num(approvals), tone:approvals ? 'warn' : 'ok' },
-            { v:'history', icon:'shieldcheck', title:'SHA-256 Audit Ledger', sub:auditVerify.ok ? 'Hash chain verified' : 'Check chain', count:auditVerify.ok ? 'OK' : '!', tone:auditVerify.ok ? 'ok' : 'crit' }
+            { v:'history', icon:'shieldcheck', title:'Audit history', sub:auditVerify.unavailable?'Shared history withheld':auditVerify.ok?'Local chain checked':'Check chain', count:auditVerify.unavailable?'—':auditVerify.ok?'OK':'!', tone:auditVerify.unavailable?'warn':auditVerify.ok?'ok':'crit' }
           ],
           workbenchTitle: 'System Control Matrix · Kisumu HQ & Homa Bay Cloud Topology',
           workbenchHtml: `<div class="rc68-stat-strip">
             <div class="rc68-stat-cell"><small>Authorised Seats</small><b>${num(usersCount)}</b><span>29 RBAC role templates</span></div>
-            <div class="rc68-stat-cell"><small>Audit Integrity</small><b>${auditVerify.ok ? '100% Intact' : 'Alert'}</b><span>${num(auditVerify.entries || (db.audit || []).length)} chained events</span></div>
+            <div class="rc68-stat-cell"><small>Audit Integrity</small><b>${auditVerify.unavailable?'Unavailable':auditVerify.ok?'Local check':'Alert'}</b><span>${auditVerify.unavailable?'Shared history withheld':`${num(auditVerify.entries || (db.audit || []).length)} local events`}</span></div>
             <div class="rc68-stat-cell"><small>Dual Signatures</small><b>${num(approvals)}</b><span>Pending second officer</span></div>
             <div class="rc68-stat-cell"><small>Privacy Engine</small><b>Enforced</b><span>DPA-2019 non-bypassable</span></div>
           </div>`
@@ -513,7 +513,7 @@ const ROLE_CONSOLES_68 = {
           headline: 'Indicator Precision, Validation Rules & Monday Automated Reporting',
           summary: 'Identifies completeness or anthropometry anomalies without silently altering clinical records — routing findings to the responsible department with full audit traceability.',
           tiles: [
-            { v:'reports', icon:'file', title:'Monday & Monthly Reports', sub:'Immutable versioned snapshots', count:num((db.reports || []).length) },
+            { v:'reports', icon:'file', title:'Monday & Monthly Reports', sub:'Archive paused pending privacy review', count:num((db.reports || []).length) },
             { v:'targets', icon:'target', title:'2027–2031 KPI Targets', sub:`${num(indCount)} defined indicators`, count:num(indCount), tone:'ok' },
             { v:'patients', icon:'users', title:'Cohort Completeness Check', sub:`${num(dq.length)} validation flags`, count:num(dq.length), tone:dq.length ? 'warn' : 'ok' },
             { v:'costing', tab:'overview', icon:'chart', title:'Outcome vs Cost Analytics', sub:'Patient-days & recovery velocity' }
@@ -532,7 +532,7 @@ const ROLE_CONSOLES_68 = {
           tiles: [
             { v:'executive', icon:'globe', title:'Cross-County Cohort Matrix', sub:'Kisumu & Homa Bay longitudinal view' },
             { v:'intlmedical', icon:'activity', title:'120+ Day Outcome Tracker', sub:'Extended care & recovery evidence' },
-            { v:'reports', icon:'archive', title:'Verified Report Archive', sub:`${num(dq.length)} open cross-check items`, count:num(dq.length), tone:dq.length ? 'warn' : 'ok' },
+            { v:'reports', icon:'archive', title:'Report Archive', sub:`Archive paused · ${num(dq.length)} open cross-check items`, count:num(dq.length), tone:'warn' },
             { v:'govpartner', icon:'shieldcheck', title:'De-Identified Impact Pack', sub:'k ≥ 5 privacy-safe aggregates' }
           ]
         };
@@ -546,11 +546,11 @@ const ROLE_CONSOLES_68 = {
           color: '#92400E',
           code: 'INDEPENDENT INTERNAL AUDIT & ASSURANCE (READ-ONLY)',
           headline: 'Cryptographic Audit Trail, Three-Way Reconciliation & Anti-Fraud Controls',
-          summary: 'Strictly read-only assurance seat: verifies SHA-256 log integrity, inspects PAYG/eTIMS receipt exceptions, monitors RBAC access denials, and runs automated security self-tests.',
+          summary: integrity.unavailable?'Shared audit history is withheld pending privacy review; the absence of visible entries does not verify integrity or rule out denials.':'Read-only assurance workspace with local audit and reconciliation views.',
           tiles: [
             { v:'audit', icon:'shieldcheck', title:'Audit Findings Register', sub:'Receipt, stock & data exceptions' },
-            { v:'history', icon:'lock', title:'SHA-256 Hash Chain', sub:`${num(integrity.entries)} append-only entries`, count:integrity.ok ? 'INTACT' : 'BROKEN', tone:integrity.ok ? 'ok' : 'crit' },
-            { act:'run-security-test', icon:'shield', title:'Run Security Self-Test', sub:`${num(denied)} denied-access events logged` },
+            { v:'history', icon:'lock', title:'Audit history', sub:integrity.unavailable?'Shared history withheld':`${num(integrity.entries)} local entries`, count:integrity.unavailable?'—':integrity.ok?'INTACT':'BROKEN', tone:integrity.unavailable?'warn':integrity.ok?'ok':'crit' },
+            { act:'run-security-test', icon:'shield', title:'Run Security Self-Test', sub:integrity.unavailable?'Denial history unavailable':`${num(denied)} local denied-access events` },
             { v:'costing', tab:'overview', icon:'receipt', title:'Expenditure Attribution Audit', sub:'Verify receipts vs unit standards' }
           ]
         };
@@ -576,14 +576,13 @@ const ROLE_CONSOLES_68 = {
 
       /* 23. STAFF WELFARE OFFICER */
       case 'welfare': {
-        const openW = (db.welfareActs || []).filter(w => w.status === 'open').length;
         return {
           color: '#BE185D',
           code: 'STAFF WELFARE, WELLBEING & MUTUAL SUPPORT',
           headline: 'Caregiver Psychosocial Support, Benevolent Drives & Workplace Wellbeing',
           summary: 'Dedicated people-care console supporting frontline caregivers and office teams through transparent welfare contributions, OHS check-ins, and peer recognition.',
           tiles: [
-            { v:'welfare', icon:'heart', title:'Active Welfare Drives', sub:`${num(openW)} open team initiatives`, count:num(openW), tone:'info' },
+            { v:'welfare', icon:'heart', title:'Staff welfare', sub:'Records unavailable pending review', tone:'warn' },
             { v:'staff', icon:'users', title:'Team Roster & Milestones', sub:'Kisumu & Homa Bay colleagues' },
             { v:'messages', icon:'send', title:'Welfare Broadcasts & Check-In', sub:'Support frontline field staff' },
             { v:'reports', icon:'file', title:'Welfare Stewardship Summary', sub:'Internal member accountability' }
@@ -682,25 +681,25 @@ const ROLE_CONSOLES_68 = {
         const agency = user.agency || `${cname} Department of Health`;
         return {
           color: '#14532D',
-          code: 'GOVERNMENT & MOH PARTNERSHIP DESK (ZERO PII · k ≥ 5)',
+          code: 'GOVERNMENT & MOH PARTNERSHIP DESK',
           headline: `County Health Partnership & KHIS Aggregate Oversight — ${agency}`,
-          summary: 'Read-only statutory partnership console: displays de-identified county health outcomes with k ≥ 5 small-cell suppression aligned with KAISF & SHA.',
+          summary: 'Internal aggregate review; source validation, disclosure and hosted privacy safeguards require further review. This is not a statutory report.',
           tiles: [
-            { v:'govpartner', icon:'globe', title:'Partnership Impact Dashboard', sub:'k ≥ 5 suppressed county aggregates', count:'ZERO PII', tone:'ok' },
+            { v:'govpartner', icon:'globe', title:'Partnership Impact Dashboard', sub:'Recorded aggregates require disclosure review', count:'REVIEW', tone:'warn' },
             { v:'messages', icon:'send', title:'Liaison with Country Director', sub:'Joint MOH / county coordination' }
           ]
         };
       }
 
       case 'intl.medical': {
-        const over120 = ps.filter(p => p.status === 'active' && PAT.days(p) >= 120).length;
+        const pending = (DB.db.intlPdcaDossiers||[]).filter(d=>d.sharedAt&&d.authorizedRevisionId&&d.intlStatus==='awaiting_intl_review').length;
         return {
           color: '#4338CA',
           code: 'INTERNATIONAL MEDICAL SPECIALIST REVIEW BOARD',
-          headline: `120+ Day Complex Case Concurrence & PDCA Clinical Advisory (${user.specialty || 'Global Clinical'})`,
-          summary: 'Audited international clinical board under DPA-2019 §48: review 120+ day extended recovery plans, HIV/TB treatment resistance, and nutritional rehabilitation.',
+          headline: `Shared PDCA Clinical Advisory (${user.specialty || 'Global Clinical'})`,
+          summary: 'Review only MCM-authorized shared revisions, discuss individual lines and record an explicit professional advisory.',
           tiles: [
-            { v:'intlmedical', icon:'activity', title:'120+ Day Specialist Queue', sub:'Complex cases awaiting concurrence', count:num(over120), tone:over120 ? 'warn' : 'ok' },
+            { v:'intlmedical', icon:'activity', title:'Shared PDCA Action List', sub:'Authorized reports awaiting specialist review', count:num(pending), tone:pending ? 'warn' : 'ok' },
             { v:'clinicalmcm', icon:'pulse', title:'Joint Clinical Case Board', sub:'Collaborate with Kenya MCMs' },
             { v:'pdca', icon:'repeat', title:'Official C-DIMS PDCA Sheets', sub:'Plan-Do-Check-Act clinical evidence' },
             { v:'conditions', icon:'chart', title:'Cohort Morbidity Profile', sub:'Cross-county clinical patterns' }

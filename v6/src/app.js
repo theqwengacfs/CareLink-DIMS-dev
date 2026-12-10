@@ -10,6 +10,63 @@ const APPX = {
 
 /* Public board preview is deliberately a separate, ephemeral synthetic DB.
    It never adopts hosted data, persists edits, syncs, or authenticates a user. */
+/* Only the dedicated local development server injects this flag. The hosted
+   application keeps its normal transport and policies. */
+const DEVELOPMENT_WORKSPACE = typeof window !== 'undefined' && window.CARELINK_DEVELOPMENT_WORKSPACE === true;
+const DEV_WORKSPACE = {
+  revision:0, generation:0, acknowledged:0, timer:null, busy:false, conflict:false, status:'Opening development workspace',
+  paint(){ document.querySelectorAll('[data-dev-sync]').forEach(el=>{el.textContent=this.status;}); },
+  async open(){
+    const r=await fetch('/api/development/state',{cache:'no-store'});
+    if(!r.ok) throw Error('Development workspace could not be loaded.');
+    const body=await r.json(); this.revision=body.revision; DB.db=body.db; DB._vIdx=null; this.status='Development workspace ready';
+    SYNC.deviceOnlyOverride=true; DB.persistState=()=>{};
+    DB.save=()=>{this.generation++;this.status='Saving development workspace…';this.paint();this.queue();};
+    try{
+      const username=sessionStorage.getItem('carelink.development.user');
+      const user=(DB.db.users||[]).find(u=>u.username===username && u.status==='active');
+      if(user){AUTH.user=user;AUTH.online=false;AUTH.mustChange=false;AUTH.session={started:todayISO(),last:Date.now(),token:'development'};APPX.screen='app';}
+    }catch(_e){}
+    setInterval(()=>this.pull(),10000);
+    window.addEventListener('beforeunload',e=>{if(this.busy||this.generation!==this.acknowledged){e.preventDefault();e.returnValue='';}});
+  },
+  queue(){ if(this.conflict || this.busy) return;clearTimeout(this.timer);this.timer=setTimeout(()=>this.flush(),700); },
+  async flush(){
+    if(this.busy||this.conflict||this.generation===this.acknowledged)return;
+    this.busy=true;const generation=this.generation;
+    try{
+      const payload=JSON.stringify({revision:this.revision,db:DB.db});
+      let body=payload, headers={'Content-Type':'application/json'};
+      if(typeof CompressionStream==='function'){
+        body=await new Response(new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+        headers['Content-Encoding']='gzip';
+      }
+      const r=await fetch('/api/development/state',{method:'PUT',headers,body});
+      const result=await r.json();
+      if(r.status===409){this.conflict=true;this.status='Save conflict — changes remain in this tab; do not refresh';}
+      else if(!r.ok) this.status='Save failed — changes remain in this tab';
+      else{this.revision=result.revision;this.acknowledged=generation;this.status=this.generation===generation?'Development workspace saved':'Saving development workspace…';}
+    }catch(_e){this.status='Save failed — changes remain in this tab';}
+    this.busy=false;this.paint();
+    if(!this.conflict && this.acknowledged===generation && this.generation!==generation)this.queue();
+  },
+  editing(){
+    if(typeof modalStack!=='undefined' && modalStack.length)return true;
+    const active=document.activeElement;
+    return Boolean(active && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)||active.isContentEditable));
+  },
+  async pull(){
+    if(this.busy||this.conflict||this.generation!==this.acknowledged||this.editing())return;
+    try{
+      const startingRevision=this.revision;
+      const r=await fetch('/api/development/state?since='+startingRevision,{cache:'no-store'});if(!r.ok)return;
+      const body=await r.json();if(body.unchanged||this.revision!==startingRevision||body.revision<=startingRevision||this.busy||this.generation!==this.acknowledged||this.conflict||this.editing())return;
+      const id=AUTH.user?.id;DB.db=body.db;DB._vIdx=null;this.revision=body.revision;if(id)AUTH.user=DB.db.users.find(u=>u.id===id)||null;
+      this.status='Development workspace updated';render();
+    }catch(_e){}
+  }
+};
+const SYNTHETIC_DRAFT = typeof window !== 'undefined' && window.CARELINK_SYNTHETIC_DRAFT === true;
 const DEMO_PREVIEW = {
   active:false, savedDb:null, savedUser:null, savedSession:null,
   enter(){
@@ -36,6 +93,7 @@ const DEMO_PREVIEW = {
     const user=(DB.db.users||[]).find(u=>u.id===userId&&u.demo===true&&u.status==='active');
     if(!user) return false;
     AUTH.user=user; AUTH.session={started:todayISO(),last:Date.now(),token:'local-read-only-demo'};
+    if(SYNTHETIC_DRAFT) closeAllModals(true);
     APPX.view='home'; APPX.params={}; APPX.navOpen=false; render();
     return true;
   },
@@ -131,26 +189,40 @@ const SESSION = {
       }
     }finally{ this._beating = false; }
   },
-  serverExpired(){ this.expire('server'); },
+  serverExpired(reason){ this.expire(reason || 'server'); },
   expire(reason){
     if(!AUTH.user) return;
+    // Mark pending workspace work before logout/audit writes change the dirty
+    // state. The session still ends; this memory-only guard prevents the next
+    // sign-in from replacing the current in-memory work in this tab.
+    const transitionRisk=typeof SYNC!=='undefined' && typeof SYNC.protectSessionTransition==='function' && SYNC.protectSessionTransition();
     const who = AUTH.user.id;
+    const hosted=Boolean(AUTH.online);
     try{
       AUDIT.append({actor:who,action:'session.expired',entity:'session',entityId:who,
-        detail: reason==='inactivity' ? 'Ended after 900 seconds without activity' : 'Ended because the host session expired'});
-      DB.save();
+        detail: reason==='inactivity' ? 'Ended after 900 seconds without activity'
+          : reason==='superseded' ? 'Ended because this account signed in on another browser'
+          : 'Ended because the host session expired'});
+      if(!hosted)DB.save();
     }catch(e){}
     this.stop();
     closeAllModals(true);
     const box=$('#idleWarn'); if(box) box.remove();
-    if(typeof SYNC!=='undefined') SYNC.logout();
+    /* The host has already ended this session (that is why we are here), so do not
+       post a second sign-out; just forget the token locally. */
+    if(typeof SYNC!=='undefined') SYNC.storeToken(null);
     AI.history = [];
     try{ sessionStorage.removeItem('carelink.lastUser'); }catch(e){}
-    AUTH.logout();
+    AUTH.logout({persist:!hosted});
     NAVH.reset(); APPX.screen='login'; APPX.view='home'; APPX.params={}; APPX.dirty=false; APPX.aiOpen=false;
     try{ history.replaceState(null,'',location.pathname+'#/'); }catch(e){}
     render();
-    toast('Signed out','Your session ended. Sign in again to continue.','warn');
+    toast(reason==='superseded' ? 'Signed in elsewhere' : 'Signed out',
+      transitionRisk
+        ? 'The session ended, but some work may be unconfirmed. Keep this page and browser data; closing or reloading may lose work. Contact an authorized administrator.'
+        : reason==='superseded'
+          ? 'This account signed in on another browser, so this window was signed out. Unsaved work is not confirmed on the shared source and may not be retained on this device.'
+          : 'Your session ended. Sign in again to continue.', 'warn');
   }
 };
 
@@ -160,6 +232,12 @@ const SESSION = {
    the idle window and still refuses an expired token. */
 async function tryResumeSession(){
   if(typeof SYNC==='undefined' || !SYNC.available()) return false;
+  if(SYNC.transitionReviewPending()){
+    SYNC.state='error';
+    SYNC.message='Session resume is paused because earlier work may be unconfirmed. Keep this page and browser data and contact an authorized administrator; reloading may have lost work.';
+    SYNC.bump();
+    return false;
+  }
   SYNC.loadToken();
   if(!SYNC.sessionToken) return false;
   let uname = null;
@@ -193,18 +271,34 @@ async function tryResumeSession(){
   return true;
 }
 
+function releaseSessionOnPageHide(event){
+  if(event && event.persisted) return;
+  if(typeof SYNC!=='undefined' && AUTH.user) SYNC.releaseOnExit();
+}
+
 let _booted = false;
 async function boot(){
   if(_booted) return;
   _booted = true;
   if(typeof CANONICAL_HOST!=='undefined' && CANONICAL_HOST.enforce()) return;
-  DB.load();
+  if(DEVELOPMENT_WORKSPACE){
+    try{await DEV_WORKSPACE.open();}catch(e){document.querySelector('#root').textContent='Could not open the development workspace. Check that the development server is running.';return;}
+  } else if(SYNTHETIC_DRAFT){ DB.db=DB.blank(); if(typeof SYNC!=='undefined') SYNC.deviceOnlyOverride=true; }
+  else DB.load();
   applyTheme();
   /* Attach click, submit, change and hash listeners synchronously at 0 ms
      BEFORE the first render() or network probe so clicking Sign-In or
      submitting a form works immediately even while /api/health is loading. */
   AUTH.listeners.push(()=>render());
-  window.addEventListener('hashchange', ()=>{ parseHash(); render(); });
+  window.addEventListener('hashchange', ()=>{ parseHash(); render(); const land=landingTarget(APPX.view); if(AUTH.user){ if(land) revealLanding(land); revealWorkspace(APPX.view, land); } });
+  // pagehide also fires when the browser puts a page in the back/forward
+  // cache. Do not revoke a session on a preserved page. Other exits are
+  // best-effort only; browsers may never deliver a close callback.
+  window.addEventListener('pagehide', releaseSessionOnPageHide);
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState!=='hidden') return;
+    if(typeof SYNC!=='undefined' && AUTH.user && typeof SESSION!=='undefined' && SESSION.idleSeconds && SESSION.idleSeconds()>SESSION.END_AT) SYNC.releaseOnExit();
+  });
   document.addEventListener('click', onClick, false);
   document.addEventListener('submit', onSubmit, false);
   document.addEventListener('change', onChange, false);
@@ -217,25 +311,63 @@ async function boot(){
   ['pointerdown','keydown','touchstart','wheel'].forEach(ev=>
     document.addEventListener(ev, ()=>{ if(AUTH.user) SESSION.touch(); }, {passive:true}));
   window.addEventListener('hashchange', ()=>{ if(AUTH.user) SESSION.touch(); });
-  /* The installed-app shell (pwa-install.html) reports the device's own network
-     state. A visit typed while the link is down must go to the shared record the
-     moment it comes back, not at the next poll; and a lost link must be visible
-     in the status chip without waiting for a failed request to time out. */
+  /* The installed-app shell (pwa-install.html) reports the device's network
+     state. Reconnection may prompt a normal sync attempt, but legacy held work
+     is not replayed and network availability is not proof of a shared save. */
   window.addEventListener('carelink:network-online', ()=>{
-    try{ if(AUTH.user){ SESSION.touch(); if(typeof SYNC!=='undefined') SYNC.retryNow(); } }catch(e){}
+    try{ if(AUTH.user && typeof SYNC!=='undefined') SYNC.retryNow(); }catch(e){}
   });
   window.addEventListener('carelink:open-sync', ()=>{ try{ if(AUTH.user && typeof openSyncModal==='function') openSyncModal(); }catch(e){} });
-  /* Redraw the chip on a plain network change so the console states the truth
-     immediately instead of waiting for a request to fail. */
+  /* Redraw chip and trigger sync alert/prompt when network connection resumes. */
   const refreshChipOnNetworkChange = ()=>{
     try{
+      document.querySelectorAll('[data-network-indicator]').forEach(el=>{ el.hidden = navigator.onLine !== false; });
       if(typeof SYNC==='undefined' || !AUTH.user) return;
-      if(SYNC.state==='error' || SYNC.state==='idle' || SYNC.state==='connected') SYNC.bump();
+      if(navigator.onLine){
+        if(SYNC.deviceOnlyOverride){
+          SYNC.deviceOnlyOverride = false;
+        }
+        const unconfirmed = typeof SYNC.unconfirmedOutbox !== 'function' || SYNC.unconfirmedOutbox();
+        if(typeof toast === 'function'){
+          if(unconfirmed){
+            toast('Network Connection Restored', 'Browser work is unconfirmed or cannot be checked. Keep this browser data and contact an authorized administrator; storage is not a secure clinical vault.', 'warn');
+          } else {
+            toast('Network Connection Restored', 'Network connection resumed. Check the sync status before relying on a shared save.', 'warn');
+          }
+        }
+        if(typeof SYNC.attemptOutbox === 'function') SYNC.attemptOutbox();
+        if(typeof SYNC.retryNow === 'function') SYNC.retryNow();
+      }
+      if(SYNC.state==='error' || SYNC.state==='idle' || SYNC.state==='connected' || SYNC.state==='device') SYNC.bump();
     }catch(e){}
   };
   window.addEventListener('online', refreshChipOnNetworkChange);
   window.addEventListener('offline', refreshChipOnNetworkChange);
   if(typeof NAVP!=='undefined' && NAVP.installAutoFoldListeners) NAVP.installAutoFoldListeners();
+
+  /* Native Android Hardware Back Button / Gesture Navigation Integration */
+  if(typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App){
+    try{
+      window.Capacitor.Plugins.App.addListener('backButton', ()=>{
+        try{
+          const activeModal = document.querySelector('.modal-backdrop, .dialog-backdrop, [role="dialog"]');
+          if(activeModal){
+            const closeBtn = activeModal.querySelector('.modal-close, [data-act="close"], .btn-close');
+            if(closeBtn && typeof closeBtn.click === 'function'){
+              closeBtn.click();
+              return;
+            }
+          }
+          if(typeof NAVH !== 'undefined' && NAVH.canGoBack && NAVH.canGoBack()){
+            NAVH.pop();
+            render();
+            return;
+          }
+          window.Capacitor.Plugins.App.minimizeApp();
+        }catch(_e){}
+      });
+    }catch(_e){}
+  }
 
   /* Respect explicit #/setup, #/onboard, #/login or #/architecture deep links at 0 ms */
   if(location.hash) parseHash();
@@ -248,6 +380,9 @@ async function boot(){
     APPX.screen = 'architecture';
   }
   render();
+
+  if(DEVELOPMENT_WORKSPACE){ if(AUTH.user) SESSION.start(); return; }
+  if(SYNTHETIC_DRAFT){ DEMO_PREVIEW.enter(); return; }
 
   /* The front door probes whether a live host is answering and refreshes if needed. */
   try{ APPX.host = await hostProbe(); }catch(e){ APPX.host = null; }
@@ -272,11 +407,48 @@ function parseHash(){
   if(id) params.id = id;
   APPX.view = view||'home'; APPX.params = params;
 }
+/* A page change is painted by the browser's View Transition where it exists,
+   so the crossing from one workspace to the next is a single coordinated
+   fade rather than two unrelated repaints. The CSS entry animation in
+   entry_theme.css is the fallback, and the two are never shown together
+   (html[data-view-transition="on"] disables the CSS one). Offered only when
+   the reader has not asked for reduced motion and has not switched Interface
+   animation off; a transition is skipped for the very same view so a refresh
+   does not flash, and any failure falls straight through to a plain render. */
+function viewTransitionAllowed(){
+  try{
+    if(typeof document==='undefined' || !document.startViewTransition) return false;
+    if(typeof matchMedia==='function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    const calm = document.documentElement && document.documentElement.getAttribute && document.documentElement.getAttribute('data-calm');
+    return calm !== 'on';
+  }catch(e){ return false; }
+}
 function go(view, params={}){
+  const sameView = APPX.view === view;
+  // Capture this before an asynchronous view-transition callback runs. A
+  // temporarily expanded rail stays open across routes until workspace scroll.
+  const keepPaneOpen = typeof NAVP!=='undefined' && !NAVP.narrow() &&
+    (NAVP._keepOpenOnNavigation || NAVP._tempOpen);
+  if(!sameView && viewTransitionAllowed()){
+    try{
+      const root = document.documentElement;
+      if(root && root.setAttribute) root.setAttribute('data-view-transition','on');
+      const mark = ()=>{ try{ root.setAttribute('data-view-transition','off'); }catch(e){} };
+      const t = document.startViewTransition(()=>{ goRender(view, params, keepPaneOpen); });
+      if(t && t.finished && typeof t.finished.then==='function') t.finished.then(mark, mark);
+      else if(t && t.updateCallbackDone && typeof t.updateCallbackDone.then==='function') t.updateCallbackDone.then(mark, mark);
+      else mark();
+      return;
+    }catch(e){ /* fall through to the ordinary render */ }
+  }
+  goRender(view, params, keepPaneOpen);
+}
+function goRender(view, params={}, keepPaneOpen=false){
   APPX.view = view; APPX.params = params;
   if(typeof NAVP!=='undefined'){
-    NAVP._tempOpen = false;
-    NAVP._workspaceEngaged = true;
+    // Programmatic page reveal and route changes must not end a held expansion.
+    NAVP._tempOpen = !!keepPaneOpen;
+    NAVP._workspaceEngaged = !keepPaneOpen;
   }
   if(typeof SILENT_OVERRIDE!=='undefined' && SILENT_OVERRIDE.isActive()) SILENT_OVERRIDE.recordView(view);
   const q = Object.keys(params).length? '?'+Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&'):'';
@@ -290,9 +462,67 @@ function go(view, params={}){
     if(id) MESSAGING.markRead(AUTH.user, id);
   }
   render();
-  const contentEl = document.querySelector && document.querySelector('#content');
-  if(contentEl && typeof contentEl.scrollTo === 'function') contentEl.scrollTo({top:0,behavior:'auto'});
-  else window.scrollTo({top:0,behavior:'auto'});
+  const land = view==='patient' && params.tab ? 'patient-section-content' : landingTarget(view);
+  if(land) revealLanding(land);
+  revealWorkspace(view, land);
+}
+
+/* Click-through into the workspace must land on the content, not on the banner
+   above it. Every view opens with a hero/banner, and on a narrow screen that
+   banner is most of the first screenful, so a reader who taps a nav item sees a
+   heading and no content until they scroll. The landing anchor is the first real
+   block below the hero, marked by the view itself; where a view marks nothing the
+   reveal falls back to the workspace heading it already used. */
+function landingTarget(view){
+  /* The console home is a greeting, not a task, so it keeps the top of the page. */
+  if(!view || view==='home' || view==='login' || view==='landing') return null;
+  const ws = document.getElementById && document.getElementById('workspaceView');
+  if(!ws || typeof ws.querySelector!=='function') return null;
+  const marked = ws.querySelector('[data-landing]:not(#workspaceView)');
+  if(marked && marked.id) return marked.id;
+  /* Otherwise every view lands on the workspace itself, which sits below the role
+     banner and the shortcut bar. That one anchor covers all 300-odd views, so a
+     newly added page cannot forget to opt in. */
+  return ws.id || null;
+}
+
+/* Reposition the scrollport and then correct once, on the next frame, in case the
+   browser re-anchored scrolling while the new markup was laid out. Both passes are
+   idempotent: on a short page the clamp leaves the scrollport at 0 and nothing moves. */
+function revealLanding(id){
+  if(!id) return;
+  const settle = ()=>{ try{ revealWorkspace(APPX.view,id); }catch(e){} };
+  if(typeof requestAnimationFrame==='function') requestAnimationFrame(settle);
+  else if(typeof setTimeout==='function') setTimeout(settle,0);
+  else settle();
+}
+
+/* The desktop pane shell itself scrolls; #content is not the scrollport.
+   Reveal the selected workspace in its own scrollport, below the toolbar;
+   older layouts without that scrollport use the shell/window fallback. */
+function revealWorkspace(view,targetId=null){
+  const content = document.querySelector && document.querySelector('#content');
+  const shell = document.querySelector && document.querySelector('.app.shell.has-pane');
+  if(!content || !content.getBoundingClientRect){ if(window.scrollTo) window.scrollTo(0,0); return; }
+  const requested=targetId && document.getElementById ? document.getElementById(targetId) : null;
+  const focusTarget=requested || content;
+  if(focusTarget.setAttribute)focusTarget.setAttribute('tabindex','-1');
+  if(focusTarget.focus)focusTarget.focus({preventScroll:true});
+  if(typeof getComputedStyle==='function'&&/auto|scroll/.test(getComputedStyle(content).overflowY)&&typeof content.scrollTo==='function'){
+    const target=requested || (document.getElementById&&document.getElementById('workspaceView'));
+    const top=target?.getBoundingClientRect?content.scrollTop+target.getBoundingClientRect().top-content.getBoundingClientRect().top:0;
+    content.scrollTo({top:Math.max(0,top-16),behavior:'auto'});return;
+  }
+  const target=requested || content;
+  const bar = document.querySelector('.topbar.cbar');
+  const sticky = bar && typeof getComputedStyle==='function' && getComputedStyle(bar).position==='sticky' ? bar.getBoundingClientRect().height : 0;
+  if(shell && typeof shell.scrollTo==='function' && typeof getComputedStyle==='function' && /auto|scroll/.test(getComputedStyle(shell).overflowY)){
+    const top = shell.scrollTop + target.getBoundingClientRect().top - shell.getBoundingClientRect().top - sticky;
+    shell.scrollTo({top:Math.max(0,top),behavior:'auto'});
+  }else if(window.scrollTo){
+    const top = (window.scrollY||0) + target.getBoundingClientRect().top - sticky;
+    window.scrollTo({top:Math.max(0,top),behavior:'auto'});
+  }
 }
 function applyTheme(){
   /* Colour, density, text size, touch size and motion all come from one place,
@@ -372,7 +602,14 @@ function render(){
   if(AUTH.locked()){ root.innerHTML = renderLocked(); return; }
   const paneTop = NAVP.scrollState();
   const sheetLeft = (document.querySelector('.sheet')||{}).scrollLeft;
+  const oldShell = document.querySelector('.app.shell.has-pane');
+  const workspaceTop = oldShell && typeof oldShell.scrollTop==='number' ? oldShell.scrollTop : null;
+  const oldContent=document.querySelector('#content');
+  const contentTop=oldContent&&typeof oldContent.scrollTop==='number'?oldContent.scrollTop:null;
   root.innerHTML = renderShell();
+  const newContent=document.querySelector('#content');if(newContent&&contentTop!==null)newContent.scrollTop=contentTop;
+  const newShell = document.querySelector('.app.shell.has-pane');
+  if(newShell && workspaceTop!==null) newShell.scrollTop = workspaceTop;
   NAVP.restoreScroll(paneTop);
   const ms = document.querySelector('.msg-scroll'); if(ms) ms.scrollTop = ms.scrollHeight;
   const sh = document.querySelector('.sheet');
@@ -492,12 +729,56 @@ function renderOnboardingLegacy(){
 }
 
 /* ---------------- Shell ---------------- */
+/* Tab semantics, applied once to whatever a template drew.
+   Several views build their own rows of controls with `class="tab"`. To a
+   screen reader those were unlabelled buttons with no relationship to the panel
+   they switch, and no statement of which one is selected. Rather than ask every
+   template to remember, the shell marks them: role=tab and aria-selected from
+   the class it already carries. `aria-controls` is still absent where a view
+   does not publish a panel id, and no roving tabindex is applied, so this is
+   real improvement rather than complete ARIA tabs. */
+/* A label beside a field is not a label for a field. The dominant pattern in
+   this codebase is `<div class="field"><label>From</label><input ...>`, which
+   looks right and reads wrong: a screen reader announces an unnamed control,
+   and clicking the text does not focus it. This pass gives each such control an
+   id (when it has none) and points its label at it, once, for the whole page.
+   Controls that already carry aria-label/aria-labelledby, or whose label
+   already has `for`, are left untouched. Modals are rendered separately and are
+   not covered by this pass. */
+function labelFieldsIn(html){
+  let n = 0;
+  return String(html||'').replace(
+    /<div class="field"[^>]*>\s*<label(\s[^>]*)?>([\s\S]*?)<\/label>\s*<(input|select|textarea)([^>]*)>/g,
+    (whole, labelAttrs, labelText, tag, attrs) => {
+      if (/\bfor=/.test(labelAttrs || '')) return whole;
+      if (/aria-label=|aria-labelledby=/.test(attrs)) return whole;
+      if (/type="hidden"/.test(attrs)) return whole;
+      const id = (attrs.match(/\bid="([^"]+)"/) || [])[1] || `cl-field-${++n}`;
+      const withId = /\bid="/.test(attrs) ? attrs : `${attrs} id="${id}"`;
+      const cleanLabel = String(labelText || '').replace(/<[^>]+>/g, '').trim().slice(0, 80);
+      const labelled = cleanLabel ? ` for="${id}"` : ` for="${id}"`;
+      return `<div class="field"><label${labelAttrs || ''}${labelled}>${labelText}</label><${tag}${withId}>`;
+    });
+}
+function ariaTabsIn(html){
+  return String(html||'').replace(/<button([^>]*\bclass="[^"]*\btab\b[^"]*"[^>]*)>/g,(whole,attrs)=>{
+    if(/aria-selected=/.test(attrs))return whole;
+    const active=/(^|[\s"])active([\s"])/.test(attrs);
+    const role=/\brole="/.test(attrs)?'':` role="tab"`;
+    return `<button${attrs}${role} aria-selected="${active?'true':'false'}">`;
+  });
+}
 function renderShell(){
   const user = AUTH.user;
   const groups = navModel(user);
   const role = roleObj(user.roleId)||{};
   const dept = deptObj(user.departmentId)||{accent:'#C8102E'};
-  const unread = DB.db.notifications.filter(n=>n.userId===user.id&&!n.read).length;
+  /* The bell counts two different things and says so: workflow notifications
+     addressed to this person, and scoped notices published to an audience that
+     includes them. A notice nobody has opened is unread even if every
+     notification row has been cleared. */
+  const unreadNotes = (()=>{ try{ return ANNOUNCEMENTS.unread(DB.db, user).length; }catch(_e){ return 0; } })();
+  const unread = DB.db.notifications.filter(n=>n.userId===user.id&&!n.read).length + unreadNotes;
   const crumb = viewCrumb();
   const here = v => APPX.view===v || (APPX.view==='patient'&&v==='patients')
                  || (APPX.view==='form'&&v==='forms') || (APPX.view==='careplan'&&v==='careplans')
@@ -519,9 +800,8 @@ function renderShell(){
     qtabs:(typeof ROLE_CTX!=='undefined' && ROLE_CTX.heroQuickTabs) ? ROLE_CTX.heroQuickTabs(user) : [] };
   const roleHero = (typeof WORKSPACE_LAYOUTS!=='undefined' && WORKSPACE_LAYOUTS.renderHomeHero)
     ? WORKSPACE_LAYOUTS.renderHomeHero(user, heroCtx) : '';
-  return `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
-    ${paneOn? NAVP.html(user, here) : ''}${paneOn? '<div class="np-scrim" data-act="nav-close"></div>' : ''}
-    ${roleHero ? `<div class="shell-role-banner no-print" role="region" aria-label="Role console banner" tabindex="0">${roleHero}</div>` : ''}
+  const shell = `<div class="app shell ${paneOn?'has-pane':''} ${railOn?'np-rail':''} ${APPX.navOpen?'np-open':''}">
+    ${paneOn? NAVP.html(user, here) : ''}${paneOn? `<button type="button" class="np-scrim" data-act="nav-close" aria-label="Close navigation" tabindex="${APPX.navOpen?'0':'-1'}" ${APPX.navOpen?'':'aria-hidden="true"'}></button>` : ''}
     <header class="topbar cbar ${railOn?'cbar-rail':'cbar-open'}" data-role="${esc(user.roleId)}" data-dept="${esc(role.dept||'exec')}">
       <img class="cb-logo" src="${window.LOGO||''}" alt="CareLink · LOMAMO Foundation">
       <div class="cb-nav" role="group" aria-label="Navigation & history">
@@ -530,22 +810,21 @@ function renderShell(){
         <button class="icon-btn" data-act="nav-forward" aria-label="Forward" title="Forward (Alt+Right)" ${NAVH.canForward()?'':'disabled aria-disabled="true"'}>${ic('forward',18)}</button>
       </div>
       <div class="cb-id">
-        <div class="cb-k"><span class="cb-os-tag">CareLink</span><span class="cb-county-tag">${esc(countyDisp)}</span></div>
+        <div class="cb-k"><span class="cb-os-tag">CareLink OS</span><span class="cb-county-tag">${esc(countyDisp)}</span></div>
         <h1><span class="cb-console-name">${esc(role.consoleTitle||((role.name||'Staff')+' Console'))}</span>${APPX.view!=='home'?`<span class="cb-title-sep"> / </span><span class="cb-view-name">${esc(crumb.title)}</span>`:''}</h1>
         <div class="xs muted" title="Fixed office role: ${esc(role.name||user.roleId)} · Current role holder: ${esc(user.name)}">Role holder: ${esc(user.displayName||user.name)}</div>
       </div>
-      <div class="cb-quick no-print" role="navigation" aria-label="Quick console shortcuts">
-        ${quickBarItems.map(qi=>`<button class="cb-qbtn ${here(qi.id)?'on':''}" data-act="go" data-v="${esc(qi.id)}" title="${esc(qi.label)}">${ic(qi.icon,14)}<span>${esc(qi.id==='home'?'Home':qi.id==='smartflow'?'Smart QA':qi.id==='monday'?'Monday':qi.id==='messages'?'Messages':qi.label)}</span></button>`).join('')}
-      </div>
       <div class="searchbox"><span>${ic('search',16)}</span><input placeholder="${esc(searchPh)}" data-search aria-label="Search"></div>
       <div class="tb-actions">
-        <span class="live-pill neutral" data-live title="Live record indicator"><span class="live-dot"></span><span class="live-t">Live</span></span>
-        ${typeof SYNC!=='undefined'?SYNC.chip():''}
+        <button type="button" class="network-indicator workspace-network no-print" data-network-indicator data-act="open-sync" title="Network unavailable; shared saves are not confirmed" ${typeof navigator==='undefined' || navigator.onLine!==false?'hidden':''}>No network</button>
+        <span class="tb-os-identity" aria-label="CareLink OS">CareLink OS</span><span class="cb-build" title="Application build">${esc(window.BUILD_STAMP||'')}</span>
+        ${SYNTHETIC_DRAFT||DEVELOPMENT_WORKSPACE?'':'<span class="live-pill neutral" data-live role="status" aria-label="Checking live updates" title="Checking live updates"><span class="live-dot"></span><span class="live-t">Checking updates</span></span>'}
+        ${DEVELOPMENT_WORKSPACE?`<span class="badge b-warn" data-dev-sync>${esc(DEV_WORKSPACE.status)}</span>`:(SYNTHETIC_DRAFT?'<span class="badge b-warn">Fictional · no sync</span>':(typeof SYNC!=='undefined'?SYNC.chip():''))}
         <button class="btn btn-xs btn-ghost no-print tb-ai-label" data-act="toggle-ai" title="Open ${esc(aiProf.title||'Console AI')}">${ic('sparkles',14)} <span>${esc(aiProf.badge||'Console AI')}</span></button>
         <button class="icon-btn tb-ai-icon no-print" data-act="toggle-ai" aria-label="Open ${esc(aiProf.title||'Console AI')}" title="${esc(aiProf.title||'Console AI')}">${ic('sparkles',18)}</button>
         <button class="icon-btn tb-theme no-print" data-act="wtheme-open" aria-label="Themes, Fonts & Visual Packs" title="Themes, Fonts & Visual Packs">${ic('palette',18)}</button>
-        <button class="icon-btn no-print" data-act="${DEMO_PREVIEW.active?'demo-role-picker':'open-switch-account'}" aria-label="${DEMO_PREVIEW.active?'Switch read-only demo role':'Switch account'}" title="${DEMO_PREVIEW.active?'Explore another read-only synthetic role console':'Switch Account / Role Console'}">${ic('users',18)}</button>
-        <button class="icon-btn no-print" data-act="open-notifications" aria-label="Notifications" title="Notifications">${ic('bell',18)}${unread?`<span class="ping"></span>`:''}</button>
+        <button class="icon-btn no-print" data-act="${DEMO_PREVIEW.active?'demo-role-picker':'open-switch-account'}" aria-label="${DEMO_PREVIEW.active?(SYNTHETIC_DRAFT?'Switch fictional role':'Switch read-only demo role'):'Switch account'}" title="${DEMO_PREVIEW.active?(SYNTHETIC_DRAFT?'Switch fictional role':'Explore another read-only synthetic role console'):'Switch Account / Role Console'}">${ic('users',18)}</button>
+        <button class="icon-btn no-print" data-act="open-notifications" aria-label="Notifications${unreadNotes?' and '+unreadNotes+' unopened notice'+(unreadNotes===1?'':'s'):''}" title="Notifications &amp; notices${unreadNotes?' · '+unreadNotes+' unopened notice'+(unreadNotes===1?'':'s'):''}">${ic('bell',18)}${unread?`<span class="ping"></span>`:''}</button>
         <button class="me-btn" data-act="toggle-user-menu" aria-label="Your account" title="${esc(user.name)} · ${esc(role.name||'')}">
           ${avatarFor(user.name, dept.accent, user.photo)}
           <span class="me-nm">${esc(user.name.replace(/^Demo - /,'').split(' ')[0])}</span>
@@ -554,7 +833,7 @@ function renderShell(){
     </header>
 
     <nav class="sheet" aria-label="Pages in this console">
-      <button class="sheet-all" data-act="${paneOn?'nav-open':'open-console-map'}" aria-label="All pages in this console">${ic('menu',16)}<span>All</span></button>
+      <button class="sheet-all" data-act="${paneOn?'nav-open':'open-console-map'}" aria-label="All pages in this console" ${paneOn?`aria-controls="npane" aria-expanded="${APPX.navOpen?'true':'false'}"`:''}>${ic('menu',16)}<span>All</span></button>
       ${groups.map(g=>`<span class="sheet-g" aria-hidden="true">${esc(g.displayLabel||g.label)}</span>
         ${g.items.map(i=>`<button class="tab ${here(i.id)?'active':''}" data-act="go" data-v="${i.id}">
           ${ic(i.icon,15)}<span>${esc(i.label)}</span>
@@ -563,13 +842,19 @@ function renderShell(){
       <button class="tab" data-act="go" data-v="settings">${ic('settings',15)}<span>Preferences</span></button>
     </nav>
 
-    <main class="content" id="content">
+    <main class="content" id="content" tabindex="-1">
+    ${delegationBannerHTML(user)}
+    ${roleHero ? `<div class="shell-role-banner no-print" role="region" aria-label="Role console banner" tabindex="0">${roleHero}</div>` : ''}
+      <nav class="cb-quick console-shortcuts no-print" role="navigation" aria-label="Quick console shortcuts">
+        ${quickBarItems.map(qi=>`<button class="cb-qbtn ${here(qi.id)?'on':''}" data-act="go" data-v="${esc(qi.id)}" title="${esc(qi.label)}">${ic(qi.icon,14)}<span>${esc(qi.id==='home'?'Home':qi.id==='smartflow'?'Smart QA':qi.id==='monday'?'Monday':qi.id==='messages'?'Messages':qi.label)}</span></button>`).join('')}
+      </nav>
       ${!Store.durable?`<div class="alert warn no-print" style="margin-bottom:16px">${ic('info',18)}<div><b>Preview session</b>
         <span class="small">This browser has blocked persistent storage, so changes are held for this session only. Download the file and open it directly in Chrome or Edge for a persistent installation.</span></div></div>`:''}
-      ${contentFor(view=APPX.view, APPX.params, user, {omitHomeHeader:Boolean(roleHero)})}
+      <div class="workspace-view" id="workspaceView" tabindex="-1" data-landing>${contentFor(view=APPX.view, APPX.params, user, {omitHomeHeader:Boolean(roleHero), bannerOwnsTabs:Boolean(roleHero)})}</div>
       ${PAGER.bar(user, here)}</main>
     ${(typeof CALLING!=='undefined' && CALLING.incomingBanner) ? CALLING.incomingBanner() : ''}
   </div>`;
+  return labelFieldsIn(ariaTabsIn(shell));
 }
 var view='home';
 function viewCrumb(){
@@ -589,12 +874,13 @@ function viewCrumb(){
     repeat:'Returning patient check', programdays:'Programme days', recognition:'C-DIMS coins', evaluation:'Staff evaluation', quality:'Data quality', visitplan:'Visit order learner', indicators:'Data elements & indicators', analytics:'Pivot tables & maps', interop:'KHIS, DHIS2 & APIs', governance:'Credentials & recovery',
     dualcheck:'Admin / Intl Co-Work Cross-Check', teams:'Ministry teams & visit days', households:'Households & care chains', costing:'Cost per patient',
     tbcare:'TB dispensing control', mastermap:'Master registry mapping', masteranalysis:'Master workbook analysis', waiting:'Waiting list', urgent:'Urgent cases against budget', households:'Households & care chains', visualaudit:'Visual & accessibility audit', accessaudit:'Access & authority audit',
-    library:'Department library', execconsole:'Executive console', inventory:'Office equipment', interns:'Students & interns',
+    library:'Department library', execconsole:'Executive console', inventory:'Office equipment', equipmentloans:'Office equipment loans', interns:'Students & interns',
     ohs:'Safety register', presence:'Who is online', weather:'Weather board', mergejournal:'Merge journal',
     monday:'Monday Management Meeting', handover:'Delegation & Role Handover', hardcopy:'Hard-Copy Intake & Scanned Forms',
     clinicalmcm:'Medical Case Manager & Clinical Console', bmiboard:'BMI Nutritional Intelligence',
     cccdesk:'CCC / PSC Hospital Referral Desk', govdashboard:'Government Health Partnership',
     intlmedical:'120+ Day PDCA & International Medical Review', foodbudget:'Projected Food & Hygiene Budget',
+    foodprotocol:'Monday Procurement Protocol',
     adminops:'Admin Operations & 9th Statutory', devconsole:'CareLink Development Console'};
   const baseTitle = labels[v]||titleCase(v);
   const t = (AUTH.user && typeof ROLE_CTX!=='undefined' && ROLE_CTX.navLabel) ? ROLE_CTX.navLabel(AUTH.user, v, baseTitle) : baseTitle;
@@ -604,19 +890,30 @@ function viewCrumb(){
 /* Photo-free contextual top strip: Silent Admin Override Banner + Demo Switch Banner +
    Admin/Intl Single-Operator Co-Work Lease Bar + Role-Scoped Context Strip.
    All console and module photographs & captions have been removed by design. */
-function workspaceHeroBanner(view, user){
+function workspaceHeroBanner(view, user, opts){
+  const bannerOwnsTabs = !!(opts && opts.bannerOwnsTabs);
   const isGlobalAct = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
   const overrideBar = (typeof SILENT_OVERRIDE!=='undefined' && SILENT_OVERRIDE.bannerHTML) ? SILENT_OVERRIDE.bannerHTML() : '';
-  const globalActBar = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.globalActivationBannerHTML) ? PROD_SETUP.globalActivationBannerHTML(user) : '';
-  const demoBar = DEMO_PREVIEW.active
+  const trialActive = typeof trialEntryActive==='function' && trialEntryActive();
+  const globalActBar = !trialActive && (typeof PROD_SETUP!=='undefined' && PROD_SETUP.globalActivationBannerHTML) ? PROD_SETUP.globalActivationBannerHTML(user) : '';
+  const trialBar = trialActive ? `<div class="alert warn" role="status" style="margin:10px 16px"><span>${ic('shield',15)}</span><div><b>TEAM TRIAL · SYNTHETIC DATA ONLY</b><span class="small">Shared evaluation environment. Never enter real patient, staff or confidential information.</span></div></div>` : '';
+  const demoBar = DEVELOPMENT_WORKSPACE
+    ? `<div class="alert info" role="status" style="margin:10px 16px"><span>${ic('info',15)}</span><div><b>CARELINK DEVELOPMENT WORKSPACE</b><span class="small">Shared development data · <span data-dev-sync>${esc(DEV_WORKSPACE.status)}</span> · Use provisional accounts to explore each role.</span></div><button class="btn btn-xs btn-ghost" data-act="dev-roadmap">Development roadmap</button><button class="btn btn-xs btn-ghost" data-act="dev-referrals">Referral workflow</button><button class="btn btn-xs btn-ghost" data-act="go" data-v="reports">Department reports</button><button class="btn btn-xs btn-ghost" data-act="dev-retry-save">Retry save</button></div>`
+    : DEMO_PREVIEW.active && SYNTHETIC_DRAFT
+    ? `<div class="alert warn" role="status" style="margin:10px 16px"><span>${ic('shield',15)}</span><div style="flex:1"><b>DRAFT TEAM PREVIEW · FICTIONAL DATA ONLY</b><span class="small">Paper-form exercises use this tab's memory only. No login, shared storage or sync. Refresh or reset discards work. Never enter real information. Other workflows may be unavailable.</span></div><button class="btn btn-xs btn-ghost" data-act="go" data-v="forms">Paper forms</button><button class="btn btn-xs btn-ghost" data-act="demo-role-picker">Switch demo role</button><button class="btn btn-xs btn-ghost" data-act="demo-draft-reset">Reset</button></div>`
+    : DEMO_PREVIEW.active
     ? `<div class="alert info" style="margin:10px 16px;border:1px solid #93C5FD"><span>${ic('shield',15)}</span><div style="flex:1"><b>BOARD PREVIEW · SYNTHETIC DATA · READ ONLY</b><span class="small">Isolated in this browser. No hosted records, account login, edits, uploads or sync are used.</span></div><button class="btn btn-xs btn-ghost" data-act="demo-preview-exit">Exit preview</button></div>`
     : ((!isGlobalAct && typeof DEMO_SWITCH!=='undefined' && DEMO_SWITCH.bannerHTML) ? DEMO_SWITCH.bannerHTML() : '');
   const coeditBar = (typeof DUALCHECK!=='undefined' && DUALCHECK.bannerHTML) ? DUALCHECK.bannerHTML(user) : '';
   const urgentCountyBar = (typeof COUNTY_URGENT_QUEUE!=='undefined' && COUNTY_URGENT_QUEUE.bannerHTML) ? COUNTY_URGENT_QUEUE.bannerHTML(user, view) : '';
   const dpaBar = (typeof CARELINK_GOVERNANCE!=='undefined' && CARELINK_GOVERNANCE.dpaBannerHTML) ? CARELINK_GOVERNANCE.dpaBannerHTML(view, user) : '';
-  /* Avoid stacking duplicate context + workflow banners on Console Home: ws67-hero provides a clean, unified Home header */
-  const ctxStrip = (view!=='home' && typeof ROLE_CTX!=='undefined' && ROLE_CTX.contextStrip) ? ROLE_CTX.contextStrip(user, view) : '';
-  return overrideBar + globalActBar + demoBar + coeditBar + urgentCountyBar + dpaBar + ctxStrip;
+  /* Avoid stacking duplicate context + workflow banners on Console Home: ws67-hero provides a clean, unified Home header.
+     On every signed-in page the console banner above already renders the role tab
+     row, so the context strip drops its own copy of it rather than repeating the
+     same seven chips immediately underneath. */
+  const ctxStrip = (view!=='home' && typeof ROLE_CTX!=='undefined' && ROLE_CTX.contextStrip)
+    ? ROLE_CTX.contextStrip(user, view, { omitTabs: bannerOwnsTabs }) : '';
+  return trialBar + overrideBar + globalActBar + demoBar + coeditBar + urgentCountyBar + dpaBar + ctxStrip;
 }
 function contentFor(view, params, user, options = {}){
   const guard = (cap)=>{ if(!RBAC.assert(user,cap,{},false)) return deniedPanel(cap); return null; };
@@ -625,11 +922,12 @@ function contentFor(view, params, user, options = {}){
     switch(view){
       case 'devices': return user.roleId==='chief' ? renderDevicesConsole(user) : deniedPanel('system.config');
       case 'staffaccounts': return user.roleId==='chief' ? renderStaffAccountsConsole(user) : deniedPanel('system.config');
-      case 'home': return renderHome(user, {omitHeader:options.omitHomeHeader});
+      case 'home': return BOARD_ROLE_IDS.includes(user.roleId)?renderBoardWorkspace(user):renderHome(user, {omitHeader:options.omitHomeHeader});
       case 'attention': return guard('patient.list')||renderAttention(user);
       case 'patients': return guard('patient.list')||renderPatients(user,params);
       case 'patient': return renderPatient(user,params);
       case 'pipeline': return (guard('patient.digitise')||renderPipeline(user));
+      case 'boardworkspace': return renderBoardWorkspace(user);
       case 'visits': return guard('patient.list')||renderVisits(user,params);
       case 'pdca': return guard('patient.list')||renderPdca(user,params);
       case 'requests':
@@ -639,7 +937,7 @@ function contentFor(view, params, user, options = {}){
         return renderRequests(user,params);
       case 'liaison': return guard('hosp.visit.record')||renderLiaison(user);
       case 'recon': return guard('hosp.receipt.review')||renderRecon(user);
-      case 'reports': return renderReports(user);
+      case 'reports': return DEVELOPMENT_WORKSPACE ? DEV_REPORTS.render(user) : renderReports(user);
       case 'report': return renderReportView(user,params);
       case 'referral': return (guard('report.referral')||renderReportView(user,{type:'referral',countyId:params.countyId}));
       case 'archive': return renderArchive(user);
@@ -696,6 +994,7 @@ function contentFor(view, params, user, options = {}){
       case 'library': return renderLibrary(user);
       case 'execconsole': return renderExecConsole(user);
       case 'inventory': return renderInventory(user);
+      case 'equipmentloans': return renderEquipmentLoans(user);
       case 'interns': return renderInterns(user);
       case 'ohs': return renderOhs(user);
       case 'presence': return renderPresence(user);
@@ -724,10 +1023,12 @@ function contentFor(view, params, user, options = {}){
       case 'hardcopy': return guard('hardcopy.intake')||DISCHARGE_HARDCOPY.renderHardcopyDesk(user, params);
       case 'clinicalmcm': return guard('clinical.mcm')||BMI_CLINICAL.renderMcmConsole(user, params);
       case 'bmiboard': return BMI_CLINICAL.renderBmiBoard(user, params);
+      case 'masterreferrals': return guard('ccc.desk')||HANDOVER_PARTNERS.renderCccDesk(user,{...params,tab:params.tab||'master'});
       case 'cccdesk': return guard('ccc.desk')||HANDOVER_PARTNERS.renderCccDesk(user, params);
       case 'govdashboard': return guard('gov.oversight')||HANDOVER_PARTNERS.renderGovDashboard(user, params);
       case 'intlmedical': return guard('intl.medical')||HANDOVER_PARTNERS.renderIntlMedical(user, params);
       case 'foodbudget': return (RBAC.has(user,'procurement.view')||RBAC.has(user,'finance.view'))?MONDAY_PROC.renderFoodBudget(user, params):deniedPanel('procurement.view');
+      case 'foodprotocol': return (RBAC.has(user,'procurement.view')||RBAC.has(user,'finance.view'))?MONDAY_PROTOCOL_UI.render(user, params):deniedPanel('procurement.view');
       /* CareLink v6.4/v6.5 Admin Operations, Development Console & Intelligent Workflow Engine */
       case 'adminops': return (RBAC.has(user,'admin.ops')||RBAC.has(user,'finance.view'))?ADMIN_OPS.render(user, params):deniedPanel('admin.ops');
       case 'devconsole': return DEV_CONSOLE.canAccess(user)?DEV_CONSOLE.render(user, params):deniedPanel('dev.console');
@@ -737,7 +1038,12 @@ function contentFor(view, params, user, options = {}){
     }
     })();
     if(String(html||'').includes('Access denied')) return html;
-    return workspaceHeroBanner(view, user) + html;
+    /* The shell renders the role strip above this content on every signed-in
+       page, so the banner it prefixes has to know that the tab row is already
+       spoken for. Asking for a duplicate here is what put two tab rows on one
+       phone screen. Content that renders its own banner passes the same flag. */
+    const bannerOwnsTabs = Boolean(options && (options.omitHomeHeader || options.bannerOwnsTabs !== false));
+    return workspaceHeroBanner(view, user, { bannerOwnsTabs }) + html;
   }catch(e){
     console.error(e);
     return `<div class="card"><div class="card-b">${emptyState('This view could not be rendered','An unexpected error occurred. The event has been logged.','alert')}
@@ -746,7 +1052,7 @@ function contentFor(view, params, user, options = {}){
 }
 function deniedPanel(cap){
   const globallyActivated = typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated();
-  const isDemoSession = !globallyActivated && Boolean((AUTH.user && AUTH.user.demo) || DB.db?.meta?.demoSeeded || DB.db?.meta?.seeded==='official');
+  const isDemoSession = !(typeof trialEntryActive==='function' && trialEntryActive()) && !globallyActivated && Boolean((AUTH.user && AUTH.user.demo) || DB.db?.meta?.demoSeeded || DB.db?.meta?.seeded==='official');
   const candidate = (isDemoSession && typeof DEMO_SWITCH!=='undefined' && typeof cap==='string')
     ? DEMO_SWITCH.findBestUserForCap(cap) : null;
   const switchBtn = (candidate && AUTH.user && candidate.username !== AUTH.user.username)
@@ -773,10 +1079,13 @@ function onClick(e){
   if(DEMO_PREVIEW.active){
     const previewAction = e.target.closest('[data-act]');
     if(!previewAction) return;
-    const safe = new Set(['go','page','open-patient','patient-tab','nav-group','nav-close','nav-rail','nav-autofold','toggle-nav','open-console-map','close-modal','demo-preview-exit','demo-role-picker','demo-role-switch']);
+    const safe = new Set(['go','page','open-patient','patient-tab','nav-group','nav-close','nav-rail','nav-autofold','toggle-nav','open-console-map','workspace-tips','close-modal','demo-preview-exit','demo-role-picker','demo-role-switch']);
+    if(SYNTHETIC_DRAFT){
+      ['new-form','new-form-for','choose-form-type','choose-form-go','open-form','open-forms','edit-form','proofread-form','save-form-draft','submit-form','verify-form','submit-verify-form','return-form','submit-return-form','record-visit','nav-open','demo-draft-reset'].forEach(a=>safe.add(a));
+    }
     if(!safe.has(previewAction.dataset.act)){
       e.preventDefault(); e.stopImmediatePropagation();
-      if(typeof toast==='function') toast('Read-only board preview','Changes, submissions and account actions are disabled. This preview uses synthetic data only.','info');
+      if(typeof toast==='function') toast(SYNTHETIC_DRAFT?'Not yet available in this draft':'Read-only board preview',SYNTHETIC_DRAFT?'Only the paper-form exercise and navigation are enabled. Other actions remain under development.':'Changes, submissions and account actions are disabled. This preview uses synthetic data only.','info');
       return;
     }
   }
@@ -786,7 +1095,7 @@ function onClick(e){
   const el = e.target.closest('[data-act]');
   if(!el) return;
   const act = el.dataset.act;
-  if(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && ['go','nav-group'].includes(act) &&
+  if(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && act==='nav-group' &&
       el.closest && el.closest('#npane') && NAVP.effectiveRail(AUTH.user,APPX.view)){
     e.preventDefault();
     NAVP.expandTemporarily();
@@ -795,6 +1104,10 @@ function onClick(e){
   }
   if(el.disabled && act!=='noop') return;
   if(el.dataset.skip) return;
+  if(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && el.closest && el.closest('#npane') &&
+      NAVP.effectiveRail(AUTH.user,APPX.view) && !['go','nav-group','nav-rail','nav-autofold'].includes(act)){
+    NAVP.expandTemporarily();
+  }
   const fn = ACTIONS[act];
   if(!fn){ if(act!=='noop') console.warn('No action', act); return; }
   e.preventDefault();
@@ -802,11 +1115,38 @@ function onClick(e){
     if(duplicatePress(act)) return;
     el.setAttribute('aria-busy','true'); el.classList.add('is-busy');
   }
-  try{ fn(el.dataset, el); }
-  finally{ if(COMMITTING.test(act)) setTimeout(()=>{ el.classList.remove('is-busy'); el.removeAttribute('aria-busy'); }, 350); }
+  const priorContent=document.querySelector('#content');
+  const paneDestination=!!(AUTH.user && typeof NAVP!=='undefined' && !NAVP.narrow() && act==='go' && el.closest && el.closest('#npane'));
+  if(paneDestination) NAVP._keepOpenOnNavigation=true;
+  try{ fn(el.dataset, el);
+    if(AUTH.user&&!modalStack.length&&priorContent!==document.querySelector('#content')&&!/^(patient-tab|nav-group|nav-rail|nav-autofold|nav-open|nav-close|toggle-nav|set-pref|wtheme)/.test(act))revealWorkspace(APPX.view);
+  }
+  finally{
+    if(paneDestination) NAVP._keepOpenOnNavigation=false;
+    if(COMMITTING.test(act)) setTimeout(()=>{ el.classList.remove('is-busy'); el.removeAttribute('aria-busy'); }, 350);
+  }
+}
+/* Keep the visible readout and the hidden field in step with the stroke store, so
+   what the form posts is exactly what the person can see they drew. */
+function updateMarks(id){
+  try{
+    const methodEl = document.querySelector && document.querySelector(`[data-ink-method="${id}"]`);
+    const countEl = document.querySelector && document.querySelector(`[data-ink-count="${id}"]`);
+    const errorEl = document.querySelector && document.querySelector(`[data-ink-error="${id}"]`);
+    const emptyEl = document.querySelector && document.querySelector(`[data-ink-empty="${id}"]`);
+    if (methodEl) methodEl.textContent = INK.describeMethod(INK_PAD.padFor(id));
+    if (countEl) countEl.textContent = INK_PAD.points(id) + ' points';
+    if (errorEl) errorEl.textContent = INK_PAD.error(id);
+    if (emptyEl) emptyEl.style.display = INK_PAD.isEmpty(id) ? '' : 'none';
+    const hidden = document.querySelector && document.querySelector(`[data-ink-record="${id}"]`);
+    if (hidden){
+      const rec = INK_PAD.record(id, { by:(AUTH.user&&AUTH.user.name)||'', role:(AUTH.user&&(roleObj(AUTH.user.roleId)||{}).name)||'' });
+      hidden.value = rec ? JSON.stringify({ method:rec.method, points:rec.points, verification:rec.verification, capturedAt:rec.capturedAt }) : '';
+    }
+  }catch(_e){}
 }
 function onSubmit(e){
-  if(DEMO_PREVIEW.active){ e.preventDefault(); if(typeof toast==='function') toast('Read-only board preview','Form submissions are disabled in the isolated synthetic preview.','info'); return; }
+  if(DEMO_PREVIEW.active){ e.preventDefault(); if(typeof toast==='function') toast(SYNTHETIC_DRAFT?'Use the form buttons':'Read-only board preview',SYNTHETIC_DRAFT?'Use Save draft or Submit for verification in the form footer.':'Form submissions are disabled in the isolated synthetic preview.','info'); return; }
   const f = e && e.target && e.target.closest ? e.target.closest('[data-form]') : null;
   if(!f) return;
   e.preventDefault();
@@ -817,7 +1157,7 @@ function onSubmit(e){
 }
 function onChange(e){
   const el = e.target;
-  if(DEMO_PREVIEW.active && !el.dataset.filter){
+  if(DEMO_PREVIEW.active && !el.dataset.filter && !(SYNTHETIC_DRAFT && el.closest && el.closest('#formDoc, #cfpForm, #vfForm, #rfForm'))){
     e.preventDefault(); if(typeof toast==='function') toast('Read-only board preview','Settings and record fields cannot be changed in this preview.','info');
     return;
   }
@@ -891,20 +1231,73 @@ function draftBanner(formId){
     <button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(formId)}">Discard</button></div>`;
 }
 
+function workspaceGuide(user, view){
+  const pages=navModel(user).flatMap(group=>group.items);
+  const current=pages.find(page=>page.id===view);
+  const context={
+    forms:'Blank sheets are templates, not patient records. Use the preview controls to read, print or save a PDF.',
+    reports:'Reports are limited by your account scope. A reopened report may use current data; check its provenance before sharing.',
+    finance:'Review the date, scope and source transactions before relying on totals. A receipt checkbox is not independent evidence verification.',
+    patients:'Open only records needed for your authorised work. Check the source and consent status; a missing value is not proof of a negative finding.',
+    requests:'A request status does not verify clinical care, transport, payment or evidence. Use the authorised processes and never delay urgent care for a system step.',
+    liaison:'Check assignments with the authorised hospital team. A system assignment or follow-up entry is not proof that a visit or treatment happened.',
+    recon:'Verify supporting evidence and amounts through the authorised finance process. Clinical approval is not payment or reconciliation.',
+    pharmacy:'Verify the original prescription, prescriber authority, available stock and actual supply with authorised professionals. System entries are not independent evidence.',
+    tbcare:'Legacy schedules are not clinical advice. Verify the actual prescription and ask an authorised clinician; do not treat the calculated dates as dispensing instructions.',
+    presence:'Location sharing is paused pending privacy review. A presence indicator may be stale and does not prove activity or location.',
+    messages:'Check the intended recipients and avoid putting patient identifiers in general messages.',
+    home:'Use the navigation pane or the All pages control to explore the pages available to this account.'
+  };
+  const tip=current && Object.hasOwn(context,view)?context[view]:context.home;
+  return `<p>${esc(tip)}</p><ol>
+    <li>Use the left pane to open a page available to your account. On a narrow screen, use <b>All</b> to open the navigation drawer.</li>
+    <li>Choose <b>Auto ON</b> to fold the pane when you scroll, or <b>Auto OFF</b> to pin it open. The panel control can fold or expand it.</li>
+    <li>Read both the live-update and shared-source labels. A live indicator is not proof that every change was saved. If work is unconfirmed, preserve this browser data and contact an authorised administrator.</li>
+    <li>Review a document before printing or sharing. Reports and access depend on your role and scope.</li>
+  </ol><p class="small muted">This guide does not grant access or replace training. Secure offline clinical storage and recovery are not established.</p>`;
+}
+
+/* A notice receipt is confirmed only by the host copy. When this build is online
+   the receipt is marked pending until a refresh brings it back from the server, so
+   the author's count never includes a receipt the server has not accepted. */
+function hostedAnnouncements(){
+  try { return Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()); } catch(_e) { return false; }
+}
+
 const ACTIONS = {
+  'workspace-tips':()=>{
+    if(!AUTH.user)return;
+    openModal({title:'Workspace guide',sub:'Practical navigation and safe-use tips',body:workspaceGuide(AUTH.user,APPX.view),
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
+  // Several existing modal footers target a form outside the footer. Route
+  // their button through the same validation and submit event as pressing
+  // Enter inside the form, rather than leaving the visible button inert.
+  'submit':(d)=>{
+    const name=String(d?.form||'');
+    if(!/^[a-z0-9-]+$/.test(name) || !Object.hasOwn(FORMS,name))return;
+    const f=document.querySelector(`form[data-form="${name}"]`);
+    if(!f)return toast('Form unavailable','Reopen the form and try again.','warn');
+    if(typeof f.requestSubmit==='function'){f.requestSubmit();return;}
+    if(typeof f.reportValidity==='function' && !f.reportValidity())return;
+    if(typeof f.reportValidity!=='function' && typeof f.checkValidity==='function' && !f.checkValidity())return;
+    if(typeof f.reportValidity!=='function' && typeof f.checkValidity!=='function')return toast('Cannot submit','This browser cannot validate the form.','warn');
+    onSubmit({target:f,preventDefault(){}});
+  },
   'demo-role-picker':()=>{
     if(!DEMO_PREVIEW.active) return;
     const users=(DB.db.users||[]).filter(u=>u.demo===true&&u.status==='active').sort((a,b)=>String(roleObj(a.roleId)?.name||a.roleId).localeCompare(String(roleObj(b.roleId)?.name||b.roleId))||String(a.name).localeCompare(String(b.name)));
-    openModal({title:'Explore synthetic role consoles',sub:'Switches only the local demonstration viewpoint. Every account is synthetic; every action remains read-only.',wide:true,
+    openModal({title:'Explore synthetic role consoles',sub:SYNTHETIC_DRAFT?'Switches the fictional role in this tab. No passwords or real accounts are used.':'Switches only the local demonstration viewpoint. Every account is synthetic; every action remains read-only.',wide:true,
       body:table([{label:'Office role',render:u=>`<b>${esc(roleObj(u.roleId)?.consoleTitle||roleObj(u.roleId)?.name||u.roleId)}</b><span class="sm">${esc(u.jobTitle||'')}</span>`},
         {label:'Current holder (synthetic)',render:u=>esc(u.name)},
         {label:'Scope',render:u=>`${esc(u.countyId?countyName(u.countyId):'Head Office')}${u.areaIds?.length?` · ${esc(u.areaIds.map(areaName).join(', '))}`:''}`},
         {label:'',cls:'act',render:u=>`<button class="btn btn-xs ${u.id===AUTH.user.id?'btn-primary':'btn-ghost'}" data-act="demo-role-switch" data-id="${esc(u.id)}">${u.id===AUTH.user.id?'Current role':'Explore'}</button>`}
       ],users),footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   },
-  'demo-role-switch':(d)=>{ if(!DEMO_PREVIEW.switchRole(d.id)) toast('Role unavailable','Choose an active synthetic role from this preview.','warn'); else toast('Demo role switched','This remains an unauthenticated, read-only synthetic view.','info'); },
+  'demo-role-switch':(d)=>{ if(!DEMO_PREVIEW.switchRole(d.id)) toast('Role unavailable','Choose an active synthetic role from this preview.','warn'); else toast('Demo role switched',SYNTHETIC_DRAFT?'Fictional role only; changes stay in this tab.':'This remains an unauthenticated, read-only synthetic view.','info'); },
   'demo-preview-enter':()=>toast('Setup required','A Chief System Administrator must commission CareLink before role accounts are issued.','info'),
-  'demo-preview-exit':()=>DEMO_PREVIEW.exit(),
+  'demo-preview-exit':()=>{ if(SYNTHETIC_DRAFT) location.reload(); else DEMO_PREVIEW.exit(); },
+  'demo-draft-reset':()=>{ if(SYNTHETIC_DRAFT) (window.confirm('Reset this fictional draft? All exercise changes in this tab will be lost.') && location.reload()); },
   'page':(d)=>{ if(d.skip) return; go('patients',{...APPX.params,page:d.page}); },
   'save-draft':(d)=>{ const fid=d.draftid||d.form; const f=document.querySelector('form[data-form="'+fid+'"]'); if(!f) return;
     saveDraft(fid, f); toast('Draft saved','Held on this device only. It has not been submitted.','ok'); },
@@ -1067,7 +1460,7 @@ const ACTIONS = {
       targetView:'messages', targetParams:{thread, draftText:text, focusChat:'1'},
       summary:text.slice(0,140), payload:{thread, text}, updatedAt:todayISO(), status:'draft'
     });
-    DB.save(); closeModal(true); toast('Draft message saved','View all drafts anytime under Workspace Drafts.','ok'); render();
+    DB.save(); closeModal(true); toast('Draft entered on this device','Server acceptance is not confirmed; offline storage is not a secure vault.','warn'); render();
   },
   'submit-message':()=>{
     const f=$('#msgNew'); if(!f) return;
@@ -1196,9 +1589,78 @@ const ACTIONS = {
   'care-incident-close':(d)=>openCareIncidentClose(d.id),
   'condition-record':(d)=>openConditionRecord(d.id),
   'condition-confirm':(d)=>{ const r=COND.confirm(AUTH.user,d.id); toast(r.ok?'Diagnosis confirmed':'Cannot confirm', r.ok?'The confirmation is recorded against your name.':r.msg, r.ok?'ok':'err'); render(); },
-  'delegation-issue':()=>openDelegationIssue(),
-  'delegation-revoke':(d)=>confirmDialog('Revoke this delegation?','The colleague loses the delegated capabilities immediately. The record stays in the audit trail.',
-      ()=>{ const r=DELEGATION.revoke(AUTH.user,d.id,'Revoked by the delegating officer'); toast(r.ok?'Delegation revoked':r.msg, r.ok?'The authority has ended.':'', r.ok?'ok':'err'); render(); },'Revoke',true),
+  'delegation-issue':()=>{ try{ closeAllModals(true); }catch(_e){} go('handover'); },
+  'delegation-new':()=>{
+    if(!RBAC.can(AUTH.user,'handover.use').ok) return toast('Not permitted','Your role may not arrange a handover.','err');
+    const people=(DB.db.users||[]).filter(u=>u && u.status==='active');
+    const areas=[...new Set((DB.db.patients||[]).map(p=>p.areaId).filter(Boolean))].sort();
+    openModal({title:'New delegation',wide:true,
+      sub:'A dated, bounded handover: named duties, named areas, a named supervisor, then the reliever accepts.',
+      body:`<form id="delegationForm">
+        ${field('Person going on leave','absentUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        ${field('Reliever','relieverUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        ${field('Supervisor who must approve','supervisorUsername','select',{required:true,options:people.map(u=>({v:u.username,l:`${u.name} · ${u.username}`}))})}
+        <div class="grid g2">${field('First day','from','date',{required:true})}${field('Last day','to','date',{required:true})}</div>
+        <div class="field"><label>Duties handed over</label>
+          <div style="max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+            ${Object.entries(DELEGATION.DUTIES).map(([k,l])=>`<label class="row" style="gap:9px;padding:5px 4px"><input type="checkbox" name="duties" value="${esc(k)}"><span class="small"><b>${esc(l)}</b><div class="xs muted">${esc(k)}</div></span></label>`).join('')}
+          </div></div>
+        <div class="field"><label>Ministry areas handed over</label>
+          <div style="max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+            ${areas.map(a=>`<label class="row" style="gap:9px;padding:5px 4px"><input type="checkbox" name="areas" value="${esc(a)}"><span class="small">${esc(areaName(a))}</span></label>`).join('')}
+          </div></div>
+        ${field('Note','note','text',{placeholder:'For example: annual leave, 12 to 22 December'})}
+      </form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="delegation-create">Record delegation for approval</button>`});
+  },
+  'delegation-create':()=>{
+    const f=document.querySelector('#delegationForm'); if(!f) return;
+    const d=new FormData(f);
+    const res=DELEGATION.create(DB.db, AUTH.user, {
+      absentUsername:d.get('absentUsername'), relieverUsername:d.get('relieverUsername'),
+      supervisorUsername:d.get('supervisorUsername'), from:d.get('from'), to:d.get('to'),
+      duties:d.getAll('duties'), areas:d.getAll('areas'), note:d.get('note'),
+    });
+    if(!res.ok) return toast('Delegation not recorded', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.created', entity:'delegation', entityId:res.rec.id,
+      detail:`${res.rec.absentUsername} → ${res.rec.relieverUsername}, ${res.rec.from} to ${res.rec.to}`});
+    DB.save(); closeModal(true); render();
+    toast('Delegation recorded','It grants nothing until the supervisor approves it and the reliever accepts it.','warn');
+  },
+  'delegation-approve':(d)=>{
+    const res=DELEGATION.approve(DB.db, AUTH.user, d && d.id);
+    if(!res.ok) return toast('Not approved', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.approved', entity:'delegation', entityId:res.rec.id,
+      detail:`${res.rec.absentUsername} → ${res.rec.relieverUsername}, approved ${res.rec.approval.at.slice(0,10)}`});
+    DB.save(); render(); toast('Handover approved',`Dated approval recorded. The reliever must accept the duties before any access begins.`,'ok');
+  },
+  'delegation-accept':(d)=>{
+    const res=DELEGATION.accept(DB.db, AUTH.user, d && d.id);
+    if(!res.ok) return toast('Not accepted', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.accepted', entity:'delegation', entityId:res.rec.id,
+      detail:`Reliever accepted duties until ${res.rec.to}`});
+    DB.save(); render(); toast('Duties accepted',`The handover is active for its dates only, and can be revoked at any time.`,'ok');
+  },
+  'delegation-revoke':(d)=>{
+    const rec=(DB.db.delegations||[]).find(x=>x && x.id===(d&&d.id));
+    if(!rec) return toast('Delegation unavailable','That record was not found.','err');
+    if(!rec.createdAt || !Array.isArray(rec.history)) return toast('Not revoked','This retained entry is not a dated delegation and grants nothing.','warn');
+    openModal({title:'Revoke this handover',sub:`${rec.absentUsername} → ${rec.relieverUsername}`,
+      body:`<form id="delegationRevokeForm">${field('Reason','reason','textarea',{required:true,placeholder:'Why the handover is ending early'})}</form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="delegation-revoke-confirm" data-id="${esc(rec.id)}">Revoke now</button>`});
+  },
+  'delegation-revoke-confirm':(d)=>{
+    const f=document.querySelector('#delegationRevokeForm');
+    const reason=f?String(new FormData(f).get('reason')||''):'';
+    const res=DELEGATION.revoke(DB.db, AUTH.user, d && d.id, {reason});
+    if(!res.ok) return toast('Not revoked', res.msg, 'err');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.revoked', entity:'delegation', entityId:res.rec.id,
+      detail:`Revoked ${res.rec.revokedAt.slice(0,10)}: ${res.rec.revocation.reason.slice(0,120)}`});
+    DB.save(); closeModal(true); render(); toast('Handover revoked','It takes effect immediately; nothing waits for the end date.','warn');
+  },
+  'delegation-revoke':()=>toast('Revocation unavailable','Contact the authorized administrator; this does not change server access.','warn'),
   'pdca-complete':(d)=>openPdcaComplete(d.id, d.day),
   'pdca-extension':(d)=>openPdcaExtension(d.id),
   'ai-probe':()=>probeAI(),
@@ -1253,6 +1715,7 @@ const ACTIONS = {
           ${ic(i.icon,16)}<span>${esc(i.label)}</span>${i.count?`<span class="tcount">${i.count}</span>`:''}</button>`).join('')}
       </div>`).join('')}
       <div class="cmap-g"><div class="cmap-h">This account</div>
+        <button class="cmap-i" data-act="workspace-tips">${ic('info',16)}<span>Workspace guide</span></button>
         <button class="cmap-i" data-act="go" data-v="settings">${ic('settings',16)}<span>Preferences</span></button>
         <button class="cmap-i" data-act="change-password">${ic('lock',16)}<span>Change password</span></button>
         <button class="cmap-i" data-act="logout">${ic('logout',16)}<span>Sign out</span></button>
@@ -1268,24 +1731,34 @@ const ACTIONS = {
     toast('Nothing earlier','You are at the first page you opened.','info');
   },
   'nav-forward':()=>{ if(!NAVH.forward()) toast('Nothing later','You are at the latest page you opened.','info'); },
-  'nav-open':()=>{ if(NAVP.narrow()){ APPX.navOpen=true; render(); } else ACTIONS['open-console-map'](); },
-  'nav-close':()=>{ APPX.navOpen=false; render(); },
-  'nav-group':(d)=>{ NAVP.toggleGroup(AUTH.user, d.g, Number(d.i)||0); render(); },
+  'nav-open':()=>{ if(NAVP.narrow()){ APPX.navOpen=true; render(); const close=document.querySelector('.np-close'); if(close && close.focus) close.focus(); } else ACTIONS['open-console-map'](); },
+  'nav-close':()=>{ const wasOpen=APPX.navOpen; APPX.navOpen=false; render(); if(wasOpen){ const opener=document.querySelector('.sheet-all'); if(opener && opener.focus) opener.focus(); } },
+  'nav-group':(d)=>{
+    NAVP.toggleGroup(AUTH.user, d.g, Number(d.i)||0); render();
+    const group=[...document.querySelectorAll('#npane [data-act="nav-group"]')].find(el=>el.dataset.g===d.g);
+    if(group && group.focus) group.focus({preventScroll:true});
+  },
   'nav-rail':()=>{
     const pr = NAVP.prefs(AUTH.user);
     const cur = NAVP.effectiveRail(AUTH.user, APPX.view);
-    if(pr.autoFold !== false && !pr.rail){
-      if(cur) NAVP.expandTemporarily();
-      else NAVP.foldForWorkspace('rail-btn');
+    if(cur){
+      if(pr.rail) NAVP.setPref(AUTH.user, 'navRail', false);
+      NAVP.expandTemporarily();
+    } else if(pr.autoFold){
+      if(pr.rail) NAVP.setPref(AUTH.user, 'navRail', false);
+      NAVP.foldForWorkspace('rail-btn');
     } else {
-      NAVP.setPref(AUTH.user, 'navRail', !cur);
+      NAVP._tempOpen=false;
+      NAVP.setPref(AUTH.user, 'navRail', true);
     }
     render();
+    const control=document.querySelector('.cb-fold-btn'); if(control && control.focus) control.focus({preventScroll:true});
   },
   'nav-autofold':()=>{
     NAVP.enableAutoFold(AUTH.user);
-    toast('Navigation auto-fold updated', NAVP.prefs(AUTH.user).autoFold ? 'Left pane now folds automatically for widescreen view when scrolling or working in the workspace.' : 'Left pane pinned open.', 'info');
+    toast('Navigation auto-fold updated', NAVP.prefs(AUTH.user).autoFold ? 'Left pane folds when you scroll the workspace.' : 'Left pane pinned open.', 'info');
     render();
+    const control=document.querySelector('#npane [data-act="nav-autofold"]'); if(control && control.focus) control.focus({preventScroll:true});
   },
   /* Workspace themes, font styles & installable visual packs. Personal; never touches permissions or data. */
   'wtheme-open':(d={})=>{ openThemePicker(d.tab||'themes'); },
@@ -1364,19 +1837,23 @@ const ACTIONS = {
     toast('Organisation default saved','People who have not chosen their own theme now see it.','ok'); render();
   },
   'toggle-user-menu':()=>{ userMenu(); },
-  logout:()=>{
+  logout:async ()=>{
+    const hosted=Boolean(AUTH.online);
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken && !await SYNC.logout()) return toast('Sign-out not confirmed','The server could not release this session. Stay connected and retry before signing in on another client.','warn');
     SESSION.stop();
-    if(typeof SYNC!=='undefined') SYNC.logout();
     closeAllModals();
-    AUTH.logout();
+    AUTH.logout({persist:!hosted});
+    if(DEVELOPMENT_WORKSPACE) try{sessionStorage.removeItem('carelink.development.user');}catch(_e){}
     APPX.aiOpen=false; APPX.showUserMenu=false; APPX.navOpen=false;
     const d=document.querySelector('.ai-dock'); if(d) d.remove();
     /* Return to the public front page, never straight into another sign-in panel. */
     NAVH.reset(); APPX.screen='landing'; APPX.view='home'; APPX.params={};
     try{ history.replaceState(null,'','#/'); }catch(e){}
     render();
+    if(typeof SYNC!=='undefined' && SYNC._transitionWorkPending)
+      toast('Work may be unconfirmed','Keep this page and browser data; closing or reloading may lose work. Sign-in is paused in this tab pending authorized review.','warn');
   },
-  print:()=>{ try{ window.print(); }catch(e){ toast('Printing blocked','Open the file in a browser tab to print.','warn'); } },
+  print:()=>PRINT_CONTROL.open('workspace'),
   'toggle-pw':(d, el)=>{
     const wrap = el && el.closest ? el.closest('.pw-wrap') : null;
     const inp = wrap ? wrap.querySelector('input') : null;
@@ -1386,6 +1863,57 @@ const ACTIONS = {
     el.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
     el.innerHTML = ic(show ? 'eyeoff' : 'eye', 15);
     try{ inp.focus({preventScroll:true}); }catch(_e){}
+  },
+  /* ---- stylus pad ------------------------------------------------------
+     Pointer events only: they cover a pen, a finger and a mouse in one path, so
+     the pad cannot behave differently depending on which one a tablet reports. */
+  'ink-draw': (d, el) => {
+    const id = (d && d.inkId) || '';
+    if (!id || !el) return;
+    const canvas = el;
+    if (el.__inkBound) return;
+    el.__inkBound = true;
+    const opts = { passive: false };
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button > 0) return;
+      if (!INK_PAD.down(id, e, canvas)) return;
+      e.preventDefault();
+      try { el.setPointerCapture(e.pointerId); } catch (_e) {}
+      updateMarks(id);
+    }, opts);
+    el.addEventListener('pointermove', (e) => {
+      if (!INK_PAD.move(id, e, canvas)) return;
+      e.preventDefault();
+      INK_PAD.repaint(id, canvas);
+      updateMarks(id);
+    }, opts);
+    const finish = (e) => { if (INK_PAD.up(id, e, canvas)) { updateMarks(id); } };
+    const cancel = (e) => { if (INK_PAD.cancel(id, e, canvas)) { updateMarks(id); } };
+    el.addEventListener('pointerup', finish, opts);
+    el.addEventListener('pointercancel', cancel, opts);
+    el.addEventListener('lostpointercapture', cancel, opts);
+    // With capture, leaving the canvas is normal; without it, do not save an
+    // incomplete stroke if its pointer-up might occur outside this element.
+    el.addEventListener('pointerleave', (e) => {
+      if (!(el.hasPointerCapture && el.hasPointerCapture(e.pointerId))) cancel(e);
+    }, opts);
+    /* A stylus hover tells us which input the tablet actually has, so the label
+       is right before the first stroke rather than after it. */
+    el.addEventListener('pointerover', (e) => {
+      const m = INK.methodOf({ strokes: [[]], kinds: [INK.kindOf(e)] });
+      const label = document.querySelector(`[data-ink-method="${id}"]`);
+      if (label && !INK_PAD.points(id)) label.textContent = INK.describeMethod(m);
+    });
+  },
+  'ink-clear': (d) => {
+    const id = (d && d.inkId) || '';
+    if (!id) return;
+    INK_PAD.reset(id);
+    const canvas = document.getElementById ? document.getElementById(id) : null;
+    if (canvas) INK_PAD.repaint(id, canvas);
+    const typed = document.getElementById ? document.getElementById(id + '-typed') : null;
+    if (typed) typed.value = '';
+    updateMarks(id);
   },
   'quick-login': async (d)=>{
     if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
@@ -1603,7 +2131,8 @@ function workflowActionsUI(){ return {
     const r = (kind==='patient'&&['enrol','approve_discharge'].includes(tr)&&SYNC.sessionToken)
       ? await CARE_REVIEW.command(tr==='enrol'?'enrol_fresh':'discharge_cycle',{...payload,patientId:recId},d.get('requestId'))
       : transition(kind, recId, tr, AUTH.user, payload);
-    if(!r.ok) return toast('Action not completed', r.msg,'err');
+    if(!r.ok) return toast('Action not confirmed', r.msg,'err');
+    if(r.duplicate){closeModal(true);toast('Earlier action recognized',r.msg,'warn');render();return;}
     if(kind==='patient' && typeof PAT_DISCHARGE!=='undefined'){
       const pRec = DB.db.patients.find(x=>x.id===recId);
       if(pRec && tr==='recommend_discharge'){ PAT_DISCHARGE.captureReferralFromForm(pRec, d, AUTH.user); DB.save(); }
@@ -1644,7 +2173,11 @@ function workflowActionsUI(){ return {
   'pdca-review-comment':(d)=>{
     const x=(DB.db.pdcas||[]).find(y=>y.id===d.id);
     if(!x || !PDCAX.canReviewDiscussion(AUTH.user,x)) return toast('Not permitted','Only the scoped Medical Case Manager may review this caregiver PDCA.','err');
+    // Legacy pattern estimates use unreviewed historical cycles and a word-count
+    // heuristic. They are not a validated clinical model or scope-safe benchmark.
+    const adviceHtml = `<div class="alert warn" role="status"><div><b>Pattern review unavailable</b><span class="small">Historical records and the heuristic have not been independently reviewed. The clinician must review the source and make their own decision.</span></div></div>`;
     openModal({title:'Review caregiver PDCA',sub:'Your clinical review and comment will open a formal, audited correction thread with this caregiver.',body:`
+      ${adviceHtml}
       <form data-form="pdca-review" id="pdcaReviewForm"><input type="hidden" name="pdcaId" value="${esc(x.id)}">
         <div class="field"><label>Review comment *</label><textarea class="input" name="comment" rows="5" minlength="8" maxlength="1200" required placeholder="Describe the review, required corrections, or follow-up questions."></textarea><div class="hint">8–1,200 characters. Do not include unnecessary identifiers or unrelated sensitive details.</div></div>
       </form>`,footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="submit-pdca-review">Complete review &amp; open thread</button>`});
@@ -1696,7 +2229,7 @@ function clinicalActions(){ return {
       ...durDefaults.map(n=>({v:String(n), l:`${n} days (Standard ${n/30}-month PDCA review track)`})),
       ...durExtra.map(n=>({v:String(n), l:`${n} days (Custom milestone duration)`}))
     ];
-    openModal({title:'New patient assessment & returning-beneficiary check', sub:'Enter the National ID first to verify instantly whether the person has ever been registered before completing the LOMAMO assessment.',
+    openModal({title:'Register identity & check prior assessment', sub:'Enter the National ID first to verify instantly whether the person has ever been registered before completing the LOMAMO assessment.',
       body:`<form data-form="assessment" id="assessForm">
         <div class="steps" style="margin-bottom:14px"><div class="step cur"><span class="n">1</span>ID check &amp; initiate</div><div class="step"><span class="n">2</span>Physical form</div><div class="step"><span class="n">3</span>Digitised</div><div class="step"><span class="n">4</span>Verified</div><div class="step"><span class="n">5</span>Enrolled</div></div>
         <div class="field"><label for="assessNatId">National ID number (checked first before assessment)</label>
@@ -1800,42 +2333,14 @@ function clinicalActions(){ return {
        start only after the MCM's explicit office decision. */
     AUDIT.append({actor:AUTH.user.id,action:'patient.assessment_initiated',entity:'patient',entityId:p.id,detail:`${p.name} · ${areaName(p.areaId)} · ${plannedDays}d plan`});
     notify(DB.db.users.find(u=>u.roleId==='assistant'&&u.countyId===p.countyId)?.id,'New assessment submitted',p.name+' - awaiting physical form and digitisation','info');
-    DB.save(); closeModal(true); toast('Assessment created — not enrolled', 'Awaiting source verification and final MCM office enrollment. No PDCA completion or programme start was invented.','ok'); go('patient',{id:p.id});
+    DB.save(); closeModal(true); toast('Assessment created — not enrolled', 'Awaiting source verification and final MCM office enrollment. No PDCA completion or programme start was invented.','ok'); go('patient',{id:p.id});openFormEditor(Number(p.age)<18?'minor_assessment':'patient_assessment',p.id);
   },
   'submit_form':()=>{},
-  'record-visit':(d)=>{
-    const ps = repo.patientList(AUTH.user);
-    openModal({title:'Record visit', sub:'Visit records are attributed to you and timestamped.',
-      body:`<form data-form="visit" id="visitForm">
-        ${field('Patient','patientId','select',{required:true,value:d.patient,options:ps.map(p=>({v:p.id,l:p.name+' · '+p.code}))})}
-        <div class="grid g2">
-          ${field('Visit type','type','select',{options:[{v:'home',l:'Home visit'},{v:'clinical',l:'Clinical visit'}]})}
-          ${field('Date','date','date',{value:dateOnly(new Date())})}
-          ${field('Weight (kg)','weight','number',{})}
-          ${field('Blood pressure','bp','text',{})}
-          ${field('Outcome','outcome','select',{options:[{v:'seen',l:'Patient seen'},{v:'not_found',l:'Not found at home'},{v:'refused',l:'Declined visit'},{v:'referred',l:'Referred for clinical review'}]})}
-          ${field('Next visit due','nextDue','date',{})}
-        </div>
-        ${field('Visit notes','notes','textarea',{required:true,hint:'Observations, adherence, household situation, support issued'})}
-        ${field('Escalate as clinical concern','escalate','checkbox',{})}
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="submit-visit">Save visit</button>`});
+  'record-visit':(d={})=>{
+    if(d.patient)openFormEditor('home_visit',d.patient);
+    else openPatientPicker('home_visit');
   },
-  'submit-visit':()=>{
-    const d=new FormData($('#visitForm'));
-    const v={ id:uid('v'), patientId:d.get('patientId'), caregiverId:AUTH.user.id, type:d.get('type')||'home',
-      date:d.get('date')||todayISO(), weight:+d.get('weight')||null, bp:d.get('bp')||'', outcome:d.get('outcome')||'seen',
-      notes:d.get('notes'), nextDue:d.get('nextDue')||'', demo:true };
-    DB.db.visits.push(v);
-    const p=DB.db.patients.find(x=>x.id===v.patientId);
-    if(v.weight&&p?.clinical) p.clinical.weightKg=v.weight;
-    if(d.get('escalate')&&p){
-      DB.db.concerns.push({id:uid('cn'),patientId:p.id,type:'field_escalation',level:'clinical',opened:todayISO(),detail:v.notes,by:AUTH.user.id,status:'open',demo:true});
-      notifyPatientCareTeam(p,'Clinical concern needs review','A caregiver escalated a clinical concern. Review the scoped patient record; the concern text is not repeated in this notification.','warn',AUTH.user.id);
-    }
-    AUDIT.append({actor:AUTH.user.id,action:'visit.recorded',entity:'patient',entityId:v.patientId,detail:`${titleCase(v.type)} visit · ${titleCase(v.outcome)}`});
-    DB.save(); closeModal(); toast('Visit recorded', v.outcome==='not_found'?'Marked as not found at home.':'Visit saved.','ok'); render();
-  },
+  'submit-visit':()=>toast('Use the source-mapped visit sheet','Open Record home visit and submit the detailed form for verification. The former short entry is no longer used.','warn'),
   'new-request':(d)=>{
     const ps = repo.patientList(AUTH.user);
     openModal({title:'Hospital appointment & transport request', sub:'Stage 1 of 7 - the request goes to the Medical Case Manager for clinical decision.',
@@ -1879,7 +2384,9 @@ function clinicalActions(){ return {
     DB.save(); closeModal(true); toast('Request submitted','Awaiting clinical review by the Medical Case Manager.','ok'); go('requests');
   },
   'open-request':(d)=>openRequestModal(d.id),
-  'upload-doc':(d)=>openUploadModal(d.patient),
+  /* Existing document metadata remains visible in its scoped record, but no
+     browser action may send more bytes to the unauthorised legacy file route. */
+  'upload-doc':()=>toast('Document transfer paused',FILEVAULT.unavailableMessage,'warn'),
   'new-pdca':(d)=>ACTIONS['care-review-new'](d),
   'submit-newpdca':()=>toast('Use the editable template','Legacy note-only reports cannot be submitted as reviewed PDCAs.','warn'),
   'discharge-review':()=>{
@@ -1887,7 +2394,7 @@ function clinicalActions(){ return {
     openModal({title:'Discharge recommendations', body: ps.length? table([
       {label:'Patient',render:p=>`<div class="cellname">${esc(p.name)}<span class="sm">${esc(p.code)} · ${PAT.days(p)} days</span></div>`},
       {label:'Reason',render:p=>`<span class="small">${esc(p.dischargeRecommendation?.reason||'')}</span>`},
-      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${p.id}">Review</button>`}
+      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${esc(p.id)}">Review</button>`}
     ], ps) : emptyState('No pending recommendations','','check'), footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   }
 };}
@@ -1960,7 +2467,7 @@ Requested by ${esc(userName(r.requestedBy))}</pre>
 
 function openUploadModal(patientId){
   openModal({title:'Upload patient document', sub:'Documents are classified. A clinical record is not a media asset.',
-    body:`<form data-form="upload" id="upForm">
+    body:`<div class="alert warn" style="margin-bottom:12px">${ic('alert',16)}<div><b>Secure sharing is not configured.</b><span>The legacy standalone file service does not enforce document-level permissions or scan uploads; signed-in users may be able to access files outside their scope. The hosted service does not support file uploads. Use an approved secure procedure for sensitive documents.</span></div></div><form data-form="upload" id="upForm">
       ${field('Patient','patientId','select',{value:patientId,required:true,options:repo.patientList(AUTH.user).map(p=>({v:p.id,l:p.name+' · '+p.code}))})}
       ${field('Document type','kind','select',{options:[
         {v:'assessment_form',l:'Signed assessment form'},{v:'ccc_card',l:'CCC clinic card'},{v:'hospital_record',l:'Hospital record'},
@@ -1968,7 +2475,7 @@ function openUploadModal(patientId){
       ${field('Classification','classification','select',{options:[
         {v:'clinical',l:'Clinical record'},{v:'identification',l:'Identification document'},{v:'hospital',l:'Hospital document'},
         {v:'internal_photo',l:'Internal patient photograph'},{v:'story_material',l:'Potential storytelling material'},{v:'restricted',l:'Restricted confidential attachment'}]})}
-      ${field('File','file','file',{hint:'The file is stored by the shared online service with a SHA-256 digest. It is not kept only in the browser.',accept:'.pdf,.jpg,.jpeg,.png,.docx,.xlsx'})}
+      ${field('File','file','file',{hint:'The hosted service cannot store this file. The legacy standalone store is not an approved secure sharing service.',accept:'.pdf,.jpg,.jpeg,.png,.docx,.xlsx'})}
       ${field('Consent confirmed for intended use','consent','checkbox',{})}
       ${field('Restrict to clinical roles','restricted','checkbox',{})}
     </form>`,
@@ -2110,7 +2617,7 @@ function mediaActions(){ return {
       <div class="grid g2">
         <div><div class="label">Asset</div>
           <div style="height:150px;border-radius:12px;background:repeating-linear-gradient(45deg,#F4F6F9,#F4F6F9 10px,#EDF0F4 10px,#EDF0F4 20px);display:grid;place-items:center;color:var(--muted-2)">${ic('image',34)}</div>
-          <div class="xs muted" style="margin-top:6px">Preview placeholder - the encrypted original is held in local storage.</div></div>
+          <div class="xs muted" style="margin-top:6px">No original file is opened or previewed here. This is retained metadata only; secure document storage and publication review are unavailable.</div></div>
         <div><dl class="dl">
           <dt>Patient</dt><dd>${esc(p?.name||'-')}</dd>
           <dt>Classification</dt><dd>${esc(titleCase(doc.classification))}</dd>
@@ -2120,37 +2627,26 @@ function mediaActions(){ return {
         </dl></div>
       </div>
       <div class="divider"></div>
-      ${gate.ok?alertBox('ok','Publication permitted','Consent covers public storytelling, the consent form has been verified, and approval will be recorded against your account.'):alertBox('crit','Publication blocked',esc(gate.reason))}
+      ${gate.ok?alertBox('warn','Publication workflow paused','Consent metadata may be complete, but this installation has no approved secure document store, document-level authorization, scanning or publication receipt. No publication decision can be recorded here.'):alertBox('crit','Publication blocked',esc(gate.reason))}
       ${p?`<div class="xs muted" style="margin-top:8px">Purposes on record: ${GOV.PURPOSES.map(x=>`<span class="consent-purpose ${GOV.purposesOf(p)[x.id]?'on':'off'}">${esc(x.l)}</span>`).join(' ')}</div>`:''}
       ${p?`<div class="row" style="margin-top:12px"><button class="btn btn-sm btn-ghost" data-act="edit-consent" data-id="${p.id}">${ic('shield',14)} Open consent record</button></div>`:''}`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
-        <button class="btn btn-primary" data-act="approve-publish" data-id="${doc.id}" ${gate.ok?'':'disabled'}>Approve publication</button>`});
+        <button class="btn btn-primary" disabled>Publication workflow paused</button>`});
   },
-  'approve-publish':(d)=>{
-    const doc=DB.db.documents.find(x=>x.id===d.id);
-    const gate=GOV.canPublish(doc);
-    if(!gate.ok){ toast('Publication blocked',gate.reason,'err'); return; }
-    doc.publication='approved'; doc.publishedBy=AUTH.user.id; doc.publishedAt=todayISO();
-    AUDIT.append({actor:AUTH.user.id,action:'media.published',entity:'document',entityId:doc.id,detail:titleCase(doc.kind)+' approved for publication'});
-    DB.save(); closeModal(); toast('Publication approved','Consent and ethics checks recorded.','ok'); render();
-  },
-  'reject-publish':(d)=>{
-    const doc=DB.db.documents.find(x=>x.id===d.id);
-    doc.publication='rejected';
-    AUDIT.append({actor:AUTH.user.id,action:'media.declined',entity:'document',entityId:doc.id,detail:'Publication declined'});
-    DB.save(); toast('Publication declined','','warn'); render();
-  },
+  'approve-publish':()=>toast('Publication workflow paused','No publication decision was recorded. Secure document storage, document-level authorization, scanning and an approved publication process are required first.','warn'),
+  'reject-publish':()=>toast('Publication workflow paused','No publication decision was recorded. Preserve the existing document reference for an authorized review process.','warn'),
   'view-doc':(d)=>{
-    const doc=DB.db.documents.find(x=>x.id===d.id);
+    const doc=repo.documents(AUTH.user).find(x=>x.id===d.id);
+    if(!doc) return toast('Not available','This document is not available in your current scope.','err');
     const p=DB.db.patients.find(x=>x.id===doc.patientId);
     if(doc.restricted && !RBAC.has(AUTH.user,'patient.view.clinical')) return toast('Restricted','This attachment requires clinical authority.','err');
-    const retention=doc.retention? RETENTION_BY_ID[doc.retention]:RETENTION_FOR_CLASS[doc.classification];
+    const retention=RETENTION_BY_ID[doc.retention || RETENTION_FOR_CLASS[doc.classification]] || RETENTION_BY_ID.standard;
     const stored=doc.fileStored && doc.fileId;
     openModal({title:titleCase(doc.kind), sub:(p?.name||'')+' · '+titleCase(doc.classification), body:`
-      ${stored?`<div class="alert ok" style="margin-bottom:10px">${ic('check',16)}<div><b>File held by the shared online service</b>
-        <span class="small">${esc(doc.fileName||'Document')} · ${num(Math.round((doc.fileBytes||0)/1024))} KB · SHA-256 ${esc(String(doc.fileSha||'').slice(0,24))}…</span></div></div>`
-      :`<div class="alert warn" style="margin-bottom:10px">${ic('alert',16)}<div><b>No file is attached to this record</b>
-        <span class="small">The document record exists, but the bytes were never stored. Upload the file again.</span></div></div>`}
+      ${stored?`<div class="alert warn" style="margin-bottom:10px">${ic('alert',16)}<div><b>Legacy file reference</b>
+        <span class="small">${esc(doc.fileName||'Document')} · ${num(Math.round((doc.fileBytes||0)/1024))} KB. The file’s current availability and security have not been verified. The legacy file service does not enforce document-level permissions.</span></div></div>`
+      :`<div class="alert warn" style="margin-bottom:10px">${ic('alert',16)}<div><b>No stored file is recorded</b>
+        <span class="small">This metadata does not establish that a file is available. Secure upload is not yet configured.</span></div></div>`}
       <dl class="dl">
         <dt>Uploaded</dt><dd>${fmtDate(doc.uploadedAt)} · ${esc(userName(doc.uploadedBy).replace(/^Demo - /,''))}</dd>
         <dt>Classification</dt><dd>${esc(titleCase(doc.classification))}</dd>
@@ -2158,14 +2654,17 @@ function mediaActions(){ return {
         <dt>Retention note</dt><dd>${esc(retention.note)}</dd>
         <dt>Consent</dt><dd>${esc(titleCase(doc.consent||p?.consent?.status||'pending'))}</dd>
       </dl>
-      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Opening the file is recorded in the audit trail. A restricted clinical image is never served to a role without clinical authority.</span></div>`,
+      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>This is a metadata view, not a verified file-access audit. Secure document storage and sharing are not yet available.</span></div>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
         ${stored&&FILEVAULT.available()?`<button class="btn btn-primary" data-act="open-stored-file" data-id="${esc(doc.fileId)}">Open the file</button>`:''}`});
     AUDIT.append({actor:AUTH.user.id,action:'document.viewed',entity:'document',entityId:doc.id,detail:titleCase(doc.kind)}); DB.save();
   },
-  'open-stored-file':(d)=>{
-    FILEVAULT.open(d.id).then(r=>{ if(!r.ok) toast('Not opened',r.msg,'err'); });
-    AUDIT.append({actor:AUTH.user.id,action:'document.file_opened',entity:'file',entityId:d.id,detail:'Stored document opened'});
+  'open-stored-file':async (d)=>{
+    const doc=repo.documents(AUTH.user).find(x=>x.fileId===d.id);
+    if(!doc || (doc.restricted && !RBAC.has(AUTH.user,'patient.view.clinical'))) return toast('Not available','This document is not available in your current scope.','err');
+    const result=await FILEVAULT.open(d.id);
+    if(!result.ok) return toast('Not opened',result.msg,'err');
+    AUDIT.append({actor:AUTH.user.id,action:'document.file_download_started',entity:'file',entityId:d.id,detail:'File download initiated in this browser'});
     DB.save();
   },
   'edit-consent':(d)=>{
@@ -2536,10 +3035,12 @@ function systemActions(){ return {
     DB.save(); closeModal(); toast('Account updated','','ok'); render();
   },
   'create-backup':()=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','Hosted browser backup creation is paused; existing stored copies are preserved.','err');return;}
     const b = BACKUP.create(AUTH.user,'Manual backup');
     toast('Backup taken', b.id+' · Validate it before relying on it','ok'); render();
   },
   'backup-validate':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const v = BACKUP.validate(AUTH.user, d.id);
     toast(v.ok?'Validation passed':'Validation failed',
       v.ok?'Every structural check passed. Continue to the migration plan.':v.checks.filter(c=>!c.ok).map(c=>c.name).join('; '),
@@ -2547,12 +3048,14 @@ function systemActions(){ return {
     render();
   },
   'backup-plan':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const m = BACKUP.plan(AUTH.user, d.id);
     if(!m) return;
     toast(m.ok?'Migration plan prepared':'Cannot plan', m.ok? m.steps.length+' steps listed for review':'Validate the copy first', m.ok?'ok':'err');
     render();
   },
   'backup-verify':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const v = BACKUP.verify(AUTH.user, d.id);
     toast(v.ok?'Rehearsal passed':'Rehearsal failed',
       v.ok?'The restore was rehearsed in isolation. The live database was not touched.':v.checklist.filter(c=>!c.ok).map(c=>c.name).join('; '),
@@ -2560,12 +3063,14 @@ function systemActions(){ return {
     render();
   },
   'backup-activate':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const r = BACKUP.requestActivation(AUTH.user, d.id);
     if(!r.ok) return toast('Cannot request activation', r.msg, 'err');
     toast('Activation requested','A second authorised signature is required before anything is restored.','warn');
     render();
   },
   'backup-execute':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const b = DB.db.backups.find(x=>x.id===d.b);
     if(!b) return;
     openModal({title:'Execute the restore', narrow:true, body:`
@@ -2578,6 +3083,7 @@ function systemActions(){ return {
         <button class="btn btn-danger" data-act="submit-restore" data-approval="${esc(d.id)}" data-backup="${esc(b.id)}">Restore records</button>`});
   },
   'submit-restore':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const f=$('#restoreForm'); if(!f) return;
     const dd=new FormData(f);
     const b = DB.db.backups.find(x=>x.id===dd.get('backupId'));
@@ -2588,6 +3094,7 @@ function systemActions(){ return {
     render();
   },
   'backup-report':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const b = DB.db.backups.find(x=>x.id===d.id);
     if(!b) return;
     const st = BACKUP.stageOf(b);
@@ -2615,12 +3122,14 @@ function systemActions(){ return {
     `, footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   },
   'download-backup':(d)=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const b=DB.db.backups.find(x=>x.id===d.id);
     download(`LOMAMO-DIMS-backup-${b.id}.json`, JSON.stringify(DB.db,null,2),'application/json');
     AUDIT.append({actor:AUTH.user.id,action:'backup.downloaded',entity:'backup',entityId:b.id,detail:'Backup exported'});
     DB.save();
   },
   'request-restore':()=>{
+    if(DB.db.meta?.backupHistoryUnavailable){toast('Shared backups unavailable','This hosted browser backup action is paused; stored copies are preserved.','err');return;}
     const a=APPROVALS.request('database restore',AUTH.user,{note:'Restore request from backup console'});
     toast('Restore approval requested','A second approval from the Media & Information Governance Head is required.','warn');
     render();
@@ -2638,6 +3147,7 @@ function systemActions(){ return {
   },
   'verify-chain':()=>{
     const v=AUDIT.verify();
+    if(v.unavailable)return toast('Audit history unavailable','Shared audit history is withheld pending privacy review; its integrity cannot be verified here.','warn');
     openModal({title:'Audit chain verification', narrow:true, body:`
       <div class="alert ${v.ok?'ok':'crit'}">${ic(v.ok?'check':'alert',18)}<div><b>${v.ok?'Chain intact':'Chain integrity failure'}</b>
         <span class="small">${v.entries} entries verified against their predecessor hashes.</span></div></div>
@@ -2651,6 +3161,7 @@ function systemActions(){ return {
     go('security');
   },
   'monday-now':()=>{
+    if(REPORTS.archivePaused())return toast('Report archive paused','No report set was saved. Private publication is not yet available.','warn');
     const run=[];
     COUNTIES.forEach(c=>['patient_figures','patient_days','expenditure'].forEach(t=>{
       run.push(REPORTS.generate(t,{countyId:c.id,scheduled:false},AUTH.user));
@@ -2660,24 +3171,137 @@ function systemActions(){ return {
   },
   'probe-ai':async()=>{
     const ok=await AI.ollamaProbe();
-    toast(ok?'Local model reachable':'Local model not reachable', ok?'Ollama responded at the configured endpoint.':'Start Ollama locally, or continue with the built-in rule-based assistant.','info');
+    toast('Online processing paused','Local rule responses are unverified and need review.','warn');
+  },
+  /* ---- scoped announcements (D21) ------------------------------------- */
+  'notice-new':()=>{
+    if(!RBAC.assert(AUTH.user,'org.manage',{},false) && !(typeof isGlobal === 'function' && isGlobal(AUTH.user)) &&
+       !['depthead','assistant','countyadmin','coordinator','mcm','hr','welfare','mediahead','auditor'].includes(AUTH.user.roleId)){
+      return toast('Not permitted','Publishing a notice needs a role that can address other staff. The attempt was logged.','err');
+    }
+    openModal({ title:'Publish a scoped notice', wide:true,
+      body:`<form id="noticeForm">
+        <div class="alert info"><b>Address the people who need it, not everybody.</b>
+          <span class="small">County-scoped authors can select their own county only. Audience rules and delivery are not server-verified; do not include confidential patient details.</span></div>
+        <div class="grid g2">
+          <div class="field"><label>Title *</label><input class="input" name="title" maxlength="160" required placeholder="e.g. Pharmacy stock-take on Friday"></div>
+          <div class="field"><label>Severity</label><select class="input" name="severity">
+            ${Object.entries(ANNOUNCEMENTS.SEVERITY).map(([k,v])=>`<option value="${esc(k)}">${esc(v.label)}</option>`).join('')}
+          </select></div>
+        </div>
+        <div class="field"><label>Notice *</label><textarea class="input" name="body" rows="4" maxlength="4000" required placeholder="What has changed, what people must do, and by when."></textarea></div>
+        <div class="grid g2">
+          <div class="field"><label>Audience</label><select class="input" name="audience" data-notice-audience>
+            ${Object.entries(ANNOUNCEMENTS.AUDIENCES).map(([k,v])=>`<option value="${esc(k)}">${esc(v.label)}</option>`).join('')}
+          </select></div>
+          <div class="field" data-notice-detail="county"><label>County office</label><select class="input" name="countyId">
+            ${(DB.db.counties||[]).map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
+        </div>
+        <div class="grid g2">
+          <div class="field" data-notice-detail="department" style="display:none"><label>Department</label><select class="input" name="departmentId">
+            ${(typeof DEPARTMENTS!=='undefined'?DEPARTMENTS:[]).map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select></div>
+          <div class="field" data-notice-detail="role" style="display:none"><label>Role</label><select class="input" name="roleId">
+            ${(typeof ROLES!=='undefined'?ROLES:[]).map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select></div>
+        </div>
+        <div class="field" data-notice-detail="area" style="display:none"><label>Ministry area</label><select class="input" name="areaId">
+          ${(DB.db.areas||[]).map(a=>`<option value="${esc(a.id)}">${esc(a.name)} · ${esc(countyName(a.countyId))}</option>`).join('')}</select></div>
+        <label class="lg-check" style="margin:6px 0 12px;display:flex;gap:8px;align-items:flex-start">
+          <input type="checkbox" name="needsAcknowledgement" value="1">
+          <span class="small">Require each person to acknowledge that they have read it.</span></label>
+      </form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-act="notice-publish">${ic('check',14)} Publish to the chosen audience</button>` });
+  },
+  'notice-publish':()=>{
+    const f=document.querySelector('#noticeForm');
+    if(!f) return;
+    const fd=new FormData(f);
+    const res=ANNOUNCEMENTS.publish(DB.db, AUTH.user, {
+      title:fd.get('title'), body:fd.get('body'), severity:fd.get('severity'),
+      audience:fd.get('audience'), countyId:fd.get('countyId'), departmentId:fd.get('departmentId'),
+      roleId:fd.get('roleId'), areaId:fd.get('areaId'),
+      needsAcknowledgement: Boolean(fd.get('needsAcknowledgement')),
+    });
+    if(!res.ok) return toast('Notice not published', res.msg, 'err');
+    AUDIT.append({ actor:AUTH.user.id, action:'notice.published', entity:'announcement', entityId:res.rec.id,
+      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} people)` });
+    DB.save(); closeModal(true); render();
+    toast('Notice entered', `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}. Shared save and delivery are not confirmed; this entry may not be retained.`, 'warn');
+  },
+  'notice-open':(d)=>{
+    const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
+    if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
+    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
+    const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
+    openModal({ title: rec.title, wide:true,
+      body:`<div class="alert ${severity.tone}"><b>${esc(severity.label)}</b>
+          <span class="small"> · ${esc(rec.audienceLabel)} · published ${fmtDateTime(rec.publishedAt)} by ${esc(rec.authorName)}</span></div>
+        <p class="small" style="white-space:pre-wrap">${esc(rec.body)}</p>
+        ${rec.authorId===AUTH.user.id ? `<div class="xs muted">Current audience ${r.audience} ${r.audience===1?'person':'people'} · opened by ${r.seen}${r.pendingSeen?` (${r.pendingSeen} awaiting the server)`:''}${rec.needsAcknowledgement?` · acknowledged by ${r.acknowledged}${r.pendingAcknowledged?` (${r.pendingAcknowledged} awaiting the server)`:''}`:''}. Local audience and open/acknowledgement fields are not verified delivery receipts; the audience is re-evaluated on read.</div>` : ''}`,
+      footer:`${rec.authorId===AUTH.user.id?`<button class="btn btn-ghost" data-act="notice-withdraw" data-id="${esc(rec.id)}">Withdraw</button>`:''}
+        ${rec.needsAcknowledgement && rec.authorId!==AUTH.user.id ? `<button class="btn btn-primary" data-act="notice-ack" data-id="${esc(rec.id)}">${ic('check',14)} I have read this</button>` : ''}
+        <button class="btn btn-ghost" data-act="close-modal">Close</button>` });
+  },
+  'notice-ack':(d)=>{
+    const res=ANNOUNCEMENTS.acknowledge(DB.db, AUTH.user, d.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    if(!res.ok) return toast('Not recorded', res.msg, 'err');
+    AUDIT.append({ actor:AUTH.user.id, action:'notice.acknowledged', entity:'announcement', entityId:d.id, detail:res.rec.title });
+    DB.save(); closeModal(true); render();
+    toast('Acknowledgement entered', res.pending
+      ? 'It is held on this device and marked as not yet confirmed by the host. It will be sent when the connection returns; it will not be counted as read by others until then.'
+      : 'Recorded on this installation. Delivery to people is not confirmed by this entry.','warn');
+  },
+  'notice-withdraw':(d)=>{
+    const res=ANNOUNCEMENTS.withdraw(DB.db, AUTH.user, d.id, 'Withdrawn by the author');
+    if(!res.ok) return toast('Not withdrawn', res.msg, 'err');
+    AUDIT.append({ actor:AUTH.user.id, action:'notice.withdrawn', entity:'announcement', entityId:d.id, detail:res.rec.title });
+    DB.save(); closeModal(true); render();
+    toast('Notice withdrawn','It no longer appears for its audience. The record of it being sent is kept.','warn');
   },
   'open-notifications':()=>{
+    const notes=(()=>{ try{ return ANNOUNCEMENTS.visibleTo(DB.db, AUTH.user); }catch(_e){ return []; } })();
     const ns=DB.db.notifications.filter(n=>n.userId===AUTH.user.id);
     ns.forEach(n=>n.read=true); DB.save();
-    openModal({title:'Notifications', body: ns.length? `<div class="col" style="gap:9px">${ns.slice(0,30).map(n=>`
+    const noticeCards = notes.length ? `<div class="col" style="gap:9px;margin-bottom:12px">
+      <div class="xs bold muted" style="text-transform:uppercase;letter-spacing:.06em">Scoped notices (${notes.length})</div>
+      ${notes.slice(0,20).map(a=>`<button class="row" style="gap:11px;padding:11px;border:1px solid var(--line);border-radius:10px;align-items:flex-start;width:100%;text-align:left;background:${a.seen&&a.seen[AUTH.user.id]?'transparent':'var(--surface-2)'}" data-act="notice-open" data-id="${esc(a.id)}">
+        <span style="color:${ANNOUNCEMENTS.SEVERITY[a.severity].tone==='crit'?'var(--crit)':ANNOUNCEMENTS.SEVERITY[a.severity].tone==='warn'?'var(--warn)':'var(--info)'};flex:0 0 18px">${ic(a.severity==='info'?'info':'alert',16)}</span>
+        <span style="flex:1"><span class="small bold">${esc(a.title)}</span>
+          <span class="xs muted" style="display:block">${esc(ANNOUNCEMENTS.SEVERITY[a.severity].label)} · ${esc(a.audienceLabel)} · ${esc(fmtDateTime(a.publishedAt))}</span>
+          ${a.needsAcknowledgement?`<span class="xs" style="display:block;color:var(--ink-3)">${a.acknowledged&&a.acknowledged[AUTH.user.id]?'Acknowledged':'Acknowledgement requested'}</span>`:''}
+        </span></button>`).join('')}
+      </div>` : '';
+    openModal({title:'Notifications', body: (noticeCards + (ns.length? `<div class="col" style="gap:9px">${ns.slice(0,30).map(n=>`
       <div class="row" style="gap:11px;padding:11px;border:1px solid var(--line);border-radius:10px;align-items:flex-start">
         <div style="color:${n.kind==='warn'?'var(--warn)':'var(--info)'};flex:0 0 18px">${ic(n.kind==='warn'?'alert':'info',16)}</div>
         <div style="flex:1"><div class="small bold">${esc(n.title)}</div><div class="xs muted">${esc(n.body)}</div>
         <div class="xs" style="margin-top:3px;opacity:.6">${fmtDateTime(n.at)}</div></div></div>`).join('')}</div>`
-      : emptyState('No notifications','Workflow updates assigned to you appear here.','bell'),
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
+      : (notes.length? '' : emptyState('No notifications','Workflow updates and scoped notices addressed to you appear here.','bell')))),
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
+        <button class="btn btn-primary" data-act="notice-new">${ic('bell',14)} Publish a scoped notice</button>`});
     setTimeout(()=>render(),200);
   }
 };}
 
+/* The reliever's screen says, on every page, whose work this is and when the
+   authority ends. A handover that is invisible is one a person forgets they are
+   acting under. */
+function delegationBannerHTML(user){
+  try{
+    const b = (typeof DELEGATION!=='undefined' && DELEGATION.banner) ? DELEGATION.banner(DB.db, user) : null;
+    if(!b) return '';
+    return `<div class="alert info no-print" role="status" data-delegation-banner="true" style="margin-bottom:12px">${ic('key',18)}
+      <div><b>Covering for ${esc(b.coveringFor)} · until ${esc(b.to)}</b>
+      <span class="small">${esc(b.text)} Supervisor: ${esc(b.supervisor)}. Areas: ${b.areas.map(a=>esc(areaName(a))).join(', ')}.</span></div></div>`;
+  }catch(_e){ return ''; }
+}
+
 function reportActions(){ return {
   generate:(d)=>{
+    if(REPORTS.archivePaused())return toast('Report archive paused','No report was saved. Private publication is not yet available.','warn');
+    const definition=REPORTS.types().find(t=>t.type===d.type);
+    if(!definition||!definition.caps.some(cap=>RBAC.has(AUTH.user,cap)))return toast('Not permitted','This report is not available to your account.','err');
     const county = roleObj(AUTH.user.roleId)?.scope?.geo==='global'? 'all': AUTH.user.countyId;
     const rec=REPORTS.generate(d.type,{countyId:county},AUTH.user);
     toast('Report generated',`${rec.title} · ${rec.periodKey} · v${rec.version}`,'ok');
@@ -2686,18 +3310,25 @@ function reportActions(){ return {
   'preview-report':(d)=>{ go('report',{type:d.type}); },
   'view-report':(d)=>{ go('report',{id:d.id}); },
   'export-report':(d)=>{
-    const r=DB.db.reports.find(x=>x.id===d.id);
-    if(!r) return;
+    const r=REPORTS.archive(AUTH.user,{}).find(x=>x.id===d.id);
+    if(!r) return toast('Report unavailable','This report is not available in your authorised archive.','err');
+    /* This CSV is computed from current records, so it is labelled as such in
+       its own rows and in its name: a file carrying the issued report's period
+       in its name must not be mistaken for the figures that were issued, which
+       are in the preserved document only. */
+    const basis='Current data at '+new Date().toISOString().slice(0,10)+' — not the issued report (v'+r.version+', '+(r.periodKey||'')+')';
     if(r.type==='patient_figures'){
       const f=REPORTS.patientFigures(AUTH.user,{countyId:r.countyId==='all'?'all':r.countyId});
-      const csv=toCSV(f.byArea,[{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
+      const csv=toCSV(f.byArea,[{label:'Basis',get:()=>basis},{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
         {label:'Active',get:x=>x.active},{label:'New',get:x=>x.newEnrol},{label:'Discharged',get:x=>x.discharged},
         {label:'Follow-up',get:x=>x.followup},{label:'Requests',get:x=>x.requests}]);
-      download('LOMAMO-patient-figures-'+r.periodKey+'.csv',csv);
+      download('LOMAMO-patient-figures-'+r.periodKey+'-current-'+new Date().toISOString().slice(0,10)+'.csv',csv);
     } else {
-      download('LOMAMO-'+r.type+'-'+r.periodKey+'.csv',toCSV([{title:r.title,period:r.periodKey,version:r.version}],[{label:'Report',key:'title'},{label:'Period',key:'period'},{label:'Version',key:'version'}]));
+      download('LOMAMO-'+r.type+'-'+r.periodKey+'-current.csv',
+        toCSV([{title:r.title,period:r.periodKey,version:r.version,basis}],
+          [{label:'Basis',key:'basis'},{label:'Report',key:'title'},{label:'Period',key:'period'},{label:'Version',key:'version'}]));
     }
-    AUDIT.append({actor:AUTH.user.id,action:'report.exported',entity:'report',entityId:r.id,detail:r.title});
+    AUDIT.append({actor:AUTH.user.id,action:'report.exported',entity:'report',entityId:r.id,detail:r.title+' · CSV of current data, not the issued figures'});
     DB.save();
   },
   'export-patients':()=>{
@@ -2726,36 +3357,19 @@ function aiActions(){ return {
   'toggle-ai':()=>{
     APPX.aiOpen=!APPX.aiOpen;
     renderAIDock();
+    const target=document.querySelector(APPX.aiOpen?'#aiInput':'.ai-fab'); if(target && target.focus) target.focus();
     if(APPX.aiOpen && AI.ollamaProbe){ AI.ollamaProbe().then(()=>{ if(APPX.aiOpen) renderAIDock(); }).catch(()=>{}); }
   },
-  'close-ai':()=>{ APPX.aiOpen=false; renderAIDock(); },
+  'close-ai':()=>{ APPX.aiOpen=false; renderAIDock(); const target=document.querySelector('.ai-fab'); if(target && target.focus) target.focus(); },
   'ai-toggle-cfg':()=>{ AI.settingsOpen=!AI.settingsOpen; renderAIDock(); },
   'ai-clear-chat':()=>{ AI.history=[]; renderAIDock(); },
   'ai-probe-dock':async ()=>{
     AI.busy=true; renderAIDock();
     const ok = await AI.ollamaProbe();
     AI.busy=false; renderAIDock();
-    toast(ok ? 'Local Ollama connected' : 'Offline Verified Engine active',
-      ok ? `Connected via ${AI.status.via} (${AI.status.activeModel||'llama3.2'}).`
-         : 'No local Ollama instance responded at the configured URL; using verified offline engine.',
-      ok ? 'ok' : 'info');
+    toast('Online processing paused','Local rule responses are unverified and need review.','warn');
   },
-  'ai-save-cfg':async ()=>{
-    if(AUTH.user?.roleId!=='chief' || !RBAC.has(AUTH.user,'system.config'))
-      return toast('Not changed','Shared AI configuration belongs to the Chief System Administrator.','err');
-    const cfg = AI.cfg();
-    const urlEl = $('#aiCfgUrl'), modEl = $('#aiCfgModel'), modeEl = $('#aiCfgMode');
-    if(urlEl) cfg.ollama = String(urlEl.value||'/api/ai').trim();
-    if(modEl) cfg.model = String(modEl.value||'carelink-online-v6.4').trim();
-    if(modeEl) cfg.mode = String(modeEl.value||'auto').trim();
-    DB.db.settings.ai = cfg;
-    AUDIT.append({actor:AUTH.user.id,action:'settings.changed',entity:'setting',entityId:'ai',detail:'Shared AI configuration explicitly updated'});
-    DB.save();
-    AI.settingsOpen = false;
-    await AI.ollamaProbe();
-    renderAIDock();
-    toast('AI connection saved', AI.status.online ? `Connected to ${AI.status.activeModel} via ${AI.status.via}.` : `Mode: ${cfg.mode} (${cfg.ollama}).`, 'ok');
-  },
+  'ai-save-cfg':()=>toast('Configuration paused','Existing settings were preserved; online processing is paused pending review.','warn'),
   'ai-send':async ()=>{
     const inp=$('#aiInput'); if(!inp||!inp.value.trim()) return;
     const q=inp.value.trim(); inp.value='';
@@ -2916,32 +3530,31 @@ const FORMS = {
   'request':()=>{},
   'newpdca':()=>{},
   'upload':async (d)=>{
-    const pid=d.get('patientId'); const p=DB.db.patients.find(x=>x.id===pid);
+    if(!FILEVAULT.available()) return toast('Upload unavailable',FILEVAULT.unavailableMessage,'err');
+    const pid=d.get('patientId'); const p=repo.patientList(AUTH.user).find(x=>x.id===pid);
+    if(!p || !RBAC.has(AUTH.user,'media.upload')) return toast('Not available','This patient or upload action is not available in your current scope.','err');
     const file=d.get('file');
     const doc={id:uid('doc'),patientId:pid,kind:d.get('kind'),classification:d.get('classification'),
-      uploadedBy:AUTH.user.id,uploadedAt:todayISO(),consent:p?.consent.status||'pending',
+      uploadedBy:AUTH.user.id,uploadedAt:todayISO(),consent:p?.consent?.status||'pending',
       publication:d.get('classification')==='story_material'?'pending_review':'not_eligible',
       restricted:!!d.get('restricted'),demo:false,fileStored:false};
     const hasFile=file && typeof file==='object' && file.size>0;
+    if(!hasFile) return toast('No file selected','Choose a file; no document record was saved.','warn');
     if(hasFile){
       const r=await FILEVAULT.store(file,{patientId:pid,kind:d.get('kind'),classification:d.get('classification'),
         note:d.get('note')||''});
       if(r.ok){ doc.fileStored=true; doc.fileId=r.id; doc.fileName=r.name; doc.fileBytes=r.bytes; doc.fileSha=r.sha256; doc.retention=r.retention; }
       else {
-        /* The metadata is kept, but the record must not claim the file exists. */
-        DB.db.documents.push(doc);
-        AUDIT.append({actor:AUTH.user.id,action:'document.upload_failed',entity:'patient',entityId:pid,detail:r.msg});
-        DB.save(); closeModal();
-        toast('Document recorded without its file', r.msg+' The record is marked as having no stored file.','err');
-        render(); return;
+        /* A rejected or unknown-outcome upload is not a saved document.
+           Do not create a misleading metadata row or silently retry. */
+        return toast('Upload not confirmed',r.msg+' No document record was saved. If the connection failed, check with the host administrator before retrying.','err');
       }
     }
     DB.db.documents.push(doc);
     AUDIT.append({actor:AUTH.user.id,action:'document.uploaded',entity:'patient',entityId:pid,
       detail:titleCase(d.get('kind'))+(doc.fileStored?` · file ${doc.fileName} · ${doc.fileBytes} bytes · sha ${String(doc.fileSha||'').slice(0,12)}`:' · no file attached')});
     DB.save(); closeModal();
-    toast('Document uploaded', doc.fileStored?'The file is stored on the host with its digest and retention class.'
-      :'The record was saved without a file. Choose a file next time, or attach it from the documents tab.','ok');
+    toast('File accepted by legacy host','The host returned a file receipt. Document metadata may still be pending synchronization; secure sharing is not configured.','warn');
     render();
   },
   'recon':()=>{},
@@ -2980,10 +3593,14 @@ function renderAIDock(){
   let dock = $('.ai-dock');
   if(DEMO_PREVIEW.active || !AUTH.user){ if(dock) dock.remove(); return; }
   if(!dock){ dock=document.createElement('div'); dock.className='ai-dock'; document.body.appendChild(dock); }
-  if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; return; }
+  if(!RBAC.has(AUTH.user,'ai.use')){ dock.innerHTML=''; dock._aiOwner=null; return; }
+  // A background refresh must not discard an in-progress question or move
+  // focus. Never carry it into a different signed-in account.
+  const oldInput = dock._aiOwner===AUTH.user.id && APPX.aiOpen && dock.querySelector ? dock.querySelector('#aiInput') : null;
+  const draft = oldInput ? {value:oldInput.value, focused:document.activeElement===oldInput, start:oldInput.selectionStart, end:oldInput.selectionEnd} : null;
+  dock._aiOwner=AUTH.user.id;
   const prof = AI.profileFor ? AI.profileFor(AUTH.user, APPX.view) : { title:'LOMAMO C-DIMS Assistant', badge:'Console AI', summary:'', chips:[] };
   const cfg = AI.cfg ? AI.cfg() : { mode:'auto', ollama:'/api/ai', model:'carelink-online-v6.4' };
-  const mayConfigure = AUTH.user.roleId==='chief' && RBAC.has(AUTH.user,'system.config');
   const chipList = (prof.chips && prof.chips.length ? prof.chips : [
     'What is my caseload this week?',
     'Which patients need attention?',
@@ -2993,16 +3610,16 @@ function renderAIDock(){
   ]).slice(0,5);
   const connLabel = AI.status && AI.status.online
     ? `Ollama Live · ${esc(AI.status.activeModel||cfg.model)} (${esc(AI.status.via)})`
-    : (cfg.mode==='offline' ? 'Offline Verified Mode' : 'Verified Engine · Ready for Ollama');
-  const modelChoices = Array.from(new Set([cfg.model||'llama3.2', ...(AI.status?.models||[]), 'llama3.2', 'qwen2.5:7b', 'mistral', 'gemma2:9b', 'phi3'])).filter(Boolean);
+    : 'Local rule responses · unverified';
+
 
   dock.innerHTML = `
-    ${APPX.aiOpen? `<div class="ai-panel">
+    ${APPX.aiOpen? `<div class="ai-panel" id="assistant-panel" role="region" aria-label="Assistant">
       <div class="ai-h">
         <div class="av">${ic('sparkles',17)}</div>
         <div>
           <b>${esc(prof.title)} <span class="ai-draft-tag">AI DRAFT</span></b>
-          <span>${esc(prof.badge)} · ${esc(roleObj(AUTH.user.roleId)?.name||'')} · scoped &amp; read-only</span>
+          <span>${esc(prof.badge)} · ${esc(roleObj(AUTH.user.roleId)?.name||'')} · local rules; access scope unverified</span>
         </div>
         <button type="button" class="x" data-act="close-ai" aria-label="Close assistant">${ic('x',16)}</button>
       </div>
@@ -3013,34 +3630,9 @@ function renderAIDock(){
             <b>${connLabel}</b>
           </span>
           <span class="row" style="gap:4px">
-            <button type="button" class="btn btn-xs btn-ghost" data-act="ai-probe-dock">${AI.busy?'Testing...':'Test Ollama'}</button>
-            ${mayConfigure?`<button type="button" class="btn btn-xs btn-ghost" data-act="ai-toggle-cfg">${AI.settingsOpen?'Hide config':'Model & URL'}</button>`:''}
             ${AI.history.length?`<button type="button" class="btn btn-xs btn-ghost" data-act="ai-clear-chat">Clear</button>`:''}
           </span>
         </div>
-        ${AI.settingsOpen && mayConfigure ? `<div class="card" style="padding:10px;margin-bottom:10px">
-          <div class="xs bold" style="margin-bottom:6px">Online / LAN Ollama &amp; Offline Engine Configuration</div>
-          <div class="grid g2" style="gap:6px">
-            <div class="field" style="margin:0"><label class="xs">Mode</label>
-              <select class="input" id="aiCfgMode" style="padding:5px 8px;font-size:12px">
-                <option value="auto" ${cfg.mode!=='offline'?'selected':''}>Auto (Local Ollama + Verified Offline)</option>
-                <option value="offline" ${cfg.mode==='offline'?'selected':''}>Offline Verified Engine Only</option>
-              </select>
-            </div>
-            <div class="field" style="margin:0"><label class="xs">Ollama Model</label>
-              <select class="input" id="aiCfgModel" style="padding:5px 8px;font-size:12px">
-                ${modelChoices.map(m=>`<option value="${esc(m)}" ${cfg.model===m?'selected':''}>${esc(m)}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="field" style="margin:6px 0"><label class="xs">Local / Office Host Ollama URL</label>
-            <input class="input" id="aiCfgUrl" value="${esc(cfg.ollama||'http://127.0.0.1:11434')}" placeholder="http://127.0.0.1:11434" style="padding:5px 8px;font-size:12px">
-          </div>
-          <div class="row" style="justify-content:space-between;gap:6px">
-            <span class="xs muted">Local AI connections are separate from the shared CareLink data source.</span>
-            <button type="button" class="btn btn-xs btn-primary" data-act="ai-save-cfg">Save &amp; Connect</button>
-          </div>
-        </div>` : ''}
         <div class="ai-dept-card">
           <b>${esc(prof.badge)} Specialist</b>
           <div>${esc(prof.title)}</div>
@@ -3052,14 +3644,19 @@ function renderAIDock(){
               <div class="ai-draftline">${ic('info',12)}<span>AI DRAFT · ${esc(m.specialist||prof.title)}. Not a clinical decision or approval; verify every figure against records.</span></div></div>`
         ).join('') : `<div class="ai-msg bot ai-welcome">Good ${new Date().getHours()<12?'morning':new Date().getHours()<17?'afternoon':'evening'}, ${esc(AUTH.user.name.replace(/^Demo - /,'').split(' ')[0])}.
 
-Welcome to **${esc(prof.title)}** inside **${esc(countyName(AUTH.user.countyId))}**${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).join(', ')+')':''}.
+Welcome to <b>${esc(prof.title)}</b> inside <b>${esc(countyName(AUTH.user.countyId))}</b>${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).map(esc).join(', ')+')':''}.
 
-Every statement is strictly scoped to your authorised records and labelled with typed evidence. Tap any prompt below or ask in plain English.</div>`}
+Local responses can be incomplete or incorrect. Do not enter confidential patient information; verify every answer against authorized source records. Online processing is paused.</div>`}
       </div>
       <div class="ai-chips">${chipList.map(c=>`<button type="button" class="ai-chip" data-act="ai-chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="ai-in"><input id="aiInput" placeholder="Ask ${esc(prof.badge)} AI..." aria-label="Ask the assistant"><button type="button" data-act="ai-send" aria-label="Send">${ic('chevron',16)}</button></div>
     </div>`:''}
-    <button type="button" class="ai-fab" data-act="toggle-ai" aria-label="Open assistant">${ic('sparkles',22)}</button>`;
+    <button type="button" class="ai-fab" data-act="toggle-ai" aria-label="${APPX.aiOpen?'Close assistant':'Open assistant'}" aria-expanded="${APPX.aiOpen?'true':'false'}" aria-controls="assistant-panel">${ic('sparkles',22)}</button>`;
+  const newInput=draft && dock.querySelector ? dock.querySelector('#aiInput') : null;
+  if(newInput){
+    newInput.value=draft.value;
+    if(draft.focused && newInput.focus){ newInput.focus({preventScroll:true}); if(newInput.setSelectionRange && draft.start!==null) newInput.setSelectionRange(draft.start,draft.end); }
+  }
 }
 function formatAIText(t){
   return esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
@@ -3068,7 +3665,7 @@ function formatAIText(t){
 /* ---------------- User menu ---------------- */
 function userMenu(){
   const u=AUTH.user; const role=roleObj(u.roleId);
-  const demoPreviewAllowed = !(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
+  const demoPreviewAllowed = !(typeof trialEntryActive==='function' && trialEntryActive()) && !(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
   openModal({title:u.name, sub:`${role.name} · ${deptName(u.departmentId)}`, narrow:true, body:`
     <dl class="dl">
       <dt>Username</dt><dd class="mono">${esc(u.username)}</dd>
@@ -3104,6 +3701,8 @@ function userMenu(){
 /* ---------------- Global search ---------------- */
 document.addEventListener('keydown', (e)=>{
   if(e.key==='Escape' && modalStack.length){ closeModal(); return; }
+  if(e.key==='Escape' && APPX.navOpen){ ACTIONS['nav-close'](); return; }
+  if(e.key==='Escape' && APPX.aiOpen){ ACTIONS['close-ai'](); return; }
   if(e.key==='Enter' && e.target && e.target.id==='aiInput'){
     e.preventDefault();
     ACTIONS['ai-send']();
@@ -3121,19 +3720,19 @@ document.addEventListener('input',(e)=>{
     }, 320);
     return;
   }
-  if(!e.target.matches('[data-search]')||!AUTH.user) return;
+  if(!e.target.matches('[data-search]')) return;
   const q=e.target.value.trim().toLowerCase();
-  if(q.length<2) return;
-  const ps=repo.patientList(AUTH.user,{q}).slice(0,5);
-  const rs=repo.requests(AUTH.user).filter(r=>r.no.toLowerCase().includes(q)||r.reason.toLowerCase().includes(q)).slice(0,3);
+  if(!AUTH.user || q.length<2){ const old=$('#searchPanel'); if(old) old.remove(); return; }
+  const hits=repo.search(AUTH.user,q);
+  const ps=hits.patients, rs=hits.requests;
   let panel=$('#searchPanel');
   if(!panel){ panel=document.createElement('div'); panel.id='searchPanel';
     panel.style.cssText='position:fixed;top:70px;left:50%;transform:translateX(-50%);width:min(520px,92vw);z-index:80;background:var(--surface);color:var(--ink);border-radius:14px;box-shadow:var(--shadow-lg);border:1px solid var(--line);overflow:hidden';
     document.body.appendChild(panel); }
   panel.innerHTML = `<div style="padding:10px 14px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)">Search results</div>
-    ${ps.length?`<div style="padding:6px">${ps.map(p=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-patient" data-id="${p.id}">
+    ${ps.length?`<div style="padding:6px">${ps.map(p=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-patient" data-id="${esc(p.id)}">
       ${ic('users',15)}<span style="color:var(--ink)">${esc(p.name)}</span><span class="xs muted" style="margin-left:auto">${esc(p.code)}</span></button>`).join('')}</div>`:''}
-    ${rs.length?`<div style="padding:6px;border-top:1px solid var(--line-2)">${rs.map(r=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-request" data-id="${r.id}">
+    ${rs.length?`<div style="padding:6px;border-top:1px solid var(--line-2)">${rs.map(r=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-request" data-id="${esc(r.id)}">
       ${ic('hospital',15)}<span style="color:var(--ink)">${esc(r.no)}</span><span class="xs muted" style="margin-left:auto">${esc(r.status)}</span></button>`).join('')}</div>`:''}
     ${(!ps.length&&!rs.length)?`<div class="empty" style="padding:26px"><p class="small muted">No results within your authorised records.</p></div>`:''}`;
   panel.onclick=(ev)=>{ const b=ev.target.closest('[data-act]'); if(b){ panel.remove(); e.target.value=''; } };
@@ -3210,6 +3809,160 @@ Object.assign(FORMS, {
   },
 });
 if(typeof registerCountyUrgentActions === 'function') registerCountyUrgentActions();
+
+/* In the development workspace, show the intended referral workflow in the
+   actual role consoles. Hosted clinical services are not redirected here. */
+const DEV_REFERRALS = {
+  desks(){ DB.db.developmentDesks=DB.db.developmentDesks||{};return DB.db.developmentDesks; },
+  rows(){ DB.db.developmentReferrals=DB.db.developmentReferrals||[];return DB.db.developmentReferrals; },
+  sameCounty(u, county){return Boolean(u && u.countyId && u.countyId===county);},
+  canView(u,r){
+    if(!this.sameCounty(u,r.countyId))return false;
+    if(u.roleId==='ccc.clinician')return r.createdBy===u.id;
+    if(['mcm','countyadmin'].includes(u.roleId))return true;
+    if(['caregiver','coordinator','chw'].includes(u.roleId))return r.status==='approved' && (u.areaIds||[]).includes(r.areaId);
+    return false;
+  },
+  render(u){
+    if(!DEVELOPMENT_WORKSPACE)return '';
+    const desks=this.desks();
+    const ccc=(DB.db.users||[]).filter(x=>x.roleId==='ccc.clinician'&&this.sameCounty(u,x.countyId));
+    const deskRows=ccc.map(x=>{const d=desks[x.id]||{};return {user:x,...d};});
+    const actions=r=>{
+      if(u.roleId==='mcm' && r.status==='submitted')return `<button class="btn btn-xs btn-primary" data-act="dev-referral-approve" data-id="${esc(r.id)}">Approve for field follow-up</button>`;
+      return '';
+    };
+    const available=this.rows().filter(r=>this.canView(u,r));
+    return pageHead('CCC / PSC referral workflow','Development implementation · MCM review precedes field visibility.',u.roleId==='ccc.clinician'?`<button class="btn btn-sm btn-primary" data-act="dev-referral-new">New referral</button>`:'')+
+      (['mcm','countyadmin','ccc.clinician'].includes(u.roleId)?card('Referral desk authorisation',table([
+        {label:'Desk',render:x=>esc(x.user.jobTitle||x.user.name)},
+        {label:'MCM permission',render:x=>x.permittedBy?'Permitted':'Awaiting MCM'},
+        {label:'County administrator',render:x=>x.authorizedBy?'Authorised':'Awaiting authorisation'},
+        {label:'Action',render:x=>u.roleId==='mcm'&&!x.permittedBy?`<button class="btn btn-xs btn-primary" data-act="dev-desk-permit" data-id="${esc(x.user.id)}">Permit authorisation</button>`:u.roleId==='countyadmin'&&x.permittedBy&&!x.authorizedBy?`<button class="btn btn-xs btn-primary" data-act="dev-desk-authorize" data-id="${esc(x.user.id)}">Authorise desk</button>`:''}
+      ],deskRows)): '')+
+      card('Referrals',table([
+        {label:'Patient',render:r=>esc((DB.db.patients||[]).find(p=>p.id===r.patientId)?.name||r.patientId)},
+        {label:'Facility',render:r=>esc(r.facility)},
+        {label:'Area',render:r=>esc(areaName(r.areaId))},
+        {label:'Referral notes',render:r=>esc(r.notes)},
+        {label:'Status',render:r=>esc(r.status)},
+        {label:'Action',render:actions}
+      ],available,{emptyMsg:'No referrals visible for this role.'}));
+  },
+  open(){openModal({title:'CCC / PSC referral workflow',sub:'Referral desk, MCM permission and county authorisation',wide:true,body:this.render(AUTH.user),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
+  refresh(){closeAllModals(true);this.open();},
+};
+const DEV_REPORTS = {
+  rows(){DB.db.developmentReports=DB.db.developmentReports||[];return DB.db.developmentReports;},
+  canSeeDraft(u,r){return r.ownerId===u.id || r.recipientId===u.id;},
+  render(u){
+    const drafts=this.rows().filter(r=>this.canSeeDraft(u,r));
+    const published=this.rows().flatMap(r=>(r.publications||[]).filter(p=>p.ownerId===u.id||p.recipientId===u.id));
+    return pageHead('Department reports','Draft, share and publish reports in the development workspace.',`<button class="btn btn-sm btn-primary" data-act="dev-report-edit">New report</button>`)+
+      card('Drafts and shared reports',table([
+        {label:'Title',render:r=>esc(r.title)}, {label:'Author',render:r=>esc(userName(r.ownerId))},
+        {label:'Shared with',render:r=>r.recipientId?esc(userName(r.recipientId)):'Private draft'},
+        {label:'Version',render:r=>String(r.version)},
+        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-report-open" data-id="${esc(r.id)}">Open</button>`}
+      ],drafts,{emptyMsg:'No reports visible for this account.'}))+
+      card('Published snapshots',table([
+        {label:'Title',render:r=>esc(r.title)}, {label:'Published by',render:r=>esc(userName(r.ownerId))},
+        {label:'Recipient',render:r=>esc(userName(r.recipientId))}, {label:'Version',render:r=>String(r.version)},
+        {label:'',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-report-snapshot" data-id="${esc(r.id)}">Open snapshot</button>`}
+      ],published,{emptyMsg:'No published snapshots visible for this account.'}));
+  }
+};
+const DEVELOPMENT_REQUESTS = [
+  ['Paper forms and print previews','forms','In application'],
+  ['Live and connection status','home','In application'],
+  ['Finance expenditure card','finance','Layout in application; calculations need work'],
+  ['Logo, themes and navigation identity','settings','In application'],
+  ['Navigation behaviour','home','In application'],
+  ['Workspace visual improvements','home','In application'],
+  ['Referral, MCM review and account permission','referral-workflow','Development workflow available'],
+  ['Department reports and private publication','reports','Development drafts and publication available'],
+  ['4,444 patient register','patients','Development register loaded'],
+  ['Assessment, care, reviews and discharge','clinicalmcm','Partially implemented'],
+  ['Ownership and attribution','devconsole','Further work needed'],
+  ['Hospital, pharmacy and TB','pharmacy','Further implementation needed'],
+  ['Role-specific usage guidance','home','Initial guide available'],
+  ['Location and presence','presence','Further implementation needed'],
+  ['Provisioning and accounts','users','Provisional sign-in available'],
+  ['Staff welfare','welfare','Further implementation needed'],
+  ['Timing and recognition','recognition','Further implementation needed']
+];
+Object.assign(ACTIONS,{
+  'dev-roadmap':()=>{if(!DEVELOPMENT_WORKSPACE)return;openModal({title:'Development roadmap',sub:'The 17 tracked areas and their current application destinations. Access depends on the selected role.',wide:true,body:table([
+    {label:'#',render:r=>String(r.index+1)}, {label:'Requested area',render:r=>esc(r.item[0])},
+    {label:'Current state',render:r=>esc(r.item[2])},
+    {label:'Explore',render:r=>`<button class="btn btn-xs btn-ghost" data-act="dev-roadmap-open" data-v="${esc(r.item[1])}">Open</button>`}
+  ],DEVELOPMENT_REQUESTS.map((item,index)=>({item,index}))),footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});},
+  'dev-roadmap-open':d=>{if(!DEVELOPMENT_WORKSPACE)return;closeAllModals(true);if(d.v==='referral-workflow')DEV_REFERRALS.open();else go(d.v);},
+  'dev-report-edit':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const rec=d.id?DEV_REPORTS.rows().find(r=>r.id===d.id&&r.ownerId===AUTH.user.id):null;if(d.id&&!rec)return;
+    const people=(DB.db.users||[]).filter(u=>u.status==='active'&&u.id!==AUTH.user.id);
+    openModal({title:rec?'Edit department report':'New department report',sub:'Save privately or select a named recipient.',wide:true,
+      body:`<form id="devReportForm"><input type="hidden" name="id" value="${esc(rec?.id||'')}">${field('Title','title','text',{required:true,value:rec?.title||''})}${field('Report content','body','textarea',{required:true,value:rec?.body||''})}${field('Share draft with','recipientId','select',{value:rec?.recipientId||'',options:[{v:'',l:'Private draft'},...people.map(u=>({v:u.id,l:u.name+' · '+u.username}))]})}</form>`,
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-report-save">Save report draft</button>'});
+  },
+  'dev-report-save':()=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const f=document.querySelector('#devReportForm');if(!f||!f.reportValidity())return;const d=new FormData(f);
+    let r=d.get('id')?DEV_REPORTS.rows().find(x=>x.id===d.get('id')&&x.ownerId===AUTH.user.id):null;if(d.get('id')&&!r)return;
+    if(!r){r={id:uid('dreport'),ownerId:AUTH.user.id,version:0,publications:[]};DEV_REPORTS.rows().unshift(r);}
+    r.title=String(d.get('title'));r.body=String(d.get('body'));r.recipientId=String(d.get('recipientId')||'');r.version++;r.updatedAt=todayISO();DB.save();closeAllModals(true);go('reports');toast('Draft saved','Report draft recorded in the development workspace.','ok');
+  },
+  'dev-report-open':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&DEV_REPORTS.canSeeDraft(AUTH.user,x));if(!r)return;
+    openModal({title:r.title,sub:'Draft version '+r.version,body:`<p style="white-space:pre-wrap">${esc(r.body)}</p><p class="small">${r.recipientId?'Shared with '+esc(userName(r.recipientId)):'Private draft'}</p>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>${r.ownerId===AUTH.user.id?`<button class="btn btn-ghost" data-act="dev-report-edit" data-id="${esc(r.id)}">Edit</button><button class="btn btn-primary" data-act="dev-report-publish" data-id="${esc(r.id)}">Publish snapshot</button>`:''}`});
+  },
+  'dev-report-publish':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const r=DEV_REPORTS.rows().find(x=>x.id===d.id&&x.ownerId===AUTH.user.id);if(!r)return;
+    if(!r.recipientId)return toast('Choose a recipient','Edit the draft and choose the recipient before publishing.','warn');
+    r.publications=r.publications||[];r.publications.unshift({id:uid('dpub'),ownerId:r.ownerId,recipientId:r.recipientId,title:r.title,body:r.body,version:r.version,publishedAt:todayISO()});DB.save();closeAllModals(true);go('reports');toast('Snapshot published','A separate copy was recorded for the named recipient.','ok');
+  },
+  'dev-report-snapshot':d=>{
+    if(!DEVELOPMENT_WORKSPACE)return;const p=DEV_REPORTS.rows().flatMap(r=>r.publications||[]).find(x=>x.id===d.id&&(x.ownerId===AUTH.user.id||x.recipientId===AUTH.user.id));if(!p)return;
+    openModal({title:p.title,sub:'Published version '+p.version,body:`<p style="white-space:pre-wrap">${esc(p.body)}</p>`,footer:'<button class="btn btn-ghost" data-act="close-modal">Close</button>'});
+  },
+  'dev-retry-save':()=>{if(!DEVELOPMENT_WORKSPACE)return;if(DEV_WORKSPACE.conflict)return toast('Newer workspace exists','Your changes remain in this tab. Save conflict requires reconciliation; do not refresh.','warn');DEV_WORKSPACE.flush();},
+  'dev-referrals':()=>{if(DEVELOPMENT_WORKSPACE)DEV_REFERRALS.open();},
+  'dev-desk-permit':d=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
+    const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');
+    if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId))return;
+    const desks=DEV_REFERRALS.desks();if(desks[target.id]?.permittedBy)return;
+    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();DEV_REFERRALS.refresh();
+  },
+  'dev-desk-authorize':d=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='countyadmin')return;
+    const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');const desk=DEV_REFERRALS.desks()[d.id];
+    if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId)||!desk?.permittedBy||desk.authorizedBy)return;
+    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();DEV_REFERRALS.refresh();
+  },
+  'dev-referral-new':()=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician')return;
+    if(!DEV_REFERRALS.desks()[AUTH.user.id]?.authorizedBy)return toast('Desk not yet authorised','The MCM permits the county administrator to authorise this desk first.','warn');
+    // Every patient in the desk's county is selectable. The old first-200
+    // truncation silently made most of the development register unreachable.
+    const patients=(DB.db.patients||[]).filter(p=>p.countyId===AUTH.user.countyId);
+    openModal({title:'New CCC / PSC referral',sub:'Submitted to the Medical Case Manager for review.',wide:true,
+      body:`<form id="devReferralForm">${field('Patient','patientId','select',{required:true,hint:'All patients in this county are listed.',options:patients.map(p=>({v:p.id,l:p.code+' · '+p.name+' · '+areaName(p.areaId)}))})}${field('Facility','facility','text',{required:true,value:AUTH.user.facility||AUTH.user.jobTitle||''})}${field('Referral observations and support requested','notes','textarea',{required:true})}</form>`,
+      footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="dev-referral-submit">Submit for MCM review</button>'});
+  },
+  'dev-referral-submit':()=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician'||!DEV_REFERRALS.desks()[AUTH.user.id]?.authorizedBy)return;
+    const f=document.querySelector('#devReferralForm');if(!f||!f.reportValidity())return;const data=new FormData(f);
+    const p=DB.db.patients.find(x=>x.id===data.get('patientId')&&x.countyId===AUTH.user.countyId);if(!p)return;
+    DEV_REFERRALS.rows().unshift({id:uid('dref'),patientId:p.id,countyId:p.countyId,areaId:p.areaId,facility:String(data.get('facility')),notes:String(data.get('notes')),createdBy:AUTH.user.id,createdAt:todayISO(),status:'submitted'});
+    DB.save();closeAllModals(true);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
+  },
+  'dev-referral-approve':d=>{
+    if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
+    const r=DEV_REFERRALS.rows().find(x=>x.id===d.id);if(!r||r.status!=='submitted'||!DEV_REFERRALS.sameCounty(AUTH.user,r.countyId))return;
+    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
+  }
+});
 
 /* ---------------- Start ---------------- */
 PAGER.install();

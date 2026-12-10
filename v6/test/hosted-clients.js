@@ -148,15 +148,63 @@ const setupHealth = {
         APPX.host.globallyActivated === true`));
   }
 
+  // Delayed activation uses an isolated staging copy and does not release
+  // credentials across a session transition. All records here are synthetic.
+  for(const scenario of ['refused','edit-after-accept','session-switch','expiry-on-refresh']){
+    const c=hostedCtx();let resolve;c.ctx.__request=new Promise(done=>{resolve=done;});
+    c.run(`DB.db=DB.blank();seedOfficial(DB.db,new Date(),{patients:0,mustChange:true});
+      AUTH.user=DB.db.users.find(u=>u.username==='chief.admin');AUTH.online=true;
+      APPX.host={setup:true,commissioned:true,demoMode:false,globallyActivated:false};SYNC.server=APPX.host;
+      SYNC.storeToken('chief-token');SYNC.rebase();APPX.dirty=false;
+      globalThis.__alerts=[];toast=(...args)=>__alerts.push(args);
+      SYNC._json=async(url)=>url==='api/setup/activate-global'?__request:
+        {ok:true,body:{ok:true,setup:true,commissioned:true,globallyActivated:true,rev:12}};`);
+    if(scenario==='expiry-on-refresh') c.run(`SYNC.pullFull=async()=>{SYNC.storeToken(null);AUTH.user=null;return false;};`);
+    const task=c.run(`PROD_SETUP.activateSystemGlobally({})`);
+    check(`${scenario}: activation is protected while the request is in flight`,c.run(`SYNC._activationBusy && SYNC.transitionWorkAtRisk()`));
+    if(scenario==='refused' || scenario==='edit-after-accept') c.run(`DB.db.visits.push({id:'synthetic-concurrent-edit'});APPX.dirty=true;`);
+    if(scenario==='session-switch') c.run(`SYNC.storeToken('new-token');AUTH.user={id:'new',username:'new',roleId:'chief'};`);
+    resolve(scenario==='refused'?{ok:false,body:{error:'synthetic refusal'}}:{ok:true,body:{ok:true,rev:12,issued:[]}});
+    const pack=await task;
+    if(scenario==='refused') check('activation refusal preserves edits made during the request',pack===null && c.run(`DB.db.visits.some(v=>v.id==='synthetic-concurrent-edit') && !SYNC._activationBusy`));
+    if(scenario==='edit-after-accept') check('activation refresh does not replace concurrent edits',c.run(`DB.db.visits.some(v=>v.id==='synthetic-concurrent-edit') && APPX.dirty && !SYNC._activationBusy`));
+    if(scenario==='session-switch' || scenario==='expiry-on-refresh') check(`${scenario}: no activation credentials are released`,pack===null && c.run(`!SYNC._activationBusy && !PROD_SETUP.lastPack`));
+  }
+
+  {
+    const c=hostedCtx();
+    c.run(`DB.db=DB.blank();seedOfficial(DB.db,new Date(),{patients:0,mustChange:true});
+      AUTH.user=DB.db.users.find(u=>u.username==='chief.admin');AUTH.online=true;
+      APPX.host={setup:true,commissioned:true,demoMode:false,globallyActivated:false};SYNC.server=APPX.host;
+      SYNC.storeToken('chief-token');SYNC.rebase();APPX.dirty=false;SYNC._sleep=async()=>{};
+      render=()=>{};toast=()=>{};globalThis.__writes=0;DB.persistState=()=>{__writes++;};
+      fetch=async()=>({ok:false,status:401,json:async()=>({code:'session_superseded'})});
+      const original=SYNC._json.bind(SYNC);
+      SYNC._json=async(url,opts)=>url==='api/setup/activate-global'?{ok:true,body:{ok:true,rev:12,issued:[]}}:
+        url==='api/health'?{ok:true,body:{ok:true,setup:true,commissioned:true,globallyActivated:true,rev:12}}:original(url,opts);`);
+    const pack=await c.run('PROD_SETUP.activateSystemGlobally({})');
+    check('a real 401 during activation refresh ends the session without releasing credentials or persisting the workspace',
+      pack===null && c.run(`!AUTH.user && !SYNC.sessionToken && SYNC._transitionWorkPending && !SYNC._activationBusy && __writes===0 && !PROD_SETUP.lastPack`));
+  }
+
+  /* Server refusals, including offline errors, must not create local sessions. */
   {
     const c = hostedCtx();
     c.run(`DB.db = DB.blank(); APPX.screen = 'login'; APPX.host = { setup:true, commissioned:true, demoMode:false };
       AUTH.loginOnline = async () => ({ ok:false, code:'offline', error:'server unavailable' });
-      AUTH.login = () => { throw new Error('hosted local fallback was called'); };
-      __form = { username:'chief.admin', password:'not-a-local-password' };`);
+      __seed = {salt:newSalt()}; __seed.hash=strongHash('Correct#Local9',__seed.salt);
+      DB.db.users.push({ id:'u-local-1', name:'Local Responder', username:'chief.admin',
+        roleId:'chief', status:'active', active:true, hash:__seed.hash, salt:__seed.salt });
+      __form = { username:'chief.admin', password:'Correct#Local9' };`);
     await c.run(`(async()=>{ await FORMS.login6(new FormData()); })()`);
-    check('hosted sign-in never falls back to a local account or auto-demo after server failure',
-      c.run(`!AUTH.user && DB.db.users.length === 0 && DB.db.patients.length === 0 && LOGIN6.error === 'server unavailable'`));
+    check('a hosted failure does not fall back to a local account',
+      c.run(`!AUTH.user && APPX.screen === 'login' && Boolean(LOGIN6.error)`));
+    for (const code of ['invalid_credentials','session_conflict','device_rejected']) {
+      c.run(`AUTH.loginOnline = async () => ({ok:false, code:${JSON.stringify(code)}, error:'server refused'});
+        LOGIN6.error=''; __form = {username:'chief.admin',password:'Correct#Local9'};`);
+      await c.run(`FORMS.login6(new FormData())`);
+      check(`${code} does not fall back to a local account`, c.run(`!AUTH.user && APPX.screen === 'login'`));
+    }
   }
 
   {
@@ -167,6 +215,17 @@ const setupHealth = {
     const result = await c.run(`SYNC.login('staff.one', 'temporary-password', 'tablet')`);
     check('successful online login pulls the shared state before returning to the console',
       result.ok === true && c.run(`__pulledBeforeConsole === true && SYNC.sessionToken === 'tablet-token'`));
+  }
+
+  {
+    const c = hostedCtx();
+    c.run(`DB.db=DB.blank(); DB.db.meta.serverRev=4; DB.db.meta.snapshotOwner='staff.one';
+      DB.db.audit=[{detail:'SYNTHETIC-CACHED-SECRET'}];
+      SYNC._json = async url => { if(url.includes('since=')) { __reusedOldScope=true; return {ok:true,body:{unchanged:true,rev:4}}; }
+        return {ok:true,status:200,body:{token:'tablet-token',rev:4,username:'staff.one',user:{id:'u-staff-one',username:'staff.one'}}}; };
+      SYNC.pullFull=async()=>{ __freshScope=true; return true; };`);
+    const result=await c.run(`SYNC.login('staff.one','temporary-password','tablet')`);
+    check('same-owner unchanged revision still requires a fresh scoped snapshot',result.ok===true && c.run(`__freshScope===true && typeof __reusedOldScope==='undefined'`));
   }
 
   {

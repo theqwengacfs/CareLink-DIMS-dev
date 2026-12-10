@@ -1,0 +1,43 @@
+/* Synthetic-only document UI and receipt checks; no real file service. */
+const assert=require('node:assert/strict');
+const {makeCtx}=require('./dom');
+const {run}=makeCtx();
+(async()=>{
+ run(`DB.load();DB.seedDemo();AUTH.user=DB.db.users.find(u=>u.roleId==='caregiver');
+  globalThis.documentNotices=[];globalThis.requestCount=0;
+  toast=(...args)=>documentNotices.push(args);openModal=(value)=>documentNotices.push(value);
+  fetch=async()=>{requestCount++;throw Error('Unexpected file request')};
+ `);
+ assert.equal(run('FILEVAULT.available()'),false);
+ const before=run('DB.db.documents.length');
+ await run(`FORMS.upload(new FormData())`);
+ assert.equal(run('DB.db.documents.length'),before,'unavailable upload must not create metadata');
+ run(`ACTIONS['upload-doc']({patient:'synthetic'})`);
+ assert.equal(run('documentNotices.at(-1)[0]'),'Document transfer paused');
+ assert.match(run('documentNotices.at(-1)[1]'),/does not enforce document-level permissions or malware scanning/);
+ const result=await run(`FILEVAULT.store({size:4,arrayBuffer:async()=>new ArrayBuffer(4)},{})`);
+ assert.equal(result.ok,false);
+ assert.match(result.msg,/Document transfer is paused/);
+ const beforeAudit=run('DB.db.audit.length');
+ run(`repo.documents=()=>[{id:'synthetic-doc',fileId:'synthetic-file',fileStored:true,kind:'clinical',classification:'clinical',patientId:'synthetic-patient'}]`);
+ await run(`ACTIONS['open-stored-file']({id:'synthetic-file'})`);
+ assert.equal(run('DB.db.audit.length'),beforeAudit,'failed access must not be logged as a successful open');
+ run(`ACTIONS['view-doc']({id:'out-of-scope'})`);
+ assert.equal(run('documentNotices.at(-1)[0]'),'Not available');
+ run(`ACTIONS['view-doc']({id:'synthetic-doc'})`);
+ assert.match(run('documentNotices.at(-1).body'),/Legacy file reference/);
+ assert.match(run('documentNotices.at(-1).body'),/retention is not verified or enforced/i);
+ assert.doesNotMatch(run('documentNotices.at(-1).body'),/Kept for seven years|File held by the shared online service/);
+ assert.equal(run(`RETENTION.every(r=>/not verified or enforced/.test(r.note))`),true,'no legacy label claims an established retention policy');
+ assert.equal(run('requestCount'),0);
+ run(`location.protocol='https:';SYNC.sessionToken='synthetic-session';
+  globalThis.mockFile={name:'synthetic.pdf',type:'application/pdf',size:4,arrayBuffer:async()=>new ArrayBuffer(4)};
+  fetch=async()=>{requestCount++;throw Error('A paused document route must not be called')};`);
+ const pausedUpload=await run('FILEVAULT.store(mockFile)');
+ assert.equal(pausedUpload.ok,false);assert.match(pausedUpload.msg,/Document transfer is paused/);
+ assert.equal(run('requestCount'),0,'a paused upload never sends document bytes to either host');
+ run(`ACTIONS['view-doc']({id:'synthetic-doc'})`);
+ assert.doesNotMatch(run('String(documentNotices.at(-1).footer)'),/Open the file/,
+   'a legacy file reference is never offered as an authorized download');
+ console.log('Document safety passed: legacy warnings, scoped metadata, no false access audit and paused document transfer.');
+})().catch(e=>{console.error(e);process.exitCode=1});

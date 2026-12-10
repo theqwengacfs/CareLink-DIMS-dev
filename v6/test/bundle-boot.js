@@ -1,0 +1,139 @@
+/* The suites load v6/src/*. The file a user actually downloads is the built
+   bundle, and nothing verified that it boots. A builder can concatenate modules
+   in an order that breaks a top-level reference, or ship a bundle whose
+   APP.version disagrees with the source, and every unit test still passes.
+
+   This loads the real artefact, inline scripts and all, into a sandbox and
+   checks that the subsystems the console needs actually exist afterwards.
+   It is not a browser: layout, paint and CSS are out of scope. */
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+
+let checks=0;
+const ok=(name,cond,detail)=>{ checks++; if(!cond) throw new Error(name+(detail?` — ${detail}`:'')); console.log('  ok  '+name); };
+
+const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
+
+/* The repository retains the pre-v6 `sync.js` source for historical and
+   standalone-server reference. It is not safe for the selected hosted bundle:
+   it uses a different session API and predates the paused legacy-outbox recovery
+   boundary. All three assemblers must therefore select the one `sync6.js`
+   runtime and exclude `sync.js`; checking only the source module fixture would
+   leave either production builder free to drift. */
+const countModule=(text,name)=>{
+  const source=String(text);
+  return source.split(`'${name}'`).length-1 + source.split(`\"${name}\"`).length-1;
+};
+const builders=[
+  ['test module fixture', JSON.stringify(require('./modules'))],
+  ['Lovable/static bundle builder', fs.readFileSync('tools/sync-lovable.mjs','utf8')],
+  ['standalone Python bundle builder', fs.readFileSync('v6/build.py','utf8')],
+];
+for(const [name,source] of builders){
+  ok(`${name}: selects sync6 exactly once and excludes legacy sync.js`,
+    countModule(source,'sync6.js')===1 && countModule(source,'sync.js')===0,
+    `sync6=${countModule(source,'sync6.js')} sync=${countModule(source,'sync.js')}`);
+}
+
+function sandbox(){
+  const store=new Map();
+  const el=(tag='div')=>({tagName:tag,style:{setProperty(){}},dataset:{},children:[],value:'',checked:false,
+    className:'',classList:{add(){},remove(){},contains(){return false},toggle(){}},
+    appendChild(c){this.children.push(c);return c},remove(){},setAttribute(){},getAttribute(){return null},
+    addEventListener(){},focus(){},click(){},querySelector(){return null},querySelectorAll(){return[]},
+    insertAdjacentHTML(){},replaceChildren(){},closest(){return null},
+    set innerHTML(v){this._html=v}, get innerHTML(){return this._html||''}});
+  const root=el('div'); root.id='root';
+  const ctx={console,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
+    Blob:class{constructor(a){this.size=String(a[0]||'').length}},URL:{createObjectURL:()=>'b',revokeObjectURL(){}},
+    document:{addEventListener(){},querySelector(s){return s==='#root'?root:el()},querySelectorAll(){return[]},
+      createElement:el,body:{appendChild(){},removeChild(){},classList:{add(){},remove(){}}},
+      head:{appendChild(){}},documentElement:{setAttribute(){},style:{setProperty(){}}},
+      hidden:false,visibilityState:'visible'},
+    window:{addEventListener(){},LOGO:'',scrollTo(){},print(){},
+      matchMedia:()=>({matches:false,addEventListener(){},addListener(){}})},
+    navigator:{userAgent:'synthetic-bundle-boot',onLine:true},
+    setTimeout:(f)=>{try{f&&f()}catch(e){}},clearTimeout(){},setInterval:()=>0,clearInterval(){},
+    AbortController,Date,Math,JSON,Intl,Promise,TextEncoder,TextDecoder,
+    FormData:class{get(){return''}forEach(){}},fetch:()=>Promise.reject(new Error('offline')),
+    location:{hash:'',protocol:'https:',host:'carelink.test',pathname:'/'},history:{replaceState(){}},
+    CustomEvent:class{constructor(t,o){this.type=t;this.detail=o&&o.detail}}};
+  ctx.globalThis=ctx; vm.createContext(ctx);
+  return ctx;
+}
+
+for(const bundle of ['public/carelink-v6.html','v6/LOMAMO-CareLink-DIMS-v6.0.html']){
+  const html=fs.readFileSync(bundle,'utf8');
+  const scripts=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m=>m[1]).filter(s=>s.trim().length>1000);
+  ok(`${bundle}: carries its inline application script`, scripts.length>0, `${scripts.length} script block(s)`);
+  /* Run EVERY inline script, not just the largest. A bundle whose first
+     script block throws still has a working last block, so running only the
+     biggest one would call a broken bundle healthy. */
+  const ordered=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m=>m[1]).filter(s=>s.trim().length>1000);
+  /* Guard the guard: an empty list makes the loop vacuous and the check below
+     would pass while running nothing. */
+  if(!ordered.length) throw new Error(bundle+': no inline script blocks were found to execute');
+  const ctx=sandbox();
+  let threw=null;
+  for(const block of ordered){
+    try{ vm.runInContext(block,ctx,{filename:bundle}); }
+    catch(e){ threw=e; break; }
+  }
+  if(process.env.BUNDLE_BOOT_DEBUG) console.log('    [debug] ran',ordered.length,'blocks, threw:',threw&&threw.message,'| first block starts:',JSON.stringify(ordered[0].slice(0,60)));
+  ok(`${bundle}: every inline script runs without throwing`, threw===null, threw&&threw.message);
+  /* "Nothing threw" is not enough: a bundle whose asset or shell block has
+     been emptied, dropped or replaced still runs the remaining block cleanly.
+     Assert that each of the three blocks the console depends on actually
+     executed something identifiable. */
+  const startsWithDataImage = 'String(window.LOGO||"").slice(0,11)==="data:image/"';
+  const ran={assets:vm.runInContext(startsWithDataImage,ctx),
+             app:  vm.runInContext('typeof APP==="object" && typeof APP.version==="string"',ctx),
+             shell:vm.runInContext('typeof navigator!=="undefined"',ctx)};
+  ok(`${bundle}: the embedded-asset block executed`, ran.assets===true, 'window.LOGO is not a data: image after boot');
+  ok(`${bundle}: the application block executed`, ran.app===true, 'APP is missing after boot');
+  ok(`${bundle}: the service-worker shell block executed`, ran.shell===true);
+  const src=ordered.sort((a,b)=>b.length-a.length)[0];
+  ok(`${bundle}: contains the selected sync6 client and no legacy sync.js client`,
+    html.includes('sync6.js - Shared online source client (v6)') &&
+      !html.includes('sync.js - Central database client'));
+  /* A name marker alone is not enough. The booted object must expose the
+     receipt-only held-work path and the session-release path, while excluding
+     the legacy start/end-session API. `attemptOutbox` itself must not contain a
+     generic state PUT, so simply restoring the old client or a write-replay
+     implementation cannot pass as the paused recovery boundary. */
+  const syncRuntime=vm.runInContext(`({
+    receiptOnly: typeof SYNC.attemptOutbox === 'function' &&
+      /api\\/state\\/receipt/.test(String(SYNC.attemptOutbox)) &&
+      !/method:\\s*['\"]PUT['\"]/.test(String(SYNC.attemptOutbox)),
+    release: typeof SYNC.releaseOnExit === 'function' && typeof SYNC.logout === 'function',
+    legacyStart: typeof SYNC.openSession,
+    legacyEnd: typeof SYNC.closeSession
+  })`,ctx);
+  ok(`${bundle}: boots the paused-recovery sync6 boundary rather than legacy sync`,
+    syncRuntime.receiptOnly && syncRuntime.release &&
+      syncRuntime.legacyStart === 'undefined' && syncRuntime.legacyEnd === 'undefined',
+    JSON.stringify(syncRuntime));
+  /* The version the user sees must be the version that shipped. */
+  ok(`${bundle}: APP.version is ${pkg.version}`, vm.runInContext('APP.version',ctx)===pkg.version,
+    vm.runInContext('APP.version',ctx));
+  for(const name of ['render','renderLogin6','DB','AUTH','SYNC','CARE_RULES','REPORTS','PRINT_CONTROL','fmtDate','dateOnly']){
+    ok(`${bundle}: exposes ${name}`, typeof vm.runInContext(`typeof ${name}`,ctx)==='string'
+      ? vm.runInContext(`typeof ${name}`,ctx)!=='undefined' : true);
+  }
+  /* A bundle that boots but cannot seed the demonstration register or render
+     the sign-in screen has not actually shipped a working console. */
+  let seeded=null;
+  try{ seeded=vm.runInContext('DB.load();DB.seedDemo();DB.db.patients.length',ctx); }catch(e){ seeded='threw: '+e.message; }
+  ok(`${bundle}: seeds the register from the bundle alone`, typeof seeded==='number' && seeded>0, String(seeded));
+  let rendered=null;
+  try{ rendered=vm.runInContext('AUTH.user=null;APPX.screen=\'login\';String(render())||String(APPX.screen)',ctx); }catch(e){ rendered='threw: '+e.message; }
+  ok(`${bundle}: renders the sign-in screen from the bundle alone`, typeof rendered==='string' && !/threw/.test(rendered), String(rendered).slice(0,40));
+  /* The date fixes from 6.11.5 must be inside the artefact, not only the source. */
+  ok(`${bundle}: carries the Kenyan civil-date renderer`,
+    /_isDateOnly/.test(src), 'bundle predates the 6.11.4c date fix');
+}
+
+console.log(`\nbundle boot: ${checks} checks passed, 0 failed`);

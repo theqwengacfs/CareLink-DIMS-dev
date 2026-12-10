@@ -8,6 +8,15 @@
    4. International Medical Team 120+ Day PDCA Overstay Console
    ============================================================ */
 
+/* Names supplied by the Foundation in its referral-partner screenshot.
+   No phone numbers, contracts, locations or account memberships are inferred. */
+const REFERRAL_PARTNERS = [
+  'Jaramogi Oginga Odinga Teaching & Referral Hospital (JOOTRH)',
+  'Kisumu County Referral', 'Ahero County Hospital', 'Masogo Sub-County Hospital',
+  'Chiga Dispensary', 'Railways Health Centre', 'Nyalunya Health Center',
+  'Bunde Health Centre', 'St. Mark Lela Health Centre', 'Kowino Health Centre',
+  'Ongo Ogosa Health Centre', 'Ogra Foundation', 'Port Florence Community Hospital'
+];
 const CCC_NEED_OPTIONS = [
   'Nutritional stabilisation (Foodbag 1 / Bag 2)',
   'ARV / TB medication adherence home follow-up',
@@ -141,7 +150,7 @@ const HANDOVER_PARTNERS = {
         clinicalNotes:'Single mother of 3 on second-line ART recovering from pulmonary TB; BMI 16.4 kg/m².',
         status:'enrolled_active',
         lomamoCode:'LOM-HB-412',
-        masterReportSummary:'Active in Homa Bay Town caseload: Bag 2 family nutrition + pyridoxine verified; all 3 children retained in school.',
+        masterReportSummary:'Active in Homa Bay Town caseload: Bag 2 family nutrition + pyridoxine verified; dependent-child nutrition and guardian care reviewed.',
         feedbackThread:[]
       }
     ];
@@ -156,88 +165,46 @@ const HANDOVER_PARTNERS = {
   renderHandover(user, params={}){
     if(!RBAC.can(user,'handover.use',{}).ok) return deniedPanel('handover.use');
     this.ensureStore();
-    const tab = params.tab || 'delegation';
-    const packets = (DB.db.handoverPackets||[]).filter(h=>isGlobal(user) || !user.countyId || h.countyId===user.countyId);
-    const leaveDelegations = packets.filter(h=>h.kind==='leave_delegation');
-    const roleTakeovers = packets.filter(h=>h.kind==='role_takeover');
-
-    let body = '';
-    if(tab==='delegation'){
-      body = `<div class="note" style="margin-bottom:14px">${ic('key',16)}<span><b>CareLink Scoped Reliever Console Protocol:</b> When a caregiver, coordinator, or officer goes on planned leave (>=14 days notice) or urgent duty, filing a Delegation Plan assigns a named reliever, itemises every patient/task action, records PPE/tablet custody, and grants time-bounded reliever console visibility once accepted by the reliever and approved by the supervisor.</span></div>`
-      + leaveDelegations.map(h=>`<div class="card" style="margin-bottom:14px">
-          <div class="card-h">
-            <div>
-              <h3>${esc(h.id)} · ${esc(h.staffName)} -> ${esc(h.relieverName)}</h3>
-              <div class="xs muted">${esc(h.leaveType)} · Period: <b>${esc(fmtDate(h.fromDate))} -> ${esc(fmtDate(h.toDate))}</b> (${h.noticeDays}d advance notice)</div>
-            </div>
-            <div class="row" style="gap:6px;flex-wrap:wrap">
-              ${h.scopedConsoleGranted ? badge('Scoped Reliever Console Active','b-ok') : badge('Awaiting Reliever / Supervisor Sign-Off','b-warn')}
-              ${!h.relieverAccepted ? `<button class="btn btn-xs btn-primary" data-act="handover-accept" data-id="${esc(h.id)}">${ic('check',12)} Accept as Reliever</button>` : ''}
-            </div>
-          </div>
-          <div class="card-b">
-            <div class="grid g3 small" style="gap:10px;margin-bottom:10px">
-              <div><span class="muted">County / Ministry Area:</span> <b>${esc(countyName(h.countyId))}${h.areaId?' · '+esc(areaName(h.areaId)):''}</b></div>
-              <div><span class="muted">PPE & Field Kit Custody:</span> <b>${esc(h.ppeCustody)}</b></div>
-              <div><span class="muted">3-Party Sign-Off:</span> <b>Outgoing ${h.outgoingSigned?'✓':'…'} · Reliever ${h.relieverAccepted?'✓':'Pending'} · Supervisor ${h.supervisorApproved?'✓':'Pending'}</b></div>
-            </div>
-            ${(h.patientHandoverRows||[]).length ? table([
-              {label:'Patient Code', cls:'mono', render:r=>`<b>${esc(r.code)}</b>`},
-              {label:'Visit Cadence', render:r=>esc(r.schedule)},
-              {label:'Foodbag', cls:'mono', render:r=>badge(r.bag,'b-info','nodot')},
-              {label:'Mandatory Reliever Action During Leave', render:r=>esc(r.action)}
-            ], h.patientHandoverRows) : ''}
-          </div>
-        </div>`).join('');
-    }
-
-    if(tab==='takeover'){
-      body = `<div class="note" style="margin-bottom:14px">${ic('clipboard',16)}<span><b>Permanent / Transition Role Handover & Acceptance Report:</b> Requires tri-party execution (<b>Outgoing Staff</b>, <b>Incoming Officer</b>, and <b>Witnessing Supervisor / HR</b>) verifying pending deliverables, physical registers, asset/key custody, and system credential transition.</span></div>`
-      + card('Executed & Pending Role Handover / Takeover Acceptance Reports', table([
-          {label:'Report Ref', cls:'mono', render:h=>`<b>${esc(h.id)}</b>`},
-          {label:'Outgoing -> Incoming', render:h=>`<b>${esc(h.staffName)}</b> -> <b>${esc(h.relieverName)}</b><div class="xs muted">${esc(h.staffRole)} · ${esc(countyName(h.countyId))}</div>`},
-          {label:'Deliverables & Custody Verified', render:h=>`<span class="small">${esc(h.deliverables||h.ppeCustody)}</span>`},
-          {label:'Tri-Party Signatures', render:h=>`<span class="xs">Outgoing ${h.outgoingSigned?'✓':''} · Incoming ${h.relieverAccepted?'✓':'Pending'} · Witness ${h.supervisorApproved?'✓':'Pending'}</span>`},
-          {label:'Status', render:h=>badge(h.relieverAccepted?'Accepted & Signed':'Awaiting Takeover Sign-Off', h.relieverAccepted?'b-ok':'b-warn')}
-        ], roleTakeovers, {emptyMsg:'No permanent role transition reports filed yet.'}));
-    }
-
-    if(tab==='epph'){
-      const ledgerRows = [
-        { type:'Annual Leave', ent:'21 working days / yr', cf:'<= 10 days (forfeit after 31 Mar)', acc:'1.75 days / month', taken:'9 days', bal:'16 days', rule:'Submit >= 14 days in advance with signed Reliever Delegation Plan' },
-        { type:'Sick Leave', ent:'30d full + 15d half pay', cf:'0 days', acc:'Statutory per yr', taken:'2 days', bal:'28d full', rule:'Medical certificate from licensed practitioner mandatory if > 3 days' },
-        { type:'Maternity / Paternity', ent:'90 cal. days / 14 cal. days', cf:'0 days', acc:'Statutory event', taken:'0 days', bal:'Eligible', rule:'Employment Act (Kenya) full pay protection & return-to-role handover' },
-        { type:'Compassionate Leave', ent:'Up to 7 days / yr', cf:'0 days', acc:'Event-verified', taken:'0 days', bal:'7 days', rule:'Immediate supervisor + HR notification with emergency reliever cover' }
-      ];
-      body = card('LOMAMO Employee Policies & Procedures Handbook (EPPH v2.2) — 6-Column Leave Ledger & Statutory Rules',
-        table([
-          {label:'Leave Category', render:r=>`<b>${esc(r.type)}</b>`},
-          {label:'Annual Entitlement', render:r=>esc(r.ent)},
-          {label:'Carry-Forward Cap', render:r=>esc(r.cf)},
-          {label:'Monthly Accrual', cls:'mono', render:r=>esc(r.acc)},
-          {label:'Sample Balance', cls:'mono', render:r=>`<b>${esc(r.bal)}</b>`},
-          {label:'EPPH v2.2 Governance Rule', render:r=>`<span class="small">${esc(r.rule)}</span>`}
-        ], ledgerRows),
-        {sub:'Absence without leave or lawful cause exceeding 7 consecutive days triggers Employment Act s.44(4)(a) gross-misconduct disciplinary review. Progressive ladder: Verbal Counselling -> 1st Written Warning -> Final Written Warning -> Show-Cause Hearing -> Separation Appeal.'});
-    }
-
-    return pageHead('Delegation plans, scoped reliever handover & EPPH v2.2 governance',
-      'Ensures zero gap in patient care when staff take leave or transition roles: binds leave requests (>=14d notice) to per-patient action tables, PPE custody, scoped reliever console access, and formal takeover acceptance.',
+    const packets=(Array.isArray(DB.db.handoverPackets)?DB.db.handoverPackets:[])
+      .filter(h=>h && (isGlobal(user) || (user.countyId && h.countyId===user.countyId)));
+    const now = new Date().toISOString();
+    const mine = (()=>{ try{ return DELEGATION.list(DB.db, user, now); }catch(_e){ return []; } })();
+    const statusBadge = (st) => badge(
+      st==='active'?'Active':st==='approved'?'Approved · awaiting reliever':st==='awaiting_reliever'?'Awaiting reliever':st==='draft'?'Awaiting approval':st==='expired'?'Expired':st==='revoked'?'Revoked':'Recorded',
+      st==='active'?'b-ok':st==='draft'||st==='awaiting_reliever'||st==='approved'?'b-warn':st==='expired'?'b-neutral':'b-crit');
+    return pageHead('Delegation & role handover',
+      'A handover is a dated, bounded grant: named duties, named areas, a named supervisor, an approval date, the reliever\'s acceptance, and a revocation that takes effect at once.',
       `<button class="btn btn-sm btn-ghost" data-act="go" data-v="leave">${ic('calendar',15)} Leave & Field Roster</button>
-       <button class="btn btn-sm btn-ghost" data-act="handover-new-modal" data-kind="role_takeover">${ic('clipboard',15)} New Role Handover Report</button>
-       <button class="btn btn-sm btn-primary" data-act="handover-new-modal" data-kind="leave_delegation">${ic('plus',15)} New Leave Delegation Plan</button>`)
-    + `<div class="grid g4" style="margin-bottom:14px">
-        ${kpi('Active reliever delegations', num(leaveDelegations.filter(x=>x.scopedConsoleGranted).length), 'Scoped console access active', 'ok', 'key')}
-        ${kpi('Role takeover reports', num(roleTakeovers.length), 'Tri-party signed custody trail', 'info', 'clipboard')}
-        ${kpi('Advance notice standard', '≥ 14 days', 'Annual leave (21d · 1.75d/mo accrual)', 'ok', 'calendar')}
-        ${kpi('Carry-over cut-off', 'Max 10d -> 31 Mar', 'EPPH v2.2 & Employment Act compliant', 'warn', 'shieldcheck')}
-      </div>`
-    + `<div class="tabs">
-        <button class="tab ${tab==='delegation'?'active':''}" data-act="go" data-v="handover" data-tab="delegation">Leave Delegation & Scoped Reliever Access (${leaveDelegations.length})</button>
-        <button class="tab ${tab==='takeover'?'active':''}" data-act="go" data-v="handover" data-tab="takeover">Permanent Role Handover & Acceptance (${roleTakeovers.length})</button>
-        <button class="tab ${tab==='epph'?'active':''}" data-act="go" data-v="handover" data-tab="epph">EPPH v2.2 Leave Ledger & Policy Rules</button>
-      </div>`
-    + body;
+       ${RBAC.can(user,'handover.use').ok?`<button class="btn btn-sm btn-primary" data-act="delegation-new">${ic('key',15)} New delegation</button>`:''}`)
+      + card('Current and past delegations', table([
+        {label:'Covering for',render:d=>`<div class="cellname">${esc(d.absentName||d.absentUsername)}<span class="sm">${esc(d.relieverName||d.relieverUsername)} relieving</span></div>`},
+        {label:'Period',render:d=>`${esc(d.from)} – ${esc(d.to)}`},
+        {label:'Duties',render:d=>`<span class="small">${(d.duties||[]).map(x=>esc((DELEGATION.DUTIES[x]||x))).join('; ')}</span>`},
+        {label:'Areas',render:d=>`<span class="small">${(d.areas||[]).map(a=>esc(areaName(a))).join(', ')}</span>`},
+        {label:'Status',render:d=>statusBadge(d.computedStatus||DELEGATION.status(d, now))},
+        {label:'Approved',render:d=>d.approval?`${esc(fmtDate(d.approval.at))}<span class="xs muted"> ${esc(d.approval.byName||d.approval.by)}</span>`:'<span class="muted">Not approved</span>'},
+        {label:'Accepted',render:d=>d.acceptance?`${esc(fmtDate(d.acceptance.at))}<span class="xs muted"> ${esc(d.acceptance.byName||d.acceptance.by)}</span>`:'<span class="muted">Not accepted</span>'},
+        {label:'',cls:'act',render:d=>{
+          const st = d.computedStatus||DELEGATION.status(d, now);
+          const acts = [];
+          if(st==='draft') acts.push(`<button class="btn btn-xs btn-primary" data-act="delegation-approve" data-id="${esc(d.id)}">Approve</button>`);
+          if((st==='approved'||st==='awaiting_reliever') && d.acceptance===null && String(d.relieverUsername).toLowerCase()===String(user.username).toLowerCase())
+            acts.push(`<button class="btn btn-xs btn-primary" data-act="delegation-accept" data-id="${esc(d.id)}">Accept duties</button>`);
+          if(st!=='revoked' && st!=='expired' && (RBAC.has(user,'hr.leave.approve')||String(d.supervisorUsername).toLowerCase()===String(user.username).toLowerCase()||RBAC.has(user,'org.manage')))
+            acts.push(`<button class="btn btn-xs btn-ghost" data-act="delegation-revoke" data-id="${esc(d.id)}">Revoke</button>`);
+          return acts.join(' ')||'—';
+        }}
+      ], mine, {emptyMsg:'No delegations recorded for you, your reliever or your supervision.'}),
+      {foot:'<span>Only an approved, accepted delegation inside its dates grants anything. Expiry is computed from today, not from a stored flag, and a revocation is immediate.</span>'})
+      + card('Retained legacy handover entries · not authority', table([
+        {label:'Reference',render:h=>esc(h.id||'Not recorded')},
+        {label:'Category',render:h=>esc(h.kind||'Not recorded')},
+        {label:'Outgoing / reliever',render:h=>`${esc(h.staffName||'Not recorded')} → ${esc(h.relieverName||'Not recorded')}`},
+        {label:'Period',render:h=>`${esc(h.fromDate||'Not recorded')} – ${esc(h.toDate||'Not recorded')}`},
+        {label:'Recorded details',render:h=>`<span class="small">${esc(h.deliverables||h.ppeCustody||'Not recorded')}</span>`},
+        {label:'Stored status',render:h=>esc(h.status||'Not recorded')}
+      ],packets,{emptyMsg:'No retained handover entries in this view.'}),
+      {sub:'These entries are text somebody typed. They carry no dated approval and grant no access; they are kept as history.'});
   },
 
   /* =====================================================================
@@ -245,54 +212,8 @@ const HANDOVER_PARTNERS = {
      ===================================================================== */
   renderCccDesk(user, params={}){
     if(!RBAC.can(user,'ccc.desk',{}).ok) return deniedPanel('ccc.desk');
-    this.ensureStore();
-    const tab = params.tab || 'referrals';
-    const isExtClinician = user.roleId === 'ccc.clinician';
-
-    /* STRICT DATA ISOLATION: External CCC clinicians see ONLY referrals they / their facility submitted! */
-    const allRefs = DB.db.cccReferrals || [];
-    const myRefs = isExtClinician
-      ? allRefs.filter(r=>r.referredByUsername===user.username)
-      : allRefs.filter(r=>isGlobal(user) || !user.countyId || r.countyId===user.countyId);
-
-    let body = '';
-    if(tab==='referrals'){
-      body = `${isExtClinician ? `<div class="note" style="margin-bottom:14px">${ic('lock',15)}<span><b>Strict Facility Referral Privacy Scope:</b> Signed in as <b>${esc(user.name)}</b>. You view <b>only patients referred by your facility desk</b> (${myRefs.length} record${myRefs.length===1?'':'s'}), receive Master Referral updates from LOMAMO Ministry Areas, and exchange clinical coordination notes with County Admin Assistants and Caregivers.</span></div>` : ''}
-      ${card(isExtClinician ? 'Patients Referred by My CCC / PSC Facility Desk' : 'Incoming CCC / PSC & Public Hospital Referrals', table([
-        {label:'Referral # & Facility', render:r=>`<b class="mono">${esc(r.id)}</b><div class="xs muted">${esc(r.facilityName)} · ${esc(fmtDate(r.referralDate))}</div>`},
-        {label:'Patient & CCC No.', render:r=>`<b>${esc(r.patientInitials)}</b><div class="xs mono muted">${esc(r.cccNumber)} · LOMAMO: ${esc(r.lomamoCode)}</div>`},
-        {label:'Target Ministry Area', render:r=>`${esc(areaName(r.areaId))}<div class="xs muted">${esc(countyName(r.countyId))}</div>`},
-        {label:'Selected Support Needs', render:r=>`<div class="row" style="gap:4px;flex-wrap:wrap">${(r.needs||[]).map(n=>`<span class="badge b-info nodot">${esc(n.split('(')[0].trim())}</span>`).join('')}</div><div class="xs muted" style="margin-top:3px">${esc(r.clinicalNotes)}</div>`},
-        {label:'BMI at Referral', render:r=>typeof BMI_CLINICAL!=='undefined' ? BMI_CLINICAL.badgeHTML(r.bmiAtReferral, true) : esc(String(r.bmiAtReferral))},
-        {label:'Status', render:r=>badge(r.status==='enrolled_active'?'Enrolled & Active':'Awaiting Assessment', r.status==='enrolled_active'?'b-ok':'b-warn')},
-        {label:'Feedback', cls:'act', render:r=>`<button class="btn btn-xs btn-ghost" data-act="ccc-feedback-modal" data-id="${esc(r.id)}">${ic('send',12)} Feedback (${(r.feedbackThread||[]).length})</button>`}
-      ], myRefs, {emptyMsg:'No facility referrals submitted from this desk yet — click "+ Submit Patient Referral" above.'}))}`;
-    }
-
-    if(tab==='master'){
-      body = card('Master Referral Reports Returned from LOMAMO Ministry Areas', table([
-        {label:'Referral / LOMAMO Code', cls:'mono', render:r=>`<b>${esc(r.lomamoCode)}</b><div class="xs muted">${esc(r.id)} · ${esc(r.cccNumber)}</div>`},
-        {label:'Referring Facility', render:r=>esc(r.facilityName)},
-        {label:'Ministry Area', render:r=>esc(areaName(r.areaId))},
-        {label:'Ministry Area & MCM Master Referral Progress Report', render:r=>`<span class="small">${esc(r.masterReportSummary)}</span>`},
-        {label:'Action', cls:'act', render:r=>`<button class="btn btn-xs btn-primary" data-act="ccc-feedback-modal" data-id="${esc(r.id)}">Send Clinical Reply</button>`}
-      ], myRefs, {emptyMsg:'Master Referral progress summaries appear here once a referred patient is assessed.'}));
-    }
-
-    return pageHead('CCC / PSC & Hospital Clinician Referral Desk',
-      'Secure clinical bridge for government & partner hospital doctors, clinical officers, nurses, and CHVs to refer vulnerable patients, track ONLY their referred caseload, receive Master Referral reports, and message County Admin Assistants & caregivers.',
-      `<button class="btn btn-sm btn-primary" data-act="ccc-new-referral-modal">${ic('plus',15)} Submit Patient Referral</button>`)
-    + `<div class="grid g4" style="margin-bottom:14px">
-        ${kpi('Referrals in my scope', num(myRefs.length), isExtClinician?'Strictly isolated to your facility':'Across partner CCC/PSC desks', 'info', 'hospital')}
-        ${kpi('Enrolled in Ministry Areas', num(myRefs.filter(r=>r.status==='enrolled_active').length), 'Active home nutrition & adherence care', 'ok', 'check')}
-        ${kpi('Master Referral reports', num(myRefs.filter(r=>r.masterReportSummary).length), 'Returned from Ministry Areas & MCM', 'ok', 'file')}
-        ${kpi('Two-way feedback notes', num(myRefs.reduce((n,r)=>n+(r.feedbackThread?.length||0),0)), 'With County Admin Assistants & Caregivers', 'info', 'send')}
-      </div>`
-    + `<div class="tabs">
-        <button class="tab ${tab==='referrals'?'active':''}" data-act="go" data-v="cccdesk" data-tab="referrals">Referred Patients & Needs (${myRefs.length})</button>
-        <button class="tab ${tab==='master'?'active':''}" data-act="go" data-v="cccdesk" data-tab="master">Master Referral Reports from Ministry Areas</button>
-      </div>`
-    + body;
+    if(typeof DEVELOPMENT_WORKSPACE!=='undefined' && DEVELOPMENT_WORKSPACE) return DEV_REFERRALS.render(user);
+    return HOSTED_REFERRALS.page(user);
   },
 
   /* =====================================================================
@@ -389,7 +310,7 @@ const HANDOVER_PARTNERS = {
     } else if(lens === 'governor'){
       lensBody = `<div class="grid g2" style="margin-bottom:16px">
           ${card('Office of the Governor — Sub-County Health System Relief Brief', `
-            <p class="small" style="margin-top:0">LOMAMO Foundation partners directly with County Departments of Medical Services, Public Health &amp; Sanitation in <b>Kisumu</b> and <b>Homa Bay</b> to stabilise vulnerable post-discharge households — reducing avoidable inpatient readmissions while keeping children safely in school and family care.</p>
+            <p class="small" style="margin-top:0">LOMAMO Foundation partners directly with County Departments of Medical Services, Public Health &amp; Sanitation in <b>Kisumu</b> and <b>Homa Bay</b> to stabilise vulnerable post-discharge households — reducing avoidable inpatient readmissions while supporting recovery, household nutrition and family care.</p>
             <div class="grid g2" style="gap:10px;margin-top:10px">
               <div class="exec-pane"><b>Hospital Decongestion</b><p class="xs muted" style="margin:4px 0 0">Structured bi-weekly home nursing &amp; nutrition follow-up after JOOTRH, KCRH and Homa Bay Referral discharge prevents acute relapse.</p></div>
               <div class="exec-pane"><b>Orphan Prevention</b><p class="xs muted" style="margin:4px 0 0">${num(totalProtectedKids)} dependent children in the current register remain under parental care through household recovery.</p></div>
@@ -501,226 +422,16 @@ function _hpAddDays(isoDate, n){
 }
 
 Object.assign(ACTIONS, {
-  'handover-new-modal': (d={}) => {
-    const kind = d.kind === 'role_takeover' ? 'role_takeover' : 'leave_delegation';
-    const colleagues = (DB.db.users||[]).filter(u=>u.active && u.id!==AUTH.user.id && (!AUTH.user.countyId || isGlobal(AUTH.user) || u.countyId===AUTH.user.countyId));
-    const today = todayISO().slice(0,10);
-    openModal({
-      title: kind==='role_takeover' ? 'New Permanent / Transition Role Handover & Acceptance Report' : 'New Leave Delegation Plan & Scoped Reliever Console Grant',
-      sub: kind==='role_takeover' ? 'Tri-party custody & deliverable transfer protocol.' : 'EPPH v2.2 >=14-day advance notice rule with per-patient reliever action table.',
-      wide: true,
-      body:`<form id="handoverNewForm">
-        <input type="hidden" name="kind" value="${esc(kind)}">
-        <div class="grid g2">
-          <div class="field"><label>${kind==='role_takeover'?'Incoming Officer':'Designated Reliever (receives scoped console access)'} *</label>
-            <select class="input" name="relieverUsername" required>
-              ${colleagues.map(u=>`<option value="${esc(u.username)}">${esc(u.name.replace(/^Demo - /,''))} (${esc((roleObj(u.roleId)||{}).name||u.roleId)})</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Leave / Handover category *</label>
-            <input class="input" name="leaveType" value="${kind==='role_takeover'?'Departmental Role Transition & Acceptance':'Annual Leave (>=14 days advance notice)'}" required>
-          </div>
-        </div>
-        <div class="grid g3">
-          <div class="field"><label>Effective from *</label><input class="input" type="date" name="fromDate" value="${esc(_hpAddDays(today,14))}" required></div>
-          <div class="field"><label>Effective to *</label><input class="input" type="date" name="toDate" value="${esc(_hpAddDays(today,24))}" required></div>
-          <div class="field"><label>Advance notice (days)</label><input class="input" type="number" min="0" name="noticeDays" value="14"></div>
-        </div>
-        <div class="field"><label>PPE, Field Tablet, Keys & Register Custody Handover *</label>
-          <input class="input" name="ppeCustody" value="Field Tablet, Weighing Scale, Home Visit Folder & Keys verified" required>
-        </div>
-        <div class="field"><label>${kind==='role_takeover'?'Pending Deliverables, Files & Financial/Stock Clearance *':'Caseload / Departmental Priority Actions for Reliever *'}</label>
-          <textarea class="input" name="deliverables" rows="3" required placeholder="List patients due for 3rd-visit weigh-in, hospital clinic reviews, foodbag codes, or pending departmental tasks..."></textarea>
-        </div>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="handover-new-save">${ic('check',14)} Sign & Route to Reliever & Supervisor</button>`
-    });
-  },
+  // Stale controls must not manufacture sign-off, supervisor approval or
+  // console access. This is a client-only pause, not server authorization.
+  'handover-new-modal': () => toast('Handover paused','Use the authorized manual process. Existing entries are preserved.','warn'),
+  'handover-new-save': () => toast('Handover paused','No handover or signature was recorded.','warn'),
+  'handover-accept': () => toast('Handover paused','No acceptance, supervisor approval or access was granted.','warn'),
 
-  'handover-new-save': () => {
-    const f = document.querySelector('#handoverNewForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const deliv = String(fd.get('deliverables')||'').trim();
-    if(!deliv) return toast('Handover details required','','err');
-    const rel = (DB.db.users||[]).find(u=>u.username===fd.get('relieverUsername'));
-    HANDOVER_PARTNERS.ensureStore();
-    const kind = fd.get('kind');
-    const pkt = {
-      id: (kind==='role_takeover'?'HND-2026-':'DEL-2026-') + String(10 + DB.db.handoverPackets.length),
-      kind,
-      staffName: AUTH.user.name.replace(/^Demo - /,''),
-      staffRole: (roleObj(AUTH.user.roleId)||{}).name || AUTH.user.roleId,
-      countyId: AUTH.user.countyId || 'kisumu',
-      areaId: (AUTH.user.areaIds&&AUTH.user.areaIds[0]) || '',
-      leaveType: String(fd.get('leaveType')||'Annual Leave'),
-      fromDate: fd.get('fromDate') || todayISO().slice(0,10),
-      toDate: fd.get('toDate') || todayISO().slice(0,10),
-      noticeDays: Number(fd.get('noticeDays')||14),
-      relieverUsername: rel ? rel.username : '',
-      relieverName: rel ? rel.name.replace(/^Demo - /,'') : 'Assigned Reliever',
-      scopedConsoleGranted: false,
-      ppeCustody: String(fd.get('ppeCustody')||'Verified'),
-      deliverables: deliv,
-      patientHandoverRows: kind==='leave_delegation' ? [{ code:'Caseload Action Plan', schedule:'Per weekly roster', bag:'BG1/BG2', action:deliv }] : [],
-      outgoingSigned: true,
-      relieverAccepted: false,
-      supervisorApproved: false,
-      status: 'pending_acceptance'
-    };
-    DB.db.handoverPackets.unshift(pkt);
-    if(rel) notify(rel.id, 'Delegation / Handover Acceptance Requested', `${pkt.staffName} routed ${pkt.id} to you for acceptance.`, 'info');
-    AUDIT.append({ actor:AUTH.user.id, action:'handover.created', entity:'handover', entityId:pkt.id, detail:`${pkt.kind} -> ${pkt.relieverName}` });
-    DB.save();
-    closeModal(true);
-    toast('Handover packet filed', `${pkt.id} routed to ${pkt.relieverName} for acceptance.`, 'ok');
-    render();
-  },
-
-  'handover-accept': (d={}) => {
-    HANDOVER_PARTNERS.ensureStore();
-    const pkt = (DB.db.handoverPackets||[]).find(x=>x.id===d.id);
-    if(!pkt) return;
-    pkt.relieverAccepted = true;
-    pkt.supervisorApproved = true;
-    pkt.scopedConsoleGranted = true;
-    pkt.status = pkt.kind==='role_takeover' ? 'accepted_closed' : 'active_reliever';
-    AUDIT.append({ actor:AUTH.user.id, action:'handover.accepted', entity:'handover', entityId:pkt.id, detail:`Reliever acceptance & scoped console grant activated` });
-    DB.save();
-    toast('Handover accepted & scoped access active', `${pkt.id} is now active with full audit attribution.`, 'ok');
-    render();
-  },
-
-  'ccc-new-referral-modal': () => {
-    const areas = COUNTIES.filter(c=>isGlobal(AUTH.user)||!AUTH.user.countyId||c.id===AUTH.user.countyId).flatMap(c=>c.areas.map(a=>({...a,countyId:c.id})));
-    openModal({
-      title:'Submit CCC / PSC Hospital Patient Referral to LOMAMO',
-      sub:'Routes directly to the County Admin Assistant & target Ministry Area Coordinator.',
-      wide:true,
-      body:`<form id="cccRefForm">
-        <div class="grid g3">
-          <div class="field"><label>Referring Hospital / CCC / PSC Desk *</label>
-            <input class="input" name="facilityName" value="${esc(AUTH.user.name.includes('KCRH')?'Kisumu County Referral Hospital PSC':AUTH.user.name.includes('Homa Bay')?'Homa Bay County Teaching & Referral Hospital CCC':'JOOTRH Comprehensive Care Centre (CCC)')}" required>
-          </div>
-          <div class="field"><label>Patient name / initials *</label>
-            <input class="input" name="patientInitials" placeholder="e.g. Beneficiary K.O." required>
-          </div>
-          <div class="field"><label>CCC / Clinic Number (format CCC/9xxxx) *</label>
-            <input class="input" name="cccNumber" value="CCC/90845" required>
-          </div>
-        </div>
-        <div class="grid g3">
-          <div class="field"><label>Target residential Ministry Area *</label>
-            <select class="input" name="areaId" required>
-              ${areas.map(a=>`<option value="${esc(a.id)}">${esc(a.name)} (${esc(countyName(a.countyId))})</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Current Weight (kg) *</label><input class="input" type="number" step="0.1" name="weightKg" value="44.5" required></div>
-          <div class="field"><label>Height (cm) *</label><input class="input" type="number" step="0.5" name="heightCm" value="165" required></div>
-        </div>
-        <div class="field"><label>Select patient clinical & household support needs *</label>
-          <div class="checkgrid">
-            ${CCC_NEED_OPTIONS.map((n,i)=>`<label class="check"><input type="checkbox" name="needs" value="${esc(n)}" ${i<2?'checked':''}> ${esc(n)}</label>`).join('')}
-          </div>
-        </div>
-        <div class="field"><label>Clinical summary, regimen & home follow-up notes *</label>
-          <textarea class="input" name="clinicalNotes" rows="3" required placeholder="Diagnosis, current ART/TB/chronic regimen, next clinic review date, and household vulnerability notes..."></textarea>
-        </div>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-act="ccc-new-referral-save">${ic('send',14)} Transmit Referral to County Admin Assistant</button>`
-    });
-  },
-
-  'ccc-new-referral-save': () => {
-    const f = document.querySelector('#cccRefForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const notes = String(fd.get('clinicalNotes')||'').trim();
-    const patName = String(fd.get('patientInitials')||'').trim();
-    if(!patName || !notes) return toast('Patient & clinical notes required','','err');
-    const needs = fd.getAll ? fd.getAll('needs') : [CCC_NEED_OPTIONS[0]];
-    const areaId = fd.get('areaId') || 'nyalenda';
-    const countyObj = COUNTIES.find(c=>c.areas.some(a=>a.id===areaId)) || COUNTIES[0];
-    const bmi = (typeof BMI_CLINICAL!=='undefined' && BMI_CLINICAL.compute(fd.get('weightKg'), fd.get('heightCm'))) || 16.3;
-    let cccNo = String(fd.get('cccNumber')||'CCC/90845').trim();
-    if(!/^CCC\/9\d{4}$/.test(cccNo)) cccNo = 'CCC/90845';
-    HANDOVER_PARTNERS.ensureStore();
-    const ref = {
-      id: 'CCC-REF-' + (910 + DB.db.cccReferrals.length),
-      facilityName: String(fd.get('facilityName')||'Partner CCC Desk').trim(),
-      referredByUsername: AUTH.user.username,
-      referredByClinician: AUTH.user.name,
-      countyId: countyObj.id,
-      areaId,
-      patientInitials: patName,
-      cccNumber: cccNo,
-      nationalId: '98451209',
-      phone: '0700184512',
-      referralDate: todayISO().slice(0,10),
-      bmiAtReferral: bmi,
-      needs: needs.length ? needs : [CCC_NEED_OPTIONS[0]],
-      clinicalNotes: notes,
-      status: 'awaiting_assessment',
-      lomamoCode: 'Queued for Hard-Copy Assessment',
-      masterReportSummary: `Received by ${countyName(countyObj.id)} County Admin Assistant — scheduled for ${areaName(areaId)} physical home assessment.`,
-      feedbackThread: [{ by:AUTH.user.name, role:'Referring Clinician', at:todayISO().slice(0,10), msg:'Referral submitted via CareLink CCC Desk.' }]
-    };
-    DB.db.cccReferrals.unshift(ref);
-    (DB.db.users||[]).filter(u=>u.active && u.countyId===countyObj.id && ['assistant','countyadmin','mcm'].includes(u.roleId))
-      .forEach(u=>notify(u.id, `New CCC Facility Referral · ${ref.id}`, `${ref.facilityName} referred ${patName} (${areaName(areaId)}, BMI ${bmi}).`, 'info'));
-    AUDIT.append({ actor:AUTH.user.id, action:'ccc.referral.submitted', entity:'ccc_referral', entityId:ref.id, detail:`${ref.facilityName} -> ${areaName(areaId)}` });
-    DB.save();
-    closeModal(true);
-    toast('Facility referral transmitted', `${ref.id} routed to ${countyName(countyObj.id)} County Admin Assistant & ${areaName(areaId)} team.`, 'ok');
-    render();
-  },
-
-  'ccc-feedback-modal': (d={}) => {
-    HANDOVER_PARTNERS.ensureStore();
-    const r = (DB.db.cccReferrals||[]).find(x=>x.id===d.id);
-    if(!r) return;
-    openModal({
-      title:`CCC <-> CareLink Feedback Thread · ${r.id}`,
-      sub:`${r.patientInitials} (${r.cccNumber}) · ${r.facilityName} <-> ${areaName(r.areaId)}`,
-      wide:false,
-      body:`<div>
-        <div class="note" style="margin-bottom:10px">${ic('file',14)}<span><b>Master Referral Summary:</b> ${esc(r.masterReportSummary)}</span></div>
-        <div class="col" style="gap:8px;max-height:220px;overflow-y:auto;margin-bottom:12px">
-          ${(r.feedbackThread||[]).map(m=>`<div style="padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line)">
-            <div class="xs muted"><b>${esc(m.by)}</b> (${esc(m.role)}) · ${esc(m.at)}</div>
-            <div class="small" style="margin-top:2px">${esc(m.msg)}</div>
-          </div>`).join('') || `<div class="xs muted">No feedback messages yet.</div>`}
-        </div>
-        <form id="cccFbForm">
-          <input type="hidden" name="id" value="${esc(r.id)}">
-          <div class="field"><label>Send feedback to County Admin Assistant, Caregiver & Referring Clinician *</label>
-            <textarea class="input" name="msg" rows="2" required placeholder="Share appointment feedback, lab/viral-load readiness, or home adherence update..."></textarea>
-          </div>
-        </form>
-      </div>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
-        <button class="btn btn-primary" data-act="ccc-feedback-save">${ic('send',14)} Send Feedback</button>`
-    });
-  },
-
-  'ccc-feedback-save': () => {
-    const f = document.querySelector('#cccFbForm');
-    if(!f) return;
-    const fd = new FormData(f);
-    const msg = String(fd.get('msg')||'').trim();
-    if(!msg) return toast('Message required','','err');
-    const r = (DB.db.cccReferrals||[]).find(x=>x.id===fd.get('id'));
-    if(!r) return;
-    r.feedbackThread = r.feedbackThread || [];
-    r.feedbackThread.push({ by:AUTH.user.name.replace(/^Demo - /,''), role:(roleObj(AUTH.user.roleId)||{}).name||'Care Team', at:todayISO().slice(0,10), msg });
-    AUDIT.append({ actor:AUTH.user.id, action:'ccc.feedback.sent', entity:'ccc_referral', entityId:r.id, detail:msg.slice(0,80) });
-    DB.save();
-    closeModal(true);
-    toast('Feedback delivered', 'Shared across CCC Desk, County Admin Assistant & Caregiver.', 'ok');
-    render();
-  },
+  'ccc-new-referral-modal': () => toast('Referral workflow paused','No referral was sent. Use the authorised alternative process.','warn'),
+  'ccc-new-referral-save': () => toast('Referral workflow paused','No referral or notification was recorded.','warn'),
+  'ccc-feedback-modal': () => toast('Referral workflow paused','Referral history is unavailable pending review.','warn'),
+  'ccc-feedback-save': () => toast('Referral workflow paused','No feedback was sent.','warn'),
 
   'gov-toggle-partner-portal': () => {
     DB.db.settings = DB.db.settings || {};
@@ -752,3 +463,70 @@ Object.assign(ACTIONS, {
   'intl-review-modal':d=>CARE_REVIEW.internationalReview(d.id),
   'intl-review-save':()=>CARE_REVIEW.submitForm('intlRevForm','international_review',d=>({id:d.get('id'),version:Number(d.get('version')),decision:d.get('decision'),recommendation:d.get('recommendation')}))
 });
+
+/* Explicit server-confirmed committee contributions and facility reports. */
+function executiveCommitteePanel(user){
+  refreshCoordinationPresence();
+  const members=(DB.db.users||[]).filter(u=>u.status==='active'&&u.active!==false&&isExecutive(u));
+  const issues=DB.db.execIssues||[];
+  return card('Director’s Executive Committee Panel',`
+    <p class="small muted">Discuss operational issues, share contributions and record the Director’s resolutions. Oversight decisions remain separate from clinical and financial authorisation.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin:14px 0">${members.map(u=>`<span class="chip">${esc(u.name)} · ${typeof presenceOf==='function'?esc(presenceOf(u.id).label):'Presence unavailable'}</span>`).join('')||'No active members are assigned.'}</div>
+    <button class="btn btn-primary btn-sm" data-act="coordination-open" data-kind="exec.issue">Raise committee issue</button>
+    <div class="col" style="gap:14px;margin-top:16px">${issues.slice().reverse().map(issue=>`<article class="card"><div class="card-b"><h4>${esc(issue.title)}</h4><p class="small muted">${esc(issue.status)} · ${esc(userName(issue.by))} · ${esc(issue.at)}</p>
+      ${(issue.discussion||[]).map(note=>`<div class="note"><span><b>${esc(userName(note.by))}</b> · ${esc(note.at)}<br>${esc(note.text)}</span></div>`).join('')}
+      ${issue.resolution?`<div class="alert ok"><div><b>Recorded resolution</b><p>${esc(issue.resolution.text)}</p><span>${esc(userName(issue.resolution.by))} · ${esc(issue.resolution.at)}</span></div></div>`:`<div class="row" style="gap:8px"><button class="btn btn-sm btn-ghost" data-act="coordination-open" data-kind="exec.reply" data-id="${esc(issue.id)}">Contribute</button>${['director','chief','program.admin'].includes(user.roleId)?`<button class="btn btn-sm btn-primary" data-act="coordination-open" data-kind="exec.resolve" data-id="${esc(issue.id)}">Record resolution</button>`:''}</div>`}
+    </div></article>`).join('')||'<p class="small muted">No committee issues have been raised.</p>'}</div>`);
+}
+const COORDINATION_UI={busy:false};
+Object.assign(ACTIONS,{
+  'coordination-open':d=>{
+    if(d.kind==='referral.report')return toast('Referral workflow paused','No report was submitted.','warn');
+    const titles={'exec.issue':'Raise executive committee issue','exec.reply':'Contribute to deliberation','exec.resolve':'Record committee resolution','referral.report':'Submit Master Referral progress report'};
+    if(!titles[d.kind])return;
+    openModal({title:titles[d.kind],sub:d.kind==='referral.report'?'Saved to the referring account’s CareLink desk. No email or external delivery is implied.':'Attributed to your own account; confirmed by the shared server.',wide:true,
+      body:`<form data-form="coordination-submit"><input type="hidden" name="kind" value="${esc(d.kind)}"><input type="hidden" name="id" value="${esc(d.id||'')}"><input type="hidden" name="commandId" value="${esc(uid('coord'))}">
+        ${d.kind==='exec.issue'?'<div class="field"><label>Issue title<input class="input" name="title" maxlength="160" required></label></div>':''}
+        <div class="field"><label>${d.kind==='referral.report'?'Progress, support provided, outstanding needs and next review':'Contribution / resolution'}<textarea class="input" name="text" rows="7" maxlength="5000" required></textarea></label></div>
+        <p class="small muted">Include only information needed by this audience. Do not enter passwords or unrelated beneficiary details.</p>
+        <button class="btn btn-primary" type="submit">Submit to shared workspace</button></form>`,footer:'<button class="btn btn-ghost" data-act="close-modal">Cancel</button>'});
+  },
+  'referral-report-print':()=>toast('Referral workflow paused','Referral history is unavailable pending review.','warn')
+});
+Object.assign(FORMS,{'coordination-submit':async fd=>{
+  if(String(fd.get('kind')||'')==='referral.report')return toast('Referral workflow paused','No report was submitted.','warn');
+  if(COORDINATION_UI.busy)return;
+  if(!SYNC.available()||!SYNC.sessionToken)return toast('Online sign-in required','No contribution was marked as submitted. Keep this form open and reconnect.','warn');
+  COORDINATION_UI.busy=true;
+  try{
+    const body={};for(const k of ['kind','id','commandId','title','text'])body[k]=String(fd.get(k)||'');
+    const result=await SYNC._json('api/coordination/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!result.ok)return toast('Not submitted',result.body?.error||'The shared server did not confirm this request. Retry the same form.','err');
+    await SYNC.pullFull();closeModal(true);render();toast('Submission confirmed','Recorded in the shared CareLink workspace.','ok');
+  }finally{COORDINATION_UI.busy=false;}
+}});
+
+function renderBoardWorkspace(user){
+  if(!BOARD_ROLE_IDS.includes(user.roleId))return deniedPanel('gov.oversight');
+  refreshCoordinationPresence();
+  const summary=DB.db.oversightSummary||{};
+  const peers=(DB.db.users||[]).filter(u=>BOARD_ROLE_IDS.includes(u.roleId)&&u.status==='active');
+  return pageHead('Foundation Board & International Oversight','Shared oversight workspace · individual accounts · information limited to your assigned scope.')+
+    card('Direction, oversight & accountability','<p>The Board provides organisational oversight and makes decisions about the Foundation’s direction. Founder / President / CEO and Co-Founder seats sit within Administration. International advisory, finance, legal and data functions receive individually assigned access; this workspace does not grant clinical editing or operational approval powers.</p>')+
+    `<div class="grid g3">${kpi('Assigned counties',(summary.counties||[]).length,(summary.counties||[]).map(countyName).join(' · ')||'Awaiting scope assignment','info','map')}${kpi('Registered beneficiaries',summary.registered??'—','Aggregate only','info','users')}${kpi('Active beneficiaries',summary.active??'—','Aggregate only','ok','activity')}</div>`+
+    card('Board & international colleagues',table([{label:'Member',render:u=>esc(u.name)},{label:'Office',render:u=>esc(roleObj(u.roleId)?.name||u.roleId)},{label:'Recent activity',render:u=>typeof presenceOf==='function'?esc(presenceOf(u.id).label):'Unavailable'}],peers))+
+    '<p class="small muted">Recent activity is based on the latest shared presence timestamp, not a guarantee that a browser remains open. Every member uses a separate account. No locations or individual beneficiary records are displayed here.</p>';
+}
+
+let coordinationPresenceAt=0,coordinationPresenceTimer;
+function refreshCoordinationPresence(){
+  if(!SYNC.available()||!SYNC.sessionToken||Date.now()-coordinationPresenceAt<30000)return;
+  coordinationPresenceAt=Date.now();
+  SYNC._json('api/coordination/presence',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>{
+    if(!r.ok)return;
+    DB.db.presence=r.body.presence||{};
+    if((['execconsole','boardworkspace'].includes(APPX.view)||APPX.view==='home'&&BOARD_ROLE_IDS.includes(AUTH.user?.roleId)))render();
+  }).catch(()=>{});
+  clearTimeout(coordinationPresenceTimer);
+  coordinationPresenceTimer=setTimeout(()=>{if((['execconsole','boardworkspace'].includes(APPX.view)||APPX.view==='home'&&BOARD_ROLE_IDS.includes(AUTH.user?.roleId)))refreshCoordinationPresence();},45000);
+}
