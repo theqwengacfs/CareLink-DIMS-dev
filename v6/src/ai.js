@@ -1,18 +1,5 @@
-/* ============================================================
-   ai.js - Departmental & Console-Aware AI Assistant (Online Ollama + Offline)
-   LOMAMO Foundation Kenya · LOMAMO C-DIMS v6.1
-
-   Architecture:
-   1. Hard safety & RBAC boundary enforced BEFORE both offline reasoning
-      and local Ollama inference (never diagnoses, prescribes, approves,
-      publishes, or reads outside the signed-in user's scope).
-   2. Dedicated Specialist AI Profile for every LOMAMO department and
-      every LOMAMO C-DIMS console workspace.
-   3. Seamless dual connector:
-      - Host LAN proxy (/api/ai/probe & /api/ai/chat) for office tablets & PCs
-      - Direct local Ollama HTTP API (http://127.0.0.1:11434) for standalone PCs
-      - Instant verified offline rule-and-statistics engine when offline
-   ============================================================ */
+/* Local rule-based assistant: outputs and access controls are unvalidated.
+   Online model processing is paused pending privacy and security review. */
 
 const AI_PROFILES = {
   executive: {
@@ -268,40 +255,9 @@ const AI = {
     );
   },
 
-  /* Probe CareLink Shared Online Site Intelligence (/api/ai/probe) */
+  /* No network probe while model processing is paused. */
   async ollamaProbe(){
-    const cfg = this.cfg();
-    if(cfg.mode === 'offline') {
-      this.status = { online:false, via:'offline', models:[], activeModel:'', lastChecked:new Date().toISOString(), error:'' };
-      return false;
-    }
-    if(typeof fetch === 'function' && typeof location !== 'undefined' && /^https?:/.test(location.protocol)){
-      try{
-        const ctl = new AbortController(); const t = setTimeout(()=>ctl.abort(), 2200);
-        const headers = { 'Content-Type':'application/json' };
-        if(typeof SYNC !== 'undefined' && SYNC.sessionToken){
-          headers['X-CareLink-Session'] = SYNC.sessionToken;
-          headers['Authorization'] = 'Bearer ' + SYNC.sessionToken;
-        }
-        const r = await fetch('api/ai/probe', {
-          method:'POST',
-          headers,
-          body: JSON.stringify({ mode:'online-cloud' }),
-          signal:ctl.signal
-        });
-        clearTimeout(t);
-        if(r.ok){
-          const body = await r.json();
-          if(body && (body.online || body.reachable || body.ok)){
-            const models = (body.models || [body.model]).filter(Boolean);
-            const chosen = models[0] || cfg.model || 'carelink-online-v6.4';
-            this.status = { online:true, via: body.mode || 'online-cloud', models, activeModel:chosen, lastChecked:new Date().toISOString(), error:'' };
-            return true;
-          }
-        }
-      }catch(e){}
-    }
-    this.status = { online:false, via:'offline', models:[], activeModel:'', lastChecked:new Date().toISOString(), error:'Online intelligence endpoint unreachable; using verified local CareLink engine' };
+    this.status = { online:false, via:'offline', models:[], activeModel:'', lastChecked:new Date().toISOString(), error:'Online processing paused; local rule responses are unverified' };
     return false;
   },
 
@@ -314,11 +270,8 @@ const AI = {
     const ids = new Set(ps.map(p=>p.id));
     const concerns = (DB.db.concerns||[]).filter(c=>ids.has(c.patientId)&&c.status==='open');
     const reqs = canRequests? repo.requests(user) : [];
-    let finance = null;
-    if(RBAC.has(user,'finance.view')){
-      const e = REPORTS.expenditure(user,{});
-      finance = { budget:e.tot.budget, paid:e.tot.paid, remaining:e.tot.remaining, missingReceipts:e.flags.filter(f=>f.text.startsWith('Missing receipt')).length };
-    }
+    // The legacy period budget is not an authoritative balance.
+    const finance = RBAC.has(user,'finance.view') ? {unavailable:true} : null;
     return {
       user:{ name:user.name, role:role.name, county:countyName(user.countyId), areas:(user.areaIds||[]).map(areaName), dept:deptName(user.departmentId) },
       patients:{ total:st.patients, active:st.active, discharged:st.discharged, pipeline:st.pipeline },
@@ -352,7 +305,7 @@ const AI = {
     return null;
   },
 
-  /* ---------- Verified Local Departmental Answer Engine ---------- */
+  /* ---------- Unverified Local Departmental Answer Engine ---------- */
   answer(user, qRaw){
     const q = String(qRaw||'').toLowerCase();
     const ctx = this.context(user);
@@ -373,19 +326,8 @@ const AI = {
         (RBAC.has(user,'finance.view')?'financial records':RBAC.has(user,'hr.view')?'staff and HR records':RBAC.has(user,'media.view')?'media and governance records':RBAC.has(user,'audit.view')?'audit inspection':RBAC.has(user,'vehicle.view')?'fleet and transport':'the functions listed in your role template') +
         '. Ask me about those instead, or speak to your County Office Administrator if you need patient visibility for a legitimate duty.', [AIX]);
 
-    /* Smart Workflow Engine & 100% Data Completion / Quality Status */
-    if(/priorit|workflow|smartflow|100%|data completion|next task|what should i do/.test(q) && typeof WORKFLOW_ENGINE !== 'undefined'){
-      const m = WORKFLOW_ENGINE.completionMatrix(user);
-      const tasks = WORKFLOW_ENGINE.prioritiesFor(user).slice(0, 4);
-      return out(
-        `**CareLink AI Smart Workflow & 100% Data Quality Plan**\n` +
-        `• **4-Tier Data Quality:** Personal **${m.personal.pct}%** · Departmental **${m.department.pct}%** · County **${m.county.pct}%** · Global **${m.global.pct}%**\n\n` +
-        `**Recommended Task Sequence (${ctx.user.role}):**\n` +
-        tasks.map((t, i) => `${i + 1}. **[${t.band}] ${t.title}** — *${t.lift}*\n   ↳ ${t.aiWhy}`).join('\n') +
-        `\n\nOpen **Smart workflow & QA** in the left navigation to execute each step in order and maintain 100% data completeness.`,
-        [FACT, CALC, REC],
-        ['workflow engine', 'data quality', 'role scope']
-      );
+    if(/priorit|workflow|smartflow|100%|data completion|next task|what should i do/.test(q)){
+      return out('Workflow quality estimates and automated priorities are paused. Review source records in the authorized workflow; completeness and performance cannot be inferred from these legacy scores.', [AIX], ['workflow review paused']);
     }
 
     /* Greeting / identity */
@@ -404,7 +346,7 @@ const AI = {
       const hostInfo = (typeof APPX!=='undefined' && APPX.host)
         ? `Shared online KV source connected (revision ${APPX.host.rev}).`
         : 'Standalone browser storage active on this device.';
-      return out(`**AI & Host Connectivity Status**\n• Active specialist: **${prof.title}**\n• Engine mode: **${cfg.mode}** (${this.status.online ? `Connected via ${this.status.via} · model ${this.status.activeModel}` : 'Verified Offline Engine active'})\n• Configured Ollama URL: \`${cfg.ollama}\`\n• Database host: ${hostInfo}\n\nUse the **Model & Connection** toggle at the top of this assistant to test or switch local Ollama models at any time.`, [FACT], ['system settings','ai connector']);
+      return out(`**AI & Host Connectivity Status**\n• Active specialist: **${prof.title}**\n• Engine mode: **${cfg.mode}** (${this.status.online ? `Connected via ${this.status.via} · model ${this.status.activeModel}` : 'Unverified local rules'})\n• Configured Ollama URL: \`${cfg.ollama}\`\n• Database host: ${hostInfo}\n\nOnline model processing is paused pending review. Local rules are unverified.`, [FACT], ['system settings','ai connector']);
     }
 
     /* Executive Cross-County & Governance Summary */
@@ -415,16 +357,12 @@ const AI = {
         const n = ctx.canPatients ? repo.patientList(user).filter(p=>p.countyId===c.id && ['active','extension'].includes(p.status)).length : null;
         return `${c.name}: ${n!==null ? '**'+n+' active**' : 'restricted'}`;
       }).join(' · ');
-      return out(`**Executive & Governance Snapshot**\n• County caseload distribution: ${byCounty}\n• Executive meetings recorded: **${meetings}**\n• Password recovery ceremonies on ledger: **${ceremonies}**\n• Open hospital requests in scope: **${ctx.requests.open}** (${ctx.requests.awaitingReview} awaiting review)\n• Audit hash chain entries: **${(DB.db.audit||[]).length}**`, [FACT, CALC], ['executive console','governance ledger','audit log']);
+      return out(`**Executive & Governance Snapshot**\n• County caseload distribution: ${byCounty}\n• Executive meetings recorded: **${meetings}**\n• Password recovery ceremonies on ledger: **${ceremonies}**\n• Open hospital requests in scope: **${ctx.requests.open}** (${ctx.requests.awaitingReview} awaiting review)\n• Audit history: **${DB.db.meta?.auditHistoryUnavailable?'unavailable':`${(DB.db.audit||[]).length} local entries`}**`, [FACT, CALC], ['executive console','governance ledger','audit log']);
     }
 
     /* Pharmacy, Stock & FEFO Expiry */
     if(/pharmacy|stock|expiry|dispens/.test(q)){
-      const lots = (DB.db.stockLots||[]).filter(l=>!user.countyId || user.roleId==='chief' || user.roleId==='director' || !l.countyId || l.countyId===user.countyId);
-      const rx = (DB.db.clinicalRx||[]);
-      const low = lots.filter(l=>Number(l.qty||0) <= Number(l.reorder||15));
-      const soon = lots.filter(l=>l.expiry && ((new Date(l.expiry)-new Date())/86400000) <= 90);
-      return out(`**Pharmacy & FEFO Stock Summary**\n• Tracked batch lots in scope: **${lots.length}**\n• Batches at or below reorder threshold: **${low.length}**${low.length?` (${low.slice(0,3).map(l=>`${l.name}: ${l.qty} ${l.unit||''}`).join('; ')})`:''}\n• Batches expiring within 90 days (FEFO priority): **${soon.length}**${soon.length?` (${soon.slice(0,3).map(l=>`${l.name} exp ${l.expiry}`).join('; ')})`:''}\n• Recorded prescriptions on register: **${rx.length}**`, [FACT, CALC, REC], ['stock lots','prescriptions']);
+      return out('**Pharmacy & FEFO**: Stock and prescription summaries are unavailable pending clinical and inventory review. Verify the actual prescription and physical stock through authorised processes; do not delay urgent care.', [REC], []);
     }
 
     /* Homestay, Care Centre & Upper Room Podcast */
@@ -441,8 +379,7 @@ const AI = {
       const emps = DB.db.employees||[];
       const leaves = (DB.db.leaveRequests||[]).filter(l=>l.status==='pending');
       const interns = (DB.db.interns||[]).filter(i=>i.status==='active');
-      const acts = DB.db.welfareActs||[];
-      return out(`**Human Resources, Leave, Welfare & Interns**\n• Active staff records: **${emps.length}** across Kisumu & Homa Bay\n• Leave requests awaiting review: **${leaves.length}**\n• Active students & interns placed in departments: **${interns.length}**${interns.length?` (${interns.map(i=>`${i.name} - ${deptName(i.departmentId)}`).join('; ')})`:''}\n• Staff welfare support actions recorded: **${acts.length}**`, [FACT, CALC], ['employees','leave requests','interns','welfare']);
+      return out(`**Human Resources, Leave, Welfare & Interns**\n• Active staff records: **${emps.length}** across Kisumu & Homa Bay\n• Leave requests awaiting review: **${leaves.length}**\n• Active students & interns placed in departments: **${interns.length}**${interns.length?` (${interns.map(i=>`${i.name} - ${deptName(i.departmentId)}`).join('; ')})`:''}\n• Welfare records: **unavailable pending privacy and policy review**`, [FACT, CALC], ['employees','leave requests','interns']);
     }
 
     /* Fleet, Vehicles & Escort Readiness */
@@ -474,8 +411,7 @@ const AI = {
     if(/ohs|safety|coin|recognition/.test(q)){
       const ohs = (DB.db.ohsIncidents||[]);
       const openOhs = ohs.filter(o=>o.status!=='closed');
-      const myCoins = ((DB.db.credits||[]).filter(c=>c.userId===user.id).reduce((a,c)=>a+Number(c.amount||c.points||0),0));
-      return out(`**Workplace Safety (OHS) & Staff Recognition**\n• Recorded OHS workplace observations: **${ohs.length}** (**${openOhs.length} open**)\n• Completed safety inspections: **${(DB.db.ohsChecks||[]).length}**\n• Your CareLink Coins balance: **${myCoins} coins** (open **Recognition & Coins** in the sidebar to inspect full tier progress across Bronze, Silver, Gold and Platinum).`, [FACT, CALC], ['ohs register','carelink coins']);
+      return out(`**Workplace Safety (OHS) & Staff Recognition**\n• Recorded OHS workplace observations: **${ohs.length}** (**${openOhs.length} open**)\n• Completed safety inspections: **${(DB.db.ohsChecks||[]).length}**\n• Recognition balances and rankings are unavailable pending fairness, privacy and ledger review.`, [FACT, CALC], ['ohs register']);
     }
 
     /* PR, Stakeholders & Public Enquiries */
@@ -515,15 +451,13 @@ const AI = {
     if(/hospital|referral|transport|liaison|jootrh/.test(q)){
       const r = ctx.requests;
       const awaiting = repo.requests(user).filter(x=>x.status==='submitted').slice(0,4);
-      return out(`Hospital requests in your scope: **${r.total}** total · **${r.open}** open · **${r.awaitingReview}** awaiting clinical review · **${r.unreconciled}** served but unreconciled.${awaiting.length?`\n\nOldest awaiting review: ${awaiting.map(x=>`${x.no} (${x.priority}, ${fmtDate(x.submittedAt)})`).join(', ')}.`:''}`, [FACT, CALC], ['hospital requests','receipts']);
+      return out(`Hospital requests in your scope: **${r.total}** total · **${r.open}** open · **${r.awaitingReview}** awaiting clinical review · **${r.unreconciled}** in completed status pending reconciliation (status does not establish care).${awaiting.length?`\n\nOldest awaiting review: ${awaiting.map(x=>`${x.no} (${x.priority}, ${fmtDate(x.submittedAt)})`).join(', ')}.`:''}`, [FACT, CALC], ['hospital requests','receipts']);
     }
 
     /* Finance */
     if(/expenditure|budget|finance|receipt|reconcil|spend/.test(q)){
       if(!RBAC.has(user,'finance.view')) return out('Financial records are outside your role. I will not summarise them. Ask the Finance Officer or the County Office Administrator.', [AIX]);
-      const e = REPORTS.expenditure(user,{});
-      const top = [...e.rows].sort((a,b)=>b.paid-a.paid).slice(0,3);
-      return out(`Month to date (${e.period.label}): budget **${money(e.tot.budget)}**, paid **${money(e.tot.paid)}**, committed **${money(e.tot.committed)}**, remaining **${money(e.tot.remaining)}** (${pct(e.tot.paid+e.tot.committed,e.tot.budget)}% used).\n\nLargest lines: ${top.map(r=>`${r.cat.name} ${money(r.paid)}`).join(' · ')}.\n\nProjected month-end at current pace: **${money(e.projected)}**. ${e.flags.length?`**${e.flags.length} evidence exceptions** need attention (missing receipts, duplicate references or amounts above routine limits).`:'No evidence exceptions detected.'}`, [CALC, TREND, REC], ['transactions','budgets','receipts']);
+      return out('Budget, remaining balance, projection and evidence-exception summaries are unavailable pending finance review. Use authorised accounting records; the legacy period calculation is not a verified balance.', [REC], []);
     }
 
     /* Consent / media */
@@ -563,12 +497,12 @@ const AI = {
 
     /* Drafting - always returned as a draft, never saved */
     if(/\b(draft|write (a|an|the)?\s*(note|letter|summary|paragraph|message|handover|update|response))\b/.test(q)){
-      return out(`**DRAFT (${prof.badge}) - nothing has been saved**\n\nSubject: ${prof.title} Note · [complete subject]\n\nPrepared within **${ctx.user.county}** (${ctx.user.dept}) on ${todayISO()} by ${ctx.user.name} (${ctx.user.role}).\n\n1. Verified position from LOMAMO C-DIMS: ${ctx.canPatients ? `${ctx.patients.active} active beneficiaries in scope (${ctx.concerns} open concern flags; ${ctx.requests.open} open hospital requests).` : `Departmental records reviewed within ${ctx.user.dept} scope.`}\n2. Key observation / background: [insert verified record details].\n3. Action requested & responsible officer: [state clear human decision required].\n\nEvery bracket above must be verified before saving; the assistant never writes directly to records.`, [DRAFT], ['departmental template']);
+      return out(`**DRAFT (${prof.badge}) - nothing has been saved**\n\nSubject: ${prof.title} Note · [complete subject]\n\nPrepared within **${ctx.user.county}** (${ctx.user.dept}) on ${todayISO()} by ${ctx.user.name} (${ctx.user.role}).\n\n1. Unverified position from LOMAMO C-DIMS: ${ctx.canPatients ? `${ctx.patients.active} active beneficiaries in scope (${ctx.concerns} open concern flags; ${ctx.requests.open} open hospital requests).` : `Departmental records reviewed within ${ctx.user.dept} scope.`}\n2. Key observation / background: [insert verified record details].\n3. Action requested & responsible officer: [state clear human decision required].\n\nEvery bracket above must be verified before saving; the assistant never writes directly to records.`, [DRAFT], ['departmental template']);
     }
 
     /* Help */
     if(/help|what can you|capabilit|how do i/.test(q))
-      return out(`I am currently operating as **${prof.title}** (${prof.badge}), strictly within your permissions.\n\nSuggested questions for this workspace:\n${prof.chips.map(c=>'• "'+c+'"').join('\n')}\n\nYou can also connect a **Local Ollama LLM** (such as \`llama3.2\`, \`mistral\` or \`qwen2.5\`) over a local network or localhost using the **Model & Connection** button above.`, [AIX]);
+      return out(`I am currently operating as **${prof.title}** (${prof.badge}), strictly within your permissions.\n\nSuggested questions for this workspace:\n${prof.chips.map(c=>'• "'+c+'"').join('\n')}\n\nOnline model processing is paused pending privacy and processor review. Do not enter confidential information.`, [AIX]);
 
     /* Fallback - honest */
     const available = ctx;
@@ -576,73 +510,13 @@ const AI = {
 
 Insufficient verified data to determine this.
 
-What I can confirm from your scope (${prof.badge}): ${available.patients.active} active patients, ${available.concerns} with open concerns, ${available.requests.open} open hospital requests${available.finance?`, and ${money(available.finance.remaining)} remaining in the current budget`:''}.
+What I can confirm from your scope (${prof.badge}): ${available.patients.active} active patients, ${available.concerns} with open concerns, ${available.requests.open} open hospital requests${available.finance?', and budget balances are unavailable pending finance review':''}.
 
-Try one of the workspace prompts below, or connect a local Ollama model for open-ended reasoning over your authorised summary.`, [AIX]);
+Try a workspace prompt below. Local responses are unverified and online model processing is paused.`, [AIX]);
   },
 
-  /* ---------- Async Dual Engine: Local Ollama LLM + Verified Offline Fallback ---------- */
-  async ask(user, qRaw, view){
-    const localAns = this.answer(user, qRaw);
-    /* Always honour hard safety & RBAC refusals deterministically without calling LLM */
-    if(!RBAC.has(user,'ai.use') || this.refusal(user, qRaw)) return localAns;
-    const cfg = this.cfg();
-    if(cfg.mode === 'offline') return localAns;
+  /* External processing is paused pending processor and privacy approval.
+     Local rule output is unvalidated; it must not be treated as clinical advice. */
+  async ask(user, qRaw, view){ return this.answer(user, qRaw); }
 
-    const isOnline = await this.ollamaProbe();
-    if(!isOnline) return localAns;
-
-    const prof = this.profileFor(user, view || (typeof APPX!=='undefined' && APPX.view) || '');
-    const ctx = this.context(user);
-    const model = this.status.activeModel || cfg.model || 'llama3.2';
-    const sysPrompt = [
-      `You are "${prof.title}" inside LOMAMO Foundation Kenya's CareLink C-DIMS v${APP.version} (${prof.badge}).`,
-      `Signed-in officer: ${ctx.user.name} (${ctx.user.role}, ${ctx.user.dept}, ${ctx.user.county}).`,
-      `Authorised verified figures ONLY: active_patients=${ctx.patients.active}, total_scoped_patients=${ctx.patients.total}, open_concerns=${ctx.concerns}, open_hospital_requests=${ctx.requests.open}, awaiting_clinical_review=${ctx.requests.awaitingReview}${ctx.finance ? `, budget_kes=${ctx.finance.budget}, paid_kes=${ctx.finance.paid}, remaining_kes=${ctx.finance.remaining}` : ''}.`,
-      `Verified LOMAMO C-DIMS baseline response: ${localAns.text}`,
-      `Rules: Never invent numbers beyond the verified figures above. Never diagnose medical conditions, prescribe medicines, or approve/publish records. Use crisp British/Kenyan English without em dashes.`
-    ].join('\n');
-
-    const messages = [
-      { role:'system', content:sysPrompt },
-      ...this.history.slice(-4).map(m=>({ role: m.role==='user'?'user':'assistant', content: String(m.text||'').slice(0,700) })),
-      { role:'user', content:String(qRaw||'') }
-    ];
-
-    try{
-      const ctl = new AbortController(); const t = setTimeout(()=>ctl.abort(), 18000);
-      const headers = { 'Content-Type':'application/json' };
-      if(typeof SYNC !== 'undefined' && SYNC.sessionToken){
-        headers['X-CareLink-Session'] = SYNC.sessionToken;
-        headers['Authorization'] = 'Bearer ' + SYNC.sessionToken;
-      }
-      const r = await fetch('api/ai/chat', {
-        method:'POST', headers, signal:ctl.signal,
-        body: JSON.stringify({
-          model,
-          prompt: sysPrompt + '\n\nQuestion: ' + String(qRaw||''),
-          messages,
-          stream:false,
-          userContext:{ username:user.username, roleId:user.roleId, countyId:user.countyId }
-        })
-      });
-      clearTimeout(t);
-      if(r.ok){
-        const body = await r.json();
-        const reply = body && (body.reply || (body.message && body.message.content) || body.response);
-        if(reply && String(reply).trim()){
-          const combined = localAns.text && !String(reply).includes(localAns.text.slice(0,24))
-            ? `${localAns.text}\n\n${String(reply).trim()}`
-            : String(reply).trim();
-          return {
-            text: combined,
-            evidence: ['Shared Online Site Database', body.engine || `CareLink Online Intelligence (${model})`],
-            sources: [prof.badge, 'online site intelligence'],
-            at: todayISO(), draft: true, specialist: prof.title
-          };
-        }
-      }
-    }catch(e){}
-    return localAns;
-  }
 };

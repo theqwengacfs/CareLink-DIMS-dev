@@ -57,10 +57,15 @@ const COND = {
   record(user, { patientId, key, status='suspected', note='', details={} }){
     const p = repo.patient(user, patientId);
     if(!p) return { ok:false, msg:'Patient not found in your scope.' };
-    if(!RBAC.can(user,'condition.record',{countyId:p.countyId,areaId:p.areaId}).ok)
-      return { ok:false, msg:'Your role may not record clinical conditions.' };
+    const deny=user.permOverrides?.deny;
+    if(!RBAC.can(user,'condition.record',{countyId:p.countyId,areaId:p.areaId}).ok || !RBAC.has(user,'condition.view') ||
+       (deny!=null && (!Array.isArray(deny) || deny.includes('condition.view') || deny.includes('condition.record') || deny.includes('condition.*'))))
+      return { ok:false, msg:'Your role may not view and record clinical conditions.' };
     const def = this.def(key);
     if(!def) return { ok:false, msg:'Choose a defined condition.' };
+    if(def.sensitive && (!RBAC.has(user,'condition.sensitive') ||
+       (deny!=null && (!Array.isArray(deny) || deny.includes('condition.sensitive') || deny.includes('condition.*')))))
+      return {ok:false,msg:'Sensitive conditions require authorised clinical access; refer to the clinical team instead.'};
     /* A diagnosis is not something a non-clinical role can assert. */
     if(['confirmed','documented'].includes(status) && !RBAC.has(user,'condition.confirm'))
       return { ok:false, msg:'Only a clinician may confirm or document a diagnosis. Record it as suspected and refer for review.' };
@@ -150,8 +155,63 @@ const COND = {
     return { allowed:true, rows, suppressed, maySeeSensitive,
       total: patients.length,
       note: suppressed? `${suppressed} categor${suppressed===1?'y':'ies'} held fewer than five patients and are shown as a band, not a number.` : '' };
+  },
+
+  /* Internal review only: counts distinct scoped patients with a recorded
+     condition, not new cases, validated IDSR definitions or a submission. */
+  surveillanceSnapshot(user){
+    if(!user || user.roleId!=='mcm' || !RBAC.can(user,'clinical.mcm',{}).ok ||
+       !RBAC.can(user,'condition.aggregate',{}).ok || !RBAC.can(user,'condition.view',{}).ok)
+      return {allowed:false, rows:[]};
+    const ids = new Set((DB.db.patients||[]).filter(p=>p && RBAC.patientVisible(user,p) &&
+      RBAC.can(user,'condition.view',{countyId:p.countyId,areaId:p.areaId}).ok).map(p=>p.id));
+    const maySeeTb=RBAC.can(user,'condition.sensitive',{}).ok;
+    const groups=[
+      {key:'tb', label:'Tuberculosis (including recorded co-infection)', keys:['tb','hiv_tb'], sensitive:true},
+      {key:'diarrhoea', label:'Diarrhoeal illness', keys:['diarrhoea']},
+      {key:'malaria', label:'Malaria', keys:['malaria']}
+    ];
+    const rows=groups.map(group=>{
+      if(group.sensitive && !maySeeTb) return {key:group.key,label:group.label,display:'Restricted'};
+      const found=new Set();
+      (DB.db.patientConditions||[]).forEach(record=>{
+        if(record && ids.has(record.patientId) && group.keys.includes(record.key) &&
+           (!this.isSensitive(record) || maySeeTb)) found.add(record.patientId);
+      });
+      const n=found.size;
+      // Do not return the underlying count for a suppressed cell.
+      return {key:group.key,label:group.label,display:n===0?'No recorded entries':n<5?'Fewer than 5':String(n)};
+    });
+    // A labelled support record is not evidence that the household currently
+    // has or uses a net. Count people rather than rows and preserve suppression.
+    const netIds=new Set();
+    (DB.db.supportIssues||[]).forEach(record=>{
+      if(record && ids.has(record.patientId) && String(record.item||'').trim().toLowerCase()==='mosquito net') netIds.add(record.patientId);
+    });
+    const netCount=netIds.size;
+    return {allowed:true, rows, nets:{display:netCount===0?'No recorded entries':netCount<5?'Fewer than 5':String(netCount)}};
   }
 };
+
+function renderPublicHealthReview(user){
+  const snapshot=COND.surveillanceSnapshot(user);
+  if(!snapshot.allowed) return deniedPanel('condition.aggregate');
+  return pageHead('LOMAMO Public Health — Internal Review',
+    'Recorded conditions in your authorized patient scope. Review with a qualified public-health professional.')
+    + `<div class="alert warn"><div><b>Not a statutory report or outbreak detection system</b>
+      <span class="small">These are distinct patients with a recorded condition of any status or date, not new or confirmed cases. Missing entries are not a zero report. Review individual records, case definitions and local reporting requirements; this screen does not notify any authority.</span></div></div>`
+    + card('Conditions recorded in the available register', table([
+      {label:'Recorded category',render:r=>esc(r.label)},
+      {label:'Distinct patients',render:r=>esc(r.display)}
+    ], snapshot.rows, {emptyMsg:'No available categories.'}),
+    {sub:'Counts 1–4 are suppressed, but comparing overlapping groups or releases can reveal small counts. Suppression alone does not guarantee confidentiality. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
+    + card('Mosquito-net support records',
+      `<p>Distinct patients with a support record labelled mosquito net, of any date: <b>${esc(snapshot.nets.display)}</b>.</p><p class="small">This is not verified net distribution, current household access, usage, coverage or an absence-of-risk measure. Records may be incomplete, historical or unverified. Counts 1–4 are suppressed.</p>`)
+    + card('Other requested programme indicators',
+      `<p>WASH, current mosquito-net access and usage, linkage back to CCCs/PSCs, pregnancy and PMTCT require defined, verified data sources and authorised reporting workflows. They are not calculated here.</p>
+       <p class="small">For potentially notifiable events, follow the current Ministry of Health and county surveillance procedures immediately when applicable; do not wait for this screen. Consult the <a href="https://nphi.go.ke/sites/default/files/2024-02/IDSR%20Technical%20Guidelines%20for%20Kenya%2011.05.2022_9am.pdf" target="_blank" rel="noopener noreferrer">Kenya IDSR technical guidelines</a> and local authorities.</p>
+       <button class="btn btn-sm btn-ghost" data-act="go" data-v="clinicalmcm" data-tab="triage">Back to clinical console</button>`);
+}
 
 /* ------------------------------------------------------------------
    Care plans and the 30-day review cycle
@@ -362,62 +422,5 @@ const CARE = {
       detail:`${inc.type} closed`});
     DB.save();
     return { ok:true, inc };
-  }
-};
-
-/* ------------------------------------------------------------------
-   Delegation
-   ------------------------------------------------------------------ */
-const DELEGATION = {
-  issue(user, { delegateId, caps, from, to, reason }){
-    if(!RBAC.has(user,'delegation.manage'))
-      return { ok:false, msg:'Your role may not issue a delegation.' };
-    const delegate = DB.db.users.find(u=>u.id===delegateId);
-    if(!delegate) return { ok:false, msg:'Choose a member of staff.' };
-    if(delegate.id===user.id) return { ok:false, msg:'You cannot delegate to yourself.' };
-    if(!Array.isArray(caps) || !caps.length) return { ok:false, msg:'Choose at least one responsibility.' };
-    const mine = RBAC.expandedPerms(user.roleId);
-    const excess = caps.filter(c=>!CAPS[c] || !mine.includes(c));
-    if(excess.length) return { ok:false, msg:'You can only delegate responsibilities you hold yourself. Not held: '+excess.join(', ') };
-    const start = new Date(from), end = new Date(to);
-    if(isNaN(start) || isNaN(end) || end<=start) return { ok:false, msg:'The end of the delegation must be after the start.' };
-    if(end - start > 120*86400000) return { ok:false, msg:'A delegation may not run longer than 120 days. Issue a new one if it is still needed.' };
-    /* A county-scoped delegator cannot create a cross-county delegate. */
-    const role = roleObj(user.roleId)||{scope:{}};
-    if((role.scope?.geo==='county') && delegate.countyId!==user.countyId)
-      return { ok:false, msg:'A county delegation must stay within your county.' };
-    const d = { id:'dlg-'+Date.now().toString(36), fromId:user.id, fromName:user.name,
-      delegateId, caps:[...new Set(caps)], from:start.toISOString(), to:end.toISOString(),
-      status:'active', reason:String(reason||'').slice(0,300), issuedBy:user.id,
-      issuedAt:new Date().toISOString(), fromRoleId:user.roleId, capsAtIssue:[...new Set(caps)], demo:false };
-    DB.db.delegations.push(d);
-    AUDIT.append({actor:user.id, action:'delegation.issued', entity:'user', entityId:delegateId,
-      detail:`${caps.length} responsibilities delegated until ${end.toISOString().slice(0,10)}`});
-    DB.save();
-    return { ok:true, d };
-  },
-
-  revoke(user, id, note=''){
-    const d = (DB.db.delegations||[]).find(x=>x.id===id);
-    if(!d) return { ok:false, msg:'Delegation not found.' };
-    if(d.issuedBy!==user.id && !RBAC.has(user,'delegation.manage'))
-      return { ok:false, msg:'Only the delegating officer may revoke this.' };
-    d.status='revoked'; d.revokedAt=new Date().toISOString(); d.revokedBy=user.id; d.revokeNote=note;
-    AUDIT.append({actor:user.id, action:'delegation.revoked', entity:'user', entityId:d.delegateId,
-      detail:'Delegation revoked'});
-    DB.save();
-    return { ok:true, d };
-  },
-
-  forUser(user){ return (DB.db.delegations||[]).filter(d=>d.delegateId===user.id); },
-  issuedBy(user){ return (DB.db.delegations||[]).filter(d=>d.issuedBy===user.id); },
-
-  /* Expired delegations are closed lazily, so a stale grant can never act. */
-  sweep(){
-    let n=0;
-    (DB.db.delegations||[]).forEach(d=>{
-      if(d.status==='active' && new Date(d.to).getTime() < Date.now()){ d.status='expired'; n++; }
-    });
-    return n;
   }
 };

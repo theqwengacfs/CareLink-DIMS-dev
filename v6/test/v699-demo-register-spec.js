@@ -26,10 +26,19 @@ const run = (code) => ctx.run(code);
 run('DB.load();');
 
 const spec = run(`(()=>{
-  DB.seedOfficial({ patients: DEMO_REGISTER.patients });
+  // DB.seedOfficial generates relative to the current day. Pin the test clock
+  // while invoking that real wrapper, then assess the generated data at the
+  // same instant. A prior synthetic meta.anchor is not its generation date.
+  const RealDate=Date, seedAt='2026-11-23T10:00:00.000Z';
+  globalThis.Date=class extends RealDate {
+    constructor(...args){ super(...(args.length ? args : [seedAt])); }
+    static now(){ return RealDate.parse(seedAt); }
+  };
+  try { DB.seedOfficial({ patients: DEMO_REGISTER.patients }); }
+  finally { globalThis.Date=RealDate; }
   const db = DB.db;
   const pts = db.patients || [];
-  const days = pts.map(p => PAT.days(p));
+  const days = pts.map(p => CARE_RULES.days(p, seedAt));
   const byPatient = Object.create(null);
   for (const v of db.visits || []) (byPatient[v.patientId] = byPatient[v.patientId] || []).push(v);
 
@@ -91,7 +100,7 @@ ok('every single age from 5 to 75 is present', spec.everyAgePresent === true);
 ok('the register is split evenly between Kisumu and Homa Bay',
   spec.counties.kisumu === 2000 && spec.counties.homabay === 2000, JSON.stringify(spec.counties));
 ok('girls and boys are equally represented', spec.girls === 2000 && spec.boys === 2000, `${spec.girls}/${spec.boys}`);
-ok('two in five patients (40%) sit in the day 60–80 review window',
+ok('at the synthetic anchor two in five patients (40%) sit in the day 60–80 review window',
   spec.inWindow === 1600 && Math.abs(spec.windowShare - 0.40) < 0.0001, `${spec.inWindow} (${spec.windowShare})`);
 ok('the remaining patients stay inside the 45–330 day programme window',
   spec.minDays >= 45 && spec.maxDays <= 330, `${spec.minDays}–${spec.maxDays}`);

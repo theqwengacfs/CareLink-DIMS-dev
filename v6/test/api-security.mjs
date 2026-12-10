@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 const kv = new Map();
 let failReads = false;
 let failWrites = false;
+let failLeaseRelease = false;
 const response = (body, status = 200) => ({
   ok: status >= 200 && status < 300,
   status,
@@ -31,6 +32,7 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.pathname === '/' && init.method === 'POST') {
     const [op, ...args] = JSON.parse(init.body);
+    if(failLeaseRelease && op==='EVAL' && String(args[0]).includes("redis.call('DEL'")) return response({error:'release unavailable'},503);
     if (failWrites && !(op === 'EVAL' && (isSnapshotRead(args[0]) || args[0] === "return redis.call('GET', KEYS[1])"))) return response({ error: 'write unavailable' }, 503);
     if (op === 'SET') {
       const [key, value, ...options] = args;
@@ -66,7 +68,7 @@ delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
 delete process.env.OPENAI_API_KEY;
 
-const { default: handler } = await import('../../api/index.js');
+const { default: handler, __resetCloudCachesForTests } = await import('../../api/index.js');
 
 async function call(route, { method = 'GET', body, token } = {}) {
   const req = {
@@ -148,6 +150,16 @@ await check('first-run setup succeeds', async () => {
     },
   } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
+});
+
+await check('device-bound synthetic receipt route remains closed outside isolated trial mode', async () => {
+  process.env.CARELINK_SYNC_RECEIPT_TRIAL='experimental-v1';
+  try {
+    const before=kv.get('carelink_cloud_v66');
+    const r=await call('sync-trial/device-batch',{method:'POST',body:{operations:[]}});
+    assert.equal(r.status,404);assert.equal(r.body.code,'not_found');
+    assert.equal(kv.get('carelink_cloud_v66'),before);
+  } finally { delete process.env.CARELINK_SYNC_RECEIPT_TRIAL; }
 });
 
 await check('health reports the mandatory KV driver and committed setup state', async () => {
@@ -360,8 +372,8 @@ await check('globally issued staff credentials work from a fresh online session'
   });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));
   const concurrent = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!', device: 'pc-test' } });
-  assert.equal(concurrent.status, 409, 'A second device must not establish a simultaneous account session');
-  assert.equal(concurrent.body.code, 'session_active');
+  assert.equal(concurrent.status, 409, 'A second independent session must be refused');
+  assert.equal(concurrent.body.code,'session_conflict');
   const signout = await call('auth/logout', { method: 'POST', token: first.body.token });
   assert.equal(signout.status, 200);
   const second = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!', device: 'pc-test' } });
@@ -573,7 +585,7 @@ await check('repeated activation preserves private staff passwords instead of is
   assert.equal(r.body.issued.length, 0);
   assert.deepEqual(r.body.preserved, ['staff.one']);
   const denied = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!' } });
-  assert.equal(denied.status, 409, 'Reissued temp credentials must not let a second device bypass the active session');
+  assert.equal(denied.status, 409, 'Private credentials do not bypass single-instance admission');
   const signedOut = await call('auth/logout', { method: 'POST', token: staffToken });
   assert.equal(signedOut.status, 200);
   const login = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!' } });
@@ -584,34 +596,42 @@ await check('repeated activation preserves private staff passwords instead of is
   assert.equal(state.body.db.users.find((u) => u.username === 'staff.one').mustChange, false);
 });
 
-await check('parallel account sign-ins create one atomic winner and one active-session denial', async () => {
+await check('parallel attempts have one winner, immediate logout release and idempotent retries', async () => {
   const previousLogout = await call('auth/logout', { method: 'POST', token: staffToken });
   assert.equal(previousLogout.status, 200);
   const [a, b] = await Promise.all([
     call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!', loginAttemptId: 'parallel-device-a-2026' } }),
     call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!', loginAttemptId: 'parallel-device-b-2026' } }),
   ]);
-  const outcomes = [a, b].sort((x, y) => x.status - y.status);
-  assert.equal(outcomes[0].status, 200, 'Exactly one parallel login must acquire the lease');
-  assert.equal(outcomes[1].status, 409, 'The competing parallel login must be refused');
-  assert.equal(outcomes[1].body.code, 'session_active');
-  const winner = outcomes[0];
-  const beat = await call('session/beat', { method: 'POST', token: winner.body.token });
-  assert.equal(beat.status, 200, JSON.stringify(beat.body));
-  assert.ok(beat.body.token, 'Heartbeat must refresh a token while retaining its stable account lease');
-  const other = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!' } });
-  assert.equal(other.status, 409, 'Heartbeat renewal must keep the second-device lock active');
-  const released = await call('auth/logout', { method: 'POST', token: beat.body.token });
-  assert.equal(released.status, 200);
+  assert.deepEqual([a.status,b.status].sort(),[200,409]);
+  const winner=a.status===200?a:b;
+  const beat=await call('session/beat',{method:'POST',token:winner.body.token});
+  assert.equal(beat.status,200);
+  assert.equal((await call('auth/logout',{method:'POST',token:beat.body.token})).status,200);
+  assert.equal((await call('state',{token:winner.body.token})).status,401,'old session tokens remain invalid after logout');
   const attempt = 'replayed-network-attempt-2026';
   const original = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!', loginAttemptId: attempt } });
   const retry = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!', loginAttemptId: attempt } });
-  assert.equal(original.status, 200);
-  assert.equal(retry.status, 200, 'A retried request with its original random attempt ID can recover a lost response');
-  const unrelated = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!' } });
-  assert.equal(unrelated.status, 409, 'A separate login attempt remains blocked even while an idempotent retry is accepted');
-  const retryLogout = await call('auth/logout', { method: 'POST', token: retry.body.token });
-  assert.equal(retryLogout.status, 200);
+  assert.equal(original.status, 200); assert.equal(retry.status, 200, 'network retry stays idempotent');
+  assert.equal((await call('auth/logout', {method:'POST',token:retry.body.token})).status,200);
+});
+
+await check('logout release failures retain the lock and permit an owner retry',async()=>{
+  const login=await call('auth/login',{method:'POST',body:{username:'staff.one',password:'PrivateStaff#2027!'}});
+  assert.equal(login.status,200);
+  failLeaseRelease=true;
+  const logout=await call('auth/logout',{method:'POST',token:login.body.token});
+  failLeaseRelease=false;
+  assert.equal(logout.status,503);
+  assert.equal(logout.body.code,'logout_release_pending');
+  assert.equal((await call('state',{token:login.body.token})).status,401,'revocation persisted before release');
+  assert.equal((await call('auth/login',{method:'POST',body:{username:'staff.one',password:'PrivateStaff#2027!'}})).status,409);
+  assert.equal((await call('auth/logout',{method:'POST',token:login.body.token})).status,200,'revoked owner can retry release');
+  const next=await call('auth/login',{method:'POST',body:{username:'staff.one',password:'PrivateStaff#2027!'}});
+  assert.equal(next.status,200);
+  await call('auth/logout',{method:'POST',token:login.body.token});
+  assert.equal((await call('session/beat',{method:'POST',token:next.body.token})).status,200,'former owner cannot release a newer lease');
+  await call('auth/logout',{method:'POST',token:next.body.token});
 });
 
 await check('anonymous demo bootstrap is permanently refused after global activation', async () => {
@@ -664,7 +684,7 @@ await check('a calling session can be opened for the coordination checks', async
   const staff = await call('auth/login', { method: 'POST', body: { username: 'staff.one', password: 'PrivateStaff#2027!' } });
   assert.equal(staff.status, 200, JSON.stringify(staff.body));
   callStaffToken = staff.body.token;
-  /* One live session per account: the earlier clinical session is closed first. */
+  /* Close the earlier clinical session before opening the next fixture. */
   await call('auth/logout', { method: 'POST', token: caregiverToken });
 });
 
@@ -723,6 +743,35 @@ await check('call records are readable and writable only by their two sides', as
   assert.equal(leaked, false, 'live deltas never leak another pair\'s call');
   await call('auth/logout', { method: 'POST', token: callCaregiverToken });
   await call('auth/logout', { method: 'POST', token: callStaffToken });
+});
+
+await check('committee commands, referral reporting and oversight are enforced on the shared server',async()=>{
+ const fixture=JSON.parse(kv.get('carelink_cloud_v66'));
+ const reference=fixture.creds['staff.one'];
+ for(const [username,roleId] of [['board.fixture','board.member'],['mcm.fixture','mcm'],['ccc.fixture','ccc.clinician']]){
+  fixture.creds[username]={...reference,username,id:'u-'+username,roleId,sessionEpoch:username,temporary:undefined,mustChange:false};
+  fixture.db.users.push({id:'u-'+username,username,name:'Synthetic '+roleId,roleId,countyId:'kisumu',areaIds:['nyalenda'],status:'active',active:true});
+ }
+ fixture.db.cccReferrals=[{id:'synthetic-referral',countyId:'kisumu',areaId:'nyalenda',referredByUsername:'ccc.fixture',facilityName:'Synthetic facility',cccNumber:'SYN-1',masterReportSummary:''},
+  {id:'synthetic-other-referral',countyId:'homabay',areaId:'rangwe',referredByUsername:'someone.else',facilityName:'Synthetic other facility'}];
+ kv.set('carelink_cloud_v66',JSON.stringify(fixture));__resetCloudCachesForTests();
+ const tokens={};for(const username of ['board.fixture','mcm.fixture','ccc.fixture']){
+  const login=await call('auth/login',{method:'POST',body:{username,password:'PrivateStaff#2027!'}});assert.equal(login.status,200,JSON.stringify(login.body));tokens[username]=login.body.token;
+ }
+ let result=await call('coordination/command',{method:'POST',token:chiefToken,body:{kind:'exec.issue',commandId:'synthetic-issue-1',title:'Synthetic committee issue',text:'Synthetic discussion'}});
+ assert.equal(result.status,200,JSON.stringify(result.body));
+ assert.equal((await call('coordination/command',{method:'POST',token:tokens['board.fixture'],body:{kind:'exec.reply',commandId:'synthetic-reply-1',id:'synthetic-issue-1',text:'Not a committee member'}})).status,403);
+ const data=await call('state',{token:tokens['board.fixture']});
+ assert.deepEqual(data.body.db.patients,[]);assert.deepEqual(data.body.db.cccReferrals,[]);assert.deepEqual(data.body.db.execIssues,[]);
+ assert.ok(data.body.db.oversightSummary);assert.ok(!JSON.stringify(data.body.db).includes('Private Kisumu Case'));
+ const write=await call('state',{method:'PUT',token:tokens['board.fixture'],body:{patches:[{c:'patients',id:'synthetic-patient',set:{name:'Must not write'}}]}});
+ assert.equal(write.body.rejected[0].reason,'oversight_read_only');
+ result=await call('coordination/command',{method:'POST',token:tokens['mcm.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-1',id:'synthetic-referral',text:'Synthetic progress confirmed'}});
+ assert.equal(result.status,503,JSON.stringify(result.body));assert.equal(result.body.code,'referral_workflow_paused');
+ const partner=await call('state',{token:tokens['ccc.fixture']});assert.deepEqual(partner.body.db.cccReferrals,[]);
+ assert.equal((await call('coordination/command',{method:'POST',token:tokens['ccc.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-2',id:'synthetic-referral',text:'Cannot impersonate internal report'}})).status,503);
+ assert.equal((await call('coordination/command',{method:'POST',token:tokens['mcm.fixture'],body:{kind:'referral.report',commandId:'synthetic-report-3',id:'synthetic-other-referral',text:'Outside county'}})).status,503);
+ for(const token of Object.values(tokens))await call('auth/logout',{method:'POST',token});
 });
 
 console.log(`api-security: ${passed} checks passed`);

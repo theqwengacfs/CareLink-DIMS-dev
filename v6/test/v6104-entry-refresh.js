@@ -50,7 +50,7 @@ for(const theme of ['clinic','heritage']){
   assert.match(diagram,/<title id="ld-workflow-title">CareLink system workflow<\/title>/);
   assert.equal((diagram.match(/<line /g)||[]).length,8,'all eight original connections are restored');
   assert.deepEqual([...diagram.matchAll(/data-workflow-node="([^"]+)"/g)].map(m=>m[1].replaceAll('&amp;','&')),
-    ['Field Care','Hospital','M&E / DHIS','Finance','Homestay','Media & IT','HR & Leave','Transport']);
+    ['Administration','Field Care','Hospital','Transport','Media & IT','Homestay','Procurement','Finance']);
   assert.match(diagram,/class="ld-workflow-core-name">CareLink<\/text>/);
   assert.ok(!diagram.includes('<image'),'the vector graphic works offline without external images');
   assert.equal((diagram.match(/data-tone="red"/g)||[]).length,4,'red remains the leading department accent');
@@ -68,9 +68,9 @@ for(const theme of ['clinic','heritage']){
     assert.match(html,/data-act="goto-landing"/);
     assert.match(html,new RegExp('data-access="'+tab+'"'),'responsive styles identify the active access panel without changing admission');
     if(tab==='signin'){
-      assert.match(html,/id="lg-device-label"[^>]*required/);
-      assert.match(html,/id="lg-device-type"/);assert.match(html,/id="lg-device-note"/);
-      assert.match(html,/Chief-approved device registration/);
+      assert.doesNotMatch(html,/name="deviceLabel"|name="deviceType"/);
+      assert.match(html,/id="lg-device-note"/);
+      assert.match(html,/Secure access/);
     }
     for(const match of html.matchAll(/<label for="([^"]+)">/g)) assert.ok(html.includes(`id="${match[1]}"`),'label has an input: '+match[1]);
   }
@@ -80,7 +80,23 @@ const nodeBuilder=fs.readFileSync(path.join(root,'tools/sync-lovable.mjs'),'utf8
 const pythonBuilder=fs.readFileSync(path.join(root,'v6/build.py'),'utf8');
 const parse=(text)=>text.match(/CSS_ORDER\s*=\s*\[([^\]]+)\]/)[1].match(/['"]([^'"]+)['"]/g).map(v=>v.slice(1,-1));
 assert.deepEqual(parse(nodeBuilder),CSS_ORDER);assert.deepEqual(parse(pythonBuilder),CSS_ORDER);
-assert.equal(CSS_ORDER.at(-1),'entry_theme.css','entry rules must win over legacy workspace rules');
+/* entry_theme.css must still be the last *entry* layer, so its public-page
+   rules win over the legacy workspace sheets. tab_ink.css is the one sheet
+   allowed after it, and only because it is the single owner of a selected
+   control's fill AND ink - the fix for labels disappearing on filled tabs. It
+   must itself be last, so nothing can repaint half of that pair. */
+/* The tail of the cascade, last to first, is fixed by what each layer must be
+   able to outrank:
+     tab_ink.css      the single owner of a selected control's fill AND ink;
+     console_head7.css the console head, corner tab and scrolling banner;
+     entry_theme.css  the public entry pages over the legacy workspace rules. */
+assert.deepEqual(CSS_ORDER.slice(-3),['entry_theme.css','console_head7.css','tab_ink.css'],
+  'the last three layers must be entry, console head, tab ink');
+assert.ok(CSS_ORDER.indexOf('entry_theme.css') > CSS_ORDER.indexOf('carelink63.css'),
+  'entry rules must still win over legacy workspace rules');
+assert.ok(CSS_ORDER.indexOf('console_head7.css') > CSS_ORDER.indexOf('entry_theme.css'),
+  'the console head must be able to override the foundation geometry');
+assert.equal(CSS_ORDER.at(-1),'tab_ink.css','tab ink layer must win over every legacy workspace rule');
 const css=fs.readFileSync(path.join(root,'v6/src/entry_theme.css'),'utf8');
 assert.match(css,/\.ld\[data-front="1"\] \.ld-canvas-card\{[^}]*background:var\(--entry-relief-surface\)/);
 assert.match(css,/\.ld\[data-front="1"\] \.ld-foot\{[^}]*background:var\(--entry-relief-footer\)/);
@@ -98,4 +114,4 @@ assert.ok(bundle.includes(css.trim()),'published HTML includes the new scoped st
 const adminCss=fs.readFileSync(path.join(root,'v6/src/admin_ops6.css'),'utf8').trim();
 assert.ok(bundle.includes(adminCss));
 assert.ok(bundle.indexOf(css.trim())>bundle.indexOf(adminCss),'entry layer follows administrative/workspace styles');
-console.log('entry-refresh: light default, explicit/host/preview authority, read-only resolution, accessible eight-department red-led workflow, white-led coloured relief, viewport-fit shells without clipped forms, both identities, four labelled access panels, device controls and three synchronized CSS manifests passed');
+console.log('entry-refresh: light default, explicit/host/preview authority, read-only resolution, accessible eight-department red-led workflow, white-led coloured relief, viewport-fit shells without clipped forms, both identities, four labelled access panels, browser access notice and three synchronized CSS manifests passed');
