@@ -36,6 +36,59 @@ for(const [name,source] of builders){
     `sync6=${countModule(source,'sync6.js')} sync=${countModule(source,'sync.js')}`);
 }
 
+/* ---- the whole module list, not one module -------------------------------
+   The check above only ever asked about sync6. A module can therefore be
+   added to the source and to v6/test/modules.js — so `node v6/test/wiring.js`
+   and every unit suite that loads v6/src/* see it — while both production
+   builders never learn about it. The bundle then ships without that module,
+   the unit tests stay green because they read the source tree, and the only
+   artefact a user ever downloads is the one that is missing the feature.
+
+   That is not hypothetical: `delegation.js` (the handover grant behind
+   DELEGATION.*) was absent from both builders and from both published
+   bundles while v6/test/modules.js listed it. This compares the builders'
+   actual JS_ORDER arrays with the fixture, in order and in content, so a
+   drift in either direction fails here instead of shipping. */
+const jsOrderOf = (text, file) => {
+  const m = /JS_ORDER\s*=\s*\[([\s\S]*?)\]/.exec(text);
+  if (!m) throw new Error(file + ': no JS_ORDER array found');
+  return [...m[1].matchAll(/['"]([A-Za-z0-9_]+\.js)['"]/g)].map(x => x[1]);
+};
+const fixture = require('./modules');
+ok('the module fixture is a non-empty list', Array.isArray(fixture) && fixture.length > 0, `${fixture.length} modules`);
+for (const [name, file] of [
+  ['Lovable/static bundle builder', 'tools/sync-lovable.mjs'],
+  ['standalone Python bundle builder', 'v6/build.py'],
+]) {
+  const list = jsOrderOf(fs.readFileSync(file, 'utf8'), file);
+  const missing = fixture.filter(f => !list.includes(f));
+  const extra = list.filter(f => !fixture.includes(f));
+  ok(`${name}: loads every module the fixture lists`,
+    missing.length === 0, `missing from builder: ${missing.join(', ') || 'none'}`);
+  ok(`${name}: loads nothing the fixture does not list`,
+    extra.length === 0, `only in builder: ${extra.join(', ') || 'none'}`);
+  ok(`${name}: loads them in the same order as the fixture`,
+    list.length === fixture.length && list.every((v, i) => v === fixture[i]),
+    list.find((v, i) => v !== fixture[i])
+      ? `first divergence at index ${list.findIndex((v, i) => v !== fixture[i])}: ${list.find((v, i) => v !== fixture[i])} vs ${fixture[list.findIndex((v, i) => v !== fixture[i])]}`
+      : `lengths ${list.length} vs ${fixture.length}`);
+}
+/* The published bundles must actually contain each module's code. A manifest
+   that names a file the builder then fails to read would still pass the
+   comparisons above. This asks the artefact, which is what a user runs. */
+for (const bundle of ['public/carelink-v6.html', 'v6/LOMAMO-CareLink-DIMS-v6.0.html']) {
+  const html = fs.readFileSync(bundle, 'utf8');
+  const absent = fixture.filter(f => {
+    const src = fs.readFileSync('v6/src/' + f, 'utf8');
+    /* take a stable marker from the module's own text: its first top-level
+       declaration name, which must survive concatenation verbatim */
+    const decl = /^\s*(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)/m.exec(src);
+    return decl ? !html.includes(decl[1]) : false;
+  });
+  ok(`${bundle}: carries the code of every module in the fixture`,
+    absent.length === 0, `absent: ${absent.join(', ') || 'none'}`);
+}
+
 function sandbox(){
   const store=new Map();
   const el=(tag='div')=>({tagName:tag,style:{setProperty(){}},dataset:{},children:[],value:'',checked:false,
