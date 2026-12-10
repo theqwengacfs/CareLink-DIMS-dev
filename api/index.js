@@ -2707,6 +2707,12 @@ function roleCatalogueRefusal(state, sess, collection) {
 }
 
 function collectionWriteRefusal(state, sess, collection, patch = null) {
+  /* The hosted service deliberately has no document-byte store, document-level
+     authorisation, malware scanning, provenance workflow or correction trail.
+     Preserve legacy document rows for scoped review, but do not let a generic
+     state patch forge, alter or delete metadata that could be read as evidence
+     of an uploaded file, consent, retention or publication decision. */
+  if (collection === 'documents') return 'document_workflow_paused';
   if (SERVER_STATE_ONLY.has(collection)) return 'server_state_not_client_owned';
   const catalogueRefusal = roleCatalogueRefusal(state, sess, collection);
   if (catalogueRefusal) return catalogueRefusal;
@@ -4656,6 +4662,17 @@ async function handleRequest(req, res) {
     if (!sameOrigin) return sendJson(res, 403, {ok:false,code:'origin_denied',error:'Use this installation’s own origin for account and data changes.'});
   }
   if ((route === '' || route === 'index') && method === 'GET') route = 'health';
+
+  /* `v6/server.py` still exposes a legacy standalone file store. This hosted
+     service does not, and must never make a generic 404 look like a transient
+     upload/download failure that invites a retry with sensitive bytes. There is
+     no document-level authorisation, scanning, receipt/recovery or sharing
+     model here, so preserve existing metadata but fail closed for every hosted
+     file route until a server-owned document workflow is approved. */
+  if (route === 'files' || route.startsWith('files/')) {
+    return sendJson(res, 503, { ok:false, code:'document_storage_unavailable',
+      error:'Document transfer is unavailable pending an approved secure document-storage and authorisation service.' });
+  }
 
   if (!TRIAL_MODE && (process.env.CARELINK_TRIAL_MODE || process.env.CARELINK_TRIAL_HOST || process.env.CARELINK_TRIAL_SETUP_SECRET ||
       process.env.CARELINK_TRIAL_KV_REST_API_URL || process.env.CARELINK_TRIAL_KV_REST_API_TOKEN)) {
