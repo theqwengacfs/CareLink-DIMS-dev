@@ -14,55 +14,42 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
-## v6.11.18 — batch 8: the paper a deliberation can actually file
+## v6.11.18 — B3, closed twice, and the second time properly
 
-Batch 6 shipped W14 as an index and I recorded the shortfall at the time: the
-bundle referenced the signed form and reported whether the ink was present, but
-produced **no printable document**, while prompt 16 asks for the signed physical
-form "as a clean PDF". That gap is now closed.
+B3 was the gap I named when W14 shipped: the bundle referenced the signed form
+but produced no printable document, while prompt 16 asks for the signed physical
+form "as a clean PDF". I closed it by writing a second document renderer
+(`ASSESSMENT_BUNDLE.documentFor`). A parallel branch closed it the same week by a
+different route, and **theirs is the better one**, so theirs is what shipped.
 
-`ASSESSMENT_BUNDLE.documentFor(user, patientId)` renders a document rather than a
-screen:
+Main's `printableForm()` reuses the form module's own printable document instead
+of growing a second renderer. A second renderer is a second place for the ink,
+the provenance and the reproduction note to drift out of step — the same
+argument that made me drop my duplicate donor gate a day earlier. It also
+re-checks authority through `FORMSX.printable` on the record it actually found,
+so a patient id can never stand in for permission to print. And it prints
+nothing itself: it returns the record and the reason, and the caller decides. A
+module that printed would be a module that could print for the wrong reader.
 
-- patient name and code, build time and index hash at the head;
-- every section with its state and **the reason when it is empty**;
-- every referenced item with its reference, recording date, author and metadata
-  hash — the same evidence the panel shows, on paper;
-- the custody limits printed on the page: what this installation can do, and
-  what it cannot;
-- the signature line **taken from the gate**, not guessed — signed, draft or
-  unsignable, with the method copied from the ink record;
-- a closing statement that the page is an index, is **not** a copy of the signed
-  paper form, is **not** a backup, and that the hash proves nothing about the
-  files themselves.
+**Two defects of mine, found before any of that.** While building the preview I
+found that a **signed assessment printed as unsigned**: `build()` did not return
+the signature record at all, and the renderer read `sig.state` while
+`SIGNATURE_GATE.state()` returns `sig.id`. Every assertion looked at a draft, so
+none of them could see it. The suite now signs a patient, asserts the signed
+branch, and restores the draft fixture — and it asserts main's `printableForm`
+rather than my discarded API.
 
-It carries no navigation, no action buttons and no workspace cards. A filing page
-with a toolbar on it is a screen, not a document, and the suite asserts the
-absence of all three.
+Then I removed the orphaned `print-assessment-bundle` handler, which called a
+function that no longer exists.
 
-**One print mechanism, not two.** The document is handed to `printDoc`, which
-mounts it into the body-level `printRoot` that `PRINT_CONTROL` requires and opens
-the platform print dialog. So page size, orientation and the print centre behave
-exactly as they do for a form or a report — and there is no second printing path
-that could drift from the first.
+**Recorded plainly:** this is the second time in two days I built a parallel
+implementation without first checking whether the branch had one. The first was
+the donor gate; this is the second. The cost both times was a merge, a rewrite
+of my own tests, and a release note that had to be withdrawn. Checking the
+branch first would have cost one command.
 
-The unsigned case is asserted directly rather than inferred. For a draft
-assessment the signature line reads *"No signature record is attached to this
-assessment"* and the provenance line reads *"must not be treated as
-deliberated"* — and the suite checks that the phrase "may be deliberated" does
-**not** appear anywhere on that page. A printed page is quoted in meetings; it is
-the one artefact where an implied signature costs the most.
-
-**A defect found by building the preview, and fixed.** The first version of this
-document read `sig.state` while `SIGNATURE_GATE.state()` returns `sig.id`, and
-`build()` did not return the signature record at all. Between them, a **signed
-assessment printed as unsigned** — the single worst error possible on the one
-artefact that gets filed. The suite had not caught it because every assertion
-looked at a draft. It now signs a patient, renders the document and asserts the
-signed branch directly, then restores the draft fixture.
-
-107 checks (up from 77). `npm run test:all` → **EXIT=0**. Bundle 5786.0 KB.
-Version audit 16/16 on v6.11.18.
+90 checks in the batch-6 suite, describing the implementation that shipped.
+`npm run test:all` → **EXIT=0**. Bundle 5784.0 KB. Audit 16/16 on v6.11.18.
 
 ## v6.11.17 — the donor report may not say more than the code does
 
@@ -645,6 +632,76 @@ nobody; an unknown date never outranks a known one). `npm run test:all` →
 new wording was better than the old: the held-work message now names the account
 instead of saying "its owner", and the identity-verification and
 nothing-discarded promises are asserted on all three branches.
+
+## v6.11.18 — printing is a read, and a page must not subtract to a secret
+
+Three defects, each found by reading the code against its own claims.
+
+### C5 — the print action had no authority check
+
+`renderFormRecord` refuses an out-of-scope form by calling `FORMSX.canSee`. The
+`print-form` **action** did not: it looked the record up by id and printed
+whatever it found, so an id from a stale tab or a hand-edited call was enough to
+render another patient's form into a printable document.
+
+Authority now lives in one place — `FORMSX.printable()` / `printReason()` —
+which wraps the same `canSee` the record page uses, and returns a sentence
+rather than a bare `false`. The action refuses with *Not printed* and the
+reason. A single function means a future caller cannot forget the check, and
+the printable route can never be a way around the record page's refusal.
+
+### B3 — the bundle could not print the form it said was present
+
+The prompt asks for the signed physical form as a clean PDF. The bundle
+reported the form present and offered nothing printable. `printableForm()` now
+returns the record and the ink state, re-checking authority itself through
+`FORMSX.printable`, and the panel offers a control only when a form exists —
+labelled *Print the signed form* or *Print the form (not signed)*. It reuses
+the form module's renderer rather than growing a second one, so the ink,
+provenance and reproduction note cannot drift apart. The custody text was
+corrected to match: the printable document is produced in the page, under the
+reader's own authority, and is never attached, mailed or stored.
+
+### C4 — public statistics could be subtracted to a sub-floor cell
+
+Every individual rule held: small cells withheld, one-cell breakdowns withheld
+in full, no total beside its breakdown, no period deltas. The page could still
+be subtracted from itself:
+
+| Released | Value |
+|---|---|
+| County cells | kisumu 23 + siaya 13 = **36 people** |
+| `patientsDischargedHealthy` | **33** |
+| 36 − 33 | **3** — the exact active caseload, which was correctly withheld |
+
+`activeCaseload` was refused by the floor while the same number was recoverable
+by arithmetic. Now, when a released partition sums to a total, every
+register-wide figure that could be subtracted from it is withheld with a stated
+reason, and `complementary.crossRelease` reports the total used and the figures
+withheld. The informative breakdown survives; the smaller headline figure is
+the one withdrawn. Fail-closed: a figure that is not shown cannot be subtracted
+from.
+
+### Verification
+
+- New: `v6124-form-print-authority-and-bundle-print.js` **27 checks** (authority
+  refuses a reader without the capability, refuses an out-of-scope patient,
+  refuses a missing record, never returns a record on refusal, and the action
+  consults the gate instead of printing an unchecked lookup);
+  `v6125-public-statistics-cross-release.mjs` **22 checks** (the disclosed
+  arithmetic reproduced, closed, and four negative controls including one that
+  proves the guard is load-bearing).
+- Existing suites undisturbed: `v6120` 77 · `v6121` 39 · `v6122` 17 ·
+  `v6123` 8 · `public-statistics-suppression` 27.
+- Both bundles rebuilt by `sync-lovable` and `v6/build.py`; `cmp` identical.
+  `test:version` 16 checks on 6.11.18.
+
+### Still open
+
+`Q1` — the donor and public thresholds are enforced, but the Kenyan-law basis
+they cite is still unsigned. `A1` Windows signing, `A2` offline key (needs the
+vault), `B4` (Q5), `C1`–`C3` and `C5`'s wider lifecycle remain open. Nothing
+here is clinical, privacy or legal acceptance.
 
 ## v6.11.10 — a save is proved against the context it started in
 

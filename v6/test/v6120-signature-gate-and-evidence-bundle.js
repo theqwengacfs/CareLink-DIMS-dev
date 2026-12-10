@@ -256,122 +256,59 @@ const scanClaim = (() => {
 ok('the panel never positively claims malware scanning has happened', scanClaim.length === 0, JSON.stringify(scanClaim));
 
 /* =====================================================================
-   The printable document (B3)
+   Printing the signed form (B3) — main's implementation
    ===================================================================== */
-console.log('\nThe printable document says what it is, on the paper\n');
+console.log('\nThe bundle can print the form it reports, through one renderer\n');
 
 run(`AUTH.logout(); AUTH.login('mcm.kisumu','LOMAMO2026');`);
-const doc = JSON.parse(run(`(function(){
-  const r = ASSESSMENT_BUNDLE.documentFor(AUTH.user, ${JSON.stringify(patientId)});
-  return JSON.stringify({ ok: r.ok, title: r.title, html: r.html || '', msg: r.msg || '' });
+
+/* B3 was closed on main (PR #162) by a different route than the one I first
+   took, and the route matters: it reuses the form module's own printable
+   document instead of growing a second renderer, so the ink, the provenance and
+   the reproduction note cannot drift between two renderers. These assertions
+   describe that implementation, not the one I discarded. */
+const printable = JSON.parse(run(`(function(){
+  const r = ASSESSMENT_BUNDLE.printableForm(AUTH.user, ${JSON.stringify(patientId)});
+  return JSON.stringify({ ok: r.ok, reason: r.reason || '', ink: r.ink || '', signed: r.signed === true,
+    rec: r.rec ? r.rec.id : null });
 })()`));
 
-ok('a printable document is produced for a patient in scope', doc.ok === true, doc.msg);
-ok('the document has a title naming the patient', /Assessment evidence bundle/.test(doc.title), doc.title);
-ok('the document renders real markup, not a placeholder', doc.html.length > 1000, String(doc.html.length));
+ok('the bundle can name a printable form for a patient in scope', printable.ok === true, printable.reason);
+ok('it returns the record to print, not markup', typeof printable.rec === 'string' && printable.rec.length > 0);
+ok('it reports the ink state alongside the record', ['signed', 'draft', 'unsignable'].includes(printable.ink), printable.ink);
+ok('it only calls a record signed when the gate says signed', printable.signed === (printable.ink === 'signed'));
 
-/* The prompt asks for the signed form as a clean document. "Clean" means it
-   carries no workspace furniture: no navigation, no action buttons, no tabs. */
-ok('the document carries no action buttons', !/data-act=/.test(doc.html));
-ok('the document carries no tabs or navigation', !/class="tabs"|data-nav|nav-/.test(doc.html));
-ok('the document carries no kpi cards from the workspace view', !/class="kpi"/.test(doc.html));
-ok('the document is wrapped in a printable document shell', /class="doc"/.test(doc.html));
+/* A module that printed would be a module that could print for the wrong
+   reader, so printableForm must return a refusal rather than markup. */
+const printableFnSrc = require('node:fs').readFileSync(
+  require('node:path').join(SRC, 'assessment_bundle.js'), 'utf8')
+  .split('function printableForm')[1].split('function panel')[0];
+ok('it prints nothing itself', !/window\.print|printDoc\(|do-print/.test(printableFnSrc));
 
-/* Every section and every reference must appear — a filing page that silently
-   drops a section is worse than no page. */
-const sectionCount = run(`ASSESSMENT_BUNDLE.build(AUTH.user, ${JSON.stringify(patientId)}).sections.length`);
-ok('every section appears on the paper',
-  (doc.html.match(/<tr>/g) || []).length >= sectionCount, `${(doc.html.match(/<tr>/g)||[]).length} rows vs ${sectionCount} sections`);
-ok('the absent sections print their reason, not a blank',
-  /Absent/.test(doc.html) && !/<td>\s*<\/td>/.test(doc.html));
-
-/* Honesty on the page — read as text, because the wording is emphasised with
-   markup and a <b> in the middle of a sentence is not a different sentence. */
-const docText = doc.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-ok('the document states it is not a copy of the signed form',
-  /not a copy of the signed paper form/i.test(docText), docText.slice(0, 80));
-ok('the document states it is not a backup', /not a backup/i.test(docText));
-ok('the document states the hash proves nothing about the files',
-  /proves nothing about the files/i.test(docText));
-ok('the document states object storage and scanning are absent',
-  /not configured on this installation/i.test(docText));
-ok('the document states whether the assessment may be deliberated',
-  /may be deliberated|must not be treated as deliberated/.test(docText));
-ok('the document does not claim verification',
-  !/verified signature|digitally signed|authenticated signature/i.test(docText));
-
-/* The signature line must match the gate, not a guess. */
-const gateState = JSON.parse(run(`JSON.stringify(SIGNATURE_GATE.state(DB.db, ${JSON.stringify(formId)}))`));
-ok('the printed signature line agrees with the gate',
-  gateState.deliberable === true
-    ? /Signature on record/.test(doc.html)
-    : /Unsigned|No signature record/.test(doc.html), gateState.id);
-/* When nothing is signed the paper must say either that it is a draft or that
-   no signature record exists — never nothing at all. */
-ok('an unsigned assessment never prints as though it were signed',
-  gateState.deliberable === true
-    ? /Signature on record/.test(docText)
-    : (/draft and is not deliberated/i.test(docText) || /No signature record is attached/i.test(docText)),
-  `state ${gateState.id}`);
-
-/* The unsigned case, asserted directly rather than inferred. This patient has a
-   draft assessment: the paper must say so in the signature line AND in the
-   provenance line, because the provenance line is the one somebody quotes. */
-ok('this patient really is unsigned', gateState.id === 'draft', gateState.id);
-/* The gate reports a draft as `draft` with no signature record, so the line
-   reads "Unsigned — this assessment is a draft and is not deliberated." That is
-   more accurate than "no signature record is attached", which is the wording
-   this assertion used when build() dropped the signature entirely. Both are
-   accepted; what is not accepted is silence or an implied signature. */
-ok('the signature line on an unsigned assessment refuses to imply a signature',
-  /Unsigned — this assessment is a draft/i.test(docText) || /No signature record is attached/i.test(docText),
-  docText.slice(0, 120));
-ok('the provenance line says it must not be treated as deliberated',
-  /must not be treated as deliberated/i.test(docText));
-ok('nothing on the unsigned paper says "may be deliberated"',
-  !/may be deliberated\./i.test(docText));
-
-/* It must use the one print mechanism, not a second one. */
-ok('the print control exists and is wired', (() => {
-  const src = require('node:fs').readFileSync(require('node:path').join(SRC, 'office_actions.js'), 'utf8');
-  return /'print-assessment-bundle':/.test(src);
-})());
-ok('the button appears on the panel', /data-act="print-assessment-bundle"/.test(
-  run(`ASSESSMENT_BUNDLE.panel(AUTH.user, ${JSON.stringify(patientId)})`)));
-ok('the document is handed to the shared print path, not its own',
-  /printDoc\(r\.title, r\.html\)/.test(require('node:fs').readFileSync(
-    require('node:path').join(SRC, 'office_actions.js'), 'utf8')));
-
-/* The signed branch, exercised on purpose. The first version of this document
-   read `sig.state` while the gate returns `sig.id`, so a signed assessment
-   printed as unsigned — and the earlier test could not see it because it only
-   ever looked at a draft. Signing one here and re-reading closes that hole. */
-run(`(function(){
-  const f = (DB.db.formRecords || []).find(r => r.patientId === ${JSON.stringify(patientId)});
-  if (f) SIGNATURE_GATE.store(DB.db, AUTH.user, { recordId: f.id, patientId: f.patientId,
-    signature: { method: 'stylus', label: 'Handwritten with a stylus', points: 300,
-      capturedAt: '2026-12-13T09:15:00.000Z', capturedBy: AUTH.user.id } });
-})()`);
-const signedDoc = JSON.parse(run(`(function(){
-  const r = ASSESSMENT_BUNDLE.documentFor(AUTH.user, ${JSON.stringify(patientId)});
-  return JSON.stringify({ ok: r.ok, html: r.html || '' });
+const outOfScope = JSON.parse(run(`(function(){
+  AUTH.logout(); AUTH.login('caregiver.nairobird','LOMAMO2026');
+  const r = ASSESSMENT_BUNDLE.printableForm(AUTH.user, ${JSON.stringify(patientId)});
+  AUTH.logout(); AUTH.login('mcm.kisumu','LOMAMO2026');
+  return JSON.stringify({ ok: r.ok, reason: r.reason || '', rec: r.rec });
 })()`));
-const signedText = signedDoc.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+ok('a reader outside the patient scope is refused the printable form', outOfScope.ok === false);
+ok('the refusal returns no record to print', outOfScope.rec === null);
+ok('the refusal carries a sentence, not a bare false', outOfScope.reason.length > 20, outOfScope.reason);
 
-ok('a signed assessment prints as signed', /Signature on record/.test(signedText), signedText.slice(0, 100));
-/* The label comes from the ink record, so it reads "Handwritten with a stylus",
-   not the bare method id. Asserting the id was my mistake, not the code's. */
-ok('it names how the mark was made, in words',
-  /Signature on record — Handwritten with a stylus/.test(signedText), signedText.slice(0, 140));
-ok('it names the date the mark was captured', /recorded 2026-12-13/.test(signedText));
-ok('it still refuses to claim verification', /Not independently verified|not compared with any reference/.test(signedText));
-ok('the provenance line says it may be deliberated', /may be deliberated\./.test(signedText));
-ok('a signed page does not also say it must not be deliberated',
-  !/must not be treated as deliberated/i.test(signedText));
+/* The one-renderer rule. */
+const bundleSrc = require('node:fs').readFileSync(require('node:path').join(SRC, 'assessment_bundle.js'), 'utf8');
+ok('it reuses the form module rather than rendering a second document',
+  /FORMSX\.printable/.test(bundleSrc));
+ok('there is no second form renderer in the bundle', !/function formDoc|class="doc-head"/.test(bundleSrc));
+ok('the print control it offers is the form module\'s own', /data-act="print-form"/.test(bundleSrc));
 
-/* Restore the draft state so the earlier assertions describe the fixture they
-   were written against rather than whatever this block left behind. */
-run(`SIGNATURE_GATE.reset(DB.db)`);
+/* The panel must not invite a reader to print "the signed form" for a draft. */
+const panelDraft = run(`ASSESSMENT_BUNDLE.panel(AUTH.user, ${JSON.stringify(patientId)})`);
+ok('the panel offers a print control only when there is a form to print',
+  /print-form/.test(panelDraft) === printable.ok);
+ok('a draft is labelled as a draft on the print control, not as signed',
+  printable.signed === true || !/Print the signed form/.test(panelDraft),
+  printable.signed ? 'signed' : 'draft');
 
 /* =====================================================================
    Integration

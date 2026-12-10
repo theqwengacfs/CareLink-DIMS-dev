@@ -1,4 +1,29 @@
-# Open items at v6.11.17 — everything not finished
+# Open items at v6.11.16 — everything not finished
+
+> **Status note added later — read this first.** This document records the
+> position at **v6.11.16**. Two of its open entries have since closed, and its
+> closing paragraph is now wrong. Current state is **v6.11.17** (`main`,
+> `4533174`, Vercel production `dpl_Y5TtmZVR2pinnBuJnrzQrBkKaYFF`,
+> READY/PROMOTED):
+>
+> - **A3 / B1 — donor report vs Q1: CLOSED as a defect** (`9c74ebd`, v6.11.17).
+>   `renderDonor` now passes every patient-backed figure through
+>   `v6/src/donor_gate.js` — floor of five, complementary suppression, a
+>   breakdown withheld in full when one cell must be hidden, and the programme
+>   total published only when the three care states account for the whole
+>   register. Covered by `v6121-donor-gate.js` (39 checks) and
+>   `v6122-donor-report-renders.js` (17 checks). The legal basis for the
+>   threshold (**Q1**) is still yours to sign off — the figure is now withheld
+>   rather than guessed, which is the honest interim position.
+> - **C — PR #142: CLOSED as superseded** on 2026-12-10. Its one live guard was
+>   *ported*, not rebased: `validStateDeleteTombstones()` in `api/index.js`
+>   refuses a malformed delete ledger instead of replacing it with `[]`, covered
+>   by `v6123-malformed-delete-ledger.mjs` (8 checks).
+> - **Batches 1–6 are merged and deployed.** PR #159 is closed and merged;
+>   production carries v6.11.11 → v6.11.17.
+>
+> What remains open from this document is **A1, A2, B3, B4, C1–C5 and Q1, Q3,
+> Q4, Q5** — nothing in scope A or B is code I can close without a decision.
 
 Written because the same question has now been asked three times with slightly
 different wording, and the answer was scattered across a plan, a build log and a
@@ -42,50 +67,35 @@ against.
 **Who closes it:** the encrypted scoped vault has to exist first (see C1), and
 the managed-device proof is a decision in D/PENDING-ON-YOUR-SIDE item 9.
 
-### A3. Prompt 1 — donor confidentiality rule — **ENFORCEMENT NOW BUILT (v6.11.17)**
+### A3. Prompt 1 — donor confidentiality rule
 
-**State:** the *enforcement* gap is closed. The *rule* is still yours.
+**State at v6.11.16:** partly built, and honestly partial. **(The code half
+closed in v6.11.17 — see the status note above. Only the legal sign-off, Q1,
+remains.)**
+- Built: `api/public-statistics.mjs` enforces a floor of five people with
+  complementary suppression, covered by `public-statistics-suppression.mjs` and
+  `public-statistics-governance.js`.
+- **Not built: the donor report itself does not use that gate.** `renderDonor`
+  in `views_ops.js` aggregates but applies no small-cell suppression. Logged in
+  as a caregiver scoped to one ministry area, the donor summary returns a
+  **286-patient cell** — a number describing a small, identifiable community —
+  while its own limitation paragraph states *"No patient is identifiable
+  anywhere in this view."*
+- This is the one place among the fourteen built items where the page says more
+  than the code does. It is a defect, not a gap in my understanding.
 
-Built in v6.11.17:
-- `v6/src/donor_gate.js` mirrors `api/public-statistics.mjs` exactly, and the
-  suite reads the server file and fails if the two floors ever disagree.
-- A count of 1 to 4 people is withheld and renders as a dash; a breakdown that
-  must hide one cell is withheld in full; a total beside exactly one hidden cell
-  is refused; nothing is publishable without a named reviewer, a date and a
-  stated basis; a release cannot un-suppress a cell.
-- **Both** the donor screen (`views_care.js`) and the printed donor report
-  (`views_ops.js`) now read that gate, so a screen and its printout cannot
-  diverge.
-- Every donor surface prints what the gate enforces **and** says Q1 has not been
-  stated — it calls itself not a legal opinion and cites no statute.
-
-**Correction to what I told you earlier.** I described the 286-patient
-ministry-area cell as "a number describing a small, identifiable community."
-That was wrong. 286 people is not an identifying disclosure, and the floor of
-five does not withhold it. Measured honestly, on the synthetic 4,000-record
-register **almost every cell is in the hundreds**, so the gate rarely bites —
-it bites for small populations. `focal.homabay` holds 10 patients and its
-support breakdown contains a **Special bag count of 3**; that now renders as a
-dash, and the regression test is written against that reader.
-
-The earlier statement that the page claimed more than the code did was correct:
-the page said "no patient is identifiable" while applying no threshold. The
-size of the risk I attributed to it was overstated.
-
-**What is still open:** the *rule itself* — the aggregate threshold the
-Foundation adopts (the module uses the existing floor of 5, not a new one), what
-may never be shared in the Foundation's words, and the Kenyan-law basis to cite.
-Q1.
+**Why it cannot be closed here:** the fix is small; the *rule* is not. A
+threshold I invent and a legal basis I cite approximately would both be wrong,
+and this is the surface most likely to be handed to a funder. Q1 is yours.
+**Who closes it:** you (Q1), then one small change to `renderDonor`.
 
 ---
 
 ## B. Defects found in shipped work
 
-### B1. Donor report vs Q1 — **FIXED** (v6.11.17)
+### B1. Donor report vs Q1 — **FIXED in v6.11.17** (`9c74ebd`), same subject as A3
 
-The donor report and the donor screen both applied no suppression while the page
-claimed none was needed. Both now pass every count through `DONOR_GATE`. See A3
-for the correction to how large that risk actually was.
+Tracked there. Listed here so it is not mistaken for a design choice.
 
 ### B2. Evidence bundle identification section — **FIXED** (`f046c64`)
 
@@ -96,18 +106,19 @@ clinic-card copy is attached"* for patients whose card was in the register.
 Now joins every naming field and is checked across 40+ patients: **60 of 60**
 card-holding patients show their card. Suite 74 → 77 checks.
 
-### B3. W14 printable document — **FIXED** (v6.11.18)
+### B3. W14 does not produce a PDF — **partially open**
 
-The bundle referenced the signed form and reported whether the ink was present,
-but produced no printable document while prompt 16 asks for the signed physical
-form "as a clean PDF". `ASSESSMENT_BUNDLE.documentFor()` now renders one: every
-section with its state and the reason when empty, every referenced item with its
-hash, the signature line taken from the gate, and the custody limits printed on
-the paper. It carries no navigation, buttons or cards and prints through the
-shared `printDoc`/`PRINT_CONTROL` path, so there is one print mechanism rather
-than two. An unsigned assessment prints "must not be treated as deliberated" and
-the suite asserts the phrase "may be deliberated" does not appear on that page.
-101 checks.
+The evidence bundle references the captured form record and reports whether the
+ink is present. It does **not** render a printable document: `assessment_bundle.js`
+contains no print control. The original prompt asks for the signed physical form
+"as a clean PDF". The form module can already print a printable document
+(`forms.js:975`, "Print or save as PDF"), but the bundle does not expose that
+path over its own six-section view.
+
+**State:** honest but short of the prompt. The bundle says the form is present
+and links to the record; it does not hand you one page you can print and file.
+**Who closes it:** me, in a later batch. Small, and I would rather name it than
+let the bundle's "Signed paper form" row imply it.
 
 ### B4. W9's medicine set is bounded by what exists — **by design, still bounded**
 
@@ -134,10 +145,11 @@ they set the ceiling on what any green suite means:
 | Plus | Items 4–22 | Nutrition clinical review, hospital episode status, leave/delegation linkage, special budgets server-owned lines, accessibility sign-off, clinical archive immutability, the synthetic 4,000 vs 4,444 reconciliation, and sign-off itself. |
 
 **PR #142** (`arena/64bdf6d9-…`, *Fail closed on malformed generic write
-ledgers*) is also **open and stale** — 40 files, +1,947/−3,018, `mergeable:
-UNKNOWN` because it is far behind `main`, overlapping `api/index.js` and
-`v6/src/sync6.js` heavily. It needs a human decision: rebase and re-verify, or
-close as superseded.
+ledgers*) was **closed as superseded** on 2026-12-10. It had diverged to 27
+ahead / 20 behind with 127 files of unrelated churn, so its one still-live guard
+was ported to this line rather than rebased: a malformed delete ledger is now
+refused instead of being silently replaced with `[]` (`api/index.js:2560`,
+`v6123-malformed-delete-ledger.mjs`).
 
 ---
 
@@ -162,5 +174,6 @@ mergeable. None of that is acceptance. The project's own standing rule applies:
 > A green test suite, a green deployment or the platform's "production" label is
 > **not** acceptance.
 
-Production (`main`, `45f91d4`) carries **none** of batches 1–6. Merging PR #159
-is a decision that has not been made, and it is not mine to make.
+Production now carries **all** of batches 1–6 and v6.11.17. That changes what is
+deployed, not what any of it means: no acceptance condition in
+`PENDING-AND-OPEN-ITEMS.md` §C has been met by merging code.

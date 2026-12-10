@@ -49,8 +49,8 @@ order they should be approached. None is closed by v6.11.10.
 |---|---|---|
 | PR **#157** — v6.11.10, a save is proved against the context it started in | **MERGED** as `7ef691f`; deployed READY/PROMOTED | none |
 | PR **#159** — *Structural improvements: batches 1–6 (v6.11.11 → v6.11.16)* | **MERGED** as `08aa99c` after an independent local `test:all` (EXIT=0) | none |
-| PR **#142** — *Fail closed on malformed generic write ledgers*, branch `arena/64bdf6d9-carelink-dims-dev`, open since 2026-12-07 | **Substance ported in v6.11.17, PR left open for you to close.** Its distinctive guard (`validStateDeleteTombstones`, a fail-closed validator) was **never** carried onto this line, so the risk it fixed was still live: a malformed ledger was silently replaced by `[]`. The guard now exists here with its own suite. The branch is 27 ahead / 20 behind and still carries 127 files of unrelated divergence, so a rebase is no longer worthwhile | Close as superseded — the fix is on `main` |
-| Branch `arena/64bdf6d9-carelink-dims-dev` | Backs PR #142, already deployed once to production at `4bbb50d` | Follows #142's fate |
+| PR **#142** — *Fail closed on malformed generic write ledgers*, branch `arena/64bdf6d9-carelink-dims-dev` | **CLOSED as superseded** on 2026-12-10. Its distinctive guard (`validStateDeleteTombstones`) had **never** been carried onto this line, so the risk it fixed was still live: a malformed ledger was silently replaced by `[]`, disarming the delete-replay guard. The guard was **ported, not rebased** (the branch is 27 ahead / 20 behind with 127 files of unrelated divergence) and now lives at `api/index.js:2560`, covered by `v6123-malformed-delete-ledger.mjs` (8 checks) | none |
+| Branch `arena/64bdf6d9-carelink-dims-dev` | Backs the closed PR #142; was deployed once to production at `4bbb50d` | Kept for history; nothing on it is needed |
 
 There are **no open GitHub issues**.
 

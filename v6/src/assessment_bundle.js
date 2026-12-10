@@ -83,7 +83,7 @@ const ASSESSMENT_BUNDLE = (() => {
         'scan an upload for malware — no scanning service is configured',
         'guarantee an underlying file still exists — the index records what was present when it was built, nothing more',
         'restore a document from this bundle — it holds references, not copies',
-        'serve a signed PDF into a shared deliberation — the PDF is produced and read through the form module on the reader\'s own authority'
+        'serve a signed PDF into a shared deliberation on anyone else\'s behalf — the printable document is produced in this page, under the reader\'s own authority, and is never attached to the bundle, mailed or stored'
       ],
       statement: 'This bundle is an index of evidence the workspace already holds. It is not a backup, not a vault and not a store of copies.'
     };
@@ -199,21 +199,49 @@ const ASSESSMENT_BUNDLE = (() => {
     const indexHash = hashOf(sections.map(s => s.id + ':' + s.items.map(i => i.id + i.metaHash).join(',')).join(';'));
     const counts = sections.reduce((a, s) => { a.total += s.items.length; if (s.state === 'present') a.present++; if (s.state === 'absent') a.absent++; if (s.state === 'unreadable') a.unreadable++; return a; }, { total: 0, present: 0, absent: 0, unreadable: 0 });
 
-    /* The signature record travels with the bundle. Without it the printable
-       document could only say "no signature record", and would say it even for
-       an assessment that has one — which is the worst possible error on the one
-       artefact that gets filed. */
-    const gateOn = (typeof SIGNATURE_GATE !== 'undefined' && SIGNATURE_GATE.state);
-    const sigState = gateOn ? SIGNATURE_GATE.state(db, (forms[0] || {}).id || '') : null;
-
     return {
       ok: true, patientId: p.id, patientName: p.name, patientCode: p.code,
       builtAt: new Date().toISOString(), builtBy: user.id,
       sections, counts, indexHash, custody: custody(),
-      signature: sigState,
       deliberable: (typeof SIGNATURE_GATE !== 'undefined' && SIGNATURE_GATE.deliberable)
         ? SIGNATURE_GATE.deliberable(db, (forms[0] || {}).id || '').ok : null
     };
+  }
+
+  /* --- printing the signed form (B3) ------------------------------------- */
+
+  /* The prompt asks for the signed physical form "as a clean PDF". Before this,
+     the bundle could say the form was present and hand the reader nothing they
+     could print or file.
+
+     The fix reuses the form module's printable document rather than growing a
+     second renderer: a second renderer would be a second place for the ink, the
+     provenance and the reproduction note to drift out of step. What it must NOT
+     do is let a patient id stand in for authority. `build()` is already scoped,
+     but this re-checks through FORMSX.printable on the record it actually found,
+     so the printable route can never be a way around the record page's own
+     refusal.
+
+     It prints nothing itself — it returns the record and the reason, and the
+     caller decides. A module that printed would be a module that could print for
+     the wrong reader. */
+  function printableForm(user, patientId) {
+    const db = DB.db;
+    const p = (typeof repo !== 'undefined' && repo.patient) ? repo.patient(user, patientId) : null;
+    if (!p) return { ok: false, reason: 'That patient is outside your scope, or does not exist.', rec: null };
+    const forms = (db.formRecords || []).filter(r => r && r.patientId === p.id);
+    if (!forms.length) return { ok: false, reason: 'No assessment form is recorded against this patient, so there is nothing to print.', rec: null };
+    /* Newest first: a re-signed or corrected form is the live one. */
+    const sorted = forms.slice().sort((a, b) => String(b.submittedAt || b.createdAt || '').localeCompare(String(a.submittedAt || a.createdAt || '')));
+    const rec = sorted[0];
+    /* The authority check, through the one function that owns it. */
+    const gate = (typeof FORMSX !== 'undefined' && FORMSX.printable) ? FORMSX.printable(user, rec) : { ok: false, reason: 'Form printing is unavailable on this client.' };
+    if (!gate.ok) return { ok: false, reason: gate.reason, rec: null };
+    const ink = (typeof SIGNATURE_GATE !== 'undefined' && SIGNATURE_GATE.state) ? SIGNATURE_GATE.state(db, rec.id) : { id: 'unknown' };
+    /* `signed` is the only state that may be described as signed. A draft stays
+       printable — a person may need the paper — but the caller is told the truth
+       about what is on it. */
+    return { ok: true, rec, reason: '', ink: ink.id, signed: ink.id === 'signed', otherForms: forms.length - 1 };
   }
 
   /* --- presentation ------------------------------------------------------ */
@@ -258,112 +286,24 @@ const ASSESSMENT_BUNDLE = (() => {
         </div>
         <p class="xs muted" style="margin-top:6px">The second column is not a disclaimer added for caution. Private object storage and malware scanning are not configured on this installation, so a bundle that claimed to provide them would be describing a different system.</p>`;
 
-    const printable = b.sections.some(s => s.state === 'present');
+    /* The printable form. Offered only when there is a form to print, and
+       labelled with what the gate actually says about it — a reader is never
+       invited to print "the signed form" when the record is a draft. */
+    const printable = printableForm(user, patientId);
+    const printAction = printable.ok
+      ? `<button class="btn btn-sm btn-primary" data-act="print-form" data-id="${esc(printable.rec.id)}">${ic('download', 15)} ${printable.signed ? 'Print the signed form' : 'Print the form (not signed)'}</button>`
+      : '';
+    const printNote = printable.ok
+      ? (printable.signed
+          ? `<span class="xs muted">A finished document, not a working draft.</span>`
+          : `<span class="xs" style="color:#92400e">This record is <b>not signed</b>. It can be printed, but it is a draft and is not deliberated.</span>`)
+      : `<span class="xs muted">${esc(printable.reason)}</span>`;
+
     return card(`Assessment evidence bundle — ${esc(b.patientName)} (${esc(b.patientCode)})`, body, {
       sub: 'The evidence a deliberation needs, gathered by reference — not a copy, and not a backup',
-      actions: `<span class="xs muted mono">built ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>`
-        + (printable ? ` <button class="btn btn-sm btn-ghost" data-act="print-assessment-bundle" data-id="${esc(patientId)}">${ic('download', 14)} Print the signed form and index</button>` : '')
+      actions: `${printAction}${printAction ? printNote : ''}<span class="xs muted mono">built ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>`
     });
   }
 
-  /* --- the printable document -------------------------------------------
-     Prompt 16 asks for the signed physical form as a clean PDF, viewable with
-     the rest of the evidence. The panel above is a workspace view: it carries
-     navigation, buttons and the console around it. A deliberation filing needs
-     one page, on paper, with nothing on it that is not evidence.
-
-     So this renders a document, not a screen. It is handed to the existing
-     `printDoc` path, which mounts it into the body-level print root that
-     PRINT_CONTROL requires and opens the platform print dialog — the same path
-     every other printable record in this application uses, so page size,
-     orientation and the print centre behave identically.
-
-     Two things it will not do:
-       - it will not print a form that is not signed as though it were signed;
-       - it will not imply that the paper it produces is the original. The
-         signature record evidences that a paper form was signed. This page is
-         an index and a reproduction of the register, and says so at the foot. */
-  function documentFor(user, patientId) {
-    const b = build(user, patientId);
-    if (!b.ok) return { ok: false, title: 'Assessment evidence bundle', html: '', msg: b.msg };
-
-    /* SIGNATURE_GATE.state() returns { id, label, deliberable, signature, ... }.
-       Reading `.state` instead of `.id` silently matched nothing and printed
-       "Unsigned" for a signed assessment — the one error on this page that must
-       never happen. The branch is now exercised directly by the suite rather
-       than inferred from whichever state a fixture happened to be in. */
-    const sig = b.signature || null;
-    const sigId = sig ? (sig.id || sig.state || '') : '';
-    const sigRec = (sig && sig.signature) || null;
-    const methodLabel = sigRec ? (sigRec.methodLabel || sigRec.method || 'mark') : 'mark';
-    const signedLine = sig
-      ? (sigId === 'signed'
-        ? `Signature on record — ${esc(methodLabel)}, recorded ${esc(String((sigRec && sigRec.capturedAt) || '').slice(0, 10) || 'undated')}. Not independently verified, and not compared with any reference.`
-        : sigId === 'unsignable'
-          ? 'No assessment record exists for this patient, so there is nothing to sign.'
-          : 'Unsigned — this assessment is a draft and is not deliberated.')
-      : 'No signature record is attached to this assessment.';
-
-    const rows = b.sections.map(s => {
-      const state = s.state === 'present' ? `${s.items.length} referenced`
-        : s.state === 'unreadable' ? 'Unreadable with this authority' : 'Absent';
-      return `<tr>
-        <td><b>${esc(s.label)}</b></td>
-        <td>${esc(state)}</td>
-        <td>${esc(s.reason || '—')}</td>
-      </tr>`;
-    }).join('');
-
-    const items = b.sections.flatMap(s => s.items.map(i => ({ ...i, section: s.label })));
-    const itemRows = items.length ? `<h4>2. Every referenced item</h4>
-      <table><thead><tr><th>Section</th><th>Item</th><th>Reference</th><th>Recorded</th><th>By</th><th>Metadata hash</th></tr></thead><tbody>
-        ${items.map(i => `<tr>
-          <td>${esc(i.section)}</td>
-          <td>${esc(i.label)}</td>
-          <td class="tnum">${esc(i.ref)}</td>
-          <td>${i.at ? esc(fmtDate(i.at)) : '—'}</td>
-          <td>${i.by ? esc(String(userName(i.by)).replace(/^Demo - /, '')) : '—'}</td>
-          <td class="tnum">${esc(i.metaHash)}</td>
-        </tr>`).join('')}
-      </tbody></table>` : '<h4>2. Every referenced item</h4><p>No item is referenced by this bundle.</p>';
-
-    const c = b.custody;
-    const html = `<div class="doc">
-      <div class="doc-head">
-        <div><div class="doc-kicker">LOMAMO CARELINK · C-DIMS</div>
-          <div class="doc-title">Assessment evidence bundle</div>
-          <div class="doc-sub">${esc(b.patientName)} · ${esc(b.patientCode)}</div></div>
-        <div class="doc-meta">
-          <span><b>Built</b> ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>
-          <span><b>Index hash</b> ${esc(b.indexHash)}</span>
-        </div>
-      </div>
-
-      <div class="doc-note"><b>Signature.</b> ${signedLine}</div>
-
-      <h4>1. Sections</h4>
-      <table><thead><tr><th>Section</th><th>State</th><th>Why, when not present</th></tr></thead><tbody>${rows}</tbody></table>
-
-      ${itemRows}
-
-      <h4>3. What this installation can and cannot do with this evidence</h4>
-      <p>It can: ${c.available.map(esc).join('; ')}.</p>
-      <p>It cannot: ${c.notAvailable.map(esc).join('; ')}.</p>
-
-      <div class="doc-note"><b>What this page is.</b> It is an index of records held against this patient,
-      and a reproduction of the signature record. It is <b>not</b> a copy of the signed paper form, not a
-      backup, and not evidence that any file listed will still exist tomorrow. The index hash detects that
-      this listing changed; it proves nothing about the files themselves. Private object storage and malware
-      scanning are not configured on this installation.</div>
-
-      <div class="doc-note"><b>Provenance.</b> Produced from the LOMAMO C-DIMS register by
-      ${esc(userName(user && user.id) || 'an authorised account')} on ${esc(fmtDate(new Date()))}.
-      ${b.deliberable === true ? 'The assessment carries a signature record and may be deliberated.'
-        : 'The assessment does not carry a signature record and must not be treated as deliberated.'}</div>
-    </div>`;
-
-    return { ok: true, title: `Assessment evidence bundle — ${b.patientName}`, html, bundle: b };
-  }
-
-  return { SECTIONS, custody, build, panel, documentFor, hashOf };
+  return { SECTIONS, custody, build, panel, printableForm, hashOf };
 })();

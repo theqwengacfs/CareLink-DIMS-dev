@@ -142,21 +142,14 @@ const FORMS_ACTIONS = {
     closeModal(true); toast('Returned',r.msg,'warn'); render();
   },
   'print-form':(d)=>{
+    /* Printing requires the same authority as reading the record. Previously
+       this searched the register by id and printed whatever it found. */
     const rec=(DB.db.formRecords||[]).find(r=>r.id===d.id);
-    if(!rec) return;
+    const gate=FORMSX.printable(AUTH.user, rec);
+    if(!gate.ok) return toast('Not printed', gate.reason, 'err');
     printDoc(FORM_KINDS[rec.kind]?.title||'Form', formDoc(rec));
   },
   'do-print':()=>PRINT_CONTROL.open('document'),
-  /* W14's printable page. It hands the document to the same printDoc path every
-     other printable record uses, so page size, orientation and the print centre
-     behave identically — and so there is one print mechanism in this
-     application, not two that can disagree. */
-  'print-assessment-bundle':(d)=>{
-    if(typeof ASSESSMENT_BUNDLE==='undefined' || !ASSESSMENT_BUNDLE.documentFor) return;
-    const r=ASSESSMENT_BUNDLE.documentFor(AUTH.user, d.id);
-    if(!r.ok) return toast('Bundle unavailable', r.msg || 'This bundle cannot be produced for this patient.', 'warn');
-    printDoc(r.title, r.html);
-  },
   'download-forms-csv':()=>{
     const data=FORMSX.csv(AUTH.user);
     download(`form-records-${todayISO()}.csv`, data);
