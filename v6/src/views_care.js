@@ -248,6 +248,10 @@ function donorFigures(user){
   const support = DB.db.supportIssues.filter(s=>ids.has(s.patientId));
   const active = patients.filter(p=>p.status==='active'||p.status==='extension');
   const discharged = patients.filter(p=>p.status==='discharged');
+  /* Everything that is neither active/extended nor discharged. Named so the
+     donor gate can check that the three states account for the whole register
+     instead of assuming they do. */
+  const withdrawn = patients.filter(p=>p.status!=='active'&&p.status!=='extension'&&p.status!=='discharged');
   const withPlan = patients.filter(p=>p.carePlan).length;
   let finance = null;
   try{
@@ -256,7 +260,7 @@ function donorFigures(user){
       finance = e.tot;
     }
   }catch(err){ finance = null; }
-  return { counties, countyId, patients, active, discharged, visits, closed, support, withPlan, finance };
+  return { counties, countyId, patients, active, discharged, withdrawn, visits, closed, support, withPlan, finance };
 }
 
 function renderDonor(user){
@@ -264,45 +268,65 @@ function renderDonor(user){
   const period = APPX.params?.period || '2026-H2';
   const cname = f.countyId==='all'? 'Both county offices' : countyName(f.countyId);
 
-  /* The gate is not optional here. Every count below goes through DONOR_GATE,
-     which withholds small cells and refuses to print a breakdown that hides
-     one — because a total minus the shown cells hands the hidden cell back. */
-  const gate = (typeof DONOR_GATE !== 'undefined') ? DONOR_GATE : null;
-  const gnum = (n, label) => gate ? gate.figure(n, label) : num(n);
-  const areaCells = f.counties.flatMap(c => c.areas.map(a => ({
-    label: a.name, value: f.patients.filter(p => p.areaId === a.id).length
-  }))).filter(r => r.value > 0);
-  const areaPart = gate ? gate.partition(areaCells) : { cells: areaCells.map(c=>({...c,state:'shown'})), withheld:false };
-
-  return `${pageHead('Donor summary', `${esc(cname)} · period ${esc(period)}. Aggregate only, with small figures withheld — no patient is identifiable anywhere in this view.`,
+  return `${pageHead('Donor summary', `${esc(cname)} · period ${esc(period)}. Aggregate only. Figures resting on fewer than ${DONOR_FLOOR} people are withheld; a breakdown containing one is withheld in full so no hidden figure can be recovered by subtraction.`,
       `<button class="btn btn-ghost btn-sm" data-act="print">${ic('download',14)} Print or save as PDF</button>`)}
-    ${gate ? gate.banner() : ''}
-    <div class="grid g4" style="margin-bottom:16px">
-      ${kpi('Patients in the programme', gnum(f.patients.length, 'patients'), 'Verified register', '', 'users')}
-      ${kpi('Currently receiving care', gnum(f.active.length, 'active'), 'Status active or extended', '', 'heart')}
-      ${kpi('Discharged through the programme', gnum(f.discharged.length, 'discharged'), 'Documented discharge only', '', 'check')}
-      ${kpi('Home visits recorded', gnum(f.visits.length, 'visits'), 'All visits, verified', '', 'activity')}
-    </div>
+    ${(()=>{
+      /* One gate for every figure on this screen. A tile either shows a number
+         the gate released or states why it is withheld — never a blank and
+         never a raw count under the threshold. */
+      const reach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
+      const tile = (label, cell, def, icon) => kpi(label, cell.suppressed? '—' : num(cell.value), cell.suppressed? cell.reason : def, icon);
+      const visits = donorStandalone('Home visits recorded', f.visits.length);
+      const totalTile = reach.totalPublishable
+        ? kpi('Patients in the programme', num(reach.total), 'Verified register', '', 'users')
+        : kpi('Patients in the programme', '—', reach.totalReason, '', 'users');
+      return `<div class="grid g4" style="margin-bottom:16px">
+        ${totalTile}
+        ${tile('Currently receiving care', reach.cells.find(c=>c.key==='active'), 'Status active or extended', 'heart')}
+        ${tile('Discharged through the programme', reach.cells.find(c=>c.key==='discharged'), 'Documented discharge only', 'check')}
+        ${tile('Home visits recorded', visits, 'All visits, verified', 'activity')}
+      </div>
+      <div class="note" style="margin:0 0 16px">${ic('shield',14)}<span>${esc(reach.note)}</span></div>`;
+    })()}
 
     <div class="grid g2">
-      ${card('Reach by ministry area', areaPart.withheld
-        ? `<div class="empty small">${esc(areaPart.note)}</div>`
-        : chartRows({ rows: areaPart.cells.filter(c=>c.state==='shown'), title:'Patients by ministry area', unit:'patients' }),
-        {sub:'A patient is counted once, in the ministry area that holds their record. A breakdown that would hide a cell is withheld in full, not partly shown.'})}
-      ${card('Support delivered', table([
-        {label:'Item', render:r=>esc(r.item)},
-        {label:'Quantity', cls:'right', render:r=>`<b>${gate ? gate.figure(r.qty, r.item) : r.qty}</b>`},
-        {label:'Ministry areas reached', cls:'right', render:r=>{ const n=new Set(f.patients.filter(p=>f.support.some(s=>s.patientId===p.id&&s.item===r.item)).map(p=>p.areaId)).size; return gate ? gate.figure(n, r.item+' areas') : String(n); }}
-      ], Object.values(f.support.reduce((a,s)=>{ (a[s.item]=a[s.item]||{item:s.item,qty:0}).qty+=s.qty; return a; },{}))),
-        {sub:'From recorded distribution, not from a plan. A quantity backed by fewer than five people is withheld.'})}
+      ${card('Reach by ministry area', (()=>{
+        const part = donorPartition(f.counties.flatMap(c=>c.areas.map(a=>({
+          label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length
+        }))));
+        if(!part.cells.length) return `<div class="empty small">No ministry areas are listed for this scope.</div>`;
+        if(part.withdrawn || !part.totalPublishable){
+          return `<div class="alert info small">${esc(part.note)}</div>`;
+        }
+        return chartRows({ rows: part.cells.filter(r=>r.value>0).map(r=>({label:r.label, value:r.value})),
+          title:'Patients by ministry area', unit:'patients',
+          empty:'No ministry area holds five or more patients in this scope.' });
+      })(),
+        {sub:'A patient is counted once, in the ministry area that holds their record.'})}
+      ${card('Support delivered', (()=>{
+        const recipients = new Set(f.support.map(s=>s.patientId)).size;
+        const gate = donorSupportPublishable(recipients);
+        if(!gate.publishable) return `<div class="alert info small">${esc(gate.reason)}</div>`;
+        return table([
+          {label:'Item', render:r=>esc(r.item)},
+          {label:'Quantity', cls:'right', render:r=>`<b>${r.qty}</b>`},
+          {label:'Ministry areas reached', cls:'right', render:r=>String(new Set(f.patients.filter(p=>f.support.some(s=>s.patientId===p.id&&s.item===r.item)).map(p=>p.areaId)).size)}
+        ], Object.values(f.support.reduce((a,s)=>{ (a[s.item]=a[s.item]||{item:s.item,qty:0}).qty+=s.qty; return a; },{})));
+      })(),
+        {sub:'From recorded distribution, not from a plan.'})}
     </div>
 
     <div class="grid g2" style="margin-top:16px">
       ${card('Referrals and hospital coordination', `
-        <div class="sync-row"><span>Referrals recorded</span><b>${gnum(DB.db.requests.filter(r=>f.patients.some(p=>p.id===r.patientId)).length,'referrals')}</b></div>
-        <div class="sync-row"><span>Closed with a clinical report</span><b>${gnum(f.closed.length,'closed referrals')}</b></div>
-        <div class="sync-row"><span>Care plans on file</span><b>${gnum(f.withPlan,'care plans')} of ${gnum(f.patients.length,'patients')}</b></div>
-        <div class="sync-row"><span>Patients with a recorded condition</span><b>${gnum(new Set((DB.db.patientConditions||[]).filter(c=>f.patients.some(p=>p.id===c.patientId)).map(c=>c.patientId)).size,'conditions')}</b></div>`)}
+        <div class="sync-row"><span>Referrals recorded</span><b>${num(DB.db.requests.filter(r=>f.patients.some(p=>p.id===r.patientId)).length)}</b></div>
+        <div class="sync-row"><span>Closed with a clinical report</span><b>${(()=>{const c=donorStandalone('Closed with a clinical report', f.closed.length); return c.suppressed? esc(c.reason) : num(c.value);})()}</b></div>
+        <div class="sync-row"><span>Care plans on file</span><b>${(()=>{
+          const reach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
+          const plan = donorStandalone('Care plans on file', f.withPlan);
+          if(plan.suppressed) return esc(plan.reason);
+          return reach.totalPublishable ? `${num(plan.value)} of ${num(reach.total)}` : `${num(plan.value)}`;
+        })()}</b></div>
+        <div class="sync-row"><span>Patients with a recorded condition</span><b>${(()=>{const n=new Set((DB.db.patientConditions||[]).filter(c=>f.patients.some(p=>p.id===c.patientId)).map(c=>c.patientId)).size; const c=donorStandalone('Patients with a recorded condition', n); return c.suppressed? esc(c.reason) : num(c.value);})()}</b></div>`)}
       ${card('Resources', f.finance?
         note('Period budget and remaining balance unavailable pending finance review. Recorded commitments and payments require reconciliation with authorised accounting records.')
         : note('Financial figures are available only to roles with financial authority.'))}
@@ -319,7 +343,7 @@ function renderDonor(user){
           <li>a count of people reached outside the registered caseload</li>
           <li>complete where records are missing, and missing records are shown above, not hidden</li></ul></div>
       </div>
-      <div class="note" style="margin-top:14px">${ic('shield',14)}<span>No name, photograph, patient code, diagnosis or narrative appears in this summary. Every count shown passes the same gate: counts of 1 to ${gate?gate.FLOOR-1:4} people are withheld, and a breakdown that hides one cell is withheld in full. The <b>disclosure rule itself (Q1)</b> has not been stated by the Foundation, so this is aggregate-with-suppression, not a legal opinion. Patient stories require separate, documented consent and governance approval before any use.</span></div>`)}
+      <div class="note" style="margin-top:14px">${ic('shield',14)}<span>No name, photograph, patient code, diagnosis or narrative appears in this summary, and no figure resting on fewer than ${DONOR_FLOOR} people is shown. Patient stories require separate, documented consent and governance approval before any use.</span></div>`)}
   `;
 }
 

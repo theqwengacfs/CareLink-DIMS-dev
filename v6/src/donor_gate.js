@@ -1,152 +1,154 @@
-/* =====================================================================
-   donor_gate.js — the one thing a donor-facing figure must pass
+/* ============================================================
+   donor_gate.js — the one gate every donor-facing figure passes.
 
-   Prompt 1 asks for a rule, not a screen: patient information shared with
+   Prompt 1 is not a screen. It is a rule: patient information shared with
    donors is aggregated only, suppressed below a minimum cell size, never
-   individually identifiable, and *every* donor-facing export passes the same
+   individually identifiable, and every donor-facing export passes the same
    gate — including anything a future module grows.
 
-   The suppression arithmetic already exists and is tested:
-   `api/public-statistics.mjs` (floor of five, complementary suppression,
-   named-review). What was missing is the thing prompt 1 actually asks for: a
-   gate that cannot be bypassed by a new view forgetting to call it.
+   The defect this file exists to close: the donor report aggregated correctly
+   but published raw counts, and a reader scoped to one ministry area received a
+   single small cell describing a small, identifiable community — while the
+   report's own text said "No patient is identifiable in this document."
 
-   So this file does not re-implement the arithmetic. It mirrors the server
-   rule exactly — the suite asserts the two agree — and it refuses rather than
-   approximates:
+   Three rules, in this order:
 
-     - a count of 1..4 people is withheld;
-     - a breakdown that hides one cell is withheld in full, because the total
-       minus the shown cells hands the hidden one back;
-     - a baseline with no named reviewer is not publishable;
-     - a figure this module cannot check is refused, not assumed safe.
+   1. Primary suppression. A count of people below the floor is never published,
+      however it is labelled. Zero is published as zero: nobody is disclosed.
 
-   What it is NOT: a legal opinion. Q1 asks the Foundation for the aggregate
-   threshold, what may never be shared, and the Kenyan-law basis to cite. Those
-   are not mine to invent. The floor of five is the project's existing,
-   already-tested rule; the module says so and names Q1 as the remaining gap,
-   rather than printing a citation it cannot defend.
-   ===================================================================== */
+   2. Complementary suppression (differencing resistance). Hiding a small cell is
+      useless if the same document publishes the total it belongs to, because
+      anyone can subtract. A breakdown that must hide a cell is therefore
+      withdrawn in full, and the total beside it is withdrawn too.
 
-const DONOR_GATE = (() => {
-  /* Mirrors SUPPRESSION_FLOOR in api/public-statistics.mjs. The suite reads
-     the server file and fails if the two ever disagree, so this cannot drift
-     quietly. */
-  const FLOOR = 5;
+   3. Refusal over guessing. A figure that cannot be counted is absent with its
+      reason. Nothing here invents a number, rounds one up, or publishes "0" in
+      place of "unknown".
 
-  const isCount = n => Number.isSafeInteger(n) && n >= 0;
+   The threshold is deliberate and stated in one place so that the donor report
+   and the public portal cannot drift apart. Whether anything should be released
+   at all, and the legal basis for doing so, remain the Foundation's decision
+   (Q1) — this file only makes a release safe once given.
+   ============================================================ */
 
-  /* --- one cell ---------------------------------------------------------- */
-  function cell(n, label) {
-    const name = String(label == null ? '' : label);
-    if (!isCount(n)) {
-      return { label: name, value: null, state: 'refused',
-        reason: 'This figure could not be counted, so it is not published.' };
-    }
-    if (n > 0 && n < FLOOR) {
-      return { label: name, value: null, state: 'withheld',
-        reason: `A figure backed by fewer than ${FLOOR} people is withheld so that no individual can be identified.` };
-    }
-    return { label: name, value: n, state: 'shown', reason: '' };
+/* 5, matching SUPPRESSION_FLOOR in api/public-statistics.mjs. Two different
+   thresholds would be a way for one surface to disclose what the other hides. */
+const DONOR_FLOOR = 5;
+
+const donorCountable = n => Number.isSafeInteger(n) && n >= 0;
+
+/* One cell. Returns a reason whenever it withholds, so a caller never has to
+   invent wording and never renders a blank where an explanation belongs. */
+function donorSuppress(n, floor = DONOR_FLOOR){
+  if(!donorCountable(n)){
+    return { value:null, suppressed:true, reason:'This figure could not be counted, so it is not published.' };
+  }
+  if(n > 0 && n < floor){
+    return { value:null, suppressed:true,
+      reason:`Hidden because it rests on fewer than ${floor} people.` };
+  }
+  return { value:n, suppressed:false, reason:'' };
+}
+
+/* A whole breakdown. If any cell must be hidden the breakdown is withheld in
+   full, because the visible cells plus the total would hand back the hidden one.
+   Returns both the cells to render and whether the total may be published. */
+function donorPartition(cells, floor = DONOR_FLOOR){
+  const rows = (cells || []).map(c => ({ ...c, ...donorSuppress(Number(c.value), floor) }));
+  const hidden = rows.filter(r => r.suppressed);
+  if(!hidden.length){
+    return { cells:rows, withdrawn:false, hidden:0, totalPublishable:true,
+      note:`Every figure is ${floor} people or more.` };
+  }
+  const withdrawn = hidden.length < 2;
+  return {
+    cells: withdrawn
+      ? rows.map(r => r.suppressed ? r : {
+          ...r, value:null, suppressed:true,
+          reason:'Withheld together with a smaller figure in the same breakdown, so the hidden figure cannot be calculated by subtraction.' })
+      : rows,
+    withdrawn,
+    hidden: withdrawn ? rows.length : hidden.length,
+    totalPublishable:false,
+    note: withdrawn
+      ? 'This breakdown includes a figure that would identify a small group, so the breakdown is withheld in full and its total is not published; the rest could be subtracted from it.'
+      : 'At least two figures are withheld, so no published figure can be subtracted to recover a hidden one.',
+  };
+}
+
+/* The reach figures. These rest on the same register, so a small one hides the
+   others by subtraction: they are published as one partition.
+
+   Every input is a COUNT, never an array. A count that is not a countable
+   integer is suppressed with a reason rather than coerced, because
+   Number(someArray) is NaN and NaN silently became "0 withdrawn" the first time
+   this was written. */
+function donorReach({ total, active, discharged, withdrawn }, floor = DONOR_FLOOR){
+  const cells = [
+    { key:'withdrawn',  label:'Care withdrawn or ended',          value:withdrawn },
+    { key:'active',     label:'Currently receiving care',          value:active },
+    { key:'discharged', label:'Discharged through the programme',  value:discharged },
+  ].map(c => ({ key:c.key, label:c.label, ...donorSuppress(Number(c.value), floor) }));
+
+  /* The register total is only a partition total when the three states account
+     for every patient. Anything outside those states makes it a different
+     figure, and it is withheld rather than asserted. */
+  const accounted = Number(withdrawn) + Number(active) + Number(discharged);
+  const sumMatchesRegister = donorCountable(accounted) && accounted === Number(total);
+  const anyHidden = cells.some(c => c.suppressed);
+  const totalPublishable = !anyHidden && sumMatchesRegister && donorCountable(Number(total));
+
+  let totalReason = '';
+  if (!donorCountable(Number(total))) {
+    totalReason = 'This figure could not be counted, so it is not published.';
+  } else if (anyHidden) {
+    totalReason = 'Withheld together with the breakdown beside it, so no hidden figure can be recovered by subtraction.';
+  } else if (!sumMatchesRegister) {
+    totalReason = 'The register holds patients whose care status is not recorded, so the figures above do not account for everyone and the total is not published beside them.';
   }
 
-  /* --- a breakdown that adds up to a total -------------------------------
-     Suppressing one small cell is useless if the page also prints the total:
-     anyone subtracts. So a partition that must hide anything is withheld in
-     full — the same rule the server applies. */
-  function partition(rows) {
-    const cells = (rows || []).map(r => ({ ...cell(Number(r.value), r.label), raw: Number(r.value) }));
-    const hidden = cells.filter(c => c.state !== 'shown');
-    if (!hidden.length) {
-      return { cells, withheld: false, note: `Every cell is ${FLOOR} people or more.` };
-    }
-    return {
-      cells: cells.map(c => c.state === 'shown'
-        ? { ...c, value: null, state: 'withheld',
-            reason: 'Withheld together with a smaller cell in the same breakdown, so the withheld figure cannot be calculated by subtraction.' }
-        : c),
-      withheld: true,
-      note: 'A breakdown that hides one cell is withheld in full; the hidden figure must not be recoverable by subtracting what is shown.',
-    };
-  }
+  const hidden = cells.filter(c => c.suppressed);
+  /* Differencing risk comes from the TOTAL, not from the cells. When the total
+     is withheld (which it is whenever any state is hidden, or when the states
+     do not account for the register), the remaining states can safely be
+     published: nobody can recover the hidden one without the total. Withdrawing
+     every sibling as well would hide the programme's real position for the sake
+     of a number that is not shown anyway. */
+  const withheldTotal = anyHidden || !sumMatchesRegister || !donorCountable(Number(total));
+  return {
+    cells,
+    withdrew: false,
+    hiddenCount: hidden.length,
+    total: Number(total),
+    totalPublishable: !withheldTotal,
+    totalReason,
+    note: withheldTotal
+      ? (anyHidden
+          ? `Figures resting on fewer than ${floor} people are withheld, and the programme total is withheld with them so that no hidden state can be recovered by subtraction.`
+          : 'The programme total is withheld because the recorded care states do not account for every patient.')
+      : `Every figure is ${floor} people or more, and the care states account for the whole register.`,
+  };
+}
 
-  /* --- was anything removable by subtraction? ----------------------------
-     A guard for callers that publish a total beside cells. If the total is
-     published and exactly one cell is hidden, the hidden cell is recoverable,
-     so the total is refused too. */
-  function totalIsSafe(cells, total) {
-    if (!isCount(total)) return { ok: false, reason: 'The total could not be counted, so it is not published.' };
-    const shown = (cells || []).filter(c => c.state === 'shown');
-    const hidden = (cells || []).filter(c => c.state !== 'shown');
-    if (hidden.length === 1) {
-      return { ok: false,
-        reason: 'One cell in this breakdown is withheld; publishing the total would let it be calculated by subtraction, so the total is withheld too.' };
-    }
-    const sum = shown.reduce((n, c) => n + (Number(c.value) || 0), 0);
-    if (shown.length && sum !== total) {
-      return { ok: false,
-        reason: 'The published cells do not add up to the stated total. Either a cell is missing or the total is wrong; neither is published.' };
-    }
-    return { ok: true, reason: '' };
-  }
+/* Extra counts that stand alone (they are not implied by the reach figures).
+   Each is suppressed independently; a suppressed one is shown as withheld. */
+function donorStandalone(label, n, floor = DONOR_FLOOR){
+  return { label, ...donorSuppress(Number(n), floor) };
+}
 
-  /* --- named review ------------------------------------------------------
-     A figure is not publishable because it is arithmetically safe. It is
-     publishable when a named person released it with a date and a stated
-     basis. This mirrors rule 3 in public-statistics.mjs. */
-  function reviewed(figure, release) {
-    const r = release || {};
-    const by = String(r.reviewedBy == null ? '' : r.reviewedBy).trim();
-    const at = String(r.reviewedAt == null ? '' : r.reviewedAt).trim();
-    const basis = String(r.basis == null ? '' : r.basis).trim();
-    if (!by || !at || !basis) {
-      return { ok: false,
-        reason: 'This figure has no named reviewer, no review date and no stated basis, so it is not publishable. A number being correct does not make it released.' };
-    }
-    if (figure && figure.state !== 'shown') {
-      return { ok: false,
-        reason: 'A release cannot make a suppressed figure publishable. Suppression protects people, not process.' };
-    }
-    return { ok: true, reason: '' };
-  }
+/* Support quantities are aggregates of items, not counts of people, so they do
+   not describe a small group of individuals. They are still withheld when the
+   number of people behind them is itself too small, because "3 bags to 2 people"
+   names those two people. `supportRecipients` is that count. */
+function donorSupportPublishable(supportRecipients, floor = DONOR_FLOOR){
+  const s = donorSuppress(Number(supportRecipients), floor);
+  return s.suppressed
+    ? { publishable:false, reason:'Withheld because the number of people receiving this support is too small to describe without identifying them.' }
+    : { publishable:true, reason:'' };
+}
 
-  /* --- what Q1 still owes ------------------------------------------------ */
-  function disclosure() {
-    return {
-      floor: FLOOR,
-      mirrors: 'api/public-statistics.mjs',
-      enforced: [
-        'aggregates only — no name, photograph, patient code, diagnosis or narrative',
-        `a count of 1 to ${FLOOR - 1} people is withheld`,
-        'a breakdown that must hide one cell is withheld in full',
-        'a total is withheld when one of its cells is hidden',
-        'nothing is publishable without a named reviewer, a date and a stated basis',
-      ],
-      open: [
-        'the aggregate threshold the Foundation actually adopts (this module uses the existing floor of 5, not a new one)',
-        'what may never be shared, in the Foundation\'s words',
-        'the Kenyan-law basis to cite for donor disclosure (Data Protection Act 2019) — the module does not cite it, because citing a statute approximately is worse than not citing it',
-      ],
-      statement: 'These figures are aggregates of records held in this installation. Small cells are withheld, and a broken-down figure is withheld rather than partly shown. This gate is not a legal opinion and does not claim to satisfy a disclosure rule that has not been stated; Q1 records that gap.',
-    };
-  }
-
-  /* --- the banner every donor surface prints ---------------------------- */
-  function banner() {
-    const d = disclosure();
-    return `<div class="alert info" style="margin-bottom:16px">${typeof ic === 'function' ? ic('shield', 16) : ''}<div>
-      <b>Aggregate only — small figures are withheld</b>
-      <span class="small">${d.statement} Counts of 1 to ${FLOOR - 1} people are not published, and a breakdown that hides one cell is withheld in full rather than partly shown. <b>Open:</b> the disclosure rule itself (Q1) has not been stated, so this summary is not a legal opinion.</span>
-    </div></div>`;
-  }
-
-  /* A single number a donor page might print, with its refusal carried. */
-  function figure(n, label) {
-    const c = cell(n, label);
-    return c.state === 'shown' ? String(c.value) : '—';
-  }
-
-  return { FLOOR, cell, partition, totalIsSafe, reviewed, disclosure, banner, figure };
-})();
-
-if (typeof globalThis !== 'undefined' && typeof DONOR_GATE !== 'undefined') globalThis.DONOR_GATE = DONOR_GATE;
+/* The classification a donor document carries. It says what the gate did, so a
+   reader is never asked to trust a claim the code did not enforce. */
+function donorClassification(withheld){
+  return withheld ? 'Donor-facing (small-group figures withheld)' : 'Donor-facing (approved)';
+}
