@@ -596,6 +596,71 @@ new wording was better than the old: the held-work message now names the account
 instead of saying "its owner", and the identity-verification and
 nothing-discarded promises are asserted on all three branches.
 
+## v6.11.19 — the donor page may not publish the total it just withheld
+
+The same defect class as C4 in v6.11.18, on the donor document, where it was
+worse because the page contradicted itself in one screen.
+
+### The disclosed case
+
+| Shown | Value |
+|---|---|
+| Care states | active **40**, discharged **0** |
+| "Patients in the programme" | **withheld** — one care state is too small |
+| Ministry-area cells | Nyalenda **22**, Nairobi Road **20** |
+| 22 + 20 | **42** — the register total the row above refused to print |
+| 42 − 40 − 0 | **2** — the withdrawn count, recovered by subtraction |
+
+The reach panel stated, in the same view, that *no hidden state could be
+recovered by subtraction*. The area card directly beneath it published exactly
+the figure needed to recover one. `chartRows` made it worse: its table mode adds
+a **share** column computed from the row sum, so 52.4% / 47.6% disclosed the same
+42 without printing it.
+
+Every individual rule held — the floor, the one-cell partition withdrawal, the
+donor gate's own total rule. What was missing was a rule about the *page*.
+
+### The fix
+
+Both donor surfaces — the screen (`renderDonor`, `views_care.js`) and the
+printable report (`buildReportDocInner('donor')`, `views_ops.js`) — now hoist
+the reach verdict and, before publishing the area breakdown, check whether those
+areas sum to a total the reach panel withheld. If they do, the breakdown is
+withheld and the page says which total it would have reproduced, rather than
+leaving a blank.
+
+The cross-check is deliberately narrow: it fires only when the area cells sum to
+*exactly* the withheld total. A breakdown that is already withheld by the
+partition rule keeps its own reason; a page where every care state is
+publishable keeps its breakdown.
+
+### Why the area count is not otherwise suppressed
+
+The prompt's own rule is that *a patient is counted once*. That makes the
+ministry-area breakdown **not** a partition of the register — a patient with
+records in two areas is counted twice, so 22 + 20 is 42 only when nobody is
+double-counted. Suppressing an area cell because a *care-state* count is small
+would conflate two unrelated dimensions. The honest fix is the one applied: stop
+the page publishing a total it has already refused.
+
+### Verification
+
+- New: `v6126-donor-page-level-differencing.js` **18 checks** — the disclosed
+  arithmetic reproduced and closed on both surfaces, the share column proven not
+  to leak, and three negative controls (every care state above the floor keeps
+  its breakdown; a partition-withheld breakdown keeps its own reason; the guard
+  proven load-bearing).
+- Undisturbed: `v6121` 39 · `v6122` 17 · `v6120` 77 ·
+  `public-statistics-suppression` 27 · `v6125` 22.
+- Both bundles rebuilt; `cmp` identical. `test:version` 16 checks on 6.11.19.
+  `npm run test:all` EXIT=0.
+
+### Still open
+
+`Q1` remains unsigned — the thresholds are enforced, the Kenyan-law basis they
+cite is not. The donor report's own text now describes what the code does rather
+than claiming an approval it has not been given, which is the interim position.
+
 ## v6.11.18 — printing is a read, and a page must not subtract to a secret
 
 Three defects, each found by reading the code against its own claims.
