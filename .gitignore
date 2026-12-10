@@ -51,7 +51,10 @@ native-android/.idea/
 # Developer source handover archives (generated locally, never committed)
 /deliverables/CareLink-Developer-Handover-*.zip
 
-# Local visual previews rendered by tools/preview-v6110.cjs (generated, not shipped).
-.preview/
+# Local visual previews used to be written here as standalone HTML files. They
+# were separate renderings of the application — a second "preview" of a system
+# that must remain one — so the folder is gone. Anything worth showing belongs
+# on the single Vercel deployment, not in a file beside it.
+
 .idea/
 android/.idea/

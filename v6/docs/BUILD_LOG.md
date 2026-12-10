@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.21 |
+| Application | CareLink DIMS v6.11.22 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-11 |
+| Build date | 2026-12-14 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,76 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.22 — one system, one deployment, and the open work inside it
+
+The instruction was precise: one system, no separate testing environment, strip
+it of separate versions, and let everything be captured in it. An audit found
+three real things, and one assumption of mine that was wrong.
+
+**1. Parallel live links.** Every branch produced its own Vercel preview
+deployment with its own hostname. Both live branches had one; there were four
+distinct hostnames in play for one application. `vercel.json` now denies a
+preview deployment for every branch (`deploymentEnabled['*'] = false`), so a
+branch push no longer mints a shareable link.
+
+Config stops *new* links. It does not silence the ones already answering, so
+eight existing preview deployments were deleted live — every `-git-arena-*`
+branch alias and its immutable URL. The only remaining hostnames belong to
+production.
+
+**I had this wrong once, in the same turn.** My first attempt set
+`deploymentEnabled: false` at the top level — which disables *all* git
+deployments including production, killing the one link this system needs. Caught
+before it was committed, reverted, and replaced with a per-branch map that leaves
+`main` deploying. The suite now asserts the production target is **not** disabled,
+because that failure mode is silent and total.
+
+`main` is now pinned `true` explicitly rather than left to the wildcard. A
+wildcard is not proof: the config that governs a deployment comes from the
+commit being deployed, so an unqualified `"*": false` would have stopped the
+production deploy the moment this merged. The suite asserts `main === true`, not
+merely `main !== false`, and asserts every other entry is `false`.
+
+**2. A second rendering of the application, in the repository.** `.preview/` held
+seven standalone HTML files — six per-batch "preview" pages and an `index.html`
+that was a full copy of the application pinned at v6.11.4. A second rendering of
+a system that must remain one is precisely what should not sit beside it. Deleted,
+and the `.gitignore` entry now explains why rather than vanishing silently.
+
+**3. The open work was not in the system.** Releases were already captured in the
+development console — 39 of them, with schema and telemetry — but the *outstanding*
+work was only in Markdown files beside the code. The console gains an **Open Work**
+tab:
+
+- the four questions held on a decision, each stating what it blocks and who can
+  close it;
+- the three items built only as far as the installation allows — W14 as an index
+  rather than a vault, W19 paused by policy, W18 not built;
+- the three standing ceilings, quoted in the register's own words, including that
+  the sync foundations must not be relied on for durable or confidential clinical
+  work.
+
+The tab counts the open questions in its own label, and the page says plainly
+that a green suite is not acceptance. It sits behind `dev.console`, so it is a
+development surface — a caregiver opening it gets a refusal.
+
+**4. The prompts were outside it too.** The instruction that produces a change
+belongs beside the change, or it cannot be judged later. A second tab, **Prompt
+Record**, holds the instructions this system was built from. Each row is marked
+for basis — `verbatim` where the text is what was asked, `indexed` where the
+original message was long and `docs/audit/` holds the full text — and each states
+what actually happened to it. That includes the request that was withdrawn as a
+duplicate of a parallel branch's work, and the items still open. The page says
+outright that recording an instruction is not evidence of obeying it.
+
+**What is deliberately unchanged.** `main` still deploys to production on every
+push; that is the one link. The Android project, the release ledger, the version
+audit and the bundle are untouched. No new environment, no staging target, no
+second URL.
+
+39 checks in `v6129-one-system-and-open-work.js`. `npm run test:all` → **EXIT=0**.
+Bundle 5793.7 KB. Version audit 16/16 on v6.11.22.
 
 ## v6.11.21 — a restricted figure may not be one subtraction away
 

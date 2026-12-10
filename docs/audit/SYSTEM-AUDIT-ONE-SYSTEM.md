@@ -46,10 +46,25 @@ reverting the builder fix fails with `missing from builder: delegation.js`.
 
 ### Still to reconcile, and why it is the user's call
 
-`main` carries several long-lived `arena/*` branches. Each PR currently
-generates its own preview alias. That is the "separate live links" condition.
-The application topology itself is already single — see §2 — but an operator
-who opens a PR preview is looking at a second URL for the same system.
+`main` carried several long-lived `arena/*` branches, and each generated its own
+preview alias. That was the "separate live links" condition. The application
+topology itself was already single — see §2 — but an operator who opened a PR
+preview was looking at a second URL for the same system.
+
+**Closed at v6.11.22.** Two things were needed, and only one of them was code.
+
+1. `vercel.json` denies a preview deployment for every branch
+   (`deploymentEnabled: {"*": false}`), so a branch push no longer mints a
+   hostname. `main` still deploys production, which is asserted rather than
+   assumed: the first attempt set the top-level boolean, which disables *all*
+   git deployments and would have silently killed the one link.
+2. The deployments that already existed were **deleted live** — eight of them,
+   carrying the `-git-arena-*` branch aliases and their immutable URLs. Config
+   alone stops new links; it does not remove the ones already answering.
+
+A green suite would not have caught either. The guard is
+`v6129-one-system-and-open-work.js`, which asserts the topology rather than
+describing it.
 
 ---
 

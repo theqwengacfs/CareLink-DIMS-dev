@@ -1257,9 +1257,82 @@ const SILENT_OVERRIDE = {
   }
 };
 
+/* ---------------- 2a2. Open-work ledger ----------------
+   There is one system and one deployment. This ledger is where the outstanding
+   work lives, so that "what is still open" is answered by the system itself
+   rather than by reading a file beside it.
+
+   It is deliberately small and deliberately honest. Every entry states what is
+   open, why it cannot be closed by code, and who can close it. Nothing here is
+   invented: an item leaves this list when it is built, and a question leaves it
+   when someone answers it. */
+
+const OPEN_WORK = {
+  /* Held on a decision — the software must not guess the answer. */
+  questions: [
+    { id: 'Q1', title: 'Donor disclosure rule', blocks: 'the threshold, what may never be shared, the Kenyan-law basis to cite',
+      state: 'open', needs: 'Foundation decision', note: 'The gate enforces a floor of five and withholds differenceable breakdowns. The rule itself has not been stated, so the page says so and cites no statute.' },
+    { id: 'Q3', title: 'Programme default cycle length', blocks: 'a default progress bar where no care plan states a length',
+      state: 'open', needs: 'Programme decision', note: 'The 12-month repeat boundary is already enforced. Only the default length is unsigned.' },
+    { id: 'Q4', title: 'Official TB regimen lengths', blocks: 'progress against a standard regimen',
+      state: 'open', needs: 'Clinical decision', note: 'Bars read the prescriber recorded dates instead. No protocol length is encoded.' },
+    { id: 'Q5', title: 'Home-visit medicine list beyond Septrin and Pyridoxine', blocks: 'the issued set beyond what the register already names',
+      state: 'open', needs: 'Programme decision', note: 'The set is derived from the printed form and the standard cost table, so it cannot exceed them.' }
+  ],
+
+  /* Built to the limit of what the installation can support. */
+  partial: [
+    { id: 'W14', title: 'Assessment evidence bundle', state: 'index by reference',
+      note: 'It references records and prints the form it reports. It is not a vault: this project has no private object store and no malware scanning.' },
+    { id: 'W19', title: 'Offline sign-in key', state: 'design only, by policy',
+      note: 'Paused until an encrypted scoped vault and a managed-device proof exist. A key over a plaintext store is a liability.' },
+    { id: 'W18', title: 'Windows client', state: 'not built',
+      note: 'Android exists and is contained. A Windows installer needs a code-signing certificate and publisher identity.' }
+  ],
+
+  /* Standing ceilings from the platform register. */
+  ceilings: [
+    { id: 'C1', title: 'Sync and safety foundations', note: 'Do not rely on it for durable or confidential clinical work.' },
+    { id: 'C2', title: 'Clinical source integrity', note: 'SOAP entry and the home-visit shortcut remain disabled pending private review.' },
+    { id: 'C3', title: 'Document evidence and sharing', note: 'Blocked on a supplier; legacy file routes lack per-document authority and scanning.' }
+  ],
+
+  statement(){ return 'One system, one deployment. This list is the open work, held here rather than in a document beside the software. A green suite is not acceptance.'; },
+  count(){ return this.questions.filter(q=>q.state==='open').length; }
+};
+
+/* ---------------- 2a3. Prompt record ----------------
+   The instruction that produced a change belongs with the change. This record
+   holds the instructions this system was built from, marked for whether the
+   words here are the user's own or an index of them.
+
+   Two honesty rules apply. "verbatim" means the text below is what was asked,
+   quoted. "indexed" means the original message was long and is summarised; the
+   full text is preserved in docs/audit/ and this row points at it. Nothing in
+   this list is presented as done merely because it was asked for - the outcome
+   column says what happened. */
+
+const PROMPT_RECORD = [
+  { date:'2026-12-14', kind:'verbatim', asked:'I am working on one system, and I need it to stay like that. There is no testing version or environment separate from this. If anything, strip it of all separate versions and let it remain one unified development system immediately. Everything is or MUST be captured there since it is a development suite. Audit the system and ensure it is fully development. All changes and prompts should be captured in this system and tested live on the Vercel deployment. Do not create any separate live links whatsoever.',
+    outcome:'v6.11.22 — per-branch preview deployments denied, .preview/ (seven standalone HTML renderings) deleted, open work and this prompt record added to the console.', tags:['one system','no preview','capture prompts'] },
+  { date:'2026-12-14', kind:'verbatim', asked:'Merge to main.',
+    outcome:'PR #166 and #167 merged by the user; this branch merged main twice and resolved the vault, bundle and BUILD_LOG conflicts.', tags:['merge'] },
+  { date:'2026-12-11', kind:'indexed', asked:'The Android app version must be the system version, not a third number.',
+    outcome:'Merged as #169 — one version string across package, bundle, Android and audit.', tags:['android','version'] },
+  { date:'2026-12-09', kind:'indexed', asked:'Carry on. B3: the assessment bundle should print as a signed form.',
+    outcome:'Closed on main by a parallel branch as ASSESSMENT_BUNDLE.printableForm(); the duplicate implementation here was withdrawn rather than merged.', tags:['withdrawn'] },
+  { date:'2026-12-09', kind:'indexed', asked:'Android and a nineteen-point extension (public health surveillance, equipment loans, BMI and MUAC, weekly food bags, and the rest).',
+    outcome:'Item-by-item verdicts in docs/audit/PROMPT-AUDIT-002 and the release ledger; several items remain open and are listed under Open Work.', tags:['nineteen points'] },
+  { date:'2026-12-08', kind:'indexed', asked:'Four prompt batches A-D, roughly 68 distinct requirements, including nine that were cut off mid-sentence or referenced screenshots that were never supplied.',
+    outcome:'Doc-rated in docs/audit/PROMPT-AUDIT-001. The incomplete and screenshot-missing items are recorded as unclosable rather than quietly counted as done.', tags:['68 requirements'] }
+];
+
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.22', date:'2026-12-14', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'One system, one deployment, and the open work inside it',
+      notes:'There is one system and one deployment, so the platform is configured to stop producing parallel ones. Every branch is now denied a preview deployment, which removes the per-branch live links that made the same application appear in several places at once; production still deploys from main, so the one link survives. The local .preview folder is gone - it held seven standalone HTML renderings of the application, including a stale v6.11.4 snapshot, and a second rendering of a system that must remain one is exactly what should not exist beside it. Outstanding work is now captured inside the system rather than in a document next to it: the development console gains an Open Work tab listing the four questions still held on a decision (Q1 donor disclosure rule, Q3 programme default cycle, Q4 regimen lengths, Q5 medicine list), the three items built only as far as the installation allows (W14 index by reference, W19 paused by policy, W18 not built), and the three standing ceilings from the platform register, each in the register own words - including that the sync foundations must not be relied on for durable or confidential clinical work. Every entry states who can close it, and none is waiting on a test. The same console now also carries the prompt record - the instructions this system was built from, each marked as either the user own words or an index of a longer message, together with what actually happened to it, including the request that was withdrawn as a duplicate and the ones still open. The preview deployments that already existed were then deleted live - eight of them, which config alone would not have removed, since disabling new previews does not silence links already answering. 39 checks.'},
     { tag:'v6.11.21', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       notes:'The weekly planning report stopped publishing a restricted figure one subtraction away. A reader without ministry authority was shown "Restricted" against the recorded-decision count, and then the exact blank count directly below it, beside the exact programme total: blank subtracted from the programme was the restricted count, to the person. The panel called the blank count the figure an audit could act on, which was true of the arithmetic and false of the restriction. A reader without the capability now gets a band - none, fewer than five, five to nine, ten or more - and neither side of the split; the band is deliberately not invertible. A reader who holds the capability still receives both exact counts, which the suite asserts, so the fix cannot have been made by suppressing the field for everyone. The earlier test that required a field role to receive the blank count is superseded, not deleted: it now requires the band.'},
     { tag:'v6.11.19', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
@@ -1577,6 +1650,8 @@ const DEV_CONSOLE = {
 
     const tabs = [
       ['vcs', `Version Control (${vcsSnaps.length})`],
+      ['openwork', `Open Work (${OPEN_WORK.count()})`],
+      ['prompts', `Prompt Record (${PROMPT_RECORD.length})`],
       ['telemetry', 'Online Site Database & Shared AI'],
       ['provisioning', 'First-Run Setup & SMS Credential Pack'],
       ...(isChief ? [['override', 'Chief Admin Silent Override']] : []),
@@ -1733,6 +1808,45 @@ const DEV_CONSOLE = {
           { label: 'Audit Detail', render: a => `<span class="small">${esc(a.detail)}</span>` },
           { label: 'Chain Hash', render: a => `<span class="mono xs muted">${esc(a.hash)}</span>` }
         ], overrideLogs, { emptyMsg: AUDIT.verify().unavailable?'Shared audit history is withheld; prior sessions are unknown.':'No local silent override sessions are shown.' }))}</div>`;
+    }
+
+    if (tab === 'openwork') {
+      body = card('What is still open in this system', `
+        <p class="small muted" style="margin:0 0 12px">${esc(OPEN_WORK.statement())}</p>
+        <h4 style="margin:14px 0 6px">Held on a decision</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'What is open', render:r=>`<b class="small">${esc(r.title)}</b><span class="xs muted" style="display:block">${esc(r.note)}</span>` },
+          { label:'Blocks', render:r=>`<span class="xs">${esc(r.blocks)}</span>` },
+          { label:'Needs', render:r=>badge(r.needs,'b-warn','nodot') }
+        ], OPEN_WORK.questions, { compact:true })}
+        <h4 style="margin:16px 0 6px">Built only as far as the installation allows</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'State', render:r=>badge(r.state,'b-neutral','nodot') },
+          { label:'Why', render:r=>`<span class="xs muted">${esc(r.note)}</span>` }
+        ], OPEN_WORK.partial, { compact:true })}
+        <h4 style="margin:16px 0 6px">Standing ceilings on the whole system</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'Ceiling', render:r=>`<b class="small">${esc(r.title)}</b>` },
+          { label:'In the register\'s own words', render:r=>`<span class="xs">${esc(r.note)}</span>` }
+        ], OPEN_WORK.ceilings, { compact:true })}
+        <div class="note" style="margin-top:14px">Nothing in this list is waiting on a test. Each entry is waiting on a person, a certificate or a decision — and the software refuses to invent any of the three.</div>
+      `);
+    }
+
+    if (tab === 'prompts') {
+      body = card('The instructions this system was built from', `
+        <p class="small muted" style="margin:0 0 12px">A change without the instruction that asked for it cannot be judged later. Each row is either the words as supplied (<b>verbatim</b>) or an index of a longer message whose full text is preserved in <span class="mono">docs/audit/</span>. The outcome column records what happened, including where nothing was built.</p>
+        ${table([
+          { label:'Date', render:r=>`<span class="mono xs">${esc(r.date)}</span>` },
+          { label:'Basis', render:r=>badge(r.kind, r.kind==='verbatim'?'b-ok':'b-neutral','nodot') },
+          { label:'What was asked', render:r=>`<span class="small">${esc(r.asked)}</span>` },
+          { label:'What happened', render:r=>`<span class="xs muted">${esc(r.outcome)}</span>` }
+        ], PROMPT_RECORD, { compact:true })}
+        <div class="note" style="margin-top:14px">An instruction being recorded is not evidence that it was obeyed. Where a request could not be met — a certificate that does not exist, a decision nobody has made, a screenshot never supplied — the outcome says so.</div>
+      `);
     }
 
     if (tab === 'diagnostics') {
