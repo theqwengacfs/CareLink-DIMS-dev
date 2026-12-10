@@ -596,6 +596,76 @@ new wording was better than the old: the held-work message now names the account
 instead of saying "its owner", and the identity-verification and
 nothing-discarded promises are asserted on all three branches.
 
+## v6.11.18 — printing is a read, and a page must not subtract to a secret
+
+Three defects, each found by reading the code against its own claims.
+
+### C5 — the print action had no authority check
+
+`renderFormRecord` refuses an out-of-scope form by calling `FORMSX.canSee`. The
+`print-form` **action** did not: it looked the record up by id and printed
+whatever it found, so an id from a stale tab or a hand-edited call was enough to
+render another patient's form into a printable document.
+
+Authority now lives in one place — `FORMSX.printable()` / `printReason()` —
+which wraps the same `canSee` the record page uses, and returns a sentence
+rather than a bare `false`. The action refuses with *Not printed* and the
+reason. A single function means a future caller cannot forget the check, and
+the printable route can never be a way around the record page's refusal.
+
+### B3 — the bundle could not print the form it said was present
+
+The prompt asks for the signed physical form as a clean PDF. The bundle
+reported the form present and offered nothing printable. `printableForm()` now
+returns the record and the ink state, re-checking authority itself through
+`FORMSX.printable`, and the panel offers a control only when a form exists —
+labelled *Print the signed form* or *Print the form (not signed)*. It reuses
+the form module's renderer rather than growing a second one, so the ink,
+provenance and reproduction note cannot drift apart. The custody text was
+corrected to match: the printable document is produced in the page, under the
+reader's own authority, and is never attached, mailed or stored.
+
+### C4 — public statistics could be subtracted to a sub-floor cell
+
+Every individual rule held: small cells withheld, one-cell breakdowns withheld
+in full, no total beside its breakdown, no period deltas. The page could still
+be subtracted from itself:
+
+| Released | Value |
+|---|---|
+| County cells | kisumu 23 + siaya 13 = **36 people** |
+| `patientsDischargedHealthy` | **33** |
+| 36 − 33 | **3** — the exact active caseload, which was correctly withheld |
+
+`activeCaseload` was refused by the floor while the same number was recoverable
+by arithmetic. Now, when a released partition sums to a total, every
+register-wide figure that could be subtracted from it is withheld with a stated
+reason, and `complementary.crossRelease` reports the total used and the figures
+withheld. The informative breakdown survives; the smaller headline figure is
+the one withdrawn. Fail-closed: a figure that is not shown cannot be subtracted
+from.
+
+### Verification
+
+- New: `v6124-form-print-authority-and-bundle-print.js` **27 checks** (authority
+  refuses a reader without the capability, refuses an out-of-scope patient,
+  refuses a missing record, never returns a record on refusal, and the action
+  consults the gate instead of printing an unchecked lookup);
+  `v6125-public-statistics-cross-release.mjs` **22 checks** (the disclosed
+  arithmetic reproduced, closed, and four negative controls including one that
+  proves the guard is load-bearing).
+- Existing suites undisturbed: `v6120` 77 · `v6121` 39 · `v6122` 17 ·
+  `v6123` 8 · `public-statistics-suppression` 27.
+- Both bundles rebuilt by `sync-lovable` and `v6/build.py`; `cmp` identical.
+  `test:version` 16 checks on 6.11.18.
+
+### Still open
+
+`Q1` — the donor and public thresholds are enforced, but the Kenyan-law basis
+they cite is still unsigned. `A1` Windows signing, `A2` offline key (needs the
+vault), `B4` (Q5), `C1`–`C3` and `C5`'s wider lifecycle remain open. Nothing
+here is clinical, privacy or legal acceptance.
+
 ## v6.11.10 — a save is proved against the context it started in
 
 ### What was reported
