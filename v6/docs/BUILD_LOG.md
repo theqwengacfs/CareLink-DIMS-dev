@@ -53,7 +53,15 @@ deliberated"* — and the suite checks that the phrase "may be deliberated" does
 **not** appear anywhere on that page. A printed page is quoted in meetings; it is
 the one artefact where an implied signature costs the most.
 
-101 checks (up from 77). `npm run test:all` → **EXIT=0**. Bundle 5784.9 KB.
+**A defect found by building the preview, and fixed.** The first version of this
+document read `sig.state` while `SIGNATURE_GATE.state()` returns `sig.id`, and
+`build()` did not return the signature record at all. Between them, a **signed
+assessment printed as unsigned** — the single worst error possible on the one
+artefact that gets filed. The suite had not caught it because every assertion
+looked at a draft. It now signs a patient, renders the document and asserts the
+signed branch directly, then restores the draft fixture.
+
+107 checks (up from 77). `npm run test:all` → **EXIT=0**. Bundle 5786.0 KB.
 Version audit 16/16 on v6.11.18.
 
 ## v6.11.17 — the donor report may not say more than the code does

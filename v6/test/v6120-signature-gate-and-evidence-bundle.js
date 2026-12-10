@@ -318,8 +318,14 @@ ok('an unsigned assessment never prints as though it were signed',
    draft assessment: the paper must say so in the signature line AND in the
    provenance line, because the provenance line is the one somebody quotes. */
 ok('this patient really is unsigned', gateState.id === 'draft', gateState.id);
+/* The gate reports a draft as `draft` with no signature record, so the line
+   reads "Unsigned — this assessment is a draft and is not deliberated." That is
+   more accurate than "no signature record is attached", which is the wording
+   this assertion used when build() dropped the signature entirely. Both are
+   accepted; what is not accepted is silence or an implied signature. */
 ok('the signature line on an unsigned assessment refuses to imply a signature',
-  /No signature record is attached/i.test(docText));
+  /Unsigned — this assessment is a draft/i.test(docText) || /No signature record is attached/i.test(docText),
+  docText.slice(0, 120));
 ok('the provenance line says it must not be treated as deliberated',
   /must not be treated as deliberated/i.test(docText));
 ok('nothing on the unsigned paper says "may be deliberated"',
@@ -335,6 +341,37 @@ ok('the button appears on the panel', /data-act="print-assessment-bundle"/.test(
 ok('the document is handed to the shared print path, not its own',
   /printDoc\(r\.title, r\.html\)/.test(require('node:fs').readFileSync(
     require('node:path').join(SRC, 'office_actions.js'), 'utf8')));
+
+/* The signed branch, exercised on purpose. The first version of this document
+   read `sig.state` while the gate returns `sig.id`, so a signed assessment
+   printed as unsigned — and the earlier test could not see it because it only
+   ever looked at a draft. Signing one here and re-reading closes that hole. */
+run(`(function(){
+  const f = (DB.db.formRecords || []).find(r => r.patientId === ${JSON.stringify(patientId)});
+  if (f) SIGNATURE_GATE.store(DB.db, AUTH.user, { recordId: f.id, patientId: f.patientId,
+    signature: { method: 'stylus', label: 'Handwritten with a stylus', points: 300,
+      capturedAt: '2026-12-13T09:15:00.000Z', capturedBy: AUTH.user.id } });
+})()`);
+const signedDoc = JSON.parse(run(`(function(){
+  const r = ASSESSMENT_BUNDLE.documentFor(AUTH.user, ${JSON.stringify(patientId)});
+  return JSON.stringify({ ok: r.ok, html: r.html || '' });
+})()`));
+const signedText = signedDoc.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+ok('a signed assessment prints as signed', /Signature on record/.test(signedText), signedText.slice(0, 100));
+/* The label comes from the ink record, so it reads "Handwritten with a stylus",
+   not the bare method id. Asserting the id was my mistake, not the code's. */
+ok('it names how the mark was made, in words',
+  /Signature on record — Handwritten with a stylus/.test(signedText), signedText.slice(0, 140));
+ok('it names the date the mark was captured', /recorded 2026-12-13/.test(signedText));
+ok('it still refuses to claim verification', /Not independently verified|not compared with any reference/.test(signedText));
+ok('the provenance line says it may be deliberated', /may be deliberated\./.test(signedText));
+ok('a signed page does not also say it must not be deliberated',
+  !/must not be treated as deliberated/i.test(signedText));
+
+/* Restore the draft state so the earlier assertions describe the fixture they
+   were written against rather than whatever this block left behind. */
+run(`SIGNATURE_GATE.reset(DB.db)`);
 
 /* =====================================================================
    Integration

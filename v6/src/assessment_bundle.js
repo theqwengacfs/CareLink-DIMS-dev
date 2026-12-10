@@ -199,10 +199,18 @@ const ASSESSMENT_BUNDLE = (() => {
     const indexHash = hashOf(sections.map(s => s.id + ':' + s.items.map(i => i.id + i.metaHash).join(',')).join(';'));
     const counts = sections.reduce((a, s) => { a.total += s.items.length; if (s.state === 'present') a.present++; if (s.state === 'absent') a.absent++; if (s.state === 'unreadable') a.unreadable++; return a; }, { total: 0, present: 0, absent: 0, unreadable: 0 });
 
+    /* The signature record travels with the bundle. Without it the printable
+       document could only say "no signature record", and would say it even for
+       an assessment that has one — which is the worst possible error on the one
+       artefact that gets filed. */
+    const gateOn = (typeof SIGNATURE_GATE !== 'undefined' && SIGNATURE_GATE.state);
+    const sigState = gateOn ? SIGNATURE_GATE.state(db, (forms[0] || {}).id || '') : null;
+
     return {
       ok: true, patientId: p.id, patientName: p.name, patientCode: p.code,
       builtAt: new Date().toISOString(), builtBy: user.id,
       sections, counts, indexHash, custody: custody(),
+      signature: sigState,
       deliberable: (typeof SIGNATURE_GATE !== 'undefined' && SIGNATURE_GATE.deliberable)
         ? SIGNATURE_GATE.deliberable(db, (forms[0] || {}).id || '').ok : null
     };
@@ -279,11 +287,19 @@ const ASSESSMENT_BUNDLE = (() => {
     const b = build(user, patientId);
     if (!b.ok) return { ok: false, title: 'Assessment evidence bundle', html: '', msg: b.msg };
 
+    /* SIGNATURE_GATE.state() returns { id, label, deliberable, signature, ... }.
+       Reading `.state` instead of `.id` silently matched nothing and printed
+       "Unsigned" for a signed assessment — the one error on this page that must
+       never happen. The branch is now exercised directly by the suite rather
+       than inferred from whichever state a fixture happened to be in. */
     const sig = b.signature || null;
+    const sigId = sig ? (sig.id || sig.state || '') : '';
+    const sigRec = (sig && sig.signature) || null;
+    const methodLabel = sigRec ? (sigRec.methodLabel || sigRec.method || 'mark') : 'mark';
     const signedLine = sig
-      ? (sig.state === 'signed'
-        ? `Signature on record — ${esc(sig.methodLabel || sig.method)}. Not independently verified, and not compared with any reference.`
-        : sig.state === 'unsignable'
+      ? (sigId === 'signed'
+        ? `Signature on record — ${esc(methodLabel)}, recorded ${esc(String((sigRec && sigRec.capturedAt) || '').slice(0, 10) || 'undated')}. Not independently verified, and not compared with any reference.`
+        : sigId === 'unsignable'
           ? 'No assessment record exists for this patient, so there is nothing to sign.'
           : 'Unsigned — this assessment is a draft and is not deliberated.')
       : 'No signature record is attached to this assessment.';
