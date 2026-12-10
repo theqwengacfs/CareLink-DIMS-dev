@@ -1,11 +1,12 @@
 /* ============================================================
-   files.js - Legacy document-file client.
+   files.js - Legacy document-file client, intentionally paused.
 
-   The hosted API does not implement these file routes. The legacy standalone
-   server implements them without document-level authorization or malware
-   scanning; a session alone is not proof of appropriate access. Do not treat
-   these routes as secure sharing or as an approved clinical document vault.
-   Existing files and document metadata are not migrated or deleted here.
+   The hosted API does not implement file storage. The retained standalone
+   server routes lack document-level authorization and malware scanning, so a
+   session alone is not proof of appropriate access. The browser must not send
+   more sensitive bytes to either path or offer file download as though it were
+   authorized. Existing files and metadata are preserved for an approved,
+   authorized review and migration; they are not deleted or claimed secure.
    ============================================================ */
 
 const RETENTION = [
@@ -34,13 +35,11 @@ function bytesToBase64(bytes){
 }
 
 const FILEVAULT = {
-  available(){
-    const hosted=/^https?:/.test(location.protocol||'');
-    const session=typeof SYNC!=='undefined' && SYNC.sessionToken &&
-      !(SYNC.unopenedLoginPending && SYNC.unopenedLoginPending());
-    return hosted && !!session && typeof AUTH!=='undefined' && !!AUTH.user;
-  },
-  unavailableMessage:'A live server session is required. Secure document sharing and malware scanning are not configured.',
+  /* The legacy endpoint cannot prove an individual file's audience or scan its
+     contents. Keep its implementation for preservation/migration analysis, but
+     make every browser-facing call fail closed until the Item 3 service exists. */
+  available(){ return false; },
+  unavailableMessage:'Document transfer is paused. The hosted service has no approved file store, and the legacy file service does not enforce document-level permissions or malware scanning. Existing references are preserved for authorized review; use an approved secure procedure for sensitive documents.',
   sameSession(user,token){ return Boolean(this.available() && AUTH.user===user && SYNC.sessionToken===token); },
 
   headers(token){

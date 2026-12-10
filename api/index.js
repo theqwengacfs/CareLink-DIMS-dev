@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.19' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.22' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -2707,6 +2707,12 @@ function roleCatalogueRefusal(state, sess, collection) {
 }
 
 function collectionWriteRefusal(state, sess, collection, patch = null) {
+  /* The hosted service deliberately has no document-byte store, document-level
+     authorisation, malware scanning, provenance workflow or correction trail.
+     Preserve legacy document rows for scoped review, but do not let a generic
+     state patch forge, alter or delete metadata that could be read as evidence
+     of an uploaded file, consent, retention or publication decision. */
+  if (collection === 'documents') return 'document_workflow_paused';
   if (SERVER_STATE_ONLY.has(collection)) return 'server_state_not_client_owned';
   const catalogueRefusal = roleCatalogueRefusal(state, sess, collection);
   if (catalogueRefusal) return catalogueRefusal;
@@ -4657,6 +4663,17 @@ async function handleRequest(req, res) {
   }
   if ((route === '' || route === 'index') && method === 'GET') route = 'health';
 
+  /* `v6/server.py` still exposes a legacy standalone file store. This hosted
+     service does not, and must never make a generic 404 look like a transient
+     upload/download failure that invites a retry with sensitive bytes. There is
+     no document-level authorisation, scanning, receipt/recovery or sharing
+     model here, so preserve existing metadata but fail closed for every hosted
+     file route until a server-owned document workflow is approved. */
+  if (route === 'files' || route.startsWith('files/')) {
+    return sendJson(res, 503, { ok:false, code:'document_storage_unavailable',
+      error:'Document transfer is unavailable pending an approved secure document-storage and authorisation service.' });
+  }
+
   if (!TRIAL_MODE && (process.env.CARELINK_TRIAL_MODE || process.env.CARELINK_TRIAL_HOST || process.env.CARELINK_TRIAL_SETUP_SECRET ||
       process.env.CARELINK_TRIAL_KV_REST_API_URL || process.env.CARELINK_TRIAL_KV_REST_API_TOKEN)) {
     return sendJson(res, 503, {ok:false,code:'trial_mode_invalid',error:'Incomplete or invalid isolated-trial configuration. No data was accessed.'});
@@ -4848,7 +4865,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.19',
+      version: '6.11.22',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -4933,7 +4950,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.19' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.22' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -6988,7 +7005,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.19' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.22' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker

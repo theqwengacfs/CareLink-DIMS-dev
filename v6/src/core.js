@@ -1229,13 +1229,15 @@ const GOV = {
     if(!c.purposes.care && !any) c.status='withdrawn';
     AUDIT.append({actor:user.id,action:'consent.withdrawn',entity:'patient',entityId:p.id,
       detail:`${titleCase(purpose)} consent withdrawn: ${reason}`});
-    /* Anything published or awaiting publication on that purpose is pulled. */
+    /* Do not claim a legacy document was withdrawn from a host or a public
+       channel. This client has no secure document store, document-level access
+       control or authorised publication workflow; changing a local metadata
+       flag would neither remove a file nor prove a takedown. The consent record
+       still blocks a future client-side publication attempt, while existing
+       document references are preserved for the approved review process. */
     if(purpose==='storytelling'||purpose==='photography'){
-      DB.db.documents.filter(d=>d.patientId===p.id && d.publication==='approved').forEach(d=>{
-        d.publication='withdrawn'; d.publicationWithdrawnAt=todayISO(); d.publicationWithdrawnReason=reason;
-        AUDIT.append({actor:user.id,action:'media.withdrawn',entity:'document',entityId:d.id,
-          detail:'Publication withdrawn because consent was withdrawn'});
-      });
+      AUDIT.append({actor:user.id,action:'media.withdrawal_review_required',entity:'patient',entityId:p.id,
+        detail:'Consent changed; existing document publication references were not altered and require authorised review.'});
     }
     return c;
   },

@@ -150,8 +150,14 @@ check('a field role is scoped to the areas it serves, not to the whole register'
   `${caregiver.inProgramme} patients in ${caregiver.scope.areas} areas`);
 check('a field role is not shown the ministry figures at all',
   caregiver.savedInChrist === null && caregiver.faithRestricted === true);
-check('a field role is still told how many records are blank, which it can act on',
-  caregiver.faithNotRecorded > 0, String(caregiver.faithNotRecorded));
+/* Superseded by v6127. This check used to require the exact blank count, on the
+   reasoning that it was the audit figure a field role could act on. It is not
+   publishable beside the programme total: the two together recover the
+   restricted count by subtraction. The field role is now told the field is
+   sparse or complete, by band, and never the number. */
+check('a field role is told the blank field is sparse or complete, by band, not by number',
+  caregiver.faithNotRecorded === null && typeof caregiver.faithBand === 'string',
+  `band=${caregiver.faithBand} exact=${caregiver.faithNotRecorded}`);
 /* The only names in the payload are ministry-area names; no patient record is
    carried, so the page can be printed for a planning meeting without exposing
    anybody. */

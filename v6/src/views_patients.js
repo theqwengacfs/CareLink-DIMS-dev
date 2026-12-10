@@ -260,7 +260,6 @@ function caregiverHome(user,st){
       ${actionCard('patient.assess.create','New patient assessment','Start from the paper form','clipboard','new-assessment')}
       ${actionCard('visit.create','Record home visit','Visit findings & weight','activity','record-visit')}
       ${actionCard('hosp.request.create','Hospital request','Referral, transport & escort','hospital','new-request')}
-      ${actionCard('media.upload','Upload documents','Forms, CCC card, photographs','upload','upload-doc')}
       ${actionCard('pdca.create','PDCA cycle','Plan-Do-Check-Act','repeat','new-pdca')}
       ${actionCard('patient.discharge.recommend','Recommend discharge','With documented evidence','check','discharge-review')}
     </div>`, {sub:'Every action is recorded against your ministry area and is auditable.'}),
@@ -948,7 +947,6 @@ function patientClinical(user,p){
         ${RBAC.has(user,'visit.create')?`<button class="btn btn-ghost btn-block" data-act="record-visit" data-patient="${p.id}">${ic('activity',15)} Record clinical visit</button>`:''}
         ${RBAC.has(user,'pdca.create')?`<button class="btn btn-ghost btn-block" data-act="new-pdca" data-patient="${p.id}">${ic('repeat',15)} New PDCA cycle</button>`:''}
         ${RBAC.has(user,'hosp.request.create')?`<button class="btn btn-ghost btn-block" data-act="new-request" data-patient="${p.id}">${ic('hospital',15)} Hospital request</button>`:''}
-        ${RBAC.has(user,'media.upload')?`<button class="btn btn-ghost btn-block" data-act="upload-doc" data-patient="${p.id}">${ic('upload',15)} Upload document</button>`:''}
         ${!(RBAC.has(user,'visit.create')||RBAC.has(user,'pdca.create')||RBAC.has(user,'hosp.request.create'))?emptyState('Read-only clinical view','Your role may review clinical information but not modify it.','eye'):''}
       </div>`)}
     </div>`
@@ -1040,8 +1038,7 @@ function patientDocuments(user,p){
     {label:'File',render:d=>d.fileStored?badge('Legacy reference','b-warn'):badge('No file recorded','b-warn')},
     {label:'',cls:'act',render:d=>d.restricted?badge('Restricted','b-dark'):`<button class="btn btn-xs btn-ghost" data-act="view-doc" data-id="${d.id}">View</button>`}
   ], docs, {empty:emptyState('No documents','Upload the signed form, CCC card or supporting evidence.','upload')}),
-    {foot:`<span>${ic('shield',13)} Document access is classified. A clinical record is not automatically a media asset.</span>`,
-     actions:RBAC.has(user,'media.upload')?`<button class="btn btn-xs btn-primary" data-act="upload-doc" data-patient="${p.id}">${ic('upload',12)} Upload</button>`:''});
+    {foot:`<span>${ic('shield',13)} Document references are preserved for scoped review. Transfer, publication and secure sharing are paused until a document-level storage and authorization service is approved.</span>`});
 }
 function patientTimeline(user,p){
   const ev = AUDIT.verify().unavailable?[]:DB.db.audit.filter(a=>a.entityId===p.id||a.detail?.includes(p.code)).slice(-12).reverse();
