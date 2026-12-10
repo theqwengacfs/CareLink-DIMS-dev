@@ -96,19 +96,18 @@ clinic-card copy is attached"* for patients whose card was in the register.
 Now joins every naming field and is checked across 40+ patients: **60 of 60**
 card-holding patients show their card. Suite 74 → 77 checks.
 
-### B3. W14 does not produce a PDF — **partially open**
+### B3. W14 printable document — **FIXED** (v6.11.18)
 
-The evidence bundle references the captured form record and reports whether the
-ink is present. It does **not** render a printable document: `assessment_bundle.js`
-contains no print control. The original prompt asks for the signed physical form
-"as a clean PDF". The form module can already print a printable document
-(`forms.js:975`, "Print or save as PDF"), but the bundle does not expose that
-path over its own six-section view.
-
-**State:** honest but short of the prompt. The bundle says the form is present
-and links to the record; it does not hand you one page you can print and file.
-**Who closes it:** me, in a later batch. Small, and I would rather name it than
-let the bundle's "Signed paper form" row imply it.
+The bundle referenced the signed form and reported whether the ink was present,
+but produced no printable document while prompt 16 asks for the signed physical
+form "as a clean PDF". `ASSESSMENT_BUNDLE.documentFor()` now renders one: every
+section with its state and the reason when empty, every referenced item with its
+hash, the signature line taken from the gate, and the custody limits printed on
+the paper. It carries no navigation, buttons or cards and prints through the
+shared `printDoc`/`PRINT_CONTROL` path, so there is one print mechanism rather
+than two. An unsigned assessment prints "must not be treated as deliberated" and
+the suite asserts the phrase "may be deliberated" does not appear on that page.
+101 checks.
 
 ### B4. W9's medicine set is bounded by what exists — **by design, still bounded**
 

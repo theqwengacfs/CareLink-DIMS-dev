@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.16 |
+| Application | CareLink DIMS v6.11.18 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-11 |
+| Build date | 2026-12-13 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,48 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.18 — batch 8: the paper a deliberation can actually file
+
+Batch 6 shipped W14 as an index and I recorded the shortfall at the time: the
+bundle referenced the signed form and reported whether the ink was present, but
+produced **no printable document**, while prompt 16 asks for the signed physical
+form "as a clean PDF". That gap is now closed.
+
+`ASSESSMENT_BUNDLE.documentFor(user, patientId)` renders a document rather than a
+screen:
+
+- patient name and code, build time and index hash at the head;
+- every section with its state and **the reason when it is empty**;
+- every referenced item with its reference, recording date, author and metadata
+  hash — the same evidence the panel shows, on paper;
+- the custody limits printed on the page: what this installation can do, and
+  what it cannot;
+- the signature line **taken from the gate**, not guessed — signed, draft or
+  unsignable, with the method copied from the ink record;
+- a closing statement that the page is an index, is **not** a copy of the signed
+  paper form, is **not** a backup, and that the hash proves nothing about the
+  files themselves.
+
+It carries no navigation, no action buttons and no workspace cards. A filing page
+with a toolbar on it is a screen, not a document, and the suite asserts the
+absence of all three.
+
+**One print mechanism, not two.** The document is handed to `printDoc`, which
+mounts it into the body-level `printRoot` that `PRINT_CONTROL` requires and opens
+the platform print dialog. So page size, orientation and the print centre behave
+exactly as they do for a form or a report — and there is no second printing path
+that could drift from the first.
+
+The unsigned case is asserted directly rather than inferred. For a draft
+assessment the signature line reads *"No signature record is attached to this
+assessment"* and the provenance line reads *"must not be treated as
+deliberated"* — and the suite checks that the phrase "may be deliberated" does
+**not** appear anywhere on that page. A printed page is quoted in meetings; it is
+the one artefact where an implied signature costs the most.
+
+101 checks (up from 77). `npm run test:all` → **EXIT=0**. Bundle 5784.9 KB.
+Version audit 16/16 on v6.11.18.
 
 ## v6.11.17 — the donor report may not say more than the code does
 

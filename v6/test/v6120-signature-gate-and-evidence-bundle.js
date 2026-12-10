@@ -256,6 +256,87 @@ const scanClaim = (() => {
 ok('the panel never positively claims malware scanning has happened', scanClaim.length === 0, JSON.stringify(scanClaim));
 
 /* =====================================================================
+   The printable document (B3)
+   ===================================================================== */
+console.log('\nThe printable document says what it is, on the paper\n');
+
+run(`AUTH.logout(); AUTH.login('mcm.kisumu','LOMAMO2026');`);
+const doc = JSON.parse(run(`(function(){
+  const r = ASSESSMENT_BUNDLE.documentFor(AUTH.user, ${JSON.stringify(patientId)});
+  return JSON.stringify({ ok: r.ok, title: r.title, html: r.html || '', msg: r.msg || '' });
+})()`));
+
+ok('a printable document is produced for a patient in scope', doc.ok === true, doc.msg);
+ok('the document has a title naming the patient', /Assessment evidence bundle/.test(doc.title), doc.title);
+ok('the document renders real markup, not a placeholder', doc.html.length > 1000, String(doc.html.length));
+
+/* The prompt asks for the signed form as a clean document. "Clean" means it
+   carries no workspace furniture: no navigation, no action buttons, no tabs. */
+ok('the document carries no action buttons', !/data-act=/.test(doc.html));
+ok('the document carries no tabs or navigation', !/class="tabs"|data-nav|nav-/.test(doc.html));
+ok('the document carries no kpi cards from the workspace view', !/class="kpi"/.test(doc.html));
+ok('the document is wrapped in a printable document shell', /class="doc"/.test(doc.html));
+
+/* Every section and every reference must appear — a filing page that silently
+   drops a section is worse than no page. */
+const sectionCount = run(`ASSESSMENT_BUNDLE.build(AUTH.user, ${JSON.stringify(patientId)}).sections.length`);
+ok('every section appears on the paper',
+  (doc.html.match(/<tr>/g) || []).length >= sectionCount, `${(doc.html.match(/<tr>/g)||[]).length} rows vs ${sectionCount} sections`);
+ok('the absent sections print their reason, not a blank',
+  /Absent/.test(doc.html) && !/<td>\s*<\/td>/.test(doc.html));
+
+/* Honesty on the page — read as text, because the wording is emphasised with
+   markup and a <b> in the middle of a sentence is not a different sentence. */
+const docText = doc.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+ok('the document states it is not a copy of the signed form',
+  /not a copy of the signed paper form/i.test(docText), docText.slice(0, 80));
+ok('the document states it is not a backup', /not a backup/i.test(docText));
+ok('the document states the hash proves nothing about the files',
+  /proves nothing about the files/i.test(docText));
+ok('the document states object storage and scanning are absent',
+  /not configured on this installation/i.test(docText));
+ok('the document states whether the assessment may be deliberated',
+  /may be deliberated|must not be treated as deliberated/.test(docText));
+ok('the document does not claim verification',
+  !/verified signature|digitally signed|authenticated signature/i.test(docText));
+
+/* The signature line must match the gate, not a guess. */
+const gateState = JSON.parse(run(`JSON.stringify(SIGNATURE_GATE.state(DB.db, ${JSON.stringify(formId)}))`));
+ok('the printed signature line agrees with the gate',
+  gateState.deliberable === true
+    ? /Signature on record/.test(doc.html)
+    : /Unsigned|No signature record/.test(doc.html), gateState.id);
+/* When nothing is signed the paper must say either that it is a draft or that
+   no signature record exists — never nothing at all. */
+ok('an unsigned assessment never prints as though it were signed',
+  gateState.deliberable === true
+    ? /Signature on record/.test(docText)
+    : (/draft and is not deliberated/i.test(docText) || /No signature record is attached/i.test(docText)),
+  `state ${gateState.id}`);
+
+/* The unsigned case, asserted directly rather than inferred. This patient has a
+   draft assessment: the paper must say so in the signature line AND in the
+   provenance line, because the provenance line is the one somebody quotes. */
+ok('this patient really is unsigned', gateState.id === 'draft', gateState.id);
+ok('the signature line on an unsigned assessment refuses to imply a signature',
+  /No signature record is attached/i.test(docText));
+ok('the provenance line says it must not be treated as deliberated',
+  /must not be treated as deliberated/i.test(docText));
+ok('nothing on the unsigned paper says "may be deliberated"',
+  !/may be deliberated\./i.test(docText));
+
+/* It must use the one print mechanism, not a second one. */
+ok('the print control exists and is wired', (() => {
+  const src = require('node:fs').readFileSync(require('node:path').join(SRC, 'office_actions.js'), 'utf8');
+  return /'print-assessment-bundle':/.test(src);
+})());
+ok('the button appears on the panel', /data-act="print-assessment-bundle"/.test(
+  run(`ASSESSMENT_BUNDLE.panel(AUTH.user, ${JSON.stringify(patientId)})`)));
+ok('the document is handed to the shared print path, not its own',
+  /printDoc\(r\.title, r\.html\)/.test(require('node:fs').readFileSync(
+    require('node:path').join(SRC, 'office_actions.js'), 'utf8')));
+
+/* =====================================================================
    Integration
    ===================================================================== */
 console.log('\nIntegration — the tab, the gate and the bundle agree\n');

@@ -250,11 +250,104 @@ const ASSESSMENT_BUNDLE = (() => {
         </div>
         <p class="xs muted" style="margin-top:6px">The second column is not a disclaimer added for caution. Private object storage and malware scanning are not configured on this installation, so a bundle that claimed to provide them would be describing a different system.</p>`;
 
+    const printable = b.sections.some(s => s.state === 'present');
     return card(`Assessment evidence bundle — ${esc(b.patientName)} (${esc(b.patientCode)})`, body, {
       sub: 'The evidence a deliberation needs, gathered by reference — not a copy, and not a backup',
       actions: `<span class="xs muted mono">built ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>`
+        + (printable ? ` <button class="btn btn-sm btn-ghost" data-act="print-assessment-bundle" data-id="${esc(patientId)}">${ic('download', 14)} Print the signed form and index</button>` : '')
     });
   }
 
-  return { SECTIONS, custody, build, panel, hashOf };
+  /* --- the printable document -------------------------------------------
+     Prompt 16 asks for the signed physical form as a clean PDF, viewable with
+     the rest of the evidence. The panel above is a workspace view: it carries
+     navigation, buttons and the console around it. A deliberation filing needs
+     one page, on paper, with nothing on it that is not evidence.
+
+     So this renders a document, not a screen. It is handed to the existing
+     `printDoc` path, which mounts it into the body-level print root that
+     PRINT_CONTROL requires and opens the platform print dialog — the same path
+     every other printable record in this application uses, so page size,
+     orientation and the print centre behave identically.
+
+     Two things it will not do:
+       - it will not print a form that is not signed as though it were signed;
+       - it will not imply that the paper it produces is the original. The
+         signature record evidences that a paper form was signed. This page is
+         an index and a reproduction of the register, and says so at the foot. */
+  function documentFor(user, patientId) {
+    const b = build(user, patientId);
+    if (!b.ok) return { ok: false, title: 'Assessment evidence bundle', html: '', msg: b.msg };
+
+    const sig = b.signature || null;
+    const signedLine = sig
+      ? (sig.state === 'signed'
+        ? `Signature on record — ${esc(sig.methodLabel || sig.method)}. Not independently verified, and not compared with any reference.`
+        : sig.state === 'unsignable'
+          ? 'No assessment record exists for this patient, so there is nothing to sign.'
+          : 'Unsigned — this assessment is a draft and is not deliberated.')
+      : 'No signature record is attached to this assessment.';
+
+    const rows = b.sections.map(s => {
+      const state = s.state === 'present' ? `${s.items.length} referenced`
+        : s.state === 'unreadable' ? 'Unreadable with this authority' : 'Absent';
+      return `<tr>
+        <td><b>${esc(s.label)}</b></td>
+        <td>${esc(state)}</td>
+        <td>${esc(s.reason || '—')}</td>
+      </tr>`;
+    }).join('');
+
+    const items = b.sections.flatMap(s => s.items.map(i => ({ ...i, section: s.label })));
+    const itemRows = items.length ? `<h4>2. Every referenced item</h4>
+      <table><thead><tr><th>Section</th><th>Item</th><th>Reference</th><th>Recorded</th><th>By</th><th>Metadata hash</th></tr></thead><tbody>
+        ${items.map(i => `<tr>
+          <td>${esc(i.section)}</td>
+          <td>${esc(i.label)}</td>
+          <td class="tnum">${esc(i.ref)}</td>
+          <td>${i.at ? esc(fmtDate(i.at)) : '—'}</td>
+          <td>${i.by ? esc(String(userName(i.by)).replace(/^Demo - /, '')) : '—'}</td>
+          <td class="tnum">${esc(i.metaHash)}</td>
+        </tr>`).join('')}
+      </tbody></table>` : '<h4>2. Every referenced item</h4><p>No item is referenced by this bundle.</p>';
+
+    const c = b.custody;
+    const html = `<div class="doc">
+      <div class="doc-head">
+        <div><div class="doc-kicker">LOMAMO CARELINK · C-DIMS</div>
+          <div class="doc-title">Assessment evidence bundle</div>
+          <div class="doc-sub">${esc(b.patientName)} · ${esc(b.patientCode)}</div></div>
+        <div class="doc-meta">
+          <span><b>Built</b> ${esc(String(b.builtAt).slice(0, 16).replace('T', ' '))}</span>
+          <span><b>Index hash</b> ${esc(b.indexHash)}</span>
+        </div>
+      </div>
+
+      <div class="doc-note"><b>Signature.</b> ${signedLine}</div>
+
+      <h4>1. Sections</h4>
+      <table><thead><tr><th>Section</th><th>State</th><th>Why, when not present</th></tr></thead><tbody>${rows}</tbody></table>
+
+      ${itemRows}
+
+      <h4>3. What this installation can and cannot do with this evidence</h4>
+      <p>It can: ${c.available.map(esc).join('; ')}.</p>
+      <p>It cannot: ${c.notAvailable.map(esc).join('; ')}.</p>
+
+      <div class="doc-note"><b>What this page is.</b> It is an index of records held against this patient,
+      and a reproduction of the signature record. It is <b>not</b> a copy of the signed paper form, not a
+      backup, and not evidence that any file listed will still exist tomorrow. The index hash detects that
+      this listing changed; it proves nothing about the files themselves. Private object storage and malware
+      scanning are not configured on this installation.</div>
+
+      <div class="doc-note"><b>Provenance.</b> Produced from the LOMAMO C-DIMS register by
+      ${esc(userName(user && user.id) || 'an authorised account')} on ${esc(fmtDate(new Date()))}.
+      ${b.deliberable === true ? 'The assessment carries a signature record and may be deliberated.'
+        : 'The assessment does not carry a signature record and must not be treated as deliberated.'}</div>
+    </div>`;
+
+    return { ok: true, title: `Assessment evidence bundle — ${b.patientName}`, html, bundle: b };
+  }
+
+  return { SECTIONS, custody, build, panel, documentFor, hashOf };
 })();
