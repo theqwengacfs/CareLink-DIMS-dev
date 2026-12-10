@@ -5,7 +5,7 @@
    environment, no separate test build and no second live link. These checks
    exist so that stays true by enforcement rather than by intention.
 
-   Three things are asserted:
+   Four things are asserted:
 
      1. No per-branch or preview deployment is configured, so no parallel live
         link is produced for a branch.
@@ -14,6 +14,9 @@
      3. The outstanding work is captured inside the system, in the development
         console, where the releases already are — rather than in a document
         beside it.
+     4. The prompts the system was built from are captured there too, marked for
+        whether the text is the user's own words or an index of a longer
+        message.
 
    ===================================================================== */
 const fs = require('node:fs');
@@ -114,5 +117,28 @@ const caregiver = JSON.parse(run(`(function(){
   return JSON.stringify({ can });
 })()`));
 ok('a caregiver cannot open the development console', caregiver.can === false);
+
+console.log('\nThe instructions are captured in the system, not only in a file beside it\n');
+
+ok('the console declares a prompt record', /const PROMPT_RECORD = \[/.test(src));
+ok('the prompt record has its own tab', /\['prompts',/.test(src));
+
+const prompts = JSON.parse(run(`JSON.stringify(PROMPT_RECORD.map(p => ({date:p.date,kind:p.kind,asked:p.asked,outcome:p.outcome})))`));
+ok('prompts are recorded', prompts.length >= 6, String(prompts.length));
+ok('the one-system instruction is recorded in the user\'s own words',
+  prompts.some(p => /strip it of all separate versions/.test(p.asked)));
+ok('that instruction is marked verbatim', prompts.some(p => /one unified development system/i.test(p.asked) && p.kind === 'verbatim'));
+ok('summarised prompts are marked as indexes, not passed off as quotes',
+  prompts.some(p => p.kind === 'indexed'));
+ok('every prompt states what actually happened', prompts.every(p => typeof p.outcome === 'string' && p.outcome.length > 10));
+ok('a request that was not built says so rather than claiming success',
+  prompts.some(p => /withdrawn|remain open|unclosable/i.test(p.outcome)));
+
+const promptPage = run(`DEV_CONSOLE.render(AUTH.user,{tab:'prompts'})`).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+ok('the prompt page renders', promptPage.length > 3000);
+ok('the prompt page carries the one-system instruction verbatim', /strip it of all separate versions/.test(promptPage));
+ok('the prompt page refuses to equate recording with obeying',
+  /not evidence that it was obeyed/i.test(promptPage));
+ok('a caregiver cannot open the prompt record either', caregiver.can === false);
 
 console.log(`\n${passed} checks passed\n`);

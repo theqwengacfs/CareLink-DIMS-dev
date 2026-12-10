@@ -56,12 +56,21 @@ The tab counts the open questions in its own label, and the page says plainly
 that a green suite is not acceptance. It sits behind `dev.console`, so it is a
 development surface — a caregiver opening it gets a refusal.
 
+**4. The prompts were outside it too.** The instruction that produces a change
+belongs beside the change, or it cannot be judged later. A second tab, **Prompt
+Record**, holds the instructions this system was built from. Each row is marked
+for basis — `verbatim` where the text is what was asked, `indexed` where the
+original message was long and `docs/audit/` holds the full text — and each states
+what actually happened to it. That includes the request that was withdrawn as a
+duplicate of a parallel branch's work, and the items still open. The page says
+outright that recording an instruction is not evidence of obeying it.
+
 **What is deliberately unchanged.** `main` still deploys to production on every
 push; that is the one link. The Android project, the release ledger, the version
 audit and the bundle are untouched. No new environment, no staging target, no
 second URL.
 
-27 checks in `v6128-one-system-and-open-work.js`. `npm run test:all` → **EXIT=0**.
+39 checks in `v6129-one-system-and-open-work.js`. `npm run test:all` → **EXIT=0**.
 Bundle 5793.7 KB. Version audit 16/16 on v6.11.22.
 
 ## v6.11.21 — a restricted figure may not be one subtraction away
