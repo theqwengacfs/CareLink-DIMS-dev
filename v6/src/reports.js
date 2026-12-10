@@ -403,7 +403,13 @@ const REPORTS = {
         st.patients=ps.length; st.active=ps.filter(p=>['active','extension'].includes(p.status)).length;
         st.discharged=ps.filter(p=>p.status==='discharged').length;
         st.requests=DB.db.requests.filter(r=>r.countyId===c.id).length;
+        /* The spend figure is restricted to finance.view. It used to be
+           computed for everyone and merely not printed, so the number was in
+           the returned object for any reader who could open the report: the
+           check sat in the interface, not in the data layer. It is now only
+           ever computed for a reader who may read it. */
         if(RBAC.has(user,'finance.view')){ st.spend = DB.db.transactions.filter(t=>t.countyId===c.id&&['paid','reconciled'].includes(t.status)).reduce((n,t)=>n+t.amount,0); }
+        else { st.spend = null; st.spendReadable = false; }
         st.budget = DB.db.budgets.filter(b=>b.countyId===c.id).reduce((n,b)=>n+b.amount,0);
       }catch(e){}
       return st;

@@ -42,6 +42,7 @@ const weekly = () => run(`(()=>{const w=REPORTS.weeklyIndicators(AUTH.user,{});
 const textOf = (h) => String(h).replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'")
   .replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
 const doc = () => textOf(run(`buildReportDocInner('weekly_indicators',{},AUTH.user)`));
+const docTextExec = () => textOf(run(`buildReportDocInner('executive',{},AUTH.user)`));
 const docHtml = () => String(run(`buildReportDocInner('weekly_indicators',{},AUTH.user)`));
 const BANDS = ['None', 'Fewer than 5', '5 to 9', '10 or more'];
 /* Read the cell itself rather than grepping for a digit: the top bands contain
@@ -127,4 +128,39 @@ ok('the band widens as the count grows',
   JSON.stringify(bands));
 ok('the top band covers every count of ten or more, so it cannot be inverted', bands[6] === '10 or more');
 
-console.log(`\nv6127: ${passed} checks passed`);
+/* ============================================================================
+   The same question, asked of the executive report: when the page says
+   "restricted", is the number merely unprinted, or is it not computed at all?
+
+   County spend is gated on finance.view. The gate used to sit in the
+   interface — the figure was summed for every reader who opened the report and
+   simply not printed for those without the capability. A restricted figure that
+   is present in the returned object is not restricted; it is hidden, which is a
+   different and weaker claim than the codebase makes for itself.
+   ============================================================================ */
+console.log('\nThe executive report does not compute a figure it calls restricted');
+const ACTIVE = 'program.assistant';   /* opens the report, holds no finance.view */
+const FINANCE = 'director';           /* opens the report, holds finance.view */
+
+as(ACTIVE);
+ok(`${ACTIVE} cannot read finance`, !run(`RBAC.has(AUTH.user,'finance.view')`));
+const noFin = run(`REPORTS.executive(AUTH.user).counties.map(c=>({id:c.county.id,spend:c.spend}))`);
+ok('the withheld figure is not merely unprinted: it is absent from the returned object',
+  noFin.every(c => c.spend === null), JSON.stringify(noFin));
+ok('no county spend total is recoverable from the payload',
+  !JSON.stringify(noFin).match(/[1-9]\d{3,}/), JSON.stringify(noFin));
+const noFinDoc = docTextExec();
+ok('the printed executive report still states that spend is restricted',
+  /restricted/.test(noFinDoc));
+ok('the printed executive report does not carry the spend figure',
+  !/56,903|9,918/.test(noFinDoc));
+
+as(FINANCE);
+ok(`${FINANCE} can read finance`, run(`RBAC.has(AUTH.user,'finance.view')`));
+const withFin = run(`REPORTS.executive(AUTH.user).counties.map(c=>({id:c.county.id,spend:c.spend}))`);
+ok('a finance reader still receives the spend figure for every county',
+  withFin.length > 0 && withFin.every(c => typeof c.spend === 'number'), JSON.stringify(withFin));
+ok('the finance reader is not shown the restricted placeholder',
+  !/restricted/.test(docTextExec()));
+
+console.log(`\nv6127 total: ${passed} checks passed`);
