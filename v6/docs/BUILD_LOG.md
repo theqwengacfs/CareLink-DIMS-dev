@@ -38,6 +38,12 @@ before it was committed, reverted, and replaced with a per-branch map that leave
 `main` deploying. The suite now asserts the production target is **not** disabled,
 because that failure mode is silent and total.
 
+`main` is now pinned `true` explicitly rather than left to the wildcard. A
+wildcard is not proof: the config that governs a deployment comes from the
+commit being deployed, so an unqualified `"*": false` would have stopped the
+production deploy the moment this merged. The suite asserts `main === true`, not
+merely `main !== false`, and asserts every other entry is `false`.
+
 **2. A second rendering of the application, in the repository.** `.preview/` held
 seven standalone HTML files — six per-batch "preview" pages and an `index.html`
 that was a full copy of the application pinned at v6.11.4. A second rendering of

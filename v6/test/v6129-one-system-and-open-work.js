@@ -47,9 +47,15 @@ ok('the branch that used to deploy separately is still denied',
   vercel.git.deploymentEnabled['arena/64bdf6d9-carelink-dims-dev'] === false);
 ok('this working branch is denied a separate link',
   vercel.git.deploymentEnabled['arena/0087b7a0-carelink-dims-dev'] === false);
-ok('the production target is not disabled',
-  vercel.git.deploymentEnabled['main'] !== false,
-  'main must still deploy, or the one link dies');
+ok('the production branch is explicitly enabled, not left to the wildcard',
+  vercel.git.deploymentEnabled['main'] === true,
+  'a wildcard alone is not proof: main must be pinned true or the one link dies on merge');
+ok('the deny-all entry is still present, so no new branch link appears',
+  vercel.git.deploymentEnabled['*'] === false);
+ok('the block that denies previews does not deny production as a side effect',
+  Object.entries(vercel.git.deploymentEnabled).every(([branch, allowed]) =>
+    branch === 'main' ? allowed === true : allowed === false),
+  JSON.stringify(vercel.git.deploymentEnabled));
 ok('the rewrites and headers survive the git block',
   Array.isArray(vercel.rewrites) && Array.isArray(vercel.headers));
 
@@ -140,5 +146,17 @@ ok('the prompt page carries the one-system instruction verbatim', /strip it of a
 ok('the prompt page refuses to equate recording with obeying',
   /not evidence that it was obeyed/i.test(promptPage));
 ok('a caregiver cannot open the prompt record either', caregiver.can === false);
+
+console.log('\nProduction is reachable through exactly one address\n');
+
+ok('index.html names one canonical production host', (() => {
+  const html = read('index.html');
+  const hosts = [...html.matchAll(/https:\/\/([a-z0-9.-]+\.vercel\.app)/g)].map(m => m[1]);
+  const unique = [...new Set(hosts)];
+  return unique.length === 1 && unique[0] === 'care-link-dims-dev-three.vercel.app';
+})(), 'a second hostname in the entry page is a second address for one system');
+
+ok('no -git-arena- hostname is presented anywhere in the shipped entry',
+  !/-git-arena-/.test(read('index.html')));
 
 console.log(`\n${passed} checks passed\n`);
