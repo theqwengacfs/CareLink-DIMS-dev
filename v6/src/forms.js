@@ -627,6 +627,26 @@ const FORMSX = {
     return RBAC.patientVisible(user, p);
   },
 
+  /* Printing is a read, and must be authorised like one. The record *page*
+     already refuses an out-of-scope record (renderFormRecord), but the
+     `print-form` action used to look the record up by id and print it with no
+     check at all: an id from a link, a stale tab or a hand-edited call was
+     enough to render another patient's form into a printable document. These
+     two functions are the only sanctioned route to a printable form, so the
+     check cannot be forgotten by a future caller.
+     Returns the reason rather than a bare false, so the refusal can be shown
+     instead of silently doing nothing. */
+  printReason(user, rec){
+    if(!rec) return 'That form does not exist.';
+    if(!this.canSee(user, rec)) return 'This form belongs to a patient outside your scope, or your role does not hold access to clinical forms.';
+    return '';
+  },
+  printable(user, rec){
+    const reason = this.printReason(user, rec);
+    return reason ? { ok: false, rec: null, reason }
+      : { ok: true, rec, reason: '' };
+  },
+
   /* One record per form, patient and visit date. Submitting the same home
      visit twice on the same day for the same child is refused, not merged. */
   duplicate(kind, patientId, date, exceptId){
