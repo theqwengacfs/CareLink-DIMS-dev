@@ -886,21 +886,53 @@ function buildReportDocInner(type, params, user){
     const support = Object.values(f.support.reduce((a,s)=>{ (a[s.item]=a[s.item]||{item:s.item,qty:0}).qty+=s.qty; return a; },{}));
     const body = `
       <h4>1. Programme reach</h4>
-      <table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>
-        <tr><td>Patients in the programme</td><td class="tnum">${f.patients.length}</td><td>Verified register at cut-off</td></tr>
-        <tr><td>Currently receiving care</td><td class="tnum">${f.active.length}</td><td>Status active or extended</td></tr>
-        <tr><td>Discharged through the programme</td><td class="tnum">${f.discharged.length}</td><td>Documented discharge only</td></tr>
-        <tr><td>Home visits recorded</td><td class="tnum">${f.visits.length}</td><td>All visits in the register</td></tr>
-        <tr><td>Care plans on file</td><td class="tnum">${f.withPlan}</td><td>Initial plan recorded at enrolment</td></tr>
-        <tr><td>Referrals closed with a clinical report</td><td class="tnum">${f.closed.length}</td><td>Status closed with evidence</td></tr>
-      </tbody></table>
+      ${(()=>{
+        /* Small-cell suppression. Every patient-backed figure is either published
+           above the threshold or withheld with its reason; the breakdown is
+           withdrawn in full when one of its cells must be hidden, because the
+           visible cells plus the total would hand back the hidden one. */
+        const reach = donorReach({ total:f.patients.length, active:f.active.length, discharged:f.discharged.length, withdrawn:f.withdrawn.length });
+        const cellRow = (label, def, cell) => `<tr><td>${esc(label)}</td><td class="tnum">${cell.suppressed?`<span class="muted">— ${esc(cell.reason)}</span>`:esc(String(cell.value))}</td><td>${esc(def)}</td></tr>`;
+        const totalRow = reach.totalPublishable
+          ? `<tr><td><b>Patients in the programme</b></td><td class="tnum"><b>${esc(String(reach.total))}</b></td><td>Verified register at cut-off</td></tr>`
+          : `<tr><td><b>Patients in the programme</b></td><td class="tnum"><span class="muted">— ${esc(reach.totalReason)}</span></td><td>Verified register at cut-off</td></tr>`;
+        const extras = [
+          donorStandalone('Home visits recorded', f.visits.length),
+          donorStandalone('Care plans on file', f.withPlan),
+          donorStandalone('Referrals closed with a clinical report', f.closed.length),
+        ];
+        const extraRows = extras.map((c, k) => cellRow(c.label, ['All visits in the register','Initial plan recorded at enrolment','Status closed with evidence'][k], c)).join('');
+        return `<table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>
+          ${totalRow}
+          ${cellRow('Currently receiving care', 'Status active or extended', reach.cells.find(c=>c.key==='active'))}
+          ${cellRow('Discharged through the programme', 'Documented discharge only', reach.cells.find(c=>c.key==='discharged'))}
+          ${reach.cells.find(c=>c.key==='withdrawn') && reach.cells.find(c=>c.key==='withdrawn').suppressed ? '' : cellRow('Care withdrawn or ended', 'No longer in care', reach.cells.find(c=>c.key==='withdrawn'))}
+          ${extraRows}
+        </tbody></table>
+        <p style="font-size:11px;color:#5F6B7A">${esc(reach.note)} A figure resting on fewer than ${DONOR_FLOOR} people is never shown.</p>`;
+      })()}
       <h4>2. Reach by ministry area</h4>
-      ${chartRows({rows:f.counties.flatMap(c=>c.areas.map(a=>({label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length}))).filter(r=>r.value>0),
-        title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients'})}
+      ${(()=>{
+        const areaCells = f.counties.flatMap(c=>c.areas.map(a=>({label:a.name, value:f.patients.filter(p=>p.areaId===a.id).length})));
+        const part = donorPartition(areaCells);
+        if(!part.cells.length) return `<div class="empty small">No ministry areas are listed for this scope.</div>`;
+        if(part.withdrawn || !part.totalPublishable){
+          return `<div class="alert info" style="font-size:12px">${esc(part.note)} The breakdown is withheld rather than shown in part, because any small area could then be calculated from the figures beside it.</div>`;
+        }
+        return chartRows({rows:part.cells.filter(r=>r.value>0).map(r=>({label:r.label, value:r.value})),
+          title:'Patients by ministry area', unit:'patients', labelHead:'Ministry area', valueHead:'Patients', empty:'No ministry area holds five or more patients in this scope.'});
+      })()}
       <h4>3. Support delivered</h4>
-      <table><thead><tr><th>Item</th><th style="text-align:right">Quantity</th></tr></thead><tbody>
-        ${support.map(r=>`<tr><td>${esc(r.item)}</td><td class="tnum">${r.qty}</td></tr>`).join('')||'<tr><td colspan="2">No support recorded in this period</td></tr>'}
-      </tbody></table>
+      ${(()=>{
+        const recipients = new Set(f.support.map(s=>s.patientId)).size;
+        const gate = donorSupportPublishable(recipients);
+        if(!gate.publishable){
+          return `<div class="alert info" style="font-size:12px">${esc(gate.reason)}</div>`;
+        }
+        return `<table><thead><tr><th>Item</th><th style="text-align:right">Quantity</th></tr></thead><tbody>
+          ${support.map(r=>`<tr><td>${esc(r.item)}</td><td class="tnum">${r.qty}</td></tr>`).join('')||'<tr><td colspan="2">No support recorded in this period</td></tr>'}
+        </tbody></table>`;
+      })()}
       <h4>4. Resources</h4>
       ${f.finance? `<table><tbody>
         <tr><td>Approved budget</td><td class="tnum" style="text-align:right">${money(f.finance.budget)}</td></tr>
@@ -908,9 +940,9 @@ function buildReportDocInner(type, params, user){
         <tr><td>Remaining</td><td class="tnum" style="text-align:right">${money(f.finance.remaining)}</td></tr>
       </tbody></table>` : '<p style="font-size:12px">Financial figures are outside the authority of the role that generated this report and are therefore omitted, not estimated.</p>'}
       <h4>5. Limitations</h4>
-      <p style="font-size:12px">These are counts of verified records, not proof that a service caused a health outcome. Where records are missing the corresponding figure is lower than the true position; the data-quality report names the gaps. No patient is identifiable in this document.</p>`;
+      <p style="font-size:12px">These are counts of verified records, not proof that a service caused a health outcome. Where records are missing the corresponding figure is lower than the true position; the data-quality report names the gaps. Figures resting on fewer than ${DONOR_FLOOR} people are withheld, and a breakdown containing one is withheld in full so that no hidden figure can be recovered by subtraction.</p>`;
     return reportShell({ title:'Donor Programme Summary', sub:'Aggregate reach and resources, no identifying detail',
-      meta: metaBase(), body, classification:'Donor-facing (approved)' });
+      meta: metaBase(), body, classification: donorClassification(true) });
   }
 
   if(type==='condition_summary'){

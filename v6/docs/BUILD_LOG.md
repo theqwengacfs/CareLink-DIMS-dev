@@ -14,6 +14,78 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
 
+## v6.11.17 — the donor report may not say more than the code does
+
+### What was wrong
+
+`renderDonor` aggregated correctly but published raw counts. A reader scoped to
+one ministry area received a single cell of 286 patients — a number describing a
+small, identifiable community — beside text that read *"No patient is
+identifiable in this document."* The public portal already enforced a floor of
+five with complementary suppression; the donor report simply never called it.
+That is the one place where a page claimed more than the code did.
+
+### What changed
+
+- **One gate, in one file.** `v6/src/donor_gate.js` holds the rule so no future
+  donor-facing view can forget it: a count below the floor is withheld with a
+  reason, zero is published as zero because nobody is disclosed, and a figure
+  that cannot be counted is withheld rather than shown as zero.
+- **Differencing resistance.** A breakdown containing a withheld cell is
+  withdrawn in full, and its total is not published beside it — otherwise the
+  hidden figure is recoverable by subtraction.
+- **The programme total is a partition total.** It is published only when the
+  three care states (active, discharged, withdrawn) account for every patient.
+  When the register holds unrecorded statuses the total is withheld and says so.
+- **Support quantities are gated too.** "Bags to two people" names those two
+  people, so the block is withheld when the recipient count is too small.
+- **The classification is derived.** It reads *Donor-facing (small-group figures
+  withheld)* when anything was withheld, instead of asserting approval.
+- `donorFigures` now reports `withdrawn`, so the three states can be checked
+  against the register instead of assumed.
+
+### The second surface, and the guard that was never carried across
+
+Two more defects were found while verifying this release, and both are fixed here.
+
+- **There were two donor surfaces.** The screen view (`renderDonor` in
+  `views_care.js`) is separate from the printable report in `views_ops.js`, and
+  it published raw counts in its KPI tiles, its ministry-area chart, its support
+  table and a "care plans on file ... of 50" line. Fixing only the report would
+  have left the screen disclosing exactly what the report withheld. Both now pass
+  every figure through the same gate. `v6/test/v6122-donor-report-renders.js`
+  (**17 checks**) proves it against rendered HTML, including a deliberately
+  shrunk three-patient register and a one-ministry-area reader — the original
+  reported case.
+
+- **A malformed delete ledger silently disarmed the replay guard.** On this line
+  `stateDeleteTombstones()` replaced any non-array value with `[]`, so a corrupt
+  destructive-operation ledger *disappeared* and a replayed delete could take a
+  row written after it. The guard existed on the diverged branch behind PR #142
+  and was never carried across; it is ported here, with its validator, plus a
+  refusal at the request boundary **before** the patch loop so a mixed batch
+  cannot apply an edit and only then discover its guard was unavailable. A delete
+  that carries no write identifier is unaffected, and an ordinary write is
+  unaffected. `v6/test/v6123-malformed-delete-ledger.mjs` (**8 checks**) drives
+  the real handler: absent ledger, replay refused, malformed refused with
+  `state_delete_tombstones_invalid`, the malformed value left untouched, a mixed
+  batch refused whole, and an over-capacity ledger refused rather than trimmed.
+
+### Build notes
+
+- `v6/test/v6121-donor-gate.js` — **39 checks**: primary suppression, the exact
+  threshold boundary, differencing resistance, the partition-total rule, a
+  support-block refusal, the derived classification, builder registration, and a
+  planted-disclosure negative control proving the assertions can fail.
+- Writing the test found two real defects in the first draft and both were fixed
+  in the code rather than the assertions: `donorReach` accepted arrays through
+  `Number()` coercion (where `Number([])` is 0 and `Number([x])` is NaN, silently
+  misreporting figures), and the view would have thrown on `f.withdrawn`.
+- Threshold is 5, matching `SUPPRESSION_FLOOR` in `api/public-statistics.mjs`.
+  **Q1 (the legal basis and whether anything should be released at all) remains
+  the Foundation's decision**; this makes a release safe once given, and does not
+  decide that a release should happen.
+
 ## v6.11.16 — batch 6: a mark is a mark, and an index is not a vault
 
 W15 and W14 were both recorded as blocked on Q6 — where the signed assessment

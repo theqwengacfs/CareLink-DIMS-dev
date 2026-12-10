@@ -1,9 +1,9 @@
 # Pending and open items — in order
 
-Recorded after the **v6.11.10** release (PR #157 merged as `7ef691f`; Vercel
-production `dpl_CVU3ZBBL6NXn5WGSzrL5PhS8vGYn`, READY/PROMOTED). This is a
-sequencing record, not a claim of completion, security, clinical acceptance or
-production readiness.
+Recorded after the **v6.11.10** release (PR #157 merged as `7ef691f`), updated for
+**v6.11.11–v6.11.16** (PR #159 merged as `08aa99c`) and **v6.11.17** (donor gate
+and delete-ledger guard). This is a sequencing record, not a claim of completion,
+security, clinical acceptance or production readiness.
 
 The platform calls the target "production" because that is the Vercel environment
 name. For this project it is a **shared development, testing and demonstration
@@ -48,7 +48,8 @@ order they should be approached. None is closed by v6.11.10.
 | Item | State | Action |
 |---|---|---|
 | PR **#157** — v6.11.10, a save is proved against the context it started in | **MERGED** as `7ef691f`; deployed READY/PROMOTED | none |
-| PR **#142** — *Fail closed on malformed generic write ledgers*, branch `arena/64bdf6d9-carelink-dims-dev`, open since 2026-12-07 | **OPEN, stale.** 40 files, +1,947/−3,018. GitHub reports `mergeable: UNKNOWN` because it is far behind `main`; it was authored before #154–#157 and overlaps `api/index.js` and `v6/src/sync6.js` heavily | Needs a human decision: rebase and re-verify against current `main`, or close as superseded |
+| PR **#159** — *Structural improvements: batches 1–6 (v6.11.11 → v6.11.16)* | **MERGED** as `08aa99c` after an independent local `test:all` (EXIT=0) | none |
+| PR **#142** — *Fail closed on malformed generic write ledgers*, branch `arena/64bdf6d9-carelink-dims-dev`, open since 2026-12-07 | **Substance ported in v6.11.17, PR left open for you to close.** Its distinctive guard (`validStateDeleteTombstones`, a fail-closed validator) was **never** carried onto this line, so the risk it fixed was still live: a malformed ledger was silently replaced by `[]`. The guard now exists here with its own suite. The branch is 27 ahead / 20 behind and still carries 127 files of unrelated divergence, so a rebase is no longer worthwhile | Close as superseded — the fix is on `main` |
 | Branch `arena/64bdf6d9-carelink-dims-dev` | Backs PR #142, already deployed once to production at `4bbb50d` | Follows #142's fate |
 
 There are **no open GitHub issues**.
