@@ -720,7 +720,9 @@ function buildReportDocInner(type, params, user){
   if(type==='patient_days'){
     const d = REPORTS.patientDays(user,{countyId});
     const rows = d.rows.slice(0,60).map(r=>`<tr>
-      <td>${esc(r.p.code)}</td><td>${esc(r.p.name)}</td><td>${esc(areaName(r.p.areaId))}</td>
+      ${donorMayNamePatient(user,r.p)
+        ? `<td>${esc(r.p.code)}</td><td>${esc(r.p.name)}</td>`
+        : `<td class="muted">withheld</td><td class="muted">Not named to this account</td>`}<td>${esc(areaName(r.p.areaId))}</td>
       <td>${fmtDate(r.p.intake)}</td><td class="tnum"><b>${r.days===null?'Unavailable':r.days}</b></td>
       <td>${r.lastVisit?fmtDate(r.lastVisit.date):'-'}</td><td class="tnum">${r.openPdca}</td>
       <td>${esc(WORKFLOW.patient.labels[r.p.status]||r.p.status)}</td>

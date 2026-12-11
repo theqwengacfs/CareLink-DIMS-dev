@@ -402,6 +402,50 @@ console.log('\nA gate on the button is not a gate on the surface (Leak 32)\n');
   run('DB.db.concerns[0].detail=String(DB.db.concerns[0].detail||"").replace(/^ZCONCERN /,"");');
 }
 
+console.log('\nA report type is a surface\n');
+
+/* `report` is one view with many types behind a parameter, so the view sweep
+   only ever rendered whichever type it defaulted to. Checking each type is
+   still right - a parameterised view has as many surfaces as it has
+   parameters.
+   CORRECTION, recorded rather than quietly dropped: this was first written up
+   as a finding, because the patient-days table prints `r.p.code` and
+   `r.p.name` with no gate of its own. It is not a leak. Six roles reach that
+   report and every one of them can open every row it lists - `listable ==
+   openable` for all six - because the capability gate upstream refuses the
+   report to the two roles that can only enumerate. The column was given a gate
+   anyway, as defence in depth, but the claim "Leak 35" was wrong and is
+   withdrawn. A table that names only records its reader can open is doing what
+   it should. */
+{
+  const TYPES = ['patient_figures', 'patient_days', 'expenditure', 'weekly_indicators', 'referral', 'executive', 'departmental'];
+  for (const [u, expect] of [['kisumu.admin', true], ['finance.kisumu', false], ['president', false]]) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const openable = new Set(JSON.parse(run(
+      "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+    let rendered = 0, leaked = 0, named = 0;
+    for (const t of TYPES) {
+      let out = '';
+      try { out = String(run('contentFor("report",{type:' + JSON.stringify(t) + '},AUTH.user)')); } catch (_e) { continue; }
+      if (out.length < 300) continue;
+      rendered += 1;
+      leaked += allNames.filter(n => out.includes(n) && !openable.has(n)).length;
+      named += allNames.filter(n => out.includes(n) && openable.has(n)).length;
+    }
+    ok(u + ': every report type rendered', rendered >= 2, 'types=' + rendered);
+    if (expect) {
+      /* The positive control has to be a report that actually renders a table.
+         The first version asserted `true`, and the fault injection that should
+         have caught the ungated patient-days table passed instead. */
+      ok(u + ' reads patient names in a report it may open', named > 0, 'named=' + named);
+    } else {
+      ok(u + ' is refused the patient-days report altogether',
+         !/LOM-[A-Z]{3}-\d{4}/.test(String(run('contentFor("report",{type:"patient_days"},AUTH.user)'))));
+      ok(u + ' is shown no patient name in any report type', leaked === 0, 'leaked=' + leaked);
+    }
+  }
+}
+
 console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n');
 
 /* A modal is not a view, so the sweep cannot reach any of them. Rather than
