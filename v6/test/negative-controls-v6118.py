@@ -79,6 +79,18 @@ CASES = [
      "      : this.settled() ? 'Online · saved (no device copy)' : 'Session-only saving';",
      "      : 'Session-only saving';", ONLY,
      'the exact receipt clears the held copy and the chip reports the lack of a device copy'),
+    # storage_unreadable had no assertion at all: the reason appears once in the
+    # source and no test ever produced it, so collapsing an unreadable box into
+    # "there are changes" passed everything. Both halves are now controlled.
+    ('an unreadable box is folded into ordinary pending work', SYNC,
+     "const storageUncertain=(readStatus!=='absent' && readStatus!=='nopersist') || this._outboxStorageFailed || this._outboxBlocked;",
+     "const storageUncertain=false;", NEW,
+     'signing out refuses to call it saved'),
+    ('a save is claimed over a box that could not be read', SYNC,
+     "out.ok = !out.pending && !out.held && !out.unconfirmed && !storageUncertain && !busy && !externalAction && !formPending && !this.transitionReviewPending();",
+     "out.ok = !out.pending && !out.held && !out.unconfirmed && !busy && !externalAction && !formPending && !this.transitionReviewPending();", NEW,
+     'signing out refuses to call it saved'),
+
 ]
 
 

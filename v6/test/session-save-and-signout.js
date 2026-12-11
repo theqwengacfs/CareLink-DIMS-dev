@@ -292,6 +292,50 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       c.run('SYNC.heldOutbox()')===1, String(c.run('SYNC.heldOutbox()')));
   }
 
+  /* ---- 4a4. an unreadable box refuses "saved" on its own ------------- */
+  {
+    /* The device refuses the read. Nothing is pending in the page and nothing is
+       held, so every other reason to refuse is absent: the only thing standing
+       between this session and the word "saved" is that the box could not be
+       read. status is 'unavailable', which is neither 'absent' nor 'nopersist',
+       so the session is storage-uncertain.
+
+       This path had no assertion at all. storage_unreadable appears once in the
+       source, in the reason chain, and no test ever produced it - so a change
+       that collapsed it into 'pending', or that reported "saved" over an
+       unreadable box, would have passed the whole suite. The reason is worth
+       its own word: "there are changes" is a different fact from "I cannot see
+       whether there are changes", and only the second tells the person leaving
+       that the page lost sight of the work rather than that the work exists. */
+    const c = mk();
+    c.run(server({}));
+    c.run('SYNC.rebase(); APPX.dirty=false;');
+    const before = c.run('({held:SYNC.heldOutbox(),pending:SYNC.patches().length})');
+    check('the case starts with nothing pending and nothing held',
+      before.held === 0 && before.pending === 0, JSON.stringify(before));
+    /* The read fails, and it fails for a reason that is not "the user is in
+       session-only mode": sessionOnly() would be 'nopersist' and settled. */
+    c.run(`Store.getChecked=()=>({ok:false}); SYNC.persistenceBlocked=()=>false;`);
+    check('an unreadable box is not mistaken for an empty one',
+      c.run(`SYNC.readOutbox().status`) === 'unavailable',
+      c.run(`SYNC.readOutbox().status`));
+    check('so the session is not settled despite having no outstanding edits',
+      c.run('SYNC.settled()') === false);
+    const r = await c.run('SYNC.settleBeforeLeaving()');
+    check('signing out refuses to call it saved', r && r.ok === false, JSON.stringify(r));
+    check('and names the storage as the reason, not pending work',
+      r && r.reason === 'storage_unreadable', r && r.reason);
+    /* The message must do two things and neither is cosmetic: not claim a save,
+       and tell the person their data is worth keeping. It must not say "0
+       changes" either - there may or may not be changes, which is the whole
+       point, so a count would be a fact the page does not have. */
+    const msg = (r && r.message) || '';
+    check('the message claims neither a save nor a number of changes',
+      /no complete save is claimed/i.test(msg) && !/\b0 changes?\b/.test(msg), msg);
+    check('and tells the person to keep the browser data and retry',
+      /keep the browser data/i.test(msg) && /retry/i.test(msg), msg);
+  }
+
   /* ---- 4b. when the receipt cannot be checked, nothing is claimed ----- */
   {
     /* The receipt lookup itself is unreachable. Then the fate is genuinely
