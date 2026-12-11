@@ -3963,7 +3963,14 @@ function systemActions(){ return {
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
     if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
-    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    /* Opening a notice is the moment "was this person told" is decided, and it
+       was the one receipt that left no trace in the audit: the timestamp was
+       written into the notice with no entry to match it, while acknowledging
+       and withdrawing both recorded theirs. An inquiry asking who opened a
+       safeguarding notice, and when, could not answer from the audit alone. */
+    const seen=ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    if(seen) AUDIT.append({ actor:AUTH.user.id, action:'notice.opened', entity:'announcement', entityId:rec.id,
+      detail:`${rec.severity} notice opened: ${rec.title}` });
     const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
     const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
     openModal({ title: rec.title, wide:true,
