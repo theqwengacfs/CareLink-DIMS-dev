@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.37 |
+| Application | CareLink DIMS v6.11.38 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-28 |
+| Build date | 2026-12-29 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,47 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.38 — free text cannot be scanned for what it contains
+
+Every detector written so far matched **recorded identifiers**: this name, that
+code, this telephone number.
+
+### Leak 28 — a sentence is not a field
+
+A caregiver note is free text a person wrote about another person:
+
+> *"DEMO Patient 001 missed the ART refill again, spoke to her mother."*
+
+It identifies the patient and describes her care, **without containing her
+recorded name as a field**. A name-matching sweep is structurally incapable of
+finding it — and the demo register writes generic notes, so the column looked
+clean in every run, including the 2,880-render sweep.
+
+A fixture note that names its own patient is what exposed it:
+
+| Account | before | after |
+|---|---|---|
+| `finance.kisumu` | note body printed | *"Note on file / Withheld with identity"* |
+| `president` | note body printed | *"Note on file / Withheld with identity"* |
+| `kisumu.admin` | note body printed | note body printed |
+
+### Not a blank cell
+
+A blank cell in a notes column reads as **"no note"**, which is a different and
+false statement. The cell says a note exists, dates it, and says why it is not
+shown.
+
+### The generalisable lesson
+
+> A detector over recorded identifiers **cannot vouch for free text**. The
+> assurance for a free-text field has to be a *gate*, not a scan.
+
+Visit notes and concern details were checked the same way with fixture text that
+named its patient — both were already gated. The note body was the gap.
+
+`v6138` is now **46 checks**; reverting the gate fails it four times across the
+two accounts.
 
 ## v6.11.37 — search answers the question an outsider is asking
 

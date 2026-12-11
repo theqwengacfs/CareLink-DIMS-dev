@@ -751,7 +751,7 @@ function renderPatients(user, params){
       {label:'Days',cls:'num mono',render:p=>`<b class="tnum">${PAT.days(p)}d</b>`},
       {label:'Caregiver',render:p=>donorMayNamePatient(user,p)?`<span class="small">${esc(userName(p.caregiverId).replace(/^Demo - /,''))}</span>`:'<span class="xs muted">-</span>'},
       {label:'Visits & Last Seen',render:p=>{const v=PAT.lastVisit(p); const vn=(DB.visitsFor?DB.visitsFor(p.id).length:0); return v?`<div class="small"><b class="mono">${vn} visits</b><div class="xs muted">Last ${fmtDate(v.date)}</div></div>`:`<span class="badge b-crit">none</span>`;}},
-      {label:'Caregiver note',render:p=>(typeof CARE_NOTES!=='undefined')?CARE_NOTES.registerCell(p,latestNotes):'<span class="muted xs">—</span>'},
+      {label:'Caregiver note',render:p=>(typeof CARE_NOTES!=='undefined')?CARE_NOTES.registerCell(p,latestNotes,user):'<span class="muted xs">—</span>'},
       {label:'Alerts',render:p=>{const c=PAT.concerns(p);return c.length?badge(c.length+' open',c.some(x=>x.level==='clinical')?'b-crit':'b-warn','nodot'):'<span class="muted">-</span>';}},
       {label:'',cls:'act',render:p=>donorMayNamePatient(user,p)?`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open ${ic('chevron',11)}</button>`:'<span class="xs muted">No access</span>'}
     ], pageRows, {emptyMsg:'No patients match these filters.', click:true,

@@ -175,9 +175,24 @@ const CARE_NOTES = {
   },
 
   /* ---------- the register column --------------------------------- */
-  registerCell(p, latest){
+  /* A note body is free text written by a caregiver about a person. It is not
+     a field with a known shape: it says "she missed the ART refill again, spoke
+     to her mother", which identifies the patient and describes her care even
+     though the body never contains the recorded name. That is why a detector
+     scanning for names passed this column while the register printed the note
+     to an account that could open no record at all. Leak 28.
+     The note stays visible to a reader who may open the record. A reader who
+     may only count rows sees that a note exists and is told why it is not
+     shown - a blank cell would read as "no note", which is a different and
+     false statement. */
+  registerCell(p, latest, user){
     const n = latest && latest.get ? latest.get(p.id) : null;
     if(!n) return '<span class="muted xs">—</span>';
+    if(typeof user!=='undefined' && user && typeof donorMayNamePatient==='function' && !donorMayNamePatient(user,p)){
+      return `<div class="xs"><span class="badge b-neutral nodot">Note on file</span></div>
+        <div class="xs muted">Withheld with identity</div>
+        <div class="xs muted">${fmtDate(n.at)}</div>`;
+    }
     const k = this.kind(n.kind);
     const cls = k.tone==='crit'?'b-crit':k.tone==='warn'?'b-warn':k.tone==='info'?'b-info':'b-neutral';
     return `<div class="xs">${badge(k.label, cls, false)}</div>

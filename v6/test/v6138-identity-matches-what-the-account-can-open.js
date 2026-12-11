@@ -158,6 +158,32 @@ for (const u of ['finance.kisumu', 'president']) {
      !/0700198277/.test(t) && /Contact and location withheld/.test(t));
 }
 
+console.log('\nFree text cannot be scanned for the thing it contains (Leak 28)\n');
+
+/* Every check above matches recorded identifiers. A caregiver note is free
+   text: "she missed the ART refill again, spoke to her mother" identifies the
+   patient and describes her care without containing her recorded name. The
+   demo register's notes are generic, so this path was clean in every sweep
+   until a fixture wrote a note that names its own patient. */
+{
+  run('DB.db.careNotes=(DB.db.careNotes||[]).filter(n=>n.id!=="t-note-1");');
+  run('DB.db.careNotes.push({id:"t-note-1",patientId:"p001",countyId:"kisumu",areaId:"nyalenda",'
+    + 'kind:"barrier",body:"DEMO Patient 001 missed the ART refill again, spoke to her mother.",'
+    + 'at:new Date().toISOString(),by:"caregiver.nyalenda"});');
+  const BODY = 'missed the ART refill again';
+
+  for (const [u, expect] of [['kisumu.admin', true], ['finance.kisumu', false], ['president', false]]) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const t = String(run("contentFor('patients',{},AUTH.user)"));
+    if (expect) ok(u + ' reads the caregiver note on a record it may open', t.includes(BODY));
+    else {
+      ok(u + ' does not read a caregiver note on a record it cannot open', !t.includes(BODY));
+      ok(u + ' is told a note exists but is withheld', /Note on file/.test(t) && /Withheld with identity/.test(t));
+    }
+  }
+  run('DB.db.careNotes=(DB.db.careNotes||[]).filter(n=>n.id!=="t-note-1");');
+}
+
 console.log('\nAn advisory is the most sensitive name on any screen (Leak 22)\n');
 
 /* The demo register carries no retained discharge advisory, so this path is
