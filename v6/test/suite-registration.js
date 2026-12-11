@@ -40,12 +40,15 @@ const NOT_SUITES = new Set([
   'clinical-api-fixture.mjs',
   'test_privacy_verifier.py', // discovered by test:privacy-verifier, not named
   'browser-console-smoke.cjs',
-  'patient-executive-recognition-browser.mjs',
-  'referral-hosted-browser.mjs',
-  'referral-recovery-browser.mjs',
-  'synthetic-rules-lab-browser.mjs',
-  'lan_devices.py',      // needs Playwright and several real devices
 ]);
+
+/* NOTE: patient-executive-recognition-browser, referral-hosted-browser,
+   referral-recovery-browser, synthetic-rules-lab-browser and lan_devices used to
+   be listed here. They are not helpers - they are suites, and listing them was
+   an exemption that hid a real answer: 'nothing runs this'. All five are now
+   named in browser-suites.mjs, which is the only thing that runs browser work.
+   Every one of them either runs or states plainly that a dependency is missing;
+   none of them passes silently because it was never reached. */
 
 /* Optional browser runs are driven by v6/test/browser-suites.mjs, which needs a
    real Chromium. They are suites and they must be registered - but registered by
@@ -77,8 +80,12 @@ const BROWSER_SUITE = /-browser\.mjs$/;
 for (const f of candidates) {
   const inRunner = browserRunnerSrc.includes(f);
   const named = allScripts.includes(f);
+  /* A *-browser.mjs suite must be in the runner's list specifically, because
+     that is the only thing that runs browser work. Anything else may be named by
+     a script, or - for the one Python suite that drives real devices - listed in
+     the runner as well. Either counts; silence does not. */
   if (BROWSER_SUITE.test(f)) { if (!inRunner) unregistered.push(`${f} (not in browser-suites.mjs)`); }
-  else if (!named) unregistered.push(f);
+  else if (!named && !inRunner) unregistered.push(f);
 }
 
 check('every suite in v6/test is run by something that runs suites',
