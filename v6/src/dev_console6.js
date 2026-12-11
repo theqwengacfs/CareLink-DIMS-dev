@@ -1286,7 +1286,7 @@ const OPEN_WORK = {
   active: [
     { id: 'S1', title: 'Public-health case definitions and statutory reporting', blocks: 'any claim that this system reports a disease to an authority',
       state: 'open', needs: 'Validated Kenya-priority case definitions from a clinical authority',
-      note: 'The numbers a review screen shows are register counts, not notified cases. Nothing here is a notification, and the screens say so. The differencing defect behind this item is closed: a total that would expose a withheld category by subtraction is now withheld with it.' }
+      note: 'The numbers a review screen shows are register counts, not notified cases. Nothing here is a notification, and the screens say so. The disclosure work behind this item is closed as far as code can close it: a total that would expose a withheld category by subtraction is now withheld with it, the report tables withhold small counts in a way that cannot be read back a person at a time, the cost ledger no longer names patients to accounts that may not open them, and the rule is now enforced generally rather than screen by screen - an aggregate is only published to a reader who could have computed it from their own list. What remains is the case definition itself, which is a clinical authority question and not a coding one: without validated Kenya-priority definitions this system may not claim to report a disease to anyone.' }
   ],
 
   /* Built to the limit of what the installation can support. */

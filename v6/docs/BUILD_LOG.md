@@ -39,6 +39,12 @@ non-enumerators receive 0 rows and a 0 grand total, not a suppressed-looking
 zero. The cost ledger needed a rule of its own because its audience genuinely
 includes accounts that cannot enumerate; those keep the spend and lose the name.
 
+The in-app ledger's `S1` entry was rewritten to match: the disclosure work behind
+it is closed as far as code can close it, and what remains is the case
+definition, which is a clinical-authority question and not a coding one. The
+ledger still says plainly that without validated Kenya-priority definitions this
+system may not claim to report a disease to anyone.
+
 Auditability of the check itself caught a real flaw. The first version asserted
 `named === 0` on a flag — and passed against a reverted build, because the
 pre-fix code has no `named` property at all, and `undefined !== true` is quietly
