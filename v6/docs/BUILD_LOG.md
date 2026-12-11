@@ -33,6 +33,13 @@ Both directions matter here. Empty because every report is denied would be a
 clean result that means the reports are broken for everyone, so the counts are
 asserted and printed — a document count of zero fails.
 
+The count sweep's surface list was widened in the same pass. The home screen is
+the notice board — counts arrive there without anyone opening a report, which is
+exactly why it belongs in a sweep like this — and the visit planner rank a
+patient list. 324 renders now, still no leak. Proven load-bearing the same way as
+the documents: a count injected into the home screen is caught, naming five
+accounts and the figure 50.
+
 This probe's first version reported a clean estate and was measuring nothing:
 it asked for report types that do not exist (`patient`, `referrals`, `finance`)
 and got an empty string from all 36 accounts. Two thresholds were also asserted

@@ -68,6 +68,10 @@ const surfaces = {
   'teams':           "typeof TEAMX==='object' ? TEAMX.render(AUTH.user) : ''",
   'cost console':    "typeof COSTX==='object' ? COSTX.render(AUTH.user,{}) : ''",
   'TB dispensing':   "typeof TBD==='object' ? TBD.render(AUTH.user,{}) : ''",
+  /* The home screen is the notice board: counts arrive there without anyone
+     opening a report, which is exactly why it belongs in a sweep like this. */
+  'home':            "typeof renderHome==='function' ? renderHome(AUTH.user) : ''",
+  'visit planner':   "typeof renderVisitPlanner==='function' ? renderVisitPlanner(AUTH.user) : ''",
 };
 
 const users = JSON.parse(run('JSON.stringify(DB.db.users.map(u=>u.username))'));
