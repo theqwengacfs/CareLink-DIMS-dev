@@ -43,7 +43,11 @@ const ok = (name, cond, detail) => {
 
 run('DB.load(); DB.seedDemo();');
 
-const VIEWS = 'home patients visits requests recon reports finance budget procurement careplans pharmacy welfare trips audit quality indicators donation donor executive'.split(' ');
+/* The sweep must cover every view that can print a person. `pmi` (returning
+   patient / retained advisory) was outside this list, which is how Leak 22
+   survived a 684-render sweep that reported zero. */
+const VIEWS = ('home patients visits requests recon reports finance budget procurement careplans pharmacy welfare trips audit '
+  + 'quality indicators donation donor executive pmi repeat recognition').split(' ');
 const users = JSON.parse(run('JSON.stringify(DB.db.users.map(u=>u.username))'));
 const allNames = JSON.parse(run('JSON.stringify((DB.db.patients||[]).map(p=>p.name).filter(Boolean))'));
 
@@ -141,6 +145,38 @@ for (const u of ['finance.kisumu', 'president']) {
   ok(u + ' offers no button to a record it cannot open', !/data-act="open-patient"/.test(t));
   ok(u + ' withholds contact detail with identity, not just the name',
      !/0700198277/.test(t) && /Contact and location withheld/.test(t));
+}
+
+console.log('\nAn advisory is the most sensitive name on any screen (Leak 22)\n');
+
+/* The demo register carries no retained discharge advisory, so this path is
+   vacuous unless a fixture supplies one. The two branches are asserted
+   separately: a reader who may open the record is named it, a reader who may
+   not gets the flag and the reason. */
+{
+  /* Rendering the pmi view seeds an advisory of its own, so the fixture must
+     establish its own state rather than assume a clean register. The first
+     version of this block asserted "exactly 2" and broke the moment the sweep
+     grew a view - an order-dependent test is a test that will fail for the
+     wrong reason later. */
+  run('DB.db.patients.forEach(p=>{delete p.dischargeAdvisory;});');
+  run('DB.db.patients[5].dischargeAdvisory={flagged:true};DB.db.patients[9].dischargeAdvisory={flagged:true};');
+  const flaggedNames = JSON.parse(run('JSON.stringify(DB.db.patients.filter(p=>p.dischargeAdvisory).map(p=>p.name))'));
+  ok('the fixture really carries an advisory', flaggedNames.length === 2, 'flagged=' + flaggedNames.length);
+
+  for (const [u, expectNames] of [['kisumu.admin', true], ['finance.kisumu', false], ['president', false]]) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const banner = String(run('DISCHARGE_HARDCOPY.watchlistBannerFor(DB.db.patients,AUTH.user)'));
+    const cardHtml = String(run('DISCHARGE_HARDCOPY.watchlistSummaryCard(AUTH.user)'));
+    const named = flaggedNames.filter(n => banner.includes(n) || cardHtml.includes(n)).length;
+    if (expectNames) ok(u + ' is named the advisory it may open', named === 2, 'named=' + named);
+    else {
+      ok(u + ' is shown no advisory identity it cannot open', named === 0, 'named=' + named);
+      ok(u + ' is told the identity is withheld', /identity withheld|Not named to this account/.test(banner + cardHtml));
+      ok(u + ' still sees that the advisory exists, which is the safety signal', /Prior advisory recorded/.test(banner));
+    }
+  }
+  run('DB.db.patients.forEach(p=>{delete p.dischargeAdvisory;});');
 }
 
 console.log('\nGenerated prose is a surface too (Leak 21)\n');

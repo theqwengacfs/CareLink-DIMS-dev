@@ -137,12 +137,12 @@ function repeatBanner(res){
   const cls = v.tone==='crit' ? 'rb rb-crit' : v.tone==='warn' ? 'rb rb-warn' : 'rb rb-ok';
   const icon = v.tone==='ok' ? 'check' : 'alert';
   const watchAlert = (res.matches && res.matches.length && typeof DISCHARGE_HARDCOPY !== 'undefined' && DISCHARGE_HARDCOPY.watchlistBannerFor)
-    ? DISCHARGE_HARDCOPY.watchlistBannerFor(res.matches)
+    ? DISCHARGE_HARDCOPY.watchlistBannerFor(res.matches, AUTH.user)
     : '';
   return `<div class="${cls}">
     <div class="rb-ic">${ic(icon,20)}</div>
     <div style="flex:1"><b>${esc(v.title)}</b><div class="rb-body">${v.body}</div></div>
-    ${res.matches.length && RBAC.has(AUTH.user,'patient.list')?`<button class="btn btn-sm btn-ghost" data-act="pmi-open" data-id="${res.matches[0].id}">Open the record</button>`:''}
+    ${res.matches.length && (typeof donorMayNamePatient==='function') && donorMayNamePatient(AUTH.user,res.matches[0])?`<button class="btn btn-sm btn-ghost" data-act="pmi-open" data-id="${res.matches[0].id}">Open the record</button>`:''}
   </div>${watchAlert}`;
 }
 

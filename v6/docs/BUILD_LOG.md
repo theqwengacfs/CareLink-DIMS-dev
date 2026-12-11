@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.34 |
+| Application | CareLink DIMS v6.11.35 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-25 |
+| Build date | 2026-12-26 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,51 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.35 — the advisory named the patient it warns about
+
+A retained discharge advisory is the most sensitive name on any screen. It does
+not merely say a person exists — it says **a concern is recorded about them**.
+
+### Leak 22 — the card that asked the wrong question
+
+`DISCHARGE_HARDCOPY.watchlistSummaryCard(user)` gated on
+`RBAC.has(user,'patient.list')` and then named every patient on it. Both
+`finance.kisumu` and `president` hold that grant and can open **no** record, so
+they were shown name and code of a patient carrying an advisory — while the
+button to open that record was correctly withheld beside it.
+
+The banner was worse: `watchlistBannerFor(res.matches)` was assembled from a
+search result that had already been scoped, then printed the name **without
+asking the identity question at all**, because the caller never passed the
+reader. The signature is now `watchlistBannerFor(matches, user)` and the caller
+in `pmi.js` passes `AUTH.user`.
+
+### What is withheld, and what is not
+
+| | Shown | Withheld |
+|---|---|---|
+| the flag | ✅ *"Prior advisory recorded"* | |
+| the safety sentence | ✅ *"unverified … seek authorized review"* | |
+| the identity | | ❌ name and code → *"A patient you cannot open"* |
+
+A reader who cannot identify a patient may still need to know an advisory exists
+before acting on that record. **Suppressing the flag would be a safety defect;
+the name is what is withheld, and the card says so.**
+
+### Why the 684-render sweep missed it
+
+`pmi` — the returning-patient surface — was **not in the sweep's view list**.
+The sweep reported zero while this card printed a name. The list now includes
+`pmi`, `repeat` and `recognition`.
+
+The fixture also taught a lesson: rendering `pmi` *seeds an advisory of its own*,
+so the first version of the check asserted "exactly 2 flagged" and broke the
+moment the sweep grew a view. The fixture now establishes its own state first.
+**An order-dependent test is a test that will fail for the wrong reason later.**
+
+`v6138` is now **41 checks**. Reverting the card's gate fails it with
+`named=2` for both accounts.
 
 ## v6.11.34 — counting and naming are two different entitlements
 

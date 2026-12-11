@@ -100,9 +100,14 @@ const DISCHARGE_HARDCOPY = {
     }
   },
 
-  watchlistBannerFor(matches){
+  watchlistBannerFor(matches, user){
     const flagged=(matches||[]).filter(p=>p.dischargeAdvisory && p.dischargeAdvisory.flagged);
-    return flagged.map(p=>`<div class="alert warn" role="status"><div><b>Prior advisory recorded · ${esc(p.name)} (${esc(p.code)})</b><span class="small">The retained entry has not been verified. Consult an authorized clinician using an approved private process; do not infer eligibility or automatic notification from this flag.</span></div></div>`).join('');
+    /* An advisory is the most sensitive name on any screen: it asserts that a
+       prior concern is recorded about a person. It may name the patient only
+       where the reader could open the record - the caller was passing matches
+       from a search that already scoped them, and the name was printed without
+       asking the identity question at all. Leak 22. */
+    return flagged.map(p=>`<div class="alert warn" role="status"><div><b>Prior advisory recorded · ${(typeof donorMayNamePatient==='function'&&donorMayNamePatient(user,p))?`${esc(p.name)} (${esc(p.code)})`:'A patient you cannot open (identity withheld)'}</b><span class="small">The retained entry has not been verified. Consult an authorized clinician using an approved private process; do not infer eligibility or automatic notification from this flag.</span></div></div>`).join('');
   },
 
   watchlistSummaryCard(user){
@@ -112,7 +117,9 @@ const DISCHARGE_HARDCOPY = {
     return card('Retained discharge advisory references',
       `<p class="small">These flags are unverified. Advisory creation and messaging are paused pending a reviewed, private and authorized process. Existing entries are preserved.</p>`+
       table([
-        {label:'Patient',render:p=>`${esc(p.name)} · ${esc(p.code)}`},
+        {label:'Patient',render:p=>(typeof donorMayNamePatient==='function'&&donorMayNamePatient(user,p))
+          ?`${esc(p.name)} · ${esc(p.code)}`
+          :'<span class="muted">Not named to this account</span>'},
         {label:'Recorded flag',render:()=> 'Unverified — seek authorized review'}
       ],ps,{emptyMsg:'No visible advisory references.'}));
   },
