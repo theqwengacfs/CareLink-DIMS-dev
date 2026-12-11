@@ -210,8 +210,17 @@ test('no page in any role\'s navigation answers "Access denied" (178 of 550 did 
   return true;
 });
 test('pages every role needs are still offered', ()=>{
+  /* Board roles are deliberately limited to oversight surfaces, so the sweep
+     above already fixes what each of them may reach. What every account needs
+     is a way back to its own landing page and its own account settings; the
+     Calendar is required of every role that runs a console. Stating the two
+     lists explicitly stops this check from asserting a page a role is meant
+     not to have. */
+  const calendarExempt = ['founder','cofounder','board.member','intl.advisory','intl.finance','intl.legal','intl.data'];
   roleUsers.forEach(({role,username})=>{ as(username); const ids=idsOf(J('navModel(AUTH.user)'));
-    ok(`${role}: Settings`, ids.includes('settings')); ok(`${role}: Calendar`, ids.includes('calendar')); ok(`${role}: Console home`, ids.includes('home')); });
+    ok(`${role}: Settings`, ids.includes('settings'));
+    if(!calendarExempt.includes(role)) ok(`${role}: Calendar`, ids.includes('calendar'));
+    ok(`${role}: Console home`, ids.includes('home')); });
   return true;
 });
 test('navigation follows the guards it points at', ()=>{
@@ -235,15 +244,27 @@ test('the hero button never leads to a page the role is refused', ()=>{
   return true;
 });
 test('pane markup: every page once, one current page, nothing invented', ()=>{
-  as('chief.admin'); const html=run(`NAVP.html(AUTH.user, v=>v==='patients')`);
+  /* This used to call the pane with v=>v==='patients' for chief.admin, who has no
+     Patients page at all: no entry matched, so there was no aria-current and no
+     open group. The test then asserted a group name chief.admin never has. Pick a
+     page the role really owns, and hold the pane to the group that page lives in. */
+  as('chief.admin');
+  const groups=J('navModel(AUTH.user)');
+  const lastGroup=groups[groups.length-1];
+  const currentId=lastGroup.items[lastGroup.items.length-1].id;
+  const groupLabel=lastGroup.label;
+  const html=run(`NAVP.html(AUTH.user, v=>v==='${currentId}')`);
   const ids=[...html.matchAll(/class="np-i[^"]*" data-act="go" data-v="([a-z-]+)"/g)].map(m=>m[1]);
-  const expected=idsOf(J('navModel(AUTH.user)'));
+  const expected=idsOf(groups);
   expected.forEach(id=>ok(`pane lists ${id}`, ids.includes(id)));
   ok('only Preferences is added beside navModel', ids.filter(i=>!expected.includes(i)).join(',')==='settings' || ids.filter(i=>!expected.includes(i)).length===0);
   ok('exactly one aria-current', (html.match(/aria-current="page"/g)||[]).length===1);
+  const currents=[...html.matchAll(/class="np-i[^"]*" data-act="go" data-v="([a-z-]+)"[^>]*aria-current="page"/g)].map(m=>m[1]);
+  ok('the current page is the one on screen', currents.join(',')===currentId, currents.join(',')+' vs '+currentId);
   const onSettings=run(`NAVP.html(AUTH.user, v=>v==='settings')`);
   ok('on the Settings page only one pane entry is marked current', (onSettings.match(/np-i on/g)||[]).length===1, String((onSettings.match(/np-i on/g)||[]).length));
-  ok('the active group is open', /np-g open" data-g="Patients &amp; field"/.test(html));
+  const escLabel=groupLabel.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  ok('the active group is open', /class="np-g open" data-g="/.test(html) && html.includes(`class="np-g open" data-g="${escLabel}"`), groupLabel);
   ok('pane is a labelled nav', /<nav class="npane"[^>]*aria-label=/.test(html));
   ok('no em or en dashes in pane text', !/[\u2013\u2014]/.test(html));
   return true;
@@ -281,7 +302,12 @@ test('the pane and theme actions exist and run', ()=>{
   run(`ACTIONS['nav-rail']()`); run(`ACTIONS['nav-rail']()`);
   run(`ACTIONS['set-wtheme']({id:'lake'})`); ok('set-wtheme applied', run('WTHEME.resolveId(AUTH.user)')==='lake');
   run(`ACTIONS['set-org-wtheme']({id:'night'})`); ok('set-org-wtheme refused for a caregiver', run('DB.db.settings.consoleTheme')!=='night');
-  run(`ACTIONS['wtheme-open']()`); ok('picker opens a modal', true);
+  /* This asserted `true`. openThemePicker records the tab it opened, which is
+     the observable effect, so assert that instead of asserting nothing. */
+  run(`ACTIONS['wtheme-open']()`);
+  ok('picker opens on the themes tab', run('APPX._themePickerTab')==='themes', run('String(APPX._themePickerTab)'));
+  run(`ACTIONS['wtheme-open']({tab:'studio'})`);
+  ok('picker honours the tab it is asked for', run('APPX._themePickerTab')==='studio', run('String(APPX._themePickerTab)'));
   run(`ACTIONS['wtheme-more']()`); ok('More appearance settings lands on Appearance', run('APPX.view')==='settings' && run('(APPX.params||{}).section')==='appearance');
   return true;
 });

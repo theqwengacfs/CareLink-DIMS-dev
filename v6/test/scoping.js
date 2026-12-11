@@ -5,22 +5,31 @@ const out=[]; let fail=0;
 const ok=(n,c,d='')=>{out.push([c?'PASS':'FAIL',n,d]); if(!c)fail++;};
 
 const users=run(`DB.db.users.map(u=>u.username)`);
+/* One account is deliberately wider than its county: the lead MCM's paper
+   clinical forms span Kisumu and Homa Bay (leadMcmClinicalCounty in core.js).
+   That is a named, two-county clinical reach and nothing else, so the invariant
+   below is not "nobody crosses a county" but "only this account, only these two
+   counties, patients only". Anything outside that is still a breach. */
+const LEAD_MCM={user:'mcm.kisumu', counties:['kisumu','homabay']};
 let breach=[];
 for(const u of users){
   run(`AUTH.login('${u}','LOMAMO2026')`);
   const r=run(`(()=>{
     const user=AUTH.user, role=roleObj(user.roleId)||{}, sc=role.scope||{};
     const global = sc.geo==='global'||sc.crossCounty;
+    const leadMcm = user.username==='${LEAD_MCM.user}';
     const bad=[];
+    const LEAD_COUNTIES=${JSON.stringify(['kisumu','homabay'])};
     const inScope=(row)=>{
       if(global) return true;
       if(sc.records==='areas') return (user.areaIds||[]).includes(row.areaId);
       if(sc.records==='assigned') return true; // filtered to assignments already
+      if(leadMcm) return LEAD_COUNTIES.includes(row.countyId);
       return row.countyId===user.countyId;
     };
     repo.patientList(user).forEach(p=>{ if(!inScope(p)) bad.push('patient:'+p.id); });
     repo.requests(user).forEach(x=>{
-      if(!global && sc.records!=='assigned' && sc.records!=='areas' && x.countyId!==user.countyId) bad.push('request:'+x.id);
+      if(!inScope(x)) bad.push('request:'+x.id);
       if(sc.records==='assigned' && x.assignedTo!==user.id) bad.push('request-not-mine:'+x.id);
       if(sc.records==='areas' && !(user.areaIds||[]).includes(x.areaId)) bad.push('request-area:'+x.id);
     });
@@ -36,6 +45,30 @@ for(const u of users){
   if(r.length) breach.push(u+' → '+[...new Set(r)].slice(0,4).join(', '));
 }
 ok('No county-scoped account receives another county\'s rows', breach.length===0, breach.join(' | '));
+
+// the one documented exception is exactly as wide as it claims, and no wider
+const leadScope=run(`(()=>{AUTH.logout();AUTH.login('${LEAD_MCM.user}','LOMAMO2026');
+  const user=AUTH.user;
+  const fake=(countyId)=>({id:'probe-'+countyId, countyId, areaId:'probe', status:'active'});
+  return {
+    counties:[...new Set(repo.patientList(user).map(p=>p.countyId))].sort(),
+    beyond:['nairobi','mombasa','kisii'].filter(c=>RBAC.patientVisible(user,fake(c))),
+    budget:[...new Set(repo.budget(user).map(b=>b.countyId))],
+    fleet:[...new Set(repo.vehicles(user).map(v=>v.countyId))]
+  }})()`);
+ok('The lead MCM reaches exactly the two named counties', leadScope.counties.join(',')===LEAD_MCM.counties.slice().sort().join(','), leadScope.counties.join(','));
+ok('The lead MCM reaches no third county', leadScope.beyond.length===0, leadScope.beyond.join(','));
+ok('The lead MCM clinical reach does not widen finance', leadScope.budget.every(c=>c==='kisumu'), leadScope.budget.join(','));
+ok('The lead MCM clinical reach does not widen the fleet', leadScope.fleet.length===0, leadScope.fleet.join(','));
+
+/* Every other MCM may see its own county and nothing else: the reach above is
+   one named account, not a property of the role. */
+const otherMcm=run(`(()=>{AUTH.logout();AUTH.login('mcm.homabay','LOMAMO2026');
+  const u=AUTH.user, own=u.countyId;
+  const beyond=['kisumu','homabay','nairobi'].filter(c=>c!==own && RBAC.patientVisible(u,{id:'p',countyId:c,areaId:'a',status:'active'}));
+  return {own, beyond}})()`);
+ok('No other MCM inherits that reach', otherMcm.beyond.length===0, JSON.stringify(otherMcm));
+ok('A second MCM keeps its own county', run(`(()=>{const u=DB.db.users.find(x=>x.username==='mcm.homabay');return !!u&&RBAC.patientVisible(u,{id:'p',countyId:u.countyId,areaId:'a',status:'active'})})()`));
 
 // liaison sees only assignments made to them
 const liaisonRows=run(`(()=>{AUTH.logout();AUTH.login('liaison.kisumu','LOMAMO2026');

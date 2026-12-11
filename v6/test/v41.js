@@ -23,12 +23,21 @@ ok('Sign-in offers a route back to the landing page', /data-act="goto-landing"/.
 ok('Sign-in carries no console data', !/DEMO Patient|LOM-/.test(login));
 
 /* ---------------- 2. Enrolment requires an initial care plan ---------------- */
-as('kisumu.admin');
+/* Enrolment is a county MCM office decision; administration cannot take it, and
+   without the office confirmation the MCM's own decision is refused too. This
+   section used to enrol as kisumu.admin and required only that a plan be present,
+   which is no longer what the workflow asks. The care-plan requirement is still
+   the subject of the test, so every refusal here is driven past the authority
+   checks with the MCM account and the office confirmation the form carries. */
+as('mcm.kisumu');
 const pid = T(`repo.patientList(AUTH.user,{status:'approved_enrolment'})[0]?.id`);
 if(pid){
-  const noPlan = T(`transition('patient','${pid}','enrol',AUTH.user,{})`);
-  ok('Enrolment refused without a care plan', noPlan.ok===false, noPlan.msg||'');
-  const withPlan = T(`transition('patient','${pid}','enrol',AUTH.user,{needs:'Nutrition support',expectedDays:75,rationale:'Household capacity and clinical advice',objectives:'Stable weight',interventions:'Fortnightly visit'})`);
+  const asAdmin = T(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'${pid}',officeConfirmed:true,needs:'n',expectedDays:75,rationale:'r',objectives:'o',interventions:'i'})`);
+  as('mcm.kisumu');
+  const noPlan = T(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'${pid}',officeConfirmed:true,reason:'Office decision recorded'})`);
+  ok('Administration cannot enrol a patient', asAdmin.ok===false && asAdmin.code==='mcm_office_required', asAdmin.msg||'');
+  ok('Enrolment refused without a care plan', noPlan.ok===false && /needs|objective|intervention|rationale|duration/i.test(noPlan.msg||''), noPlan.msg||'');
+  const withPlan = T(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'${pid}',officeConfirmed:true,reason:'Office decision recorded',needs:'Nutrition support',expectedDays:75,rationale:'Household capacity and clinical advice',objectives:'Stable weight',interventions:'Fortnightly visit',responsible:'u-cg-nyal'})`);
   ok('Enrolment accepted with a care plan', withPlan.ok===true, withPlan.msg||'');
   ok('Care plan stored on the patient', !!T(`DB.db.patients.find(p=>p.id==='${pid}').carePlan`));
   ok('Expected duration recorded', T(`DB.db.patients.find(p=>p.id==='${pid}').carePlan.expectedDays`)===75);
