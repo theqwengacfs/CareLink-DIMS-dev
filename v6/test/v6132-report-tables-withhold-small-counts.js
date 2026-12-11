@@ -281,6 +281,19 @@ ok('neither side of the split is published', sv.slums === null && sv.villages ==
 ok('the split is not described as small when it may be thousands',
   /partition/i.test(text(run(`String(MASTERX2.reportDoc(AUTH.user,{}))`))));
 
+/* Over-suppression is also a defect. The first version of this fix nulled the
+   whole row when one cell was withheld, which hid publishable figures beside the
+   hidden one and broke v62's arithmetic assertions. Each cell is now judged on
+   its own terms, and the day totals - which are a sum over the same people whose
+   count is withheld - are withheld with that count rather than with the row. */
+ok('a withheld count does not null the disease counts beside it',
+  lone.diseases !== null && typeof lone.diseases.tb === 'number',
+  JSON.stringify(lone.diseases));
+ok('the day total over a withheld count is withheld with it', lone.totalDays === null,
+  'a day total over one person describes that person');
+ok('the day total carries its own suppressed cell',
+  lone.totalDaysCell && lone.totalDaysCell.suppressed === true);
+
 run(`DB.db.patients = (DB.db.__pristine || []).slice();`);
 const mFull = JSON.parse(run(`JSON.stringify(MASTERX2.areaSummary(AUTH.user,''))`));
 ok('the ordinary register withholds nothing in the workbook block',

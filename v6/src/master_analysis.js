@@ -261,30 +261,51 @@ const MASTERX2 = {
       };
       const val = (c) => (c.suppressed ? null : c.value);
       const hidden = Object.entries(cells).filter(([,c])=>c.suppressed).map(([k])=>k);
+      /* Over-suppression is a defect too. A withheld cell must not null the
+         cells beside it that the rule released: an area of one patient still
+         has a publishable count of conditions, because a condition count of 1
+         is itself below the floor and is gated on its own terms. Only a figure
+         that *divides by* or *is* a withheld count is withheld with it. */
+      const diseases = {
+        tb:disease('tb|tuberc'), cancer:disease('cancer|kaposi|cervical|uterine|esophag|lung'), wound:disease('wound'),
+        meningitis:disease('meningit'), stroke:disease('stroke|cva'), malaria:disease('malaria'), hiv:disease('hiv|art')
+      };
+      const diseaseCells = Object.fromEntries(Object.entries(diseases).map(([k,n])=>[k, donorSuppress(n)]));
+      const diseasesOut = Object.fromEntries(Object.entries(diseaseCells).map(([k,c])=>[k, val(c)]));
       return {
         areaId:id, area:areaName(id), county:countyName((COUNTIES.find(c=>c.areas.some(a=>a.id===id))||{}).id),
-        cells, withheld: hidden,
+        cells, withheld: hidden, diseaseCells,
         /* A152 */ patients: val(cells.patients),
-        /* E152 */ newInMonth: hidden.length ? null : ps.filter(p=>(p.master||{}).newInMonth).length,
+        /* E152 */ newInMonth: val(donorSuppress(ps.filter(p=>(p.master||{}).newInMonth).length)),
         /* F152 */ inProgramme: val(cells.inProgramme),
         /* H152 */ minimalCare: val(cells.minimalCare),
-        /* K152 */ totalDays: hidden.length ? null : totalDays,
+        /* K152 total days is a sum of days over the same people whose count is
+           withheld. Printing it beside a withheld patient count lets the total
+           be subtracted against the visible rows to recover it (290,510 minus
+           the visible 290,170 is the hidden area's 340), so it is withheld with
+           the count. */
+        /* Days are a sum over the same people whose count is withheld, so the
+           days are withheld whenever that count is - a day total of 340 over one
+           person is itself a description of that person. */
+        totalDaysCell: cells.patients.suppressed ? {value:null, suppressed:true, reason:cells.patients.reason}
+          : donorSuppress(ps.length ? totalDays : 0),
+        totalDays: (cells.patients.suppressed || (ps.length && donorSuppress(totalDays).suppressed)) ? null : totalDays,
         /* K153 */ patientCount: val(cells.patients),
-        /* K154 */ averageDays: hidden.length || !ps.length ? null : Math.round(totalDays/ps.length),
+        /* K154 */ averageDays: (cells.patients.suppressed || !ps.length) ? null : Math.round(totalDays/ps.length),
         /* L152 */ discharged: val(cells.discharged),
         /* M152 */ deceased: val(cells.deceased),
         /* N152 */ repeat: val(cells.repeat),
-        /* S152 */ orphansPrevented: hidden.length? null : sum(p=>(p.master||{}).orphansPrevented),
-        /* T152 */ becameOrphans: hidden.length? null : sum(p=>(p.master||{}).becameOrphans),
+        /* S152 */ orphansPrevented: val(donorSuppress(sum(p=>(p.master||{}).orphansPrevented))),
+        /* T152 */ becameOrphans: val(donorSuppress(sum(p=>(p.master||{}).becameOrphans))),
         /* V152 */ normalBag: val(cells.normalBag),
         /* W152 */ specialBag: val(cells.specialBag),
         /* X152 */ medicalOnly: val(cells.medicalOnly),
-        /* K155 / K156 */ over120: val(cells.over120), over120Share: hidden.length || !ps.length? null : over(120)/ps.length,
-        over99: hidden.length? null : over(99), over100: hidden.length? null : over(100), over183: hidden.length? null : over(183),
-        /* K160 */ minimalCareShare: hidden.length || !inProgramme.length? null : minimalCare.length/inProgramme.length,
-        diseases: hidden.length? null : { tb:disease('tb|tuberc'), cancer:disease('cancer|kaposi|cervical|uterine|esophag|lung'), wound:disease('wound'),
-          meningitis:disease('meningit'), stroke:disease('stroke|cva'), malaria:disease('malaria'), hiv:disease('hiv|art') },
-        children: hidden.length? null : sum(p=>(p.household||{}).children)
+        /* K155 / K156 */ over120: val(cells.over120),
+        over120Share: (cells.patients.suppressed || !ps.length) ? null : over(120)/ps.length,
+        over99: val(donorSuppress(over(99))), over100: val(donorSuppress(over(100))), over183: val(donorSuppress(over(183))),
+        /* K160 */ minimalCareShare: (cells.inProgramme.suppressed || !inProgramme.length) ? null : minimalCare.length/inProgramme.length,
+        diseases: diseasesOut,
+        children: val(donorSuppress(sum(p=>(p.household||{}).children)))
       };
     });
   },
@@ -376,7 +397,11 @@ const MASTERX2 = {
     /* A total is only a total if no row withheld its figure. Summing withheld
        cells as zero both prints a false total and publishes the hidden row back
        by subtraction, so a column with any withheld cell is withheld entire. */
-    const colWithheld = k => areas.some(a => (a.withheld||[]).length && (a[k]===null || a[k]===undefined));
+    const colWithheld = k => areas.some(a => (a.withheld||[]).length && (a[k]===null || a[k]===undefined))
+      /* A count of days over a withheld population is withheld too, so the
+         total-days column is judged on its suppressed cell rather than on
+         whether this particular area happened to fall below the floor. */
+      || (k === 'totalDays' && areas.some(a => a.totalDaysCell && a.totalDaysCell.suppressed));
     const tot = k => colWithheld(k) ? null : areas.reduce((n,a)=>n+(Number(a[k])||0),0);
     const totCell = k => (colWithheld(k) ? '<span class="xs muted">Withheld</span>' : num(tot(k)));
     const totPct = (numK, denK) => (colWithheld(numK) || colWithheld(denK) || !tot(denK)) ? '<span class="xs muted">Withheld</span>'
