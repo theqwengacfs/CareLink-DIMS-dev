@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.39 |
+| Application | CareLink DIMS v6.11.40 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-30 |
+| Build date | 2026-12-31 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,44 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.40 — a modal is a surface
+
+Every sweep in this sequence renders **views**. A modal is not a view: it is
+built by a click, so the router never encounters it and no render count will
+ever include it.
+
+### Leak 31 — the discharge-review modal
+
+`ACTIONS['discharge-review']` listed every patient whose status recommends
+discharge, with:
+
+- the **name**
+- the **CareLink code**
+- days in the programme
+- the **clinician's reason for the recommendation**
+
+…to any account that may merely **list** those patients — and then offered a
+button labelled **Review** for a record those accounts cannot open.
+
+### Why no sweep had found it
+
+The demonstration register contains **no patient in `discharge_recommended`
+status**, so the modal had never rendered — not in 2,880 renders, not in any
+earlier run. A surface that never renders cannot fail a sweep. The fixture had
+to be built by hand.
+
+### The gate
+
+| Column | Entitled reader | Enumerating reader |
+|---|---|---|
+| name | shown | *"Not named to this account"* |
+| reason | shown | *"Withheld with identity"* |
+| Review button | offered | *"No access"* |
+
+The suite drives the **click** and hooks `openModal`, so the assertion is on the
+body the reader would see, not on the source. `v6138` is now **72 checks**;
+reverting the column fails it for both accounts.
 
 ## v6.11.39 — gated once, or gated nowhere
 

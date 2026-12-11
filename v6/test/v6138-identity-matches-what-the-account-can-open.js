@@ -346,6 +346,34 @@ ok('withholding the identifier changes nothing that is counted', adminCounts ===
    bundle, assembled by concatenation; it can be stale, out of order, or
    missing a module while all of the above stays green. bundle-boot proves the
    bundle runs; this proves the disclosure rule runs inside it. */
+console.log('\nA modal is a surface too (Leak 31)\n');
+
+/* The render sweep cannot reach a modal: it is built by a click, not by the
+   router. The discharge-review modal printed the patient's name, their code and
+   the clinician's discharge reason to every account that may merely list them,
+   and it offers the action "Review" - which those accounts cannot perform. */
+{
+  run("(function(){var p=DB.db.patients[2];p.status='discharge_recommended';"
+    + "p.dischargeRecommendation={reason:'Care goals met after 210 days.'};})()");
+  const TARGET = run('DB.db.patients[2].name');
+  run('globalThis.__m=null;globalThis.__om=openModal;openModal=function(c){globalThis.__m=c;return globalThis.__om(c);};');
+
+  for (const [u, expect] of [['kisumu.admin', true], ['finance.kisumu', false], ['president', false]]) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    run('globalThis.__m=null;');
+    run("ACTIONS['discharge-review']({})");
+    const body = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+    ok(u + ' opens the discharge-review modal', body.length > 0, 'len=' + body.length);
+    if (expect) ok(u + ' reads the name and reason in the modal it may act on', body.includes(TARGET) && /Care goals met/.test(body));
+    else {
+      ok(u + ' reads no patient name in the modal it cannot act on', !body.includes(TARGET));
+      ok(u + ' reads no clinical discharge reason there either', !/Care goals met/.test(body));
+      ok(u + ' is told the identity is withheld rather than shown a blank', /Withheld with identity|Not named to this account/.test(body));
+    }
+  }
+  run('openModal=globalThis.__om;');
+}
+
 console.log('\nThe shipped artefact enforces it too\n');
 {
   const fs = require('node:fs');

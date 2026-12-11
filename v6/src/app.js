@@ -3153,10 +3153,22 @@ function clinicalActions(){ return {
   'submit-newpdca':()=>toast('Use the editable template','Legacy note-only reports cannot be submitted as reviewed PDCAs.','warn'),
   'discharge-review':()=>{
     const ps=repo.patientList(AUTH.user).filter(p=>p.status==='discharge_recommended');
+    /* A modal is a surface. The render sweep cannot reach this one because it
+       is built by a click, not by the router, and it printed the patient's name,
+       their CareLink code and the clinician's discharge reason to every account
+       that may merely list them. Leak 31. `ps` is the enumeration list; the
+       modal offers to REVIEW each record, so it may only name the ones the
+       reader can actually open. */
     openModal({title:'Discharge recommendations', body: ps.length? table([
-      {label:'Patient',render:p=>`<div class="cellname">${esc(p.name)}<span class="sm">${esc(p.code)} · ${PAT.days(p)} days</span></div>`},
-      {label:'Reason',render:p=>`<span class="small">${esc(p.dischargeRecommendation?.reason||'')}</span>`},
-      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${esc(p.id)}">Review</button>`}
+      {label:'Patient',render:p=>donorMayNamePatient(AUTH.user,p)
+        ?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(p.code)} · ${PAT.days(p)} days</span></div>`
+        :`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))} · ${PAT.days(p)} days</span></div>`},
+      {label:'Reason',render:p=>donorMayNamePatient(AUTH.user,p)
+        ?`<span class="small">${esc(p.dischargeRecommendation?.reason||'')}</span>`
+        :'<span class="small muted">Withheld with identity</span>'},
+      {label:'',cls:'act',render:p=>donorMayNamePatient(AUTH.user,p)
+        ?`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${esc(p.id)}">Review</button>`
+        :'<span class="xs muted">No access</span>'}
     ], ps) : emptyState('No pending recommendations','','check'), footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   }
 };}
