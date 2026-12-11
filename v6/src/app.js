@@ -146,6 +146,20 @@ const SESSION = {
     if(this.warned){ this.warned=false; const m=$('#idleWarn'); if(m) m.remove(); }
   },
   idleSeconds(){ return (Date.now()-this.last)/1000; },
+  /* Restarting the local clock alone would only postpone the warning: the host
+     counts the same idle window from its own record and would still refuse the
+     session. Ask it to slide that window, and report honestly when it cannot.
+     Returns true (host confirmed), 'local' (device-only, nothing to confirm)
+     or false (asked, not confirmed). */
+  async extend(){
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken && typeof SYNC.beat==='function'){
+      let left=null;
+      try{ left=await SYNC.beat(); }catch(_e){ left=null; }
+      if(left===null) return false;
+      this.touch(); this.warned=false; return true;
+    }
+    this.touch(); this.warned=false; return 'local';
+  },
   shouldWarn(idle){ return idle>=this.WARN_AT && idle<this.END_AT; },
   shouldEnd(idle){ return idle>=this.END_AT; },
   tick(){
@@ -2300,6 +2314,28 @@ const ACTIONS = {
   },
   'call-camera':()=>CALLING.toggleCamera(),
   'close-modal':()=>closeModal(),
+  /* During the 30-second warning the clock is already close to ending, so
+     extending it silently would only postpone the same warning. Ask the shared
+     source for more time first; if that cannot be confirmed, the click says so
+     rather than appearing to work and signing the person out anyway. */
+  'stay-signed-in':async()=>{
+    const box=$('#idleWarn');
+    const btn=$('[data-act="stay-signed-in"]');
+    if(btn){ btn.disabled=true; btn.textContent='Checking…'; }
+    let granted=null;
+    try{ if(typeof SESSION!=='undefined') granted=await SESSION.extend(); }catch(_e){}
+    if(btn){ btn.disabled=false; btn.textContent='Stay signed in'; }
+    /* The person is present, so the local clock restarts either way: signing
+       them out mid-form because a host was briefly unreachable would lose work
+       without protecting anything. What changes is what we are entitled to
+       claim. The host enforces its own window, so an unconfirmed extension is
+       exactly as safe — and described as unconfirmed. */
+    SESSION.touch(); SESSION.warned=false;
+    if(box && box.remove) box.remove();
+    if(granted===false) toast('Session continued on this device only','The shared source did not answer, so its idle window was not extended. Save open work; if it ends, sign in again to reach shared records.','warn');
+    else if(granted==='local') toast('Session continued','This device is not signed in to the shared source, so the session rests on this browser. Do not leave it unattended.','info');
+    else toast('Session continued','The shared source confirmed the extension.','ok');
+  },
   'modal-close':()=>closeModal(),
   'confirm-yes':()=>{ const f=window.__confirmYes; window.__confirmYes=null; f&&f(); },
   /* There is no permanent side panel. This opens the console's own map, on
@@ -3176,23 +3212,6 @@ Requested by ${esc(userName(r.requestedBy))}</pre>
         </div>
       </div>`,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>` });
-}
-
-function openUploadModal(patientId){
-  openModal({title:'Upload patient document', sub:'Documents are classified. A clinical record is not a media asset.',
-    body:`<div class="alert warn" style="margin-bottom:12px">${ic('alert',16)}<div><b>Secure sharing is not configured.</b><span>The legacy standalone file service does not enforce document-level permissions or scan uploads; signed-in users may be able to access files outside their scope. The hosted service does not support file uploads. Use an approved secure procedure for sensitive documents.</span></div></div><form data-form="upload" id="upForm">
-      ${field('Patient','patientId','select',{value:patientId,required:true,options:repo.patientList(AUTH.user).map(p=>({v:p.id,l:p.name+' · '+p.code}))})}
-      ${field('Document type','kind','select',{options:[
-        {v:'assessment_form',l:'Signed assessment form'},{v:'ccc_card',l:'CCC clinic card'},{v:'hospital_record',l:'Hospital record'},
-        {v:'lab_result',l:'Laboratory result'},{v:'wound_photo',l:'Wound / condition photograph'},{v:'story_photo',l:'Photograph for potential storytelling'}]})}
-      ${field('Classification','classification','select',{options:[
-        {v:'clinical',l:'Clinical record'},{v:'identification',l:'Identification document'},{v:'hospital',l:'Hospital document'},
-        {v:'internal_photo',l:'Internal patient photograph'},{v:'story_material',l:'Potential storytelling material'},{v:'restricted',l:'Restricted confidential attachment'}]})}
-      ${field('File','file','file',{hint:'The hosted service cannot store this file. The legacy standalone store is not an approved secure sharing service.',accept:'.pdf,.jpg,.jpeg,.png,.docx,.xlsx'})}
-      ${field('Consent confirmed for intended use','consent','checkbox',{})}
-      ${field('Restrict to clinical roles','restricted','checkbox',{})}
-    </form>`,
-    footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="submit-upload">Upload</button>`});
 }
 
 function financeActions(){ return {
