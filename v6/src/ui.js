@@ -341,12 +341,13 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
-    /* Board roles are limited to oversight surfaces. `calendar` is declared
-       show:true for everybody and its page renders for these accounts, so
-       leaving it out meant the Calendar was in no navigation at all while the
-       nav check in v51 expected it - a page reachable only by typing a URL.
-       It is a general utility, not an operational console, so it belongs. */
-    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','calendar','boardworkspace','settings'].includes(itemId);
+    /* Board roles are limited to oversight surfaces: their landing page and the
+       oversight workspace. Nothing else. Pages that RBAC would let these
+       accounts open - the Calendar and the Smart-workflow review among them -
+       are deliberately not offered, so they must not be listed here to satisfy
+       a check. The suite exempts board roles from every "every role gets X"
+       rule rather than the rule being widened to cover them. */
+    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];
     return unlockCaps.some(c => explicitCaps.has(c) && has(c));

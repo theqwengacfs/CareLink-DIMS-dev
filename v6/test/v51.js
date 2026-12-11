@@ -223,6 +223,47 @@ test('pages every role needs are still offered', ()=>{
     ok(`${role}: Console home`, ids.includes('home')); });
   return true;
 });
+test('board oversight is closed, and closed on purpose', ()=>{
+  /* The board roles are the one place where RBAC and the navigation disagree,
+     and the disagreement is deliberate: RBAC would let these accounts open the
+     Calendar and the Smart-workflow review, and the oversight model does not
+     offer them. That only stays honest if the exemption is stated rather than
+     discovered, and only stays true if nothing else drifts into the list.
+
+     Both halves are asserted. If someone widens the list to quiet a failing
+     "every role gets a Calendar" check, the exact-list check fails and they are
+     pointed at the exemption instead. If someone adds a third surface for board
+     accounts, they have to say so here. */
+  const OVERSIGHT_SURFACES = ['home','boardworkspace','settings'];
+  J('BOARD_ROLE_IDS').forEach(role=>{
+    const username=(roleUsers.find(u=>u.role===role)||{}).username;
+    if(!username){ ok(`${role}: has an account to test`, false); return; }
+    as(username);
+    const ids=idsOf(J('navModel(AUTH.user)'));
+    ok(`${role}: offered exactly its oversight surfaces`, ids.slice().sort().join(',')===OVERSIGHT_SURFACES.slice().sort().join(','), ids.join(','));
+    ok(`${role}: lands on the oversight workspace`, run(`String(contentFor('home',{},AUTH.user))`).indexOf('Access denied')<0
+      && /Oversight/i.test(run(`String(contentFor('home',{},AUTH.user))`)));
+    /* The quick bar is drawn from the same nav, so it cannot smuggle a page in. */
+    const hero=run('homeHeroActions(AUTH.user)');
+    const targets=[...hero.matchAll(/data-v="([a-z-]+)"/g)].map(m=>m[1]);
+    targets.forEach(v=>ok(`${role}: hero target ${v} is one of its surfaces`, OVERSIGHT_SURFACES.includes(v), v));
+  });
+  /* The exemption is not hiding a dead page, which is what it would be hiding
+     if the Calendar refused these accounts or rendered someone else's diary.
+     Assert both halves: the page opens without "Access denied", and what it
+     shows is only what these accounts hold a capability for. Calendar events
+     come from patient.list, hr.view and media.view; a board seat holds none of
+     them, so an oversight calendar is legitimately empty of other people. */
+  const board=J('BOARD_ROLE_IDS')[0];
+  const username=(roleUsers.find(u=>u.role===board)||{}).username;
+  as(username);
+  ok('the page the oversight model withholds still opens cleanly',
+    run(`String(contentFor('calendar',{},AUTH.user))`).indexOf('Access denied')<0);
+  const holds=J(`['patient.list','hr.view','media.view'].filter(c=>RBAC.has(AUTH.user,c))`);
+  ok('and it carries no events from a capability the board does not hold', holds.length===0, holds.join(','));
+  ok('the oversight model still does not offer it', !idsOf(J('navModel(AUTH.user)')).includes('calendar'));
+  return true;
+});
 test('navigation follows the guards it points at', ()=>{
   as('auditor'); ok('read-only auditor is not offered Messages', !idsOf(J('navModel(AUTH.user)')).includes('messages'));
   as('hr.officer'); const hr=J('navModel(AUTH.user)').map(g=>g.label);
