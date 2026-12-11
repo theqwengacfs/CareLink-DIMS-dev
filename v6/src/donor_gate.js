@@ -206,3 +206,19 @@ function donorMayNamePatient(user, patient){
     return RBAC.can(user,'patient.view.basic',{countyId:patient.countyId, areaId:patient.areaId}).ok !== false;
   } catch(_e){ return false; }
 }
+
+/* The printable identity of a patient on a surface that may list records the
+   reader cannot open. Returns the CareLink code where the reader could open the
+   record, and a plain statement where they could not - so a finding can still
+   be counted, and the reader is told why it is not named.
+
+   This exists because the data-quality layer writes identifiers into *prose*.
+   `LOM-NYA-1001 has no assessment intake date` is a sentence, and a detector
+   that matches patient names cannot see a code inside a sentence. Leak 20. The
+   two producers - insight6.scan() and dq6_rules.scan() - now both ask here. */
+function donorPatientLabel(user, patient){
+  try {
+    if(donorMayNamePatient(user, patient)) return (patient && patient.code) || 'Patient';
+    return 'A record you cannot open';
+  } catch(_e){ return 'A record you cannot open'; }
+}

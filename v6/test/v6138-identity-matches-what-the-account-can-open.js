@@ -82,6 +82,8 @@ for (const u of users) {
 
   const openable = new Set(JSON.parse(run(
     "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+  const openableCodes = new Set(JSON.parse(run(
+    "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.code))")));
 
   for (const v of VIEWS) {
     run('APPX.params={};');
@@ -91,9 +93,16 @@ for (const u of users) {
     if (!t || t.length < 300) continue;
     rendered += 1;
 
+    /* Names first, then the identifiers that identify without a name. A
+       CareLink code in a sentence identifies a person as surely as a name,
+       and matching only names let Leak 20 through untouched: the data-quality
+       screen printed twenty-five codes to an account that could open none. */
     const shown = new Set((t.match(/DEMO Patient \d+/g) || []));
     const leaked = [...shown].filter(n => !openable.has(n));
+    const codeLeak = JSON.parse(run('JSON.stringify(DB.db.patients.map(p=>p.code).filter(Boolean))'))
+      .filter(c => t.includes(c) && !openableCodes.has(c));
     if (leaked.length) leaks.push(u + '/' + v + ' -> ' + leaked.length + ' e.g. ' + leaked[0]);
+    if (codeLeak.length) leaks.push(u + '/' + v + ' -> ' + codeLeak.length + ' by code e.g. ' + codeLeak[0]);
 
     if (v === 'requests' && !/Access denied/.test(t)) {
       const expected = new Set(JSON.parse(run(
@@ -133,6 +142,37 @@ for (const u of ['finance.kisumu', 'president']) {
   ok(u + ' withholds contact detail with identity, not just the name',
      !/0700198277/.test(t) && /Contact and location withheld/.test(t));
 }
+
+console.log('\nA code in a sentence is still an identifier (Leak 20)\n');
+
+/* The data-quality layer writes identifiers into prose. "LOM-NYA-1001 has no
+   assessment intake date" is a sentence, and a detector matching names cannot
+   see a code inside it - which is exactly how this survived the sweep above
+   until the sweep was extended to codes. Two producers format these sentences:
+   DQ6.scan() and DQ_RULES.scan(). Both now ask donorPatientLabel(). */
+for (const u of ['kisumu.admin', 'finance.kisumu']) {
+  run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+  const canOpen = run("repo.patientList(AUTH.user,{}).some(p=>!!repo.patient(AUTH.user,p.id))");
+  const t = String(run("contentFor('quality',{},AUTH.user)"));
+  const codes = (t.match(/LOM-[A-Z]{3}-\d{4}/g) || []).length;
+  const dq = run('DQ6.scan(AUTH.user).length');
+  const rules = run('DQ_RULES.scan(AUTH.user).length');
+  if (canOpen) {
+    ok(u + ' reads the CareLink code for records it may open', codes > 0, 'codes=' + codes);
+  } else {
+    ok(u + ' reads no CareLink code on the data-quality screen', codes === 0, 'codes=' + codes);
+    ok(u + ' is told why, not left blank', (t.match(/A record you cannot open/g) || []).length > 0);
+    ok(u + ' still gets every finding it is entitled to count', dq > 0 && rules > 0, 'dq=' + dq + ' rules=' + rules);
+  }
+}
+/* The counts must be identical across the two accounts: withholding the code
+   changes what is printed, never what is found. */
+run("AUTH.logout(); AUTH.login('kisumu.admin','LOMAMO2026');");
+const adminCounts = [run('DQ6.scan(AUTH.user).length'), run('DQ_RULES.scan(AUTH.user).length')].join('/');
+run("AUTH.logout(); AUTH.login('finance.kisumu','LOMAMO2026');");
+const financeCounts = [run('DQ6.scan(AUTH.user).length'), run('DQ_RULES.scan(AUTH.user).length')].join('/');
+ok('withholding the identifier changes nothing that is counted', adminCounts === financeCounts,
+   'admin=' + adminCounts + ' finance=' + financeCounts);
 
 /* ---- the same rule, in the file a user actually downloads -----------------
    Every check above reads v6/src/*. The artefact that ships is the built

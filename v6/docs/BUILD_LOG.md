@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.32 |
+| Application | CareLink DIMS v6.11.33 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-23 |
+| Build date | 2026-12-24 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,55 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.33 — a code in a sentence is still an identifier
+
+v6.11.32's sweep matched **patient names**, and reported zero leaks. It was
+clean on a screen that was printing **25 CareLink codes** to an account that
+could open none of those records.
+
+### Leak 20 — identity in prose
+
+The data-quality screen formats each finding as a sentence:
+
+    LOM-NYA-1001 — Treatment adherence is not recorded
+
+The identifier is interpolated into the string, so a detector matching names
+cannot see it. Identity is not only the name: the code, the telephone number,
+the CCC number and the national identifier each name a person to anyone holding
+a list.
+
+The sweep now asks the same question of **every identifier kind** the register
+holds — `name=50 code=50 phone=50` — and the three come back clean across 684
+renders.
+
+### Two producers, one answer
+
+| Producer | Was | Now |
+|---|---|---|
+| `insight6.scan()` | `${p.code}` in five rule texts | `label(p)` → `donorPatientLabel()` |
+| `dq6_rules.scan()` | `${p.code}` in `emit()` | `donorPatientLabel()` |
+
+`donorPatientLabel(user, patient)` returns the CareLink code where the reader
+could open the record, and *"A record you cannot open"* where they could not. A
+duplicate-identifier finding now reports the collision without printing the
+shared CCC or national ID to a reader who cannot open either record.
+
+### The count must not change
+
+Withholding an identifier may change what is **printed**; it must never change
+what is **found**.
+
+| Account | Codes read | Findings (`DQ6` / `DQ_RULES`) |
+|---|---|---|
+| `kisumu.admin` | 40 | 57 / 39 |
+| `finance.kisumu` | 0 (40 "cannot open" labels) | **57 / 39** |
+
+The suite asserts that identity directly: *"withholding the identifier changes
+nothing that is counted."*
+
+`v6138` is now **28 checks**. Reverting the formatter fails it naming 25 codes
+and the two surfaces; reverting the artefact fails it naming 36 and 50.
 
 ## v6.11.32 — the detector stopped naming screens
 
