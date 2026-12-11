@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.36 |
+| Application | CareLink DIMS v6.11.37 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-27 |
+| Build date | 2026-12-28 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,52 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.37 — search answers the question an outsider is asking
+
+Search exists to **confirm that a named person exists**. Type two characters and
+the panel answers yes or no.
+
+### Leak 27 — the gate asked scope, not authority
+
+`repo.search()` filtered on:
+
+    .filter(p => RBAC.patientVisible(user, p))
+
+`patientVisible` asks *is this record inside the reader's scope*. It does not ask
+*is this reader permitted to identify this person*. `finance.kisumu` and
+`president` both hold `patient.list`, so:
+
+| Search | Returned | Openable |
+|---|---|---|
+| `"DEMO"` as `finance.kisumu` | **5 names + 5 CareLink codes** | 0 |
+| `"DEMO"` as `president` | **5 names + 5 CareLink codes** | 0 |
+
+### Why `v6137` never caught it
+
+`v6137-search-confirms-nothing-out-of-scope.js` was written for this exact
+surface and passed **68 checks** against the defect. Every check asked whether a
+search reached *outside the reader's list*. None asked whether the reader may be
+shown a name at all. **The test was aimed at the wrong noun.**
+
+It now asks the second question (`73` checks):
+
+| Account | may list | may open | search "DEMO" confirms |
+|---|---|---|---|
+| `finance.kisumu` | 36 | 0 | **nothing** |
+| `president` | 50 | 0 | **nothing** |
+| `kisumu.admin` | 36 | 36 | its own records |
+
+### Two gates, not one
+
+The **repository** now filters to records the reader can open, and the **panel
+that renders the result** asks again rather than trusting the payload — because
+the reader sees the panel, not the query.
+
+Injection (repo gate reverted to visibility-only): `finance.kisumu hits=5`,
+`president hits=5`. Note that `v6138`'s render sweep does **not** catch this —
+search returns a panel object, not view HTML — which is why the identity
+assertion belongs in `v6137`.
 
 ## v6.11.36 — the sweep reported on its sample
 

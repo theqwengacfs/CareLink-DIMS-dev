@@ -110,4 +110,26 @@ for (const username of users) {
 }
 ok('there were such accounts to check', emptyAccounts > 0, String(emptyAccounts));
 
+/* ---- identity, not only scope ---------------------------------------------
+   Every check above asks whether a search reaches outside the reader's LIST.
+   None asked whether the reader may be shown a name at all, and that is the
+   gap Leak 27 walked through: the finance officer and the president both hold
+   `patient.list`, so a search for "DEMO" returned five names and five CareLink
+   codes - while neither could open a single one of those records. A list of
+   records is not a list of people who may be identified. */
+console.log('\nIdentity: a hit must be a record the reader could open\n');
+
+for (const username of ['finance.kisumu', 'president', 'kisumu.admin']) {
+  run('AUTH.logout(); AUTH.login(' + JSON.stringify(username) + ",'LOMAMO2026');");
+  const listed = Number(run('repo.patientList(AUTH.user,{}).length'));
+  const openable = Number(run("repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).length"));
+  const hits = Number(run('repo.search(AUTH.user,"DEMO").patients.length'));
+  if (openable === 0) {
+    ok(`${username} may list ${listed} records and open none`, listed > 0, 'listed=' + listed);
+    ok(`${username} therefore confirms nothing by name`, hits === 0, 'hits=' + hits);
+  } else {
+    ok(`${username} still finds the records it can open`, hits > 0, 'hits=' + hits);
+  }
+}
+
 console.log('\n' + passed + ' checks passed\n');

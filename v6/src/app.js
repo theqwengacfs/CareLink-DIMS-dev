@@ -4509,7 +4509,7 @@ document.addEventListener('input',(e)=>{
     document.body.appendChild(panel); }
   panel.innerHTML = `<div style="padding:10px 14px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)">Search results</div>
     ${ps.length?`<div style="padding:6px">${ps.map(p=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-patient" data-id="${esc(p.id)}">
-      ${ic('users',15)}<span style="color:var(--ink)">${esc(p.name)}</span><span class="xs muted" style="margin-left:auto">${esc(p.code)}</span></button>`).join('')}</div>`:''}
+      ${ic('users',15)}<span style="color:var(--ink)">${esc((typeof donorMayNamePatient==='function'&&donorMayNamePatient(AUTH.user,p))?p.name:'A patient you cannot open')}</span><span class="xs muted" style="margin-left:auto">${esc((typeof donorMayNamePatient==='function'&&donorMayNamePatient(AUTH.user,p))?p.code:'withheld')}</span></button>`).join('')}</div>`:''}
     ${rs.length?`<div style="padding:6px;border-top:1px solid var(--line-2)">${rs.map(r=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-request" data-id="${esc(r.id)}">
       ${ic('hospital',15)}<span style="color:var(--ink)">${esc(r.no)}</span><span class="xs muted" style="margin-left:auto">${esc(r.status)}</span></button>`).join('')}</div>`:''}
     ${(!ps.length&&!rs.length)?`<div class="empty" style="padding:26px"><p class="small muted">No results within your authorised records.</p></div>`:''}`;
