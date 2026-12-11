@@ -1115,7 +1115,10 @@ function renderAppointments(user){
       table([
         {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc((r.reason||'').slice(0,58))}</span></div>`},
         {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);
-          return p?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'—';}},
+          if(!p) return '—';
+          return donorMayNamePatient(user,p)
+            ?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`
+            :`<span class="small muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
         {label:'Status', render:r=>rBadge(r.status)},
         {label:'', cls:'act', render:r=>recording?`<button class="btn btn-xs btn-primary" data-act="open-tca" data-id="${r.id}">${ic('calendar',12)} Record date</button>`:'<span class="xs muted">read only</span>'}
       ], pending.slice(0,10), {emptyMsg:'Every open request in your scope has an appointment date or needs none.'}),

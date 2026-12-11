@@ -43,11 +43,18 @@ const ok = (name, cond, detail) => {
 
 run('DB.load(); DB.seedDemo();');
 
-/* The sweep must cover every view that can print a person. `pmi` (returning
-   patient / retained advisory) was outside this list, which is how Leak 22
-   survived a 684-render sweep that reported zero. */
-const VIEWS = ('home patients visits requests recon reports finance budget procurement careplans pharmacy welfare trips audit '
-  + 'quality indicators donation donor executive pmi repeat recognition').split(' ');
+/* Every view the router can dispatch, not a chosen subset. The subset started
+   at 18, grew to 25 when Leak 22 (pmi) was found outside it, and widening it to
+   the full router found four more leaking surfaces in the same afternoon:
+   attention, appointments, calendar and the liaison PDCA register.
+   25 views = 684 renders = "zero leaks". 80 views = 2,880 renders = 7 leaks.
+   A detector that samples is a detector that reports on its sample. */
+const VIEWS = ('devices staffaccounts home attention patients patient pipeline boardworkspace visits pdca requests reviewqueue mail '
+  + 'performance appointments liaison recon reports report referral archive targets finance budget procurement media consent publish '
+  + 'policy staff leave forms form pharmacy careplans careplan schedule welfare vehicles trips audit history security users roles org '
+  + 'workflows import health backup settings care care-resident care-incidents conditions delegation workplans studio messages calendar '
+  + 'registry pr donor executive compare repeat programdays recognition evaluation library execconsole inventory equipmentloans interns '
+  + 'ohs presence weather mergejournal quality indicators pmi').split(' ');
 const users = JSON.parse(run('JSON.stringify(DB.db.users.map(u=>u.username))'));
 const allNames = JSON.parse(run('JSON.stringify((DB.db.patients||[]).map(p=>p.name).filter(Boolean))'));
 
@@ -124,7 +131,11 @@ for (const u of users) {
   }
 }
 
-ok('the sweep really rendered the estate', rendered >= 600, 'renders=' + rendered);
+/* The floor is a guard against the sweep shrinking, which is exactly how two
+   leaks survived: a narrow view list reported a clean estate. 2,880 renders at
+   the time of writing; the floor sits well below that but far above the 684
+   that the 25-view list produced, so dropping views again fails here. */
+ok('the sweep really rendered the estate', rendered >= 2000, 'renders=' + rendered);
 ok('no surface names a patient the account cannot open', leaks.length === 0, leaks.slice(0, 5).join(' | '));
 ok('no register surface withholds names from an account that can open them',
    overSuppressed.length === 0, overSuppressed.slice(0, 5).join(' | '));

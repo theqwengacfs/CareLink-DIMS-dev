@@ -1130,24 +1130,24 @@ function renderAttention(user){
       ${kpi('No visit recorded', num(noVisit.length),'Enrolled, no field visit','warn','activity')}
       ${kpi('Past 180 days', num(longStay.length),'Discharge evaluation due','crit','target')}
     </div>`
-  + block('Clinical priority', 'var(--crit)', 'alert', clinical.length? `<div class="col" style="gap:10px">${clinical.map(c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="alert crit">${ic('alert',18)}<div style="flex:1"><b>${esc(p.name)} - ${esc(titleCase(c.type))}</b><span class="small">${esc(c.detail)}</span>
+  + block('Clinical priority', 'var(--crit)', 'alert', clinical.length? `<div class="col" style="gap:10px">${clinical.map(c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="alert crit">${ic('alert',18)}<div style="flex:1"><b>${esc(donorMayNamePatient(user,p)?p.name:'A patient you cannot open')} - ${esc(titleCase(c.type))}</b><span class="small">${esc(donorMayNamePatient(user,p)?c.detail:'Clinical detail withheld with identity')}</span>
       <div class="xs" style="margin-top:5px;opacity:.75">${esc(areaName(p.areaId))} · ${PAT.days(p)} days · raised ${fmtDate(c.opened)} by ${esc(userName(c.by))}</div></div>
       <button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open case</button></div>`:''}).join('')}</div>` : '', 'Documented by an authorised healthcare professional. Never generated from administrative absence alone.')
   + block('Administrative follow-up', 'var(--warn)', 'clipboard', admin.length? table([
-      {label:'Patient',render:c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`:'-';}},
+      {label:'Patient',render:c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`:`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))}</span></div>`;}},
       {label:'Item',render:c=>esc(titleCase(c.type))},
       {label:'Evidence',render:c=>`<span class="small muted">${esc(c.detail)}</span>`},
       {label:'',cls:'act',render:c=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${c.patientId}">Open</button>`}
     ], admin) : '', 'Missing forms and overdue paperwork are administrative - not medical emergencies.')
   + block('Overdue home visits', 'var(--warn)', 'clock', overdue.length? table([
-      {label:'Patient',render:p=>`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`},
+      {label:'Patient',render:p=>donorMayNamePatient(user,p)?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`:`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))}</span></div>`},
       {label:'Last visit',render:p=>{const v=PAT.lastVisit(p);return v?`${fmtDate(v.date)} <span class="badge b-warn nodot">${daysBetween(v.date)} days</span>`:'<span class="badge b-crit">never</span>';}},
-      {label:'Caregiver',render:p=>esc(userName(p.caregiverId).replace(/^Demo - /,''))},
+      {label:'Caregiver',render:p=>donorMayNamePatient(user,p)?esc(userName(p.caregiverId).replace(/^Demo - /,'')):'<span class="xs muted">-</span>'},
       {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open</button>`}
     ], overdue.slice(0,10)) : '')
   + block('Hospital cases with outstanding reconciliation', 'var(--info)', 'receipt', unresolved.length? table([
       {label:'Request',render:r=>`<div class="cellname">${esc(r.no)}<span class="sm">${esc(r.facility)}</span></div>`},
-      {label:'Patient',render:r=>esc(DB.db.patients.find(p=>p.id===r.patientId)?.name||'-')},
+      {label:'Patient',render:r=>{const _a=DB.db.patients.find(p=>p.id===r.patientId);return donorMayNamePatient(user,_a)?esc(_a.name):'<span class="muted">Not named to this account</span>';}},
       {label:'Status',render:r=>rBadge(r.status)},
       {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="open-request" data-id="${r.id}">Open</button>`}
     ], unresolved.slice(0,8)) : '');

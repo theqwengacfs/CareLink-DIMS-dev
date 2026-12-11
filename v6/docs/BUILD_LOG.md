@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.35 |
+| Application | CareLink DIMS v6.11.36 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-26 |
+| Build date | 2026-12-27 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,49 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.36 — the sweep reported on its sample
+
+Twenty-five views rendered as every role came back **zero leaks**, twice — and
+the list of views had been **chosen by hand**. The router dispatches **80**.
+
+| Sweep | Renders | Leaks found |
+|---|---|---|
+| 18 views (v6.11.32) | 684 | 5 |
+| 25 views (v6.11.33–35) | 684 | 1 (Leak 22, only after adding `pmi` by hand) |
+| **80 views — the full router** | **2,880** | **7, in four more places** |
+
+### Leaks 23–26
+
+| Surface | What it printed | Found in |
+|---|---|---|
+| `attention` | patient names on **four** separate blocks — clinical priority, administrative follow-up, overdue visits, reconciliation | `views_patients.js:1113` |
+| `appointments` | patient name on every row | `views_ops.js:1101` |
+| `calendar` | `Home visit due - LOM-NYA-1002` | `views_extra.js:49` |
+| `liaison` / `pdca` | patient name and cycle, on two tables | `care_review_ui.js:411` |
+
+The calendar one is the most telling: the function *already contained*
+
+    const mine = p => repo.patient(user, p.id);
+
+and never called it. The predicate was written and forgotten, four lines above
+the loop that needed it.
+
+None of these were new. They had survived every screen-by-screen audit because
+**nobody had looked at those screens**.
+
+### Guards
+
+- The suite now renders the **full router** and asserts `rendered >= 2000`, so
+  the sample cannot quietly shrink back to a clean-looking subset.
+- Four fault injections, each naming the surface and the patient:
+  `president/calendar 20 by code`, `president/attention 14`,
+  `president/appointments 10`, `liaison.kisumu/pdca 2`.
+- Mirror direction re-checked at full width: **168 surfaces still name patients
+  for accounts entitled to them**; `finance.kisumu` and `president` name on
+  zero.
+
+`v6138` remains **41 checks** but now covers 2,880 renders instead of 684.
 
 ## v6.11.35 — the advisory named the patient it warns about
 
