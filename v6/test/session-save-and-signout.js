@@ -336,6 +336,67 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       /keep the browser data/i.test(msg) && /retry/i.test(msg), msg);
   }
 
+  /* ---- 4a5. an open form and a running action each refuse on their own -- */
+  {
+    /* Both protect work the page holds that is not a queued change: half-typed
+       entries in an open dialog, and an action already in flight. Neither
+       'form_open', 'busy' nor 'external_action_unconfirmed' appeared in any
+       test before this block.
+
+       An open form is refused twice over: the settle path returns early before
+       touching the outbox, and the reason chain independently reports
+       form_open. That redundancy is good for the product and bad for testing,
+       because removing either one alone changes nothing observable - which is
+       why this was untested and why the first two versions of this check could
+       not fail. So it is asserted as what it actually is: both layers refuse,
+       nothing is sent, and the outcome does not depend on whichever layer
+       happens to run first. */
+
+    /* (i) the early return, exercised with an outbox state that would otherwise
+       settle cleanly, so the guard is the only thing that can refuse. */
+    const early = mk();
+    early.run(server({}));
+    early.run('SYNC.rebase(); APPX.dirty=false;');
+    early.run('globalThis.__formPending=true; globalThis.unsubmittedFormPending=()=>globalThis.__formPending;');
+    early.run('globalThis.__puts=0;');
+    const cleanBox = early.run(`({status:SYNC.readOutbox().status, held:SYNC.heldOutbox(), pending:SYNC.patches().length})`);
+    check('the early-return case has a readable, empty box to begin with',
+      cleanBox.status === 'absent' && cleanBox.held === 0 && cleanBox.pending === 0, JSON.stringify(cleanBox));
+    const rEarly = await early.run('SYNC.settleBeforeLeaving()');
+    check('an open form stops the sign-out claiming the work is saved',
+      rEarly && rEarly.ok === false && rEarly.reason === 'form_open',
+      JSON.stringify({ok: rEarly && rEarly.ok, reason: rEarly && rEarly.reason}));
+    check('and nothing is sent to the shared source while the form is open',
+      early.run('__puts===0'), String(early.run('__puts')));
+    check('and the message tells the person to finish or close the form',
+      /submit it|close it/i.test((rEarly && rEarly.message) || ''), (rEarly && rEarly.message));
+
+    /* (ii) the reason chain, exercised by making the form predicate change its
+       answer between the early return and the chain - which is what a form
+       closed by a background event looks like. */
+    const chain = mk();
+    chain.run(server({}));
+    chain.run('SYNC.rebase(); APPX.dirty=false;');
+    chain.run(`globalThis.__formCalls=0;
+      globalThis.unsubmittedFormPending=()=>{ globalThis.__formCalls++; return globalThis.__formCalls===1; };`);
+    chain.run('globalThis.__puts=0;');
+    const rChain = await chain.run('SYNC.settleBeforeLeaving()');
+    check('a form that closes mid-settle is still reported as an open form',
+      rChain && rChain.ok === false && rChain.reason === 'form_open',
+      JSON.stringify({ok: rChain && rChain.ok, reason: rChain && rChain.reason}));
+
+    /* (iii) an action in flight. */
+    const b = mk();
+    b.run(server({}));
+    b.run('SYNC.rebase(); APPX.dirty=false;');
+    b.run('globalThis.__pageAction=true; SYNC.pageOnlyActionPending=()=>globalThis.__pageAction;');
+    const rb = await b.run('SYNC.settleBeforeLeaving()');
+    check('an action still running stops the claim',
+      rb && rb.ok === false && rb.reason === 'external_action_unconfirmed', JSON.stringify({ok: rb && rb.ok, reason: rb && rb.reason}));
+    check('and the message says to keep the page open and check the receipt',
+      /keep this page open/i.test((rb && rb.message) || ''), (rb && rb.message));
+  }
+
   /* ---- 4b. when the receipt cannot be checked, nothing is claimed ----- */
   {
     /* The receipt lookup itself is unreachable. Then the fate is genuinely
