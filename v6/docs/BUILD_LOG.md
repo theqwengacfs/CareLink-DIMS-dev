@@ -40,6 +40,13 @@ officer is entitled to know what the programme spends. Only who it was spent on
 is withheld. `v6133` holds 25 checks; reverting the fix fails 8 of them, naming
 the exact code and name that were leaking.
 
+One defect of my own, caught before it shipped: the first version put the
+identity predicate on the wrong method, so the identifier was undefined in the
+scope that used it and **every coordinator and caregiver home page fell back to
+an error panel**. `views.js` caught it across 21 accounts. Reverted; 5,426 view
+renders clean again. The lesson is the same one this whole audit keeps
+reteaching — a fix is not finished when the surface it was written for passes.
+
 Two smaller things in the same pass. The report CSV export
 (`LOMAMO-patient-figures-…-current.csv`) wrote the gated `null`s straight out,
 which put an empty cell in every withheld row — summed as zero by every
