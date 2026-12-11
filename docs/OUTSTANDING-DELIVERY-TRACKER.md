@@ -97,12 +97,52 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
 10. **International medical workspace — partial.** Existing authorized PDCA sharing and line discussions do not constitute the complete workspace. Define and enforce its approved scope.
 11. **Referral and Care Cycle File — open.** Gather linked sources with correct attribution; define audience, consent, purpose, redaction, provenance and legally reviewed, scoped audited export. Do not default patient data to public.
 12. **PDCA formats and individual period — partial in draft.** Review normal/extended formatting and transitions; implement the MCM-confirmed individual period without bypassing the existing clinical authorization chain.
-13. **Search and AI — open.** Specify coverage, per-record permission checks, freshness, audit, evaluation and approved processing. Do not expose unshared records or make unverified medical claims.
+13. **Search and AI — partial.** Specify coverage, per-record permission checks, freshness, audit, evaluation and approved processing. Do not expose unshared records or make unverified medical claims.
+
+    **What is now pinned.** `v6/test/search-and-read-audit.mjs` renders the destinations a field caregiver can reach and fails if any of them returns a record outside that person's scope — including when the search box is given another person's exact CareLink code, and when the county, area or status parameter in the address bar is forged. It also pins that opening a patient record writes a `patient.view` audit entry naming the reader, the record, the time and the hash. **That entry did not exist:** the denial path had always recorded `access.denied`, so the trail could show every person turned away and nobody who was let in. "Who opened this record, and when" could not be answered from the audit at all. `open-patient` is the funnel every route into a record passes through, so a newly added view cannot introduce an unrecorded read.
+
+    The suite also caught two faults in its own first version, which is why the checks read the way they do. It collected destinations from a navigation field that does not exist (`it.view`; the field is `id`), so it rendered the same placeholder thirty times and reported no leaks — a green result that measured nothing. And it counted the search box echoing the typed code back into its own `value` as a returned record. Both are false-positive classes worth knowing about before trusting any similar sweep.
+
+    **Still open:** freshness guarantees, retrieval evaluation, approved processing and model governance, and the coverage question for anything indexed outside the register. Scope and read-audit are now measured, not asserted.
 14. **Device layouts — partial.** Shared chart/cost-card layout improvements and sampled synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md); other draft workspace layout changes are not included. Complete role-by-role PC, tablet, phone, zoom, keyboard and assistive-technology acceptance; sampled browser coverage is not universal device acceptance.
 15. **PWA and sync — open.** Select managed-device proof and trusted 24-hour expiry; implement an encrypted scoped vault, safe command policy, isolated durable queues, idempotent receipts, atomic acknowledgements, conflict recovery, integrity-protected audit, revocation and real-device tests. Draft PR #75 has partial fail-closed handling, not complete sync recovery. See [offline security requirements](OFFLINE_SECURITY_REQUIREMENTS.md).
 16. **Pane behavior — partial in draft.** Verify touch, keyboard and browser behavior, preferences and navigation on supported devices.
 17. **Pane role audit — partial.** The direction that was unguarded is now covered: `v6/test/nav-baseline.js` pins every role's offered destinations (36 roles, 987) and fails when a role silently gains or loses one, and `v6/test/nav-reachability.js` asserts that each offered destination actually opens for that role (965 destination/role pairs). Authority is pinned separately: `v6/test/capability-baseline.js` covers 36 roles and 887 granted capabilities, including the roles holding an escalation primitive and any role the permission builder special-cases without the catalogue defining it. **Still open:** the approved account/role list is an organizational document, not something the code can supply, and "an authorized alternative exists before hiding any destination" remains a policy judgement recorded in the baseline rather than proven by it.
 18. **Policy-card overlap — partial.** The policy-card metadata wrapping fix and synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md). Complete global rendered visual audit and physical-device acceptance, beyond the tested template.
+
+## Civil dates — a defect class, not three accidents
+
+Three separate faults had one cause: a civil date taken by slicing a UTC
+instant. Kenya is UTC+3 all year, so for the first three hours of every Nairobi
+day the UTC date is still yesterday.
+
+- **Delegation window** (batch 6). A handover ending 31 January stayed active
+  until 03:00 on 1 February, and opened three hours early at the other end — the
+  window that decides whether a reliever may see a patient's record.
+- **Field roster week** (batch 7). A person opening the planner at 00:30 on a
+  Monday was given the *previous* week's five working days **and** had the
+  proposal filed under the previous week's start.
+- **Handover packet dates** (batch 7). A seeded leave period started yesterday
+  for anyone reading it between midnight and 03:00 EAT. The TB refill status
+  compared against the UTC day, so a course that had run out still read as
+  covered, and a refill window that had opened still read as closed. The
+  delegation-issued message named the wrong final day.
+
+All three are invisible in the afternoon, which is when tests usually run, and
+all three are wrong exactly when a field worker starts early.
+
+**Each is now pinned at the boundary, with the clock frozen into the hours where
+the two dates differ** — `delegation-window.mjs` (17), `roster-week-boundary.mjs`
+(17), `civil-date-fields.mjs` (16). Each suite was shown to fail when the fault is
+put back. The first version of the packet check passed against the defect because
+it read the clock, which is the trap this whole section is about; the suite now
+records that. A source sweep also fails if a new civil date is taken by slicing
+an instant.
+
+**Still open:** the sweep excludes `v6/src/sync.js`, which is outside the build
+and asserted to stay out, and it judges lines rather than data flow, so a date
+computed indirectly still needs a reviewer. Server-side date handling in
+`api/index.js` was not audited by this pass.
 
 ## Additional outstanding items
 

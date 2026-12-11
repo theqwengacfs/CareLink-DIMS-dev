@@ -106,7 +106,11 @@ const TBCARE = {
     const windowStart = new Date(given.getTime() + (TB_PROTOCOL.refillWindow[0]-1)*86400000);
     const windowEnd = new Date(given.getTime() + (TB_PROTOCOL.refillWindow[1]-1)*86400000);
     const exhaust = new Date(given.getTime() + coverDays*86400000);
-    const today = new Date(todayISO().slice(0,10));
+    /* Whether a refill window is open is a question about the Kenyan day. The
+       UTC day lags by three hours, so between midnight and 03:00 EAT a course
+       that had run out still read as covered and a window that had opened still
+       read as closed. */
+    const today = new Date(dateOnly(todayISO())+'T00:00:00Z');
     const daysToWindow = Math.round((windowStart-today)/86400000);
     const daysToExhaust = Math.round((exhaust-today)/86400000);
     const status = today>windowEnd ? (daysToExhaust < -TB_PROTOCOL.graceDays ? 'missed' : 'overdue')

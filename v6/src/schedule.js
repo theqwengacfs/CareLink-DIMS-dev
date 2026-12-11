@@ -59,17 +59,31 @@ const SCHED = {
   },
 
   workingDays(user, weekStart){
-    const start=new Date(weekStart);
-    const dow=(start.getDay()+6)%7; /* 0 = Monday */
-    const monday=new Date(start.getTime()-dow*86400000);
-    const emp=this.employeeFor(user);
-    const days=[];
-    for(let i=0;i<5;i++){
-      const d=new Date(monday.getTime()+i*86400000);
-      const iso=d.toISOString().slice(0,10);
-      const onLeave = emp? LEAVE.onLeave(emp.id, iso):null;
-      days.push({ date:iso, weekday:i+1, leave:!!onLeave, leaveRecord:onLeave });
+    /* Which week it is depends on the clock the field worker reads, not UTC.
+       Reading getDay() off a UTC instant put somebody planning at 00:30 on a
+       Monday into the PREVIOUS week, because UTC still said Sunday — so the
+       proposal offered last week's five working days and was filed under last
+       week's start. The same defect moved the whole week at the other edge.
+
+       Kenya is UTC+3 all year with no daylight saving, and this file loads
+       before core.js, so the civil date is resolved here rather than through a
+       later-defined helper. There is no UTC fallback: a silent fallback is what
+       this change exists to remove. */
+    const CIVIL_OFFSET_MS = 180 * 60000;
+    const civil = (instant) => new Date(new Date(instant).getTime() + CIVIL_OFFSET_MS);
+    const start = civil(weekStart || new Date().toISOString());
+    const dow = (start.getUTCDay() + 6) % 7; /* 0 = Monday, in Nairobi */
+    const mondayCivil = start.getTime() - dow * 86400000;
+    const emp = this.employeeFor(user);
+    const days = [];
+    for (let i = 0; i < 5; i++) {
+      const iso = new Date(mondayCivil + i * 86400000).toISOString().slice(0, 10);
+      const onLeave = emp ? LEAVE.onLeave(emp.id, iso) : null;
+      days.push({ date: iso, weekday: i + 1, leave: !!onLeave, leaveRecord: onLeave });
     }
+    /* `monday` stays a real instant, but a Nairobi-midnight one, so anything
+       that formats it as a date cannot land on the Sunday before. */
+    const monday = new Date(mondayCivil - CIVIL_OFFSET_MS);
     return { monday, days };
   },
 
@@ -115,7 +129,10 @@ const SCHED = {
         priority: x.due.overdue>14?'urgent':x.due.overdue>0?'high':'routine' });
     });
 
-    const plan={ id:uid('sp'), userId:user.id, countyId:user.countyId, weekStart:monday.toISOString().slice(0,10),
+    /* weekStart is the Monday the plans are filed under. Taking it from the
+       days themselves keeps it identical to the dates the stops sit on; slicing
+       the Nairobi-midnight instant instead yields the Sunday before it. */
+    const plan={ id:uid('sp'), userId:user.id, countyId:user.countyId, weekStart:days[0].date,
       status:'draft', createdAt:new Date().toISOString(), maxPerDay:cap,
       days:workDays.map(d=>({date:d.date,weekday:d.weekday,usualArea:this.usualArea(user,d.weekday),
         stops:buckets[d.date].sort((a,b)=>b.overdue-a.overdue)})),
@@ -171,9 +188,11 @@ const SCHED = {
 };
 
 function nextMonday(){
-  const d=new Date();
-  const add=((8-d.getDay())%7)||7;
-  return new Date(d.getTime()+add*86400000);
+  /* "Next Monday" is a Nairobi Monday. Resolving it in UTC put a person
+     planning after midnight on a Sunday into the wrong week. */
+  const civil = new Date(Date.now() + 180*60000);
+  const add = ((8-civil.getUTCDay())%7)||7;
+  return new Date(civil.getTime()+add*86400000 - 180*60000);
 }
 
 /* ---------------- views ---------------- */
