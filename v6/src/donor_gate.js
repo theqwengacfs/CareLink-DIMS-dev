@@ -184,3 +184,25 @@ function donorCsvCell(cell){
 function donorCsvColumnWithheld(rows, key){
   return (rows || []).some(r => r && r.cells && r.cells[key] && r.cells[key].suppressed);
 }
+
+/* A financial record names the patient it belongs to. A reader may see that
+   name only where the reader could open the record itself - the same four
+   questions repo.patient() asks, in the same order.
+
+   This exists because those questions were being answered inline, and answered
+   differently in different places. The finance officer's reconciliation queue
+   printed patient names straight out of the register, while the cost ledger
+   beside it withheld the same patients' names: two surfaces, one account, and a
+   disagreement about what that account is entitled to. Leak 18.
+
+   Not a suppression: where the reader may open the record, the name appears. */
+function donorMayNamePatient(user, patient){
+  try {
+    if(!patient || !patient.id) return false;
+    if(typeof RBAC==='undefined' || typeof repo==='undefined') return false;
+    if(!RBAC.has(user,'patient.list')) return false;
+    if(!RBAC.has(user,'patient.view.basic')) return false;
+    if(!RBAC.patientVisible(user, patient)) return false;
+    return RBAC.can(user,'patient.view.basic',{countyId:patient.countyId, areaId:patient.areaId}).ok !== false;
+  } catch(_e){ return false; }
+}

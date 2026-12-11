@@ -150,7 +150,7 @@ function renderRecon(user){
   + (e.flags.length? `<div style="margin-bottom:16px">${e.flags.slice(0,6).map(f=>`<div class="alert ${f.level==='crit'?'crit':'warn'}" style="margin-bottom:9px">${ic('alert',17)}<div><b>${esc(f.level==='crit'?'Exception':'Evidence gap')}</b><span class="small">${esc(f.text)}</span></div></div>`).join('')}</div>`:'')
   + card('Reconciliation queue', table([
       {label:'Transaction',render:t=>`<div class="cellname">${esc(t.no)}<span class="sm">${esc(t.payee)} · ref ${esc(t.ref||'-')}</span></div>`},
-      {label:'Patient',render:t=>esc(DB.db.patients.find(p=>p.id===t.patientId)?.name||'-')},
+      {label:'Patient',render:t=>{const _p=DB.db.patients.find(p=>p.id===t.patientId);return esc(donorMayNamePatient(user,_p)?(_p.name||'-'):'Not named to this account');}},
       {label:'Category',render:t=>badge(titleCase(t.category),'b-neutral')},
       {label:'Amount',cls:'num',render:t=>money(t.amount)},
       {label:'Receipt',render:t=>t.receipt?badge('Attached','b-ok'):badge('Missing','b-crit')},

@@ -478,7 +478,7 @@ function financeHome(user){
     card('Recorded paid by category', barChart(e.rows.filter(r=>r.budget||r.paid).map(r=>({label:r.cat.name,value:r.paid})),{fmt:v=>money(v)}), {sub:e.period.label+' · legacy figures; may omit unallocated transactions'}),
     card('Reconciliation queue', table([
       {label:'Transaction',render:t=>`<div class="cellname">${esc(t.no)}<span class="sm">${esc(t.payee)}</span></div>`},
-      {label:'Patient',render:t=>esc(DB.db.patients.find(p=>p.id===t.patientId)?.name||'-')},
+      {label:'Patient',render:t=>{const _p=DB.db.patients.find(p=>p.id===t.patientId);return esc(donorMayNamePatient(user,_p)?(_p.name||'-'):'Not named to this account');}},
       {label:'Amount',cls:'num',render:t=>money(t.amount)},
       {label:'Receipt',render:t=>t.receipt?badge('Attached','b-ok'):badge('Missing','b-crit')},
       {label:'',cls:'act',render:t=>`<button class="btn btn-xs btn-primary" data-act="reconcile-tx" data-id="${t.id}">Reconcile</button>`}

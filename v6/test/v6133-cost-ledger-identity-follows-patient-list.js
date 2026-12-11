@@ -165,6 +165,46 @@ for (const username of ['auditor', 'director', 'finance.kisumu', 'program.admin'
     'openable=' + r.openable);
 }
 
+console.log('\nEvery financial surface answers the same question the same way\n');
+
+/* Leak 18 lived here. The finance officer's reconciliation queue printed patient
+   names straight out of the register, while the cost ledger beside it withheld
+   the same patients' names - one account, two surfaces, disagreeing about what
+   that account is entitled to. A rule enforced on one screen and not its
+   neighbour is not a rule; it is a habit.
+
+   The test is stated as the equivalence, not as a leak: for every account, the
+   names a financial surface shows must be exactly the patients that account can
+   OPEN. Both directions matter, and both have been wrong at least once. */
+const FINANCIAL_SURFACES = {
+  'reconciliation queue (home)': 'renderHome(AUTH.user)',
+  'cost console': 'COSTX.render(AUTH.user,{})',
+  'cost report': 'COSTX.reportDoc(AUTH.user,{})',
+};
+
+for (const [label, expr] of Object.entries(FINANCIAL_SURFACES)) {
+  for (const username of ['director', 'kisumu.admin', 'finance.kisumu', 'auditor', 'procurement', 'clerk.stores.kisumu']) {
+    as(username);
+    const openable = new Set(JSON.parse(run(
+      "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+    const screen = String(run(expr));
+    const all = JSON.parse(run('JSON.stringify((DB.db.patients||[]).map(p=>p.name).filter(Boolean))'));
+    const shown = all.filter((n) => screen.includes(n));
+    const outside = shown.filter((n) => !openable.has(n));
+    ok(`${label} / ${username}: names no patient it cannot open`, outside.length === 0,
+      outside.slice(0, 3).join(', '));
+  }
+}
+
+/* And the mirror: where a name is withheld it must say so, not leave a blank
+   cell that reads as "no patient". */
+as('finance.kisumu');
+ok('a withheld name on the reconciliation queue is stated, never blank',
+  /Not named to this account/.test(String(run('renderHome(AUTH.user)'))));
+as('kisumu.admin');
+ok('and an account that may open the record still sees the name',
+  /DEMO Patient \d+|Demo Patient/.test(String(run('renderHome(AUTH.user)'))));
+
 console.log('\nThe console, the report and the export agree\n');
 
 as('procurement');

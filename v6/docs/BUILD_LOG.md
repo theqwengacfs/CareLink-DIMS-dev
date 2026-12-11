@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.30 |
+| Application | CareLink DIMS v6.11.31 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-21 |
+| Build date | 2026-12-22 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,28 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.31 — one account, two financial surfaces, two different answers
+
+Leak 18, found by turning the equivalence from v6.11.30 into a sweep: for every
+account, the names a financial surface shows must be exactly the patients that
+account can open.
+
+The finance officer's **reconciliation queue** printed patient names straight out
+of the register. The cost ledger beside it withheld the same seven patients'
+names. One account, two surfaces on the same home screen, disagreeing about what
+that account is entitled to. A rule enforced on one screen and not on its
+neighbour is not a rule; it is a habit.
+
+The queue now says "Not named to this account" where the ledger says "Withheld",
+and `kisumu.admin` — which may open those records — still sees the names. Both
+directions are asserted for three surfaces across six accounts, because both
+directions have now been wrong at least once each. Reverting that single column
+fails the suite and names the three patients that reappeared.
+
+The predicate lives in one place (`donorMayNamePatient`) instead of being
+answered inline, which is how the two surfaces came to disagree in the first
+place.
 
 ## v6.11.30 — a name may not appear where the record would be refused
 
