@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.38 |
+| Application | CareLink DIMS v6.11.39 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-29 |
+| Build date | 2026-12-30 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,44 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.39 — gated once, or gated nowhere
+
+v6.11.38 concluded that a free-text field must be **gated, not scanned**.
+Applying that conclusion to the remaining free-text fields found two more.
+
+### Leak 29 — the request reason
+
+    {label:'Request', render:r => esc(r.reason.slice(0,58))}
+
+A reason reads *"DEMO Patient 001 transport to JOOTRH, mother accompanying"* —
+it identifies the patient and their care without containing a recorded name. The
+request number does not identify anyone, so it stays; the reason does not.
+
+### Leak 30 — one of two blocks, which is worse than none
+
+A probe that planted a marker into **every** free-text field and asked which
+views still printed it found the `attention` screen.
+
+Two releases earlier, v6.11.36 gated the **clinical priority** block on that
+screen. The **administrative follow-up** block, a few lines below it, prints the
+same `concern.detail` field with the ministry area beside it — and was not gated.
+
+> Gating one of two blocks that draw the same records is not a partial fix. It is
+> worse than no fix, because it makes the screen look audited.
+
+Both sites (`views_patients.js:400` and `:1139`) now ask the same question.
+
+### The probe plants a marker, not a name
+
+    DB.db.concerns.forEach(c => c.detail = "DEMO-ZZ " + c.detail)
+
+A name is the one thing free text may not contain, so looking for a name is the
+wrong instrument. The suite seeds the field with a marker and asserts which
+accounts can read it.
+
+`v6138` is now **55 checks**; reverting the gate fails it four times across two
+accounts.
 
 ## v6.11.38 — free text cannot be scanned for what it contains
 

@@ -397,7 +397,11 @@ function mcmHome(user,st){
     card('Clinical priority list', table([
       {label:'Patient',render:c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))} · ${esc(PAT.days(p))} days</span></div>`:'-';}},
       {label:'Concern',render:c=>esc(titleCase(c.type))},
-      {label:'Evidence',render:c=>`<span class="small muted">${esc(c.detail)}</span>`},
+      /* `detail` is free text about a person, and the ministry area is printed
+         beside it. A detector matching recorded identifiers cannot see a
+         sentence. Leak 30: the clinical priority block was gated in v6.11.36
+         and this administrative block, a few lines below it, was not. */
+      {label:'Evidence',render:c=>donorMayNamePatient(user,DB.db.patients.find(x=>x.id===c.patientId))?`<span class="small muted">${esc(c.detail)}</span>`:'<span class="small muted">Withheld with identity</span>'},
       {label:'',cls:'act',render:c=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${c.patientId}">Case</button>`}
     ], clinical.slice(0,8), {empty:emptyState('No clinical concerns','Clinical concerns raised by authorised personnel appear here.','check')}),
       {sub:'Clinical urgency is separated from administrative urgency.'}),
@@ -1136,7 +1140,11 @@ function renderAttention(user){
   + block('Administrative follow-up', 'var(--warn)', 'clipboard', admin.length? table([
       {label:'Patient',render:c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`:`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))}</span></div>`;}},
       {label:'Item',render:c=>esc(titleCase(c.type))},
-      {label:'Evidence',render:c=>`<span class="small muted">${esc(c.detail)}</span>`},
+      /* `detail` is free text about a person, and the ministry area is printed
+         beside it. A detector matching recorded identifiers cannot see a
+         sentence. Leak 30: the clinical priority block was gated in v6.11.36
+         and this administrative block, a few lines below it, was not. */
+      {label:'Evidence',render:c=>donorMayNamePatient(user,DB.db.patients.find(x=>x.id===c.patientId))?`<span class="small muted">${esc(c.detail)}</span>`:'<span class="small muted">Withheld with identity</span>'},
       {label:'',cls:'act',render:c=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${c.patientId}">Open</button>`}
     ], admin) : '', 'Missing forms and overdue paperwork are administrative - not medical emergencies.')
   + block('Overdue home visits', 'var(--warn)', 'clock', overdue.length? table([

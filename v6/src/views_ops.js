@@ -55,7 +55,13 @@ function renderRequests(user, params){
     </div>
     ${PAGER.tabs([['','All']].concat(['submitted','approved','assigned','completed','reconciled','closed','rejected'].map(x=>[x,WORKFLOW.request.labels[x]])), f||'', 'req-filter', '', 'status')}
     ${table([
-      {label:'Request',render:r=>`<div class="cellname">${esc(r.no)}<span class="sm">${esc(r.reason.slice(0,58))}</span></div>`},
+      {label:'Request',render:r=>{const _rp=DB.db.patients.find(x=>x.id===r.patientId);
+        /* `reason` is free text and routinely names the patient: "DEMO Patient
+           001 transport to JOOTRH, mother accompanying". Same class as the
+           caregiver note body - a detector over recorded identifiers cannot see
+           it. Leak 29. The request number is not identifying, so it stays. */
+        const _mayId=donorMayNamePatient(user,_rp);
+        return `<div class="cellname">${esc(r.no)}<span class="sm">${esc(_mayId?r.reason.slice(0,58):'Reason withheld with the patient’s identity')}</span></div>`;}},
       {label:'Patient',render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:`<span class="small muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
       {label:'Facility & Follow-Up',render:r=>`<span class="small">${esc(r.facility)}</span>${r.postFollowUp?`<div style="margin-top:3px">${badge(r.postFollowUp.clinic+' · '+fmtDate(r.postFollowUp.reviewDate), r.postFollowUp.hospitalAck?'b-ok':'b-info','nodot')}</div>`:''}`},
       {label:'Priority',render:r=>badge(titleCase(r.priority),r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-neutral')},

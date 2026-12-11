@@ -184,6 +184,49 @@ console.log('\nFree text cannot be scanned for the thing it contains (Leak 28)\n
   run('DB.db.careNotes=(DB.db.careNotes||[]).filter(n=>n.id!=="t-note-1");');
 }
 
+console.log('\nEvery free-text field, not only the one that was found (Leak 29)\n');
+
+/* The caregiver note taught that free text has to be gated rather than scanned.
+   The same question applied to every other free-text field on a record that an
+   enumerating account can list: a request `reason` reads "DEMO Patient 001
+   transport to JOOTRH, mother accompanying" and identifies the patient just as
+   well. Visit notes and concern details were already gated; this one was not. */
+{
+  run('DB.db.requests[0].reason="DEMO Patient 001 transport to JOOTRH, mother accompanying.";');
+  const FRAGMENT = 'mother accompanying';
+  for (const [u, expect] of [['kisumu.admin', true], ['finance.kisumu', false]]) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const t = String(run("contentFor('requests',{},AUTH.user)"));
+    if (expect) ok(u + ' reads the free-text reason on a request it may open', t.includes(FRAGMENT));
+    else {
+      ok(u + ' reads no free-text reason that names a patient it cannot open', !t.includes(FRAGMENT));
+      ok(u + ' is told the reason is withheld rather than left blank', /Reason withheld with/.test(t));
+      ok(u + ' still sees the request number, which does not identify anyone', /HR-2026-/.test(t));
+    }
+  }
+}
+
+console.log('\nA free-text field is gated once, or it is gated nowhere (Leak 30)\n');
+
+/* v6.11.36 gated the clinical priority block on the attention screen and left
+   the administrative block a few lines below it printing `concern.detail` -
+   free text, with the ministry area beside it. Gating one of two blocks that
+   draw the same records is not a partial fix; it is a fix that makes the next
+   screen look audited. */
+{
+  run('DB.db.concerns.forEach(c=>{c.detail="DEMO-ZZ "+String(c.detail||"")});');
+  for (const [u, expect] of [['kisumu.admin', true], ['finance.kisumu', false], ['president', false]]) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const t = String(run("contentFor('attention',{},AUTH.user)"));
+    if (expect) ok(u + ' reads concern detail on records it may open', t.includes('DEMO-ZZ'));
+    else {
+      ok(u + ' reads no concern detail that describes a patient it cannot open', !t.includes('DEMO-ZZ'));
+      ok(u + ' is told the evidence is withheld rather than left blank', /Withheld with identity/.test(t));
+    }
+  }
+  run('DB.db.concerns.forEach(c=>{c.detail=String(c.detail||"").replace(/^DEMO-ZZ /,"")});');
+}
+
 console.log('\nAn advisory is the most sensitive name on any screen (Leak 22)\n');
 
 /* The demo register carries no retained discharge advisory, so this path is
