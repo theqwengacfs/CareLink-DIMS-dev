@@ -397,6 +397,41 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       /keep this page open/i.test((rb && rb.message) || ''), (rb && rb.message));
   }
 
+  /* ---- 4a6. a lost session and an unfinished operation each refuse ----- */
+  {
+    /* 'no_session' and 'busy' were the last two reasons in this chain with no
+       assertion. Both are easy to lose in a refactor: neither makes the page
+       hold anything, so a settle path that forgot them would look healthy. */
+
+    /* (i) the token is gone. The save cannot be confirmed by this page any more,
+       and saying "saved" would be a claim with nothing behind it. */
+    const gone = mk();
+    gone.run(server({}));
+    gone.run('SYNC.rebase(); APPX.dirty=false;');
+    gone.run('SYNC.clearToken && SYNC.clearToken(); SYNC.sessionToken=null;');
+    check('the lost-session case really has no token', gone.run('!SYNC.sessionToken'));
+    const rg = await gone.run('SYNC.settleBeforeLeaving()');
+    check('a lost session refuses to claim the work is saved',
+      rg && rg.ok === false && rg.reason === 'no_session', JSON.stringify({ok: rg && rg.ok, reason: rg && rg.reason}));
+    check('and it asks the person to sign in again rather than to retry',
+      /sign in again/i.test((rg && rg.message) || ''), (rg && rg.message));
+
+    /* (ii) an operation is in flight. The save could still be correct, but it is
+       not finished, so the outcome is not known yet - which is not the same as
+       unknown, and the message has to say wait rather than retry. */
+    const busy = mk();
+    busy.run(server({}));
+    busy.run('SYNC.rebase(); APPX.dirty=false;');
+    busy.run('SYNC._inflight=true;');
+    const rbusy = await busy.run('SYNC.settleBeforeLeaving()');
+    check('an operation still running refuses the claim',
+      rbusy && rbusy.ok === false && rbusy.reason === 'busy', JSON.stringify({ok: rbusy && rbusy.ok, reason: rbusy && rbusy.reason}));
+    check('and tells the person to wait for it rather than that it failed',
+      /wait/i.test((rbusy && rbusy.message) || ''), (rbusy && rbusy.message));
+    check('the refusal did not secretly clear the running operation',
+      busy.run('SYNC._inflight') === true);
+  }
+
   /* ---- 4b. when the receipt cannot be checked, nothing is claimed ----- */
   {
     /* The receipt lookup itself is unreachable. Then the fate is genuinely
