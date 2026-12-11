@@ -47,28 +47,60 @@ const NOT_SUITES = new Set([
   'lan_devices.py',      // needs Playwright and several real devices
 ]);
 
-/* Optional browser runs are registered through test:browser:all, which needs
-   Playwright. They are suites, and they must be registered, but they are found
-   by directory rather than by name in that script, so naming is not required. */
-const BROWSER_FOUND = /v6\/test\/browser-suites\.mjs/;
+/* Optional browser runs are driven by v6/test/browser-suites.mjs, which needs a
+   real Chromium. They are suites and they must be registered - but registered by
+   name *inside that runner*, not merely by the runner existing.
+
+   The first version of this guard only checked that package.json mentioned
+   browser-suites.mjs. That is the same defect the guard exists to catch: a new
+   *-browser.mjs suite would have been silently accepted and never run, because
+   the runner lists its suites explicitly and the guard never looked at the list.
+   So the list itself is read here.
+
+   The runner takes an optional argument for a suite that needs its own server,
+   and keeps that one out of the main list deliberately; it is named separately
+   and is checked against that second name. */
+const BROWSER_RUNNER = path.join(TEST_DIR, 'browser-suites.mjs');
+const browserRunnerSrc = fs.existsSync(BROWSER_RUNNER) ? fs.readFileSync(BROWSER_RUNNER, 'utf8') : '';
 
 const files = fs.readdirSync(TEST_DIR).filter((f) => /\.(js|mjs|cjs|py)$/.test(f));
 const candidates = files.filter((f) => !NOT_SUITES.has(f));
 
 const unregistered = [];
+/* A suite is run only if something that actually runs suites names it. For a
+   *-browser.mjs file that must be the runner's list, not any script at all: a
+   handful of these also have their own `test:browser:<name>` convenience script,
+   so accepting "named in some script" let a suite be quietly dropped from the
+   runner while its own script kept the file looking registered. The runner is
+   the thing that runs, so the runner is the thing that must name it. */
+const BROWSER_SUITE = /-browser\.mjs$/;
 for (const f of candidates) {
+  const inRunner = browserRunnerSrc.includes(f);
   const named = allScripts.includes(f);
-  const byDirectory = BROWSER_FOUND.test(allScripts) && /browser/i.test(f) && /\.mjs$/.test(f);
-  if (!named && !byDirectory) unregistered.push(f);
+  if (BROWSER_SUITE.test(f)) { if (!inRunner) unregistered.push(`${f} (not in browser-suites.mjs)`); }
+  else if (!named) unregistered.push(f);
 }
 
-check('every suite in v6/test is reachable from a package.json script',
+check('every suite in v6/test is run by something that runs suites',
   unregistered.length === 0,
   unregistered.length ? `${unregistered.length} not run by anything: ${unregistered.slice(0, 12).join(', ')}` : '');
 check('the list of non-suite files does not name a file that no longer exists',
   [...NOT_SUITES].every((f) => files.includes(f)),
   [...NOT_SUITES].filter((f) => !files.includes(f)).join(', '));
 check('there are suites to check', candidates.length > 100, String(candidates.length));
+
+/* The runner must be reachable from a script, or none of its suites run even
+   though every one of them is listed in it. */
+check('the browser runner is itself run by a script', allScripts.includes('browser-suites.mjs'));
+check('the browser runner exists on disk', fs.existsSync(BROWSER_RUNNER));
+
+/* Every suite the runner names must still exist: a renamed or deleted file left
+   in the list makes the runner fail at run time, which is how a browser suite
+   stops running without anyone noticing. */
+const runnerNamed = [...new Set([...browserRunnerSrc.matchAll(/'v6\/test\/([A-Za-z0-9_.-]+)'/g)].map((m) => m[1]))];
+const runnerMissing = runnerNamed.filter((f) => !fs.existsSync(path.join(TEST_DIR, f)));
+check('every suite the browser runner names exists', runnerMissing.length === 0, runnerMissing.join(', '));
+check('the browser runner names a realistic number of suites', runnerNamed.length > 15, String(runnerNamed.length));
 
 /* test:all must itself be the entry point, and it must not be an empty chain of
    conditional no-ops: every component named in it has to exist on disk. */
