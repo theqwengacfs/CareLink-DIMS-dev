@@ -139,13 +139,17 @@ check("the host binds all interfaces so tablets can reach it", '"--host", defaul
 
 # ---------- the zip ----------
 # The zip is a build artefact and is deliberately not tracked (see .gitignore).
-# Absent, it is built here rather than reported as a missing file, so a fresh
-# checkout can run the whole suite without a manual step first.
+# It is rebuilt on every run, not only when absent. Building it only when absent
+# made the check below compare the current application against whatever the zip
+# happened to be built from last time, so a stale zip passed quietly until the
+# application moved and then failed for a reason that had nothing to do with the
+# kit. Building first means the comparison is between what make_kit.py produces
+# now and what ships now, which is the thing worth asserting.
 zp = os.path.join(ROOT, mk.ZIP) if not os.path.isabs(mk.ZIP) else mk.ZIP
-if not os.path.exists(zp):
-    tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
-    subprocess.run([sys.executable, os.path.join(tools, "make_kit.py")],
-                   cwd=tools, capture_output=True, text=True)
+tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+built = subprocess.run([sys.executable, os.path.join(tools, "make_kit.py")],
+                       cwd=tools, capture_output=True, text=True)
+check("the kit builds without error", built.returncode == 0, built.stderr[-300:])
 check("the zip exists", os.path.exists(zp))
 if os.path.exists(zp):
     z = zipfile.ZipFile(zp); names = z.namelist(); top = mk.TOPDIR + "/"
