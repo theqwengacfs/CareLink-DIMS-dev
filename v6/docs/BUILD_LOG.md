@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.28 |
+| Application | CareLink DIMS v6.11.29 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-19 |
+| Build date | 2026-12-20 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,35 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.29 — search must not confirm a person it will not show
+
+Search is the surface where a system confirms someone exists without ever
+showing them. A reader who types a name and gets a hit has learnt that this
+person is in the register — a disclosure even when every field on the result is
+withheld, and the exact kind that answers the question an outsider is asking:
+"is she a patient here?"
+
+`v6137` searches every patient name as every role: 36 roles, 21 of which
+successfully confirm patients they hold, **none confirming a patient outside
+their own list**. `repo.patientList` already gates on `patient.list` and
+`patientVisible`, and `repo.search` filtered a second time; this holds both true.
+
+Three things had to be corrected before that result meant anything.
+
+**The probe read the wrong shape.** It called `repo.search` as though it returned
+an array, took `.length` off an object and got `undefined` for every query, so the
+estate looked clean because nothing was being measured.
+
+**The first injection proved nothing.** Removing `search`'s own `patientVisible`
+filter changed no result at all — because `patientList` underneath already
+enforces it. That is defence in depth working, not a hole, but it means the
+injection has to bypass the gate where the gate lives. Doing that fails the suite
+**27 times**, naming the accounts and patients.
+
+**The clean result needed a control.** A zero only means something if searches
+succeed elsewhere, so the suite requires that most accounts holding patients do
+get their own hits back, and prints both counts.
 
 ## v6.11.28 — a document may only name a patient its reader can open
 
