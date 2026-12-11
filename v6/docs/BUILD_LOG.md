@@ -39,6 +39,27 @@ non-enumerators receive 0 rows and a 0 grand total, not a suppressed-looking
 zero. The cost ledger needed a rule of its own because its audience genuinely
 includes accounts that cannot enumerate; those keep the spend and lose the name.
 
+### The artefact had no disclosure test at all
+
+Every A4 suite loads `v6/src/*`. The file a user downloads is the built bundle.
+A fix can be in the sources, pass every unit suite, and be missing from the
+artefact if a builder reads a stale copy or a module drops out of the
+concatenation — and nothing would say so.
+
+`bundle-boot.js` already booted the real artefact and checked the sync boundary
+and the sign-in screen through it. It now also measures the withholding **inside
+the booted bundle**: `procurement` must receive no real patient name while still
+receiving the spend, `director` must still receive names, the withheld wording
+and the CSV band must both be present. 64 checks, up from 54.
+
+Proven load-bearing against the case that matters — a bundle current in every
+other way and missing only the fix. Regenerating from the pre-fix `costing.js`
+gives an artefact that reports version 6.11.26 and fails on the disclosure check
+with `blockedReal: 27`: twenty-seven patients named to an account that cannot
+open one of them, in a file that otherwise passes everything.
+
+### The ledger's own account of what is left
+
 The in-app ledger's `S1` entry was rewritten to match: the disclosure work behind
 it is closed as far as code can close it, and what remains is the case
 definition, which is a clinical-authority question and not a coding one. The
