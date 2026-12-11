@@ -91,6 +91,14 @@ CASES = [
      "out.ok = !out.pending && !out.held && !out.unconfirmed && !busy && !externalAction && !formPending && !this.transitionReviewPending();", NEW,
      'signing out refuses to call it saved'),
 
+    # The form refusal is doubled - an early return and the reason chain both
+    # stop it - so only removing both is observable. This control removes both,
+    # which is the shortest edit that can actually lose the protection.
+    ('nothing refuses a sign-out over an open form', SYNC,
+     "    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()){\n      out.ok=false; out.reason='form_open'; out.message='An open form has unsubmitted entries. Submit it or deliberately close it before signing out.'; return out;\n    }\n",
+     "", NEW,
+     'an open form stops the sign-out claiming the work is saved'),
+
 ]
 
 
