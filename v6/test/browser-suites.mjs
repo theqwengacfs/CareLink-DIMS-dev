@@ -29,7 +29,18 @@ const suites=[
   'v6/test/held-review-browser.mjs',
   'v6/test/referral-session-safety-browser.mjs',
   'v6/test/team-preview-browser.mjs',
+  /* Not a *-browser.mjs file, but the same kind of run: several real devices
+     against the kit's own server. It handles its own missing dependency and
+     exits 0 with a plain 'skipped' when Playwright is absent. It was reachable
+     from nothing at all before this line, having been exempted in
+     suite-registration.js as needing Playwright - which it does, but so do the
+     twenty-two suites above. */
+  'v6/test/lan_devices.py',
 ];
+
+/* The runner is Node; lan_devices.py is Python and must not be spawned with
+   process.execPath. Everything here is run by its own interpreter. */
+const interpreter = (file) => (/[.]py$/.test(file) ? 'python3' : process.execPath);
 const needsRulesLab='v6/test/synthetic-rules-lab-browser.mjs';
 if(!process.env.CHROMIUM_PATH && !process.env.RULES_LAB_BROWSER_MODULES){
   console.error('Browser suites skipped: set CHROMIUM_PATH or RULES_LAB_BROWSER_MODULES; this repository does not install a browser. Set REQUIRE_BROWSER=1 to make this a failure.');
@@ -37,7 +48,7 @@ if(!process.env.CHROMIUM_PATH && !process.env.RULES_LAB_BROWSER_MODULES){
 }
 let failed=0;
 for(const suite of suites){
-  const result=spawnSync(process.execPath,[suite],{cwd:root,stdio:'inherit',env:process.env});
+  const result=spawnSync(interpreter(suite),[suite],{cwd:root,stdio:'inherit',env:process.env});
   if(result.status!==0){ failed++; console.error(`FAILED ${suite}`); }
 }
 if(process.env.RUN_RULES_LAB_BROWSER==='1'){
