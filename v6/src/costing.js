@@ -434,11 +434,24 @@ const COSTX = {
       return cond? cond.category : ((p.clinical||{}).conditionCategory || 'unclassified');
     }).sort((a,b)=>b.total-a.total);
 
+    /* Who may be named.
+       The cost ledger is readable by finance, procurement and audit roles, and
+       several of those hold no patient.list capability at all - they may not
+       open a single patient record. The ledger used to hand them the name, the
+       patient code, the ministry area and the spend of every patient in scope:
+       2,010 identifiable people to an account that could not open one of them.
+       A reader who cannot open the record is given the cost without the
+       identity; a reader who can is given both. */
+    const mayNamePatient = (p) => this.mayName(user, p);
+
     /* per patient */
     const perPatient = this.group(rows.filter(l=>l.patientId), l=>l.patientId).map(e=>{
       const p = patientById.get(e.key)||{};
       const days = Number(p.programDays)||0;
-      return { patientId:e.key, name:p.name||'(unknown)', code:p.code||'', areaId:p.areaId||'', countyId:p.countyId||'',
+      const named = mayNamePatient(p);
+      return { patientId:e.key, named,
+        name: named ? (p.name||'(unknown)') : 'Patient not named to this account',
+        code: named ? (p.code||'') : '', areaId:p.areaId||'', countyId:p.countyId||'',
         status:p.status||'', total:e.total, lines:e.lines, days,
         perDay: days>0? e.total/days : 0,
         disease: canSeeDisease ? (((db.patientConditions||[]).find(c=>c.patientId===e.key)||{}).label || (p.clinical||{}).diagnosis || '') : '',
@@ -487,7 +500,7 @@ const COSTX = {
     const rows = this.lines(user, { areaId });
     const total = this.sum(rows);
     const patients = new Set(rows.filter(l=>l.patientId).map(l=>l.patientId));
-    return { total, patients:patients.size, avg: patients.size? total/patients.size : 0,
+    return { mayNamePatient, total, patients:patients.size, avg: patients.size? total/patients.size : 0,
       byCat:this.group(rows,l=>l.cat).sort((a,b)=>b.total-a.total), rows };
   },
 
@@ -557,14 +570,32 @@ const COSTX = {
     });
   },
 
+  /* One decision, used by the screen, the printable report and the export.
+     A reader who cannot open a patient record is not shown who the cost
+     belongs to; the cost itself is theirs to see, the identity is not. */
+  mayName(user, p){
+    if(!p || !p.id) return false;
+    try {
+      return RBAC.has(user,'patient.list')
+        && !!RBAC.patientVisible(user, { id:p.id, countyId:p.countyId, areaId:p.areaId })
+        && RBAC.can(user,'cost.ledger',{patientId:p.id,countyId:p.countyId,areaId:p.areaId},{mode:'probe'}).ok !== false;
+    } catch(_e){ return false; }
+  },
+
   csv(user, filter={}){
     const rows = this.lines(user, filter);
     const head = ['date','county','ministry_area','patient_code','patient','category','department','source','reference','qty','unit','bag','amount_kes'];
     const pById = new Map((DB.db.patients||[]).map(p=>[p.id,p]));
+    /* The same identity rule as the screen. A CSV leaves the building: it is
+       emailed, filed and forwarded, so it cannot rely on the console's scoping
+       to stay around the record. An account that may not open a patient record
+       exports the cost with the identity removed, not a name on every line. */
     const body = rows.map(l=>{
       const p = pById.get(l.patientId)||{};
-      return [l.date, countyName(l.countyId), areaName(l.areaId), p.code||'', p.name||'', costCatName(l.cat),
-        (deptObj(l.dept)||{}).name||l.dept, l.source, l.ref||'', l.qty, l.unit, l.bag||'', Math.round(l.amount)];
+      const named = this.mayName(user, p);
+      return [l.date, countyName(l.countyId), areaName(l.areaId),
+        named ? (p.code||'') : (p.id ? 'Withheld' : ''), named ? (p.name||'') : (p.id ? 'Patient not named to this account' : ''),
+        costCatName(l.cat), (deptObj(l.dept)||{}).name||l.dept, l.source, l.ref||'', l.qty, l.unit, l.bag||'', Math.round(l.amount)];
     });
     download('LOMAMO-cost-per-patient-'+todayISO().slice(0,10)+'.csv',
       '\uFEFF'+[head,...body].map(r=>r.map(c=>`"${String(c??'').replace(/"/g,'""')}"`).join(',')).join('\n'), 'text/csv');

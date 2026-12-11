@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.24 |
+| Application | CareLink DIMS v6.11.25 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-15 |
+| Build date | 2026-12-16 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,44 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.25 — the cost ledger stops naming patients to accounts that may not open them
+
+A different defect class from the differencing work, found by following the CSV
+exports of the reports that had just been gated.
+
+The cost ledger is readable by finance, procurement, audit and stores roles.
+Several of those hold `cost.ledger` and **no `patient.list` at all** — they may
+not open a single patient record. The ledger gave them a patient name, a patient
+code, a ministry area and a per-visit amount on every line, and `COSTX.csv`
+wrote all of it to a file. On the demo register that is **2,010 identifiable
+patients, each with their spend, to an account that could not open one of them**.
+
+`access_rules.js:215` already stated the rule this breaks — a financial record
+belongs to the patient it belongs to, and may not be read outside that patient's
+scope — but `COSTX.lines()` never passed a patient context, so the rule was never
+reached. Nothing enforced it.
+
+The rule now lives in one function, `COSTX.mayName`, used by the console, the
+printable report and the export together so the three cannot disagree. A reader
+who may open the record keeps the name and code; a reader who may not gets the
+cost with the identity removed — explicitly, as "Patient not named to this
+account", never as a blank. The expenditure itself is untouched: a procurement
+officer is entitled to know what the programme spends. Only who it was spent on
+is withheld. `v6133` holds 25 checks; reverting the fix fails 8 of them, naming
+the exact code and name that were leaking.
+
+Two smaller things in the same pass. The report CSV export
+(`LOMAMO-patient-figures-…-current.csv`) wrote the gated `null`s straight out,
+which put an empty cell in every withheld row — summed as zero by every
+spreadsheet that opens it, the exact false statement the screen had just been
+changed to stop making. It now writes the band and marks the affected column in
+the header, via `donorCsvCell` and `donorCsvColumnWithheld`.
+
+The analytics pivot was examined and deliberately **left unsuppressed**, with
+the reason recorded: every role that can reach it either holds `patient.list`
+and can already enumerate the records it counts, or sees zero rows. Suppression
+there would have been ceremony.
 
 ## v6.11.24 — report tables that cannot be read back a person at a time
 

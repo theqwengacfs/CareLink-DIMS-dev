@@ -166,3 +166,21 @@ function donorSupportPublishable(supportRecipients, requestedFloor = DONOR_FLOOR
 function donorClassification(withheld){
   return withheld ? 'Donor-facing (small-group figures withheld)' : 'Donor-facing (approved)';
 }
+
+/* A withheld figure in an exported file.
+   A CSV has no page around it: there is no footnote to read, and an empty cell
+   is summed as zero by every spreadsheet that opens it. An export therefore
+   writes the same band the screen writes, and a numeric column that has one
+   withheld row is marked in the header rather than silently spending the
+   column. Callers pass the already-gated cell, so the export cannot disagree
+   with the report it was exported from. */
+const DONOR_CSV_BAND = 'Fewer than 5';
+function donorCsvCell(cell){
+  if(!cell) return '';
+  if(!cell.suppressed) return cell.value;
+  return /fewer than/i.test(cell.reason || '') ? DONOR_CSV_BAND : 'Withheld';
+}
+/* True when any row withheld this column, so the header can say so. */
+function donorCsvColumnWithheld(rows, key){
+  return (rows || []).some(r => r && r.cells && r.cells[key] && r.cells[key].suppressed);
+}

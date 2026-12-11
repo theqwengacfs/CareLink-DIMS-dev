@@ -4045,9 +4045,15 @@ function reportActions(){ return {
     const basis='Current data at '+new Date().toISOString().slice(0,10)+' — not the issued report (v'+r.version+', '+(r.periodKey||'')+')';
     if(r.type==='patient_figures'){
       const f=REPORTS.patientFigures(AUTH.user,{countyId:r.countyId==='all'?'all':r.countyId});
+      /* The export is the same report in a different container, so it carries
+         the same bands. Writing the gated nulls straight out would have put an
+         empty cell in every withheld row, which a spreadsheet sums as zero -
+         the exact false statement the screen was changed to stop making. */
+      const col = (k, label) => ({ label: donorCsvColumnWithheld(f.byArea, k) ? `${label} (some withheld)` : label,
+        get:x => donorCsvCell(x.cells && x.cells[k]) });
       const csv=toCSV(f.byArea,[{label:'Basis',get:()=>basis},{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
-        {label:'Active',get:x=>x.active},{label:'New',get:x=>x.newEnrol},{label:'Discharged',get:x=>x.discharged},
-        {label:'Follow-up',get:x=>x.followup},{label:'Requests',get:x=>x.requests}]);
+        col('active','Active'),col('newEnrol','New'),col('discharged','Discharged'),
+        col('followup','Follow-up'),col('requests','Requests')]);
       download('LOMAMO-patient-figures-'+r.periodKey+'-current-'+new Date().toISOString().slice(0,10)+'.csv',csv);
     } else {
       download('LOMAMO-'+r.type+'-'+r.periodKey+'-current.csv',
