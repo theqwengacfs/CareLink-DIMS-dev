@@ -181,7 +181,11 @@ test('record, tab and section pagers', ()=>{
 
 /* ---------- 4. account-level navigation ---------- */
 const navIds=()=>J('navModel(AUTH.user)').reduce((a,g)=>a.concat(g.items.map(i=>i.id)),[]);
-const denied=()=>navIds().filter(id=>{ try{ return run(`String(contentFor('${id}',{},AUTH.user))`).indexOf('Access denied')>=0; }catch(e){ return false; } });
+/* contentFor catches a render failure and returns a "could not be rendered"
+   card rather than throwing, so a sweep that only looks for "Access denied"
+   reports a view that cannot render as a healthy page. Both are dead ends. */
+const BROKEN = /could not be rendered|Access denied/i;
+const denied=()=>navIds().filter(id=>{ try{ const h=String(run(`contentFor('${id}',{},AUTH.user)`)); return !h || BROKEN.test(h); }catch(e){ return true; } });
 test('navigation follows the account, not just the role', ()=>{
   as('caregiver.nyalenda'); ok('baseline: no Expenditure', !navIds().includes('finance'));
   run(`DB.db.users.find(u=>u.username==='caregiver.nyalenda').permOverrides={grant:['finance.view'],deny:[]}`); as('caregiver.nyalenda');
@@ -221,7 +225,11 @@ test('exhaustive: remove any single capability from any account and the pane nev
   const out=J(`(()=>{
     const saved={};
     const pageIds=()=>navModel(AUTH.user).reduce((a,g)=>a.concat(g.items.map(i=>i.id)),[]);
-    const deadEnds=()=>pageIds().filter(id=>{ try{ return String(contentFor(id,{},AUTH.user)).indexOf('Access denied')>=0; }catch(e){ return false; } });
+    /* The pattern is spelled out here rather than closed over: this function is
+       evaluated inside the page context, where a const from the test file does
+       not exist. Referring to one threw, the catch swallowed it, and every page
+       was reported as a dead end. */
+    const deadEnds=()=>pageIds().filter(id=>{ try{ const h=String(contentFor(id,{},AUTH.user)); return !h || /could not be rendered|Access denied/i.test(h); }catch(e){ return true; } });
     const signIn=u=>{ AUTH.logout(); AUTH.login(u,'LOMAMO2026'); };
     let combos=0; const bad=[];
     const roles=(()=>{const s={};return DB.db.users.filter(u=>!s[u.roleId]&&(s[u.roleId]=1)).map(u=>u.username)})();

@@ -19,6 +19,8 @@ run(`globalThis.__a={}; globalThis.__v={};
   document.documentElement.style.setProperty=(k,v)=>{__v[k]=v};`);
 
 const roleUsers = J(`(()=>{const s={};return DB.db.users.filter(u=>!s[u.roleId]&&(s[u.roleId]=1)).map(u=>({id:u.id,role:u.roleId,username:u.username}))})()`);
+/* What a dead end looks like, as opposed to a page with something in it. */
+const BROKEN = /could not be rendered|Access denied/i;
 const THEMES = J('WTHEMES.map(t=>t.id)');
 const lum=h=>{h=h.replace('#','');const f=c=>{c/=255;return c<=.03928?c/12.92:Math.pow((c+.055)/1.055,2.4)};
   const [r,g,b]=[0,2,4].map(i=>parseInt(h.slice(i,i+2),16));return .2126*f(r)+.7152*f(g)+.0722*f(b)};
@@ -203,7 +205,12 @@ test('no page in any role\'s navigation answers "Access denied" (178 of 550 did 
   let total=0;
   roleUsers.forEach(({role,username})=>{ as(username);
     const items=idsOf(J('navModel(AUTH.user)')); total+=items.length;
-    const denied=items.filter(id=>{ try{ return run(`String(contentFor('${id}',{},AUTH.user))`).indexOf('Access denied')>=0; }catch(e){ return false; } });
+    /* contentFor never throws: it catches a render failure and returns a card
+       saying the view could not be rendered. So looking only for "Access denied"
+       meant a view that cannot render at all was counted as a healthy page - the
+       worst dead end of the lot, passing the sweep that exists to find dead
+       ends. Both outcomes are dead ends here. */
+    const denied=items.filter(id=>{ try{ const h=String(run(`contentFor('${id}',{},AUTH.user)`)); return !h || BROKEN.test(h); }catch(e){ return true; } });
     ok(`${role}: no dead-end pages`, denied.length===0, denied.join(','));
   });
   ok('swept a realistic number of pages', total>250, String(total));
