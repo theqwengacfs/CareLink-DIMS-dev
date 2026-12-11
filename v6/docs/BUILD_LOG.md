@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.29 |
+| Application | CareLink DIMS v6.11.30 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-20 |
+| Build date | 2026-12-21 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,37 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.30 — a name may not appear where the record would be refused
+
+The identity rule for the cost ledger had been written twice and wrong both
+times, in opposite directions. Both errors were found by asserting the mirror
+image of the leak, which no earlier pass had thought to do.
+
+**Over-suppression.** The predicate asked `RBAC.can(user,'cost.ledger',…)`. A
+read-only role is refused every capability outside a small read pattern, so the
+auditor — which holds `patient.list` and can open every record — was shown 4,046
+ledger lines with **no name against any of them**, while the country director saw
+92. A name withheld from someone entitled to it is a defect of its own: it
+teaches the reader that the screen is unreliable, and the next time it is right
+they may not believe it.
+
+**Then a real leak, in the fix.** Dropping to `patient.list` plus visibility let
+the finance office name patients it cannot open. The finance office holds
+`patient.list` and **not** `patient.view.basic`: it may enumerate the register and
+may not open a record. `patientVisible` is true for it, so 52 names came back of
+patients `repo.patient()` refuses outright.
+
+The predicate now asks exactly what `repo.patient()` asks, in the same order —
+`patient.list`, `patient.view.basic`, visibility, and a scoped capability check —
+so a name cannot appear where the record would be refused. `v6133` asserts that
+equivalence for every account holding the ledger: **names = records it can open,
+no more and no less.** Loosening the predicate fails on `openable=0 named=52`.
+
+Two of this suite's own assertions were wrong and are corrected in place with the
+reason kept: it required a county finance reader to be named within its county,
+which was an assumption, not the system's rule, and it passed by making the
+ledger more permissive than opening the record.
 
 ## v6.11.29 — search must not confirm a person it will not show
 

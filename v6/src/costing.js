@@ -591,9 +591,28 @@ const COSTX = {
   mayName(user, p){
     if(!p || !p.id) return false;
     try {
-      return RBAC.has(user,'patient.list')
-        && !!RBAC.patientVisible(user, { id:p.id, countyId:p.countyId, areaId:p.areaId })
-        && RBAC.can(user,'cost.ledger',{patientId:p.id,countyId:p.countyId,areaId:p.areaId},{mode:'probe'}).ok !== false;
+      /* Two separate questions, and the earlier versions conflated them.
+
+         Naming a patient on a ledger line is a READ of that patient. It is
+         permitted when the account may list patients, the record is in its
+         scope, and the account holds the basic view capability. It is not a
+         cost.ledger decision: asking RBAC.can for cost.ledger refused every
+         read-only role, so an auditor holding patient.list and able to open
+         every record saw 4,046 lines with no name against any of them.
+
+         Nor is visibility alone enough. The finance office holds patient.list
+         but not patient.view.basic: it may enumerate the register and may not
+         open a record. Visibility alone is true for it, so the earlier version
+         handed it 52 names of patients it cannot open.
+
+         The three clauses below are exactly what repo.patient() requires, in
+         the same order, so a name can never be shown where the record would be
+         refused. That equivalence is asserted in v6133 against every account
+         holding the ledger. */
+      if(!RBAC.has(user,'patient.list')) return false;
+      if(!RBAC.has(user,'patient.view.basic')) return false;
+      if(!RBAC.patientVisible(user, { id:p.id, countyId:p.countyId, areaId:p.areaId })) return false;
+      return RBAC.can(user,'patient.view.basic',{countyId:p.countyId,areaId:p.areaId}).ok !== false;
     } catch(_e){ return false; }
   },
 

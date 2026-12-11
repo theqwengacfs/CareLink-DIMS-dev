@@ -99,15 +99,71 @@ ok('the real code is printed', named.shownCode === named.realCode && named.realC
 ok('the real name is printed', named.shownName === named.realName && named.realName !== '');
 ok('the director export carries the real code', exportSample().includes(named.realCode));
 
+/* SUPERSEDED, with the reason left in place rather than the check deleted.
+
+   This originally asserted that a county finance reader "can name within its
+   county", and it passed. That was my assumption, not the system's rule: the
+   finance office holds patient.list but NOT patient.view.basic, so it may
+   enumerate the register and may not open a record. repo.patient() refuses it
+   for that exact patient. The old assertion therefore required the ledger to be
+   MORE permissive than opening the record, and the predicate that satisfied it
+   was handing this account 52 real names of patients it cannot open.
+
+   The correct statement is the mirror image, and it is what the system already
+   does. */
 as('finance.kisumu');
-ok('a county finance reader can name within its county',
-  JSON.parse(run(`(() => {
+ok('a county finance reader may enumerate but not open a record',
+  run("RBAC.has(AUTH.user,'patient.list')") === true &&
+  run("RBAC.has(AUTH.user,'patient.view.basic')") === false);
+ok('so repo.patient() refuses it the patient on a ledger line',
+  run(`(() => {
+    const l = COSTX.lines(AUTH.user,{}).filter(x=>x.patientId)[0] || {};
+    return repo.patient(AUTH.user, l.patientId) === null;
+  })()`));
+ok('and the ledger names none of them',
+  run(`(() => {
     const l = COSTX.lines(AUTH.user,{}).filter(x=>x.patientId)[0] || {};
     const p = (DB.db.patients||[]).find(x=>x.id===l.patientId) || {};
-    return JSON.stringify({ ok: (typeof COSTX.mayName==='function') ? COSTX.mayName(AUTH.user, p) : true });
-  })()`)).ok === true);
+    return COSTX.mayName(AUTH.user, p) === false;
+  })()`));
 ok('and every line it receives is inside its own county',
   run('COSTX.lines(AUTH.user,{}).every(l=>!l.countyId || l.countyId===AUTH.user.countyId)'));
+
+console.log('\nA reader entitled to the name must get it (the mirror-image defect)\n');
+
+/* This suite originally only asked "is anything leaking?". That is half a test.
+   It passed while the auditor - which holds patient.list and can open every
+   record - was shown 4,046 ledger lines with no name against any of them,
+   because the identity predicate had asked a cost.ledger question that
+   read-only roles are refused. Over-suppression is a defect in its own right: a
+   name withheld from someone entitled to it teaches them the screen lies.
+
+   So every account that can list patients is checked against the same rule the
+   screen uses, and they must agree. */
+for (const username of ['auditor', 'director', 'finance.kisumu', 'program.admin']) {
+  as(username);
+  const may = run("RBAC.has(AUTH.user,'patient.list')");
+  const rows = run('repo.patientList(AUTH.user,{}).length');
+  ok(`${username} can list patients, so it is an account this check applies to`,
+    may === true && Number(rows) > 0, 'rows=' + rows);
+  const r = JSON.parse(run(`(() => {
+    const lines = COSTX.lines(AUTH.user,{}).filter(x=>x.patientId);
+    const byId = new Map((DB.db.patients||[]).map(p=>[p.id,p]));
+    const openable = lines.filter(l => {
+      const p = byId.get(l.patientId) || {};
+      return !!repo.patient(AUTH.user, p.id);
+    }).length;
+    const named = lines.filter(l => {
+      const p = byId.get(l.patientId) || {};
+      return COSTX.mayName(AUTH.user, p);
+    }).length;
+    return JSON.stringify({ lines:lines.length, openable, named });
+  })()`));
+  ok(`${username}: the ledger names every patient it can open, and no more`,
+    r.named === r.openable, `openable=${r.openable} named=${r.named} of ${r.lines}`);
+  ok(`${username}: and it is not naming nothing`, r.named > 0 || r.openable === 0,
+    'openable=' + r.openable);
+}
 
 console.log('\nThe console, the report and the export agree\n');
 
