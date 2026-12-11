@@ -3884,7 +3884,7 @@ function systemActions(){ return {
       <div class="alert ${v.ok?'ok':'crit'}">${ic(v.ok?'check':'alert',18)}<div><b>${v.ok?'Chain intact':'Chain integrity failure'}</b>
         <span class="small">${v.entries} entries verified against their predecessor hashes.</span></div></div>
       ${v.ok?'':`<p class="small" style="margin-top:10px">Broken at sequence: ${v.broken.join(', ')}</p>`}
-      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Each entry's hash covers the previous entry's hash, so inserting, editing or deleting an entry breaks the chain at that point.</span></div>`,
+      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Each entry's hash covers the previous entry's hash, so an entry edited or inserted without also rewriting every later entry breaks the chain at that point. <b>This is a check performed in this browser.</b> It cannot prove that entries were not removed from the end of the log, and anyone able to change the stored log can re-link it — that is why the shared source signs its own entries and why only its verification counts. A clean result here means this copy is internally consistent, not that the audit is complete.</span></div>`,
       footer:`<button class="btn btn-primary" data-act="close-modal">Close</button>`});
   },
   'run-security-test':()=>{
