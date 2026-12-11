@@ -58,9 +58,24 @@ two of them created two further leaks in the same arithmetic.
    `v6127` asserted the old behaviour in two places; both are superseded in
    place, with the reason written into the suite, rather than deleted.
 
-`v6/test/v6132-report-tables-withhold-small-counts.js` holds 65 checks. Reverting
+9. **The expenditure report.** It carries a "patients served" column per
+   ministry area. Filtered to one service category it leaves areas holding a
+   single patient, and the row printed that count beside an average per patient
+   computed by dividing by it. The count is gated, the average withheld with
+   it, and the money left alone: money is not a count of people, and the count
+   of patients behind a figure is what identifies them.
+10. **A load-order dependency, found by a failing test rather than by reading.**
+    `smoke.js` failed with "donorSuppress is not defined": its harness loads a
+    hand-maintained subset of modules and did not list `donor_gate.js`, which
+    `reports.js` now calls. The harness is fixed and `donor_gate.js` moved ahead
+    of `reports.js` in all three manifests, so the dependency is declared rather
+    than left to whichever order a loader happens to use. `bundle-boot`'s order
+    guard caught the divergence at once.
+
+`v6/test/v6132-report-tables-withhold-small-counts.js` holds 76 checks. Reverting
 the source fixes fails 21 of them on the seed register, including the exact
-string the old document printed (`Homa Bay County Office | 1 | 0`).
+string the old document printed (`Homa Bay County Office | 1 | 0`). The suite
+also pins the manifest order, so the dependency above cannot silently return.
 
 ## v6.11.23 — a floor that cannot be lowered, and a total that cannot be subtracted from
 
