@@ -44,6 +44,13 @@ Verified: `procurement` and `clerk.stores.kisumu` get 5,572,226 and no count;
 `finance.kisumu` gets the same money with 2,010 patients; `director` gets all of
 it. Reverting the fix fails `v6135`, naming the account and the surface.
 
+The detector's vocabulary was widened after the fix, and the whole estate swept
+again with it: the nouns people wear in this product are not only "patients" —
+beneficiaries, households, children, caregivers, guardians, individuals. 120
+renders under the wider set, no further hits. "Cases" is deliberately excluded: a
+case load is workload a clerk may legitimately see, and counting it here would
+report a disclosure that is not one.
+
 The detector had to be taught to see first. Its initial pattern counted
 `de-001 patients active in the programme` as a figure and reported five leaks in
 the indicator catalogue that did not exist. A count is a standalone number; an

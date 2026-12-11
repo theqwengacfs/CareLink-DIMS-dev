@@ -32,7 +32,10 @@ const ok = (name, cond, detail) => {
 
 /* A figure, as a person reads it: a standalone number followed by the noun.
    Preceded by a letter, digit or hyphen it is an identifier, not a count. */
-const COUNT_NOUN = /(^|[^A-Za-z0-9-])(\d{1,4})\s+(?:patients?|people|members?|cases?)\b/gi;
+/* The nouns a count of people wears in this product. "Cases" is deliberately
+   absent: a case load is a workload figure a clerk may legitimately see, and
+   counting it here would report a disclosure that is not one. */
+const COUNT_NOUN = /(^|[^A-Za-z0-9-])(\d{1,4})\s+(?:patients?|people|persons?|individuals?|beneficiaries|clients?|members?|children|households?|caregivers?|guardians?)\b/gi;
 const countsIn = (text) => [...String(text).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   .matchAll(COUNT_NOUN)].map((m) => Number(m[2])).filter((n) => n > 0);
 
@@ -46,6 +49,11 @@ ok('it does not catch an indicator identifier',
   'this was the first version\'s false positive');
 ok('it does not catch a zero', countsIn('0 patients in scope').length === 0,
   'zero is the honest answer and must never be treated as a disclosure');
+ok('it catches the other words for a person', countsIn('14 beneficiaries').includes(14)
+  && countsIn('9 households').includes(9) && countsIn('3 caregivers').includes(3),
+  'people are not always called patients');
+ok('it leaves a case load alone', countsIn('22 cases awaiting review').length === 0,
+  'a clerk may legitimately see workload');
 
 console.log('\nEvery surface, every account\n');
 
