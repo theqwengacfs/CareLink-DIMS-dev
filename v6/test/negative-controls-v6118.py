@@ -79,6 +79,26 @@ CASES = [
      "      : this.settled() ? 'Online · saved (no device copy)' : 'Session-only saving';",
      "      : 'Session-only saving';", ONLY,
      'the exact receipt clears the held copy and the chip reports the lack of a device copy'),
+    # storage_unreadable had no assertion at all: the reason appears once in the
+    # source and no test ever produced it, so collapsing an unreadable box into
+    # "there are changes" passed everything. Both halves are now controlled.
+    ('an unreadable box is folded into ordinary pending work', SYNC,
+     "const storageUncertain=(readStatus!=='absent' && readStatus!=='nopersist') || this._outboxStorageFailed || this._outboxBlocked;",
+     "const storageUncertain=false;", NEW,
+     'signing out refuses to call it saved'),
+    ('a save is claimed over a box that could not be read', SYNC,
+     "out.ok = !out.pending && !out.held && !out.unconfirmed && !storageUncertain && !busy && !externalAction && !formPending && !this.transitionReviewPending();",
+     "out.ok = !out.pending && !out.held && !out.unconfirmed && !busy && !externalAction && !formPending && !this.transitionReviewPending();", NEW,
+     'signing out refuses to call it saved'),
+
+    # The form refusal is doubled - an early return and the reason chain both
+    # stop it - so only removing both is observable. This control removes both,
+    # which is the shortest edit that can actually lose the protection.
+    ('nothing refuses a sign-out over an open form', SYNC,
+     "    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()){\n      out.ok=false; out.reason='form_open'; out.message='An open form has unsubmitted entries. Submit it or deliberately close it before signing out.'; return out;\n    }\n",
+     "", NEW,
+     'an open form stops the sign-out claiming the work is saved'),
+
 ]
 
 
