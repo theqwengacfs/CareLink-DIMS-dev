@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kit and firewall checks. The firewall scripts are run for real, against stubbed
 network tools, so the logic is exercised without touching this machine's firewall."""
-import os, re, stat, subprocess, sys, tempfile, zipfile
+import os, subprocess, sys, re, stat, tempfile, zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import make_kit as mk
@@ -138,7 +138,14 @@ check("the host default idle limit is 300", re.search(r'CARELINK_IDLE_SECONDS", 
 check("the host binds all interfaces so tablets can reach it", '"--host", default="0.0.0.0"' in srv)
 
 # ---------- the zip ----------
+# The zip is a build artefact and is deliberately not tracked (see .gitignore).
+# Absent, it is built here rather than reported as a missing file, so a fresh
+# checkout can run the whole suite without a manual step first.
 zp = os.path.join(ROOT, mk.ZIP) if not os.path.isabs(mk.ZIP) else mk.ZIP
+if not os.path.exists(zp):
+    tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+    subprocess.run([sys.executable, os.path.join(tools, "make_kit.py")],
+                   cwd=tools, capture_output=True, text=True)
 check("the zip exists", os.path.exists(zp))
 if os.path.exists(zp):
     z = zipfile.ZipFile(zp); names = z.namelist(); top = mk.TOPDIR + "/"
