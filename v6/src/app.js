@@ -2633,6 +2633,14 @@ const ACTIONS = {
   'open-patient':(d)=>{
     const p = repo.patient(AUTH.user,d.id);
     if(!p) return toast('Access denied','This patient is outside your authorised scope. The attempt was logged.','err');
+    /* Who read a clinical record, and when, is the question a record-access
+       inquiry asks. The denial path has always been recorded (AUDIT.deny);
+       the successful read was not, so the trail only ever showed people who
+       were turned away. Recorded here because this is the one funnel every
+       route into a patient record passes through, so a new view cannot
+       introduce an unrecorded read. */
+    AUDIT.append({actor:AUTH.user.id,action:'patient.view',entity:'patient',entityId:p.id,
+      detail:`Opened ${p.code}`,meta:{county:countyName(p.countyId),area:areaName(p.areaId),via:'open-patient'}});
     go('patient',{id:d.id});
   },
   'req-filter':(d)=>{ go('requests',{status:d.status}); },
