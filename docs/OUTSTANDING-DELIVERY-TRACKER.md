@@ -103,6 +103,8 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
 
     The suite also caught two faults in its own first version, which is why the checks read the way they do. It collected destinations from a navigation field that does not exist (`it.view`; the field is `id`), so it rendered the same placeholder thirty times and reported no leaks — a green result that measured nothing. And it counted the search box echoing the typed code back into its own `value` as a returned record. Both are false-positive classes worth knowing about before trusting any similar sweep.
 
+    **The assistant was the one unrecorded read.** Asking the assistant about a patient returns that patient's clinical detail — diagnosis, weight, adherence — and wrote no audit entry at all, while opening the same record from the register did. So clinical detail could be put in front of a person with no trace of the ask. The named-patient answer now appends a `patient.view` naming the person, the record and the route (`meta.via='assistant'`, so an inquiry can tell it from a register open). A question that names nobody records no read, which the suite also pins.
+
     **Still open:** freshness guarantees, retrieval evaluation, approved processing and model governance, and the coverage question for anything indexed outside the register. Scope and read-audit are now measured, not asserted.
 14. **Device layouts — partial.** Shared chart/cost-card layout improvements and sampled synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md); other draft workspace layout changes are not included. Complete role-by-role PC, tablet, phone, zoom, keyboard and assistive-technology acceptance; sampled browser coverage is not universal device acceptance.
 15. **PWA and sync — open.** Select managed-device proof and trusted 24-hour expiry; implement an encrypted scoped vault, safe command policy, isolated durable queues, idempotent receipts, atomic acknowledgements, conflict recovery, integrity-protected audit, revocation and real-device tests. Draft PR #75 has partial fail-closed handling, not complete sync recovery. See [offline security requirements](OFFLINE_SECURITY_REQUIREMENTS.md).
@@ -171,6 +173,36 @@ See [request traceability](REQUEST-TRACEABILITY.md) for the reconstructed number
 - **Release evidence:** This staged UI change includes non-browser regressions and an optional Chromium synthetic geometry/navigation test; physical device, accessibility, clinical and live-account acceptance remain outstanding.
 
     Recorded as confirmed, each against the merged commit and the deployment built from it: #172 `ce3fda6`; #174 `e9d4322`; #175 `48ae367`; #176 `b533a2b`; #177 `463c319`. Every one was verified by comparing the deployed tree with the tested tree and loading the production page; a deployment being present is not acceptance, and none of the above is physical device, accessibility, clinical or live-account acceptance.
+
+## Development desk chain — trace added, desk still paused
+
+The CCC / PSC development desk is a four-step chain: the MCM permits the desk,
+the County Office Administrator authorises it, a clinician submits a referral
+naming a patient, and the MCM approves it. Each step wrote its own timestamp onto
+the record; **none of them wrote to the audit trail**, so a referral could carry
+an approval with no ordered, hash-chained account of how it became approved — and
+the record's own fields are exactly what an unauthorised writer would edit.
+
+All four now append an entry naming the person and, for the referral steps, the
+patient record. `v6/test/referral-desk-chain.mjs` pins the entries, their
+sequence, their hashes and their links, and asserts the desk is still gated on
+`window.CARELINK_DEVELOPMENT_WORKSPACE`, which app.js never sets and only the
+experimental team-preview server does. The desk is **still paused on the hosted
+deployment**; this adds a trace, not an approval.
+
+The suite states its own limit: it does not click through the four-step UI, which
+needs the preview server. It measures the gate, the entries and their chain
+integrity, and says so rather than implying more.
+
+**Also checked, no change needed:** every report generation path already stores a
+SHA-256 over the printed HTML, so an issued report reopens as the document that
+was signed off rather than being rebuilt from today's register — the tracker's
+"reconstructed from current data" note was out of date. Report archiving is
+deliberately paused while online (a hosted browser is a scoped client, not a
+global scheduler) and the UI says so and hides the buttons. Public-statistics
+suppression already implements primary *and* complementary suppression with a
+named release, and was exercised with small, zero, negative, fractional, string
+and single-cell inputs without finding a way to recover a hidden cell.
 
 ## Completion evidence for each item
 

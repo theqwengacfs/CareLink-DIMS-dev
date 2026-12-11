@@ -482,6 +482,19 @@ const AI = {
     /* Patient-specific question */
     const named = ctx.canPatients ? repo.patientList(user).find(p=>q.includes(p.name.toLowerCase())||q.includes(p.code.toLowerCase())) : null;
     if(named){
+      /* Asking the assistant about a patient returns that patient's clinical
+         detail — diagnosis, weight, adherence — so it is a read of the record
+         and is recorded as one. Opening the same record from the register has
+         written patient.view since it was added; without this the assistant was
+         the one way to read clinical detail and leave no trace of having asked.
+         The entry names the assistant as the route so an inquiry can tell the
+         two apart. */
+      try{
+        AUDIT.append({actor:user.id,action:'patient.view',entity:'patient',entityId:named.id,
+          detail:`Asked the assistant about ${named.code}`,
+          meta:{county:countyName(named.countyId),area:areaName(named.areaId),via:'assistant'}});
+        DB.save();
+      }catch(_e){}
       const days = daysBetween(named.intake);
       const v = [...DB.visitsFor(named.id)].sort((a,b)=>new Date(b.date)-new Date(a.date));
       const clinical = RBAC.can(user,'patient.view.clinical',{countyId:named.countyId,areaId:named.areaId}).ok;

@@ -4711,13 +4711,23 @@ Object.assign(ACTIONS,{
     const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');
     if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId))return;
     const desks=DEV_REFERRALS.desks();if(desks[target.id]?.permittedBy)return;
-    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();DEV_REFERRALS.refresh();
+    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();
+    /* The desk chain carries a named patient's referral from one named person to
+       another. The record keeps who did what, but none of the three steps wrote
+       to the audit trail, so a referral could carry an approval that left no
+       ordered, hash-chained trace of how it became approved. */
+    AUDIT.append({actor:AUTH.user.id,action:'devdesk.permitted',entity:'user',entityId:target.id,
+      detail:`CCC desk permitted for ${target.username} (${target.countyId})`});
+    DEV_REFERRALS.refresh();
   },
   'dev-desk-authorize':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='countyadmin')return;
     const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');const desk=DEV_REFERRALS.desks()[d.id];
     if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId)||!desk?.permittedBy||desk.authorizedBy)return;
-    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();DEV_REFERRALS.refresh();
+    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devdesk.authorized',entity:'user',entityId:target.id,
+      detail:`CCC desk authorised for ${target.username} (${target.countyId})`});
+    DEV_REFERRALS.refresh();
   },
   'dev-referral-new':()=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician')return;
@@ -4734,12 +4744,18 @@ Object.assign(ACTIONS,{
     const f=document.querySelector('#devReferralForm');if(!f||!f.reportValidity())return;const data=new FormData(f);
     const p=DB.db.patients.find(x=>x.id===data.get('patientId')&&x.countyId===AUTH.user.countyId);if(!p)return;
     DEV_REFERRALS.rows().unshift({id:uid('dref'),patientId:p.id,countyId:p.countyId,areaId:p.areaId,facility:String(data.get('facility')),notes:String(data.get('notes')),createdBy:AUTH.user.id,createdAt:todayISO(),status:'submitted'});
-    DB.save();const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
+    DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devreferral.submitted',entity:'patient',entityId:p.id,
+      detail:`CCC referral submitted for ${p.code}`,meta:{county:p.countyId,area:p.areaId}});
+    const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
   },
   'dev-referral-approve':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
     const r=DEV_REFERRALS.rows().find(x=>x.id===d.id);if(!r||r.status!=='submitted'||!DEV_REFERRALS.sameCounty(AUTH.user,r.countyId))return;
-    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
+    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devreferral.approved',entity:'patient',entityId:r.patientId,
+      detail:`CCC referral approved (${r.id})`,meta:{county:r.countyId}});
+    DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
   }
 });
 
