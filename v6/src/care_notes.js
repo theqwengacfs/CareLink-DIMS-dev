@@ -153,6 +153,15 @@ const CARE_NOTES = {
   openModal(patientId){
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
     if(!p) return toast('Patient not found','','err');
+    /* The add-a-note form prints the patient's name and CareLink code in its
+       header. It took a bare patient id, so any caller could open it for any
+       record - and did, for accounts that can open none of them. A note is also
+       a write, so the gate is the write gate this module already defines, not
+       merely the identity predicate. Leak 35. */
+    if(!this.mayWrite(AUTH.user, p)){
+      AUDIT.deny(AUTH.user,'care.note.write',{patientId:p.id},'note form outside authority');
+      return toast('Access denied','You may not write a note on this patient. The attempt has been recorded.','err');
+    }
     openModal({ title:'Add a caregiver note',
       body:`<form data-form="care-note" data-id="${esc(p.id)}">
         ${alertBox('info', `${esc(p.name)} · ${esc(p.code)}`,

@@ -385,7 +385,12 @@ const HOSP_FOLLOWUP = {
   openModal(reqId, user){
     const r = (DB.db.requests||[]).find(x=>x.id===reqId);
     if(!r) return toast('Hospital request not found.','','err');
+    /* `canRecord` exists four methods above and was never consulted here. The
+       form printed the patient's name above a set of clinical follow-up fields
+       for any caller, including accounts that cannot open the record. Leak 36. */
+    if(!this.canRecord(user||AUTH.user)) return toast('Access denied','Your role does not record post-visit follow-up.','err');
     const p = DB.db.patients.find(x=>x.id===r.patientId);
+    if(p && !donorMayNamePatient(user||AUTH.user,p)) return toast('Access denied','This request relates to a patient outside your authority.','err');
     const existing = r.postFollowUp || {};
     _c6Modal('Post-Hospital Visit Caregiver Follow-Up & Hospital Feedback',
       `<form data-form="hosp-followup" data-id="${r.id}">

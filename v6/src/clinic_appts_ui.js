@@ -138,7 +138,12 @@ const CLINIC_APPT_UI = {
   openModal(reqId){
     const r=(DB.db.requests||[]).find(x=>x.id===reqId);
     if(!r) return toast('Request not found','','err');
+    /* The TCA form is a WRITE and it named the patient in its header. Neither
+       condition was checked here: canRecord guards the button, not the action.
+       Leak 37. */
+    if(!this.canRecord(AUTH.user)) return toast('Access denied','Your role does not record clinic appointments.','err');
     const p=(DB.db.patients||[]).find(x=>x.id===r.patientId);
+    if(p && !donorMayNamePatient(AUTH.user,p)) return toast('Access denied','This request relates to a patient outside your authority.','err');
     const cur=CLINIC_APPT.forRequest(r);
     const isBooking=cur && cur.isBooking!==false;
     openModal({ title:(isBooking?'Revise':'Record')+' clinic appointment (TCA)',

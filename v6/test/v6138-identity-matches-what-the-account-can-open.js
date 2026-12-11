@@ -457,6 +457,8 @@ console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n'
 {
   run("DB.db.patients[2].status='discharge_recommended';DB.db.patients[2].dischargeRecommendation={reason:'Care goals met.'};");
   const actions = JSON.parse(run('JSON.stringify(Object.keys(ACTIONS))'));
+  const PROBE_PATIENT = run('DB.db.patients[0].id');
+  const PROBE_REQUEST = run('(DB.db.requests[0]||{}).id');
   ok('the action registry is discoverable', actions.length > 500, 'actions=' + actions.length);
 
   run('globalThis.__m=null;globalThis.__om3=openModal;openModal=function(c){globalThis.__m=c;return null;};');
@@ -469,9 +471,20 @@ console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n'
     const offenders = [];
     let modals = 0, namedOpenable = 0;
     for (const a of actions) {
-      run('globalThis.__m=null;');
-      try { run('ACTIONS[' + JSON.stringify(a) + ']({id:"cnp001"})'); } catch (_e) { continue; }
-      const body = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+      /* An action keyed on a patient id will not fire for a concern id. The
+         first version of this audit passed {id:"cnp001"} to everything, so
+         `open-note` - which takes a patient id and printed the patient's name
+         and code - never opened during the audit at all, and the audit
+         reported it clean. Each action is now tried with several plausible
+         targets; opening the same modal twice is harmless because only the
+         body is inspected. */
+      let body = '';
+      for (const probeId of ["cnp001", PROBE_PATIENT, PROBE_REQUEST]) {
+        run('globalThis.__m=null;');
+        try { run('ACTIONS[' + JSON.stringify(a) + ']({id:' + JSON.stringify(probeId) + '})'); } catch (_e) { /* next probe */ }
+        const b = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+        if (b) { body = b; break; }
+      }
       if (!body) continue;
       modals += 1;
       const bad = allNamesForAudit.filter(n => body.includes(n) && !openable.has(n));
@@ -486,7 +499,19 @@ console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n'
   const allNamesForAudit = JSON.parse(run('JSON.stringify(DB.db.patients.map(p=>p.name))'));
 
   const admin = audit('kisumu.admin');
-  ok('the modal audit really opened modals', admin.modals > 5, 'modals=' + admin.modals);
+  /* The width of the probe is part of the audit, not an implementation detail.
+     Passing one placeholder to every action opened 80 modals; passing a concern,
+     a patient and a request id opens 89 and names 11 → 17 entitled patients. The
+     older, narrower probe reported the whole patient-keyed category - the
+     largest one in the registry - as clean because it never opened it. If this
+     number ever falls back, the audit has gone quiet again.
+     Fault injection, both gates removed from both modules: the two assertions
+     below fail with `open-hosp-followup:1 open-tca:1` for each account. Removing
+     either gate alone leaves the other holding - the assertion is a conjunction
+     and is stated as one. */
+  ok('the modal audit really opened modals', admin.modals >= 85, 'modals=' + admin.modals);
+  ok('the modal probes reach the patient-keyed actions', admin.namedOpenable >= 15,
+     'modals naming an openable patient=' + admin.namedOpenable);
   ok('an entitled account is still offered patient names in its modals', admin.namedOpenable > 0,
      'modals naming an openable patient=' + admin.namedOpenable);
 

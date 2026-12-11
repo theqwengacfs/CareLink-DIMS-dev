@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.41 |
+| Application | CareLink DIMS v6.11.42 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-01 |
+| Build date | 2027-01-02 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -12,7 +12,68 @@
 | Test suites | 116 test files in `v6/test/`; `npm run test:all` → EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
-| Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+| Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.42 — the audit could not see what it was not asked to open
+
+Most of this release is about the audit rather than about what it found.
+
+### The probe was a placeholder
+
+The sweep that drives every registered action passed the same id to all of them.
+Any action **keyed on a patient or a request id** therefore never opened its
+modal — and that is the largest category of action in the registry. Each one
+counted as clean. An audit that tests nothing reports nothing, and reports it
+with the same confidence as an audit that tests everything.
+
+Widening the probe to try a concern id, a patient id **and** a request id:
+
+| | narrow probe (`cnp001` only) | widened |
+|---|---|---|
+| modals opened for the administrator | 80 | **89** |
+| modals naming a patient it may open | 11 | **17** |
+| offenders for `finance.kisumu` / `president` | 0 | **2** |
+
+The two numbers are now asserted (`modals >= 85`, `namedOpenable >= 15`), so a
+future narrowing of the probe fails the suite instead of silently passing it.
+The positive control stays what it was: an entitled account is still **shown**
+names, which is the only thing that proves the audit can see one.
+
+### Leaks 36 and 37 — the button was gated, the action was not
+
+Both surfaces printed the patient's name above clinical fields, and both sat
+behind a button their own module already refused:
+
+| # | Surface | Printed | Gate before |
+|---|---|---|---|
+| 36 | `HOSP_FOLLOWUP.openModal` (`open-hosp-followup`) | name, CareLink code, facility | none — `canOpen`/`canAck` role lists four methods away, never consulted |
+| 37 | `CLINIC_APPT_UI.openModal` (`open-tca`) | name, request number | none — `canRecord` guarded the button only |
+
+Each is now gated **twice** — on the capability that may record, and on the
+identity predicate that may name — with `AUDIT.deny` and a refusal that says so
+rather than an empty modal. "Access denied" with no reason is a dead end for a
+clinician holding a legitimate request, so both refusals name the condition.
+
+### Fault injection
+
+Removing **either** gate alone leaves the other one holding: the refusal is a
+conjunction and is stated as one. Removing **both** is the only injection that
+makes the audit fail, and it fails for the right reason and the right accounts:
+
+```
+FAIL  no modal offers finance.kisumu a patient it cannot open - open-hosp-followup:1 open-tca:1
+FAIL  no modal offers president     a patient it cannot open - open-hosp-followup:1 open-tca:1
+```
+
+Restored: 89 checks pass. The same injections were first tried one gate at a
+time and **passed** — which is why the conjunction is documented here rather
+than left to look like a test that cannot fail.
+
+### Totals
+
+`v6138` 89 checks · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 · `views` all
+render · `lint` 21/21. A4 suppression audit: 37 real disclosures closed, 1 claim
+withdrawn after its own fault injection passed.
 
 ## v6.11.41 — a picker is a list of names
 
