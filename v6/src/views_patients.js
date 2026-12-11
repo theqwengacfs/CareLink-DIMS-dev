@@ -752,9 +752,9 @@ function renderPatients(user, params){
       <span style="margin-left:auto;display:flex;align-items:center;gap:8px">
         <span>Showing ${rows.length?((page-1)*perPage+1):0}-${Math.min(page*perPage,rows.length)} of ${num(rows.length)}</span>
         ${pageCount>1?`
-          <button class="btn btn-xs btn-ghost" ${page<=1?'disabled':''} data-act="page" data-page="${page-1}" ${page<=1?'data-skip="1"':''}>Previous</button>
+          <button class="btn btn-xs btn-ghost" ${page<=1?'disabled title="This is the first page of results"':''} data-act="page" data-page="${page-1}" ${page<=1?'data-skip="1"':''}>Previous</button>
           <span>Page ${page} of ${pageCount}</span>
-          <button class="btn btn-xs btn-ghost" ${page>=pageCount?'disabled':''} data-act="page" data-page="${page+1}" ${page>=pageCount?'data-skip="1"':''}>Next</button>`:''}
+          <button class="btn btn-xs btn-ghost" ${page>=pageCount?'disabled title="This is the last page of results"':''} data-act="page" data-page="${page+1}" ${page>=pageCount?'data-skip="1"':''}>Next</button>`:''}
       </span>`});
 }
 
