@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.27 |
+| Application | CareLink DIMS v6.11.28 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-18 |
+| Build date | 2026-12-19 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,32 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.28 — a document may only name a patient its reader can open
+
+`v6135` asks screens whether they publish a count to someone who could not have
+computed it. `v6136` asks the companion question of the documents, which are
+worse: a screen is read once by one person while signed in, whereas a document is
+forwarded, printed, attached to a funding report and read years later by people
+who were never in the room.
+
+The rule is the same one. A document may only name a patient the reader could
+open; anything else has taken that person's record out of the system and put it
+in a file. 396 documents across 36 roles, 33 of them naming patients, **none
+naming a patient its reader cannot open.** Reverting is not the way this one
+proves itself, so the fault was injected instead: one patient added to the data
+quality report, and the suite names the accounts and the patients.
+
+Both directions matter here. Empty because every report is denied would be a
+clean result that means the reports are broken for everyone, so the counts are
+asserted and printed — a document count of zero fails.
+
+This probe's first version reported a clean estate and was measuring nothing:
+it asked for report types that do not exist (`patient`, `referrals`, `finance`)
+and got an empty string from all 36 accounts. Two thresholds were also asserted
+from memory rather than measurement — 100 patients where the demonstration
+register holds 50 — and failed on a correct estate. Both are now facts about the
+fixture, checked before they are relied on.
 
 ## v6.11.27 — a count of people is not a sum of money
 
