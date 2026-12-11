@@ -32,7 +32,8 @@ ok('Sign-in carries no console data', !/DEMO Patient|LOM-/.test(login));
 as('mcm.kisumu');
 const pid = T(`repo.patientList(AUTH.user,{status:'approved_enrolment'})[0]?.id`);
 if(pid){
-  const asAdmin = T(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'${pid}',officeConfirmed:true,needs:'n',expectedDays:75,rationale:'r',objectives:'o',interventions:'i'})`);
+  as('kisumu.admin');
+  const asAdmin = T(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'${pid}',officeConfirmed:true,reason:'Admin attempt',needs:'n',expectedDays:75,rationale:'r',objectives:'o',interventions:'i'})`);
   as('mcm.kisumu');
   const noPlan = T(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',{patientId:'${pid}',officeConfirmed:true,reason:'Office decision recorded'})`);
   ok('Administration cannot enrol a patient', asAdmin.ok===false && asAdmin.code==='mcm_office_required', asAdmin.msg||'');
@@ -45,33 +46,44 @@ if(pid){
   ok('A patient awaited enrolment for the test', false, 'no fixture');
 }
 
-/* ---------------- 3. Delegation ---------------- */
+/* ---------------- 3. Delegation is refused; handovers replace it ---------- */
+/* Capability delegation was withdrawn. A handover grants named duties over
+   named ministry areas for a dated window, and nothing can hand somebody an
+   arbitrary capability. This section used to assert that issuing a capability
+   delegation worked; it now asserts the refusal and that the handover boundary
+   holds - the duties are a closed list, and the areas can only be ones the
+   absent person actually holds. */
 as('kisumu.admin');
 const dl = T(`DELEGATION.issue(AUTH.user,{delegateId:'u-ksm-assist',caps:['patient.enrol'],from:new Date().toISOString(),to:new Date(Date.now()+7*864e5).toISOString(),reason:'County travel'})`);
-ok('Delegation issued by an authorised officer', dl.ok===true, dl.msg||'');
+ok('A capability cannot be delegated', dl.ok===false && /not delegated/i.test(dl.msg||''), dl.msg||'');
 as('kisumu.assistant');
-ok('Delegate temporarily holds the capability', T(`RBAC.has(AUTH.user,'patient.enrol')`));
-ok('Delegate does not gain unrelated capability', T(`RBAC.has(AUTH.user,'finance.review')`)===false);
-ok('Delegation is reported as active', T(`RBAC.activeDelegations(AUTH.user).length`)>=1);
-const allowed = T(`RBAC.can(AUTH.user,'patient.enrol',{countyId:'kisumu'}).ok`);
-ok('Delegated authority passes the scope check in county', allowed===true);
+ok('The would-be delegate gains nothing', T(`RBAC.has(AUTH.user,'patient.enrol')`)===false);
+ok('No delegation is reported as active', T(`RBAC.activeDelegations(AUTH.user).length`)===0);
+ok('The scope check still refuses the capability', T(`RBAC.can(AUTH.user,'patient.enrol',{countyId:'kisumu'}).ok`)===false);
 as('kisumu.admin');
-const excess = T(`DELEGATION.issue(AUTH.user,{delegateId:'u-ksm-assist',caps:['system.restore'],from:new Date().toISOString(),to:new Date(Date.now()+7*864e5).toISOString()})`);
-ok('Cannot delegate a capability the officer does not hold', excess.ok===false);
-const tooLong = T(`DELEGATION.issue(AUTH.user,{delegateId:'u-ksm-assist',caps:['patient.enrol'],from:new Date().toISOString(),to:new Date(Date.now()+200*864e5).toISOString()})`);
-ok('Delegation longer than 120 days refused', tooLong.ok===false);
-run(`DB.db.delegations.filter(d=>d.status==='active').forEach(d=>{d.to=new Date(Date.now()-864e5).toISOString()});`);
-as('kisumu.assistant');
-ok('Expired delegation grants nothing', T(`RBAC.has(AUTH.user,'patient.enrol')`)===false);
+const noDuty = T(`DELEGATION.create(DB.db,AUTH.user,{absentUsername:'caregiver.nyalenda',relieverUsername:'caregiver.nyalenda'})`);
+ok('A handover needs a different reliever', noDuty.ok===false, noDuty.msg||'');
+const outsideArea = T(`(()=>{const absent=DB.db.users.find(u=>u.username==='caregiver.nyalenda');
+  const sup=DB.db.users.find(u=>u.username==='mcm.kisumu');
+  const somewhereNotTheirs=(absent.areaIds||[]).includes('kisumu-central')?'homabay-central':'kisumu-central';
+  return DELEGATION.create(DB.db,AUTH.user,{absentUsername:'caregiver.nyalenda',relieverUsername:'mcm.kisumu',
+    supervisorUsername:'kisumu.admin',from:new Date().toISOString().slice(0,10),to:new Date(Date.now()+864e5).toISOString().slice(0,10),
+    duties:['visits.record'],areas:[somewhereNotTheirs],supervisorUsername:'kisumu.admin'})})()`);
+ok('A handover cannot widen an area beyond the absent person\'s own', outsideArea.ok===false, outsideArea.msg||'');
+ok('And it says whose areas can be handed over', /own areas/i.test(outsideArea.msg||''), outsideArea.msg||'');
 
 /* ---------------- 4. Conditions ---------------- */
 as('caregiver.nyalenda');
 const cgPatient = T(`repo.patientList(AUTH.user)[0].id`);
-const cond = T(`COND.record(AUTH.user,{patientId:'${cgPatient}',key:'tb',status:'suspected',note:'Reported at visit'})`);
-ok('Caregiver may record a suspected condition', cond.ok===true, cond.msg||'');
-const confirmByCg = T(`COND.confirm(AUTH.user,'${cond.row?.id||'x'}')`);
-ok('Caregiver cannot confirm a diagnosis', confirmByCg.ok===false);
+/* Sensitive conditions are a clinical record, not a field observation: a
+   caregiver reports to the clinical team rather than writing a condition row,
+   and cannot confirm a diagnosis either. The clinician still does both. */
+const condByCg = T(`COND.record(AUTH.user,{patientId:'${cgPatient}',key:'tb',status:'suspected',note:'Reported at visit'})`);
+ok('Caregiver cannot write a sensitive condition', condByCg.ok===false, condByCg.msg||'');
+ok('And is told to refer rather than record', /refer to the clinical team/i.test(condByCg.msg||''), condByCg.msg||'');
 as('mcm.kisumu');
+const cond = T(`COND.record(AUTH.user,{patientId:'${cgPatient}',key:'tb',status:'suspected',note:'Reported at visit'})`);
+ok('The clinician records the suspected condition', cond.ok===true, cond.msg||'');
 const confirmByMcm = T(`COND.confirm(AUTH.user,'${cond.row?.id||'x'}')`);
 ok('Clinician confirms the diagnosis', confirmByMcm.ok===true, confirmByMcm.msg||'');
 const listMcm = T(`COND.list(AUTH.user,'${cgPatient}')`);
@@ -114,10 +126,16 @@ ok('Reviews fall every 30 days', T(`PDCAX.schedule(repo.patientList(AUTH.user,{s
 ok('A due date is calculated from the programme start', !!sched[0].due);
 const target = sched.find(r=>r.status==='overdue') || sched.find(r=>r.status==='upcoming');
 const before = target.due.getTime();
+/* A typed note no longer completes a review. A PDCA is completed through the
+   editable template and the county MCM review workflow, because a one-line note
+   cannot carry the review it claims to record. The shortcut now refuses and
+   says where to go, and it must leave the schedule exactly as it was. */
 const completed = T(`PDCAX.complete(AUTH.user,'${patient}',${target.day},'Reviewed at home with the caregiver')`);
-ok('A review can be completed', completed.ok===true, completed.msg||'');
-ok('The original due date is preserved', T(`new Date(DB.db.pdcas.find(x=>x.kind==='review'&&x.patientId==='${patient}'&&x.dueDay===${target.day}).due).getTime()`)===before);
-ok('The completion date is recorded separately', !!T(`DB.db.pdcas.find(x=>x.kind==='review'&&x.patientId==='${patient}'&&x.dueDay===${target.day}).completedAt`));
+ok('A typed note cannot complete a PDCA review', completed.ok===false, completed.msg||'');
+ok('And it points at the editable template and MCM review', /editable template/i.test(completed.msg||'') && /MCM review/i.test(completed.msg||''), completed.msg||'');
+const after = T(`PDCAX.schedule(repo.patientList(AUTH.user,{status:'active'})[0]).find(r=>r.day===${target.day})`);
+ok('The original due date is preserved', new Date(after.due).getTime()===before);
+ok('The refused shortcut records no new completion', T(`(DB.db.pdcas||[]).filter(x=>x.kind==='review'&&x.patientId==='${patient}'&&x.dueDay===${target.day}&&x.completedAt).length`)===1);
 
 const long = T(`DB.db.patients.find(p=>p.status==='active'&&PDCAX.daysInProgramme(p)>190)`);
 if(long){
@@ -125,8 +143,10 @@ if(long){
   ok('Extended case is flagged for review', needExt===true);
   const shortNote = T(`PDCAX.recordExtension(AUTH.user,'${long.id}','too short')`);
   ok('Extension review refuses an empty justification', shortNote.ok===false);
+  /* The extension is recorded in a full on-demand PDCA, not by this shortcut;
+     a justification typed here is refused whatever its quality. */
   const good = T(`PDCAX.recordExtension(AUTH.user,'${long.id}','Continuing clinical and social needs documented at review, next review in 60 days.')`);
-  ok('Extension review recorded with a justification', good.ok===true, good.msg||'');
+  ok('A justification typed here is still not the record', good.ok===false && /on-demand PDCA/i.test(good.msg||''), good.msg||'');
 }
 
 /* ---------------- 7. Settings workspace ---------------- */
@@ -156,7 +176,12 @@ ok('HR cannot open the donor summary', /not authorised|Access|denied/i.test(T(`c
 
 /* ---------------- 9. Central database client states ---------------- */
 ok('Sync is a real state machine', T(`typeof SYNC==='object' && typeof SYNC.start==='function' && typeof SYNC.decide==='function'`));
-ok('Sync chip reports device-only state honestly', T(`SYNC.state='device'; SYNC.chip()`).includes('This device only'));
+/* The device-only wording became "Offline/static mode", which says the same
+   thing about where the records are and adds nothing about them being shared. */
+const deviceChip = T(`(()=>{const s=SYNC.state; SYNC.state='device'; const c=SYNC.chip(); SYNC.state=s; return c})()`);
+ok('Sync chip reports device-only state honestly',
+  /Offline\/static mode/.test(deviceChip) && /local records only/.test(deviceChip) && !/synced|shared source/i.test(deviceChip),
+  String(deviceChip).replace(/\s+/g,' ').slice(0,120));
 run(`SYNC.state='connected'; SYNC.rev=42; SYNC.saved='2026-10-18T08:00:00+03:00'; SYNC.message='Saved'; AUTH.user=DB.db.users.find(u=>u.roleKey==='chief')||DB.db.users[0]`);
 ok('Sync chip reports the central revision when connected', /Revision 42/.test(T(`SYNC.chip()`)));
 /* The join decision table: every branch, no network needed. */
