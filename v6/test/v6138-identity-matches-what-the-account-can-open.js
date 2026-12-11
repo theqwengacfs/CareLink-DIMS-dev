@@ -374,6 +374,86 @@ console.log('\nA modal is a surface too (Leak 31)\n');
   run('openModal=globalThis.__om;');
 }
 
+console.log('\nA gate on the button is not a gate on the surface (Leak 32)\n');
+
+/* The Resolve-concern button was capability-gated in the view, and the ACTION
+   behind it was not - so any caller reached a modal printing the concern detail
+   and the resolution form. Both layers are checked here, because a UI gate is a
+   suggestion and the action is the boundary. */
+{
+  run('DB.db.concerns[0].detail="ZCONCERN " + String(DB.db.concerns[0].detail||"");');
+  const CID = run('DB.db.concerns[0].id');
+  run('globalThis.__m=null;globalThis.__om2=openModal;openModal=function(c){globalThis.__m=c;return globalThis.__om2(c);};');
+
+  run("AUTH.logout(); AUTH.login('kisumu.admin','LOMAMO2026');");
+  run('globalThis.__m=null;');
+  run("ACTIONS['resolve-concern']({id:" + JSON.stringify(CID) + "})");
+  const adminBody = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+  ok('a reader who may resolve a concern sees its detail', /ZCONCERN/.test(adminBody));
+
+  for (const u of ['finance.kisumu', 'president']) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    run('globalThis.__m=null;');
+    run("ACTIONS['resolve-concern']({id:" + JSON.stringify(CID) + "})");
+    const body = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+    ok(u + ' cannot open the resolve-concern modal at all', body.length === 0, 'len=' + body.length);
+  }
+  run('openModal=globalThis.__om2;');
+  run('DB.db.concerns[0].detail=String(DB.db.concerns[0].detail||"").replace(/^ZCONCERN /,"");');
+}
+
+console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n');
+
+/* A modal is not a view, so the sweep cannot reach any of them. Rather than
+   check the one modal that was found, drive every registered action and ask
+   what its body would print. 614 actions; four surfaces were listing every
+   enumerated patient as a select option with their name on it - a form picker,
+   a request picker, an urgent-case picker and a publication picker - and the
+   finance officer and president were offered 36-50 names to choose from. */
+{
+  run("DB.db.patients[2].status='discharge_recommended';DB.db.patients[2].dischargeRecommendation={reason:'Care goals met.'};");
+  const actions = JSON.parse(run('JSON.stringify(Object.keys(ACTIONS))'));
+  ok('the action registry is discoverable', actions.length > 500, 'actions=' + actions.length);
+
+  run('globalThis.__m=null;globalThis.__om3=openModal;openModal=function(c){globalThis.__m=c;return null;};');
+  run('globalThis.__ot3=toast;toast=function(){return null;};');
+
+  const audit = (u) => {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const openable = new Set(JSON.parse(run(
+      "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+    const offenders = [];
+    let modals = 0, namedOpenable = 0;
+    for (const a of actions) {
+      run('globalThis.__m=null;');
+      try { run('ACTIONS[' + JSON.stringify(a) + ']({id:"cnp001"})'); } catch (_e) { continue; }
+      const body = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+      if (!body) continue;
+      modals += 1;
+      const bad = allNamesForAudit.filter(n => body.includes(n) && !openable.has(n));
+      if (bad.length) offenders.push(a + ':' + bad.length);
+      /* The positive control cannot be "an entitled account has offenders" -
+         by definition it has none. It must be "an entitled account is still
+         SHOWN names", which is what proves the audit can see a name at all. */
+      if (allNamesForAudit.some(n => body.includes(n) && openable.has(n))) namedOpenable += 1;
+    }
+    return { offenders, modals, namedOpenable };
+  };
+  const allNamesForAudit = JSON.parse(run('JSON.stringify(DB.db.patients.map(p=>p.name))'));
+
+  const admin = audit('kisumu.admin');
+  ok('the modal audit really opened modals', admin.modals > 5, 'modals=' + admin.modals);
+  ok('an entitled account is still offered patient names in its modals', admin.namedOpenable > 0,
+     'modals naming an openable patient=' + admin.namedOpenable);
+
+  for (const u of ['finance.kisumu', 'president']) {
+    const r = audit(u);
+    ok('no modal offers ' + u + ' a patient it cannot open', r.offenders.length === 0,
+       r.offenders.slice(0, 5).join(' '));
+  }
+  run('openModal=globalThis.__om3;toast=globalThis.__ot3;');
+}
+
 console.log('\nThe shipped artefact enforces it too\n');
 {
   const fs = require('node:fs');

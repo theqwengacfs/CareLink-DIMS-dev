@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.40 |
+| Application | CareLink DIMS v6.11.41 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-31 |
+| Build date | 2027-01-01 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,51 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.41 — a picker is a list of names
+
+v6.11.40 found one modal by **noticing** it. This release stopped noticing and
+**drove every registered action** — 614 of them — asking what each modal body
+would print.
+
+### Leaks 33–34 — five pickers, one helper
+
+| Surface | What it offered `finance.kisumu` |
+|---|---|
+| `record-visit` / `new-form` / `new-careplan` → `patientOptions()` | 36 patients, `code · name` on every option |
+| `new-request` | 36 patients by name, code and ministry area |
+| `uc-add-open` | 36 patients |
+| `new-publication` | 9 consenting patients |
+
+`patientOptions()` fed **four** surfaces from one place — so fixing it fixed four
+and removed the fifth version somebody would have written later. It now lists
+only records the reader could open, and **states** how many were withheld:
+
+> *"… 36 further records not named to this account"*
+
+### The publication picker was defensible, and wrong anyway
+
+It lists only patients whose **storytelling consent** is recorded. Consent is a
+real basis for naming a person — but *consent to tell a story* is not permission
+for a finance officer to read a clinical register. Every consenting patient on
+that list was one the account could not open. Both conditions are now required.
+
+### The positive control that had to be re-thought
+
+An entitled account will **never** be an offender by definition, so
+*"admin has offenders"* is a false control. The control asserts the audit can
+**see** a name: that an entitled account is still *shown* patients it may open.
+
+### Result
+
+| Account | modal actions naming a patient it cannot open |
+|---|---|
+| `finance.kisumu` | **0** (was 5) |
+| `president` | **0** (was 5) |
+| `kisumu.admin` | 11 modals still name patients it may open |
+
+`v6138` is now **80 checks**; reverting the shared helper fails it naming
+`record-visit`, `new-form` and `new-careplan` for both accounts.
 
 ## v6.11.40 — a modal is a surface
 

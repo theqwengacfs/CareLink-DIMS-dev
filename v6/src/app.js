@@ -2025,7 +2025,7 @@ const ACTIONS = {
         </div>
         ${field('Summary','summary','textarea',{required:true,hint:'Two or three sentences. This is what the public portal shows.'})}
         ${field('Body','body','textarea',{hint:'The full text. Leave empty for media that is produced elsewhere.'})}
-        ${field('Linked patient (only with recorded storytelling consent)','patientId','select',{options:[{v:'',l:'No patient is identified'}].concat((DB.db.patients||[]).filter(p=>GOV.consentFor(p,'storytelling').ok).map(p=>({v:p.id,l:p.code+' - '+p.name}))),hint:'Only patients whose storytelling consent is granted appear in this list.'})}
+        ${field('Linked patient (only with recorded storytelling consent)','patientId','select',{options:[{v:'',l:'No patient is identified'}].concat((DB.db.patients||[]).filter(p=>GOV.consentFor(p,'storytelling').ok && donorMayNamePatient(AUTH.user,p)).map(p=>({v:p.id,l:p.code+' - '+p.name}))),hint:'Only patients whose storytelling consent is granted appear in this list.'})}
         <label class="switch" style="margin-top:8px"><input type="checkbox" name="public" checked><span class="track"></span> Eligible for the public portal once published</label>
       </form>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
@@ -2910,7 +2910,21 @@ function workflowActionsUI(){ return {
     toast('Recorded', r.msg,'ok'); render();
   },
   'resolve-concern':(d)=>{
-    const c = DB.db.concerns.find(x=>x.id===d.id);
+    /* The button that opens this is capability-gated in the view, but the
+       ACTION was not, so any caller reached a modal that printed the concern
+       detail - free text about a person - and the resolution form beside it.
+       A gate on the button is not a gate on the surface. Leak 32. */
+    const _cp = DB.db.concerns.find(x=>x.id===d.id);
+    const _cpPatient = _cp ? DB.db.patients.find(p=>p.id===_cp.patientId) : null;
+    if(!RBAC.has(AUTH.user,'patient.edit') && !RBAC.has(AUTH.user,'pdca.review')){
+      AUDIT.deny(AUTH.user,'concern.resolve',{concernId:d.id},'no concern-resolving capability');
+      return toast('Access denied','Your role does not resolve concerns. The attempt has been recorded.','err');
+    }
+    if(_cpPatient && !donorMayNamePatient(AUTH.user,_cpPatient)){
+      AUDIT.deny(AUTH.user,'concern.resolve',{concernId:d.id},'concern patient outside identity scope');
+      return toast('Access denied','This concern relates to a patient outside your authority.','err');
+    }
+    const c = _cp;
     openModal({title:'Resolve concern', narrow:true, body:`<form data-form="resolve-concern" id="rcForm">
       <input type="hidden" name="id" value="${d.id}">
       <p class="small muted">${esc(c?.detail||'')}</p>
@@ -3104,7 +3118,10 @@ function clinicalActions(){ return {
   },
   'submit-visit':()=>toast('Use the source-mapped visit sheet','Open Record home visit and submit the detailed form for verification. The former short entry is no longer used.','warn'),
   'new-request':(d)=>{
-    const ps = repo.patientList(AUTH.user);
+    /* A picker is a list of names. `repo.patientList` is the enumeration grant,
+       and offering every enumerated patient as a select option prints each one
+       - to accounts that may count those records and open none. Leak 33/34. */
+    const ps = repo.patientList(AUTH.user).filter(p=>donorMayNamePatient(AUTH.user,p));
     openModal({title:'Hospital appointment & transport request', sub:'Stage 1 of 7 - the request goes to the Medical Case Manager for clinical decision.',
       body:`<form data-form="request" id="reqForm">
         ${field('Patient','patientId','select',{required:true,value:d.patient,options:ps.map(p=>({v:p.id,l:p.name+' · '+p.code+' · '+areaName(p.areaId)}))})}
