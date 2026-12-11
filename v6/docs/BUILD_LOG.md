@@ -39,6 +39,28 @@ non-enumerators receive 0 rows and a 0 grand total, not a suppressed-looking
 zero. The cost ledger needed a rule of its own because its audience genuinely
 includes accounts that cannot enumerate; those keep the spend and lose the name.
 
+### A test that failed on a schedule
+
+`v6126` failed inside the full run and passed standalone, three times running.
+The cause was not the code under test. It searched the whole printed donor
+report for a bare `42` — the withheld programme total — and the report header
+prints the generation time. Any run whose wall clock read **09:42** matched the
+timestamp and went red. A gate that fails once an hour for no reason is worse
+than no gate: people learn to re-run it, and the once when it means something
+they re-run it too.
+
+The fix is the one that should have been there: scrub the timestamps, then look
+for the figure. Verified with the clock frozen at 09:42 — the raw text matches,
+the scrubbed text does not — and with a negative control that a real `42` in the
+report body is still caught, so the check cannot quietly become a tautology. Two
+further raw uses in the same file were found and fixed with it.
+
+Chasing it produced a false alarm worth recording. A probe without the suite's
+fixture showed `Care plans on file 42` in the report and I briefly took it for a
+real disclosure — the withheld total published as a plan count. Re-run with the
+fixture, the value is 0. The comment in the file says what was measured, not
+what was feared.
+
 ### The artefact had no disclosure test at all
 
 Every A4 suite loads `v6/src/*`. The file a user downloads is the built bundle.

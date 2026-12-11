@@ -49,6 +49,17 @@ const setup = run(`(() => {
 ok('the fixture holds 42 patients across two areas, two of them withdrawn', setup.total === 42);
 
 const screen = textOf(run('renderDonor(AUTH.user)'));
+/* A bare \b42\b was the right idea and the wrong instrument. The report header
+   prints the generation time, so any run whose wall clock reads 09:42 matched
+   the timestamp and failed: a red suite that meant nothing, failing on a
+   schedule, in a gate people are meant to trust. A figure has to be found where
+   a figure lives, not anywhere in the document text. Verified with the clock
+   frozen at 09:42 - the raw text matches, the scrubbed text does not. */
+const withoutTimestamps = (t) => String(t)
+  .replace(/Generated[^A-Z]{0,20}\d{1,2} [A-Z][a-z]{2} \d{4}, \d{1,2}:\d{2}/g, ' ')
+  .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
+  .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g, ' ');
+
 const doc = textOf(run(`buildReportDocInner('donor', {period:'2026-H2'}, AUTH.user)`));
 
 console.log('\nThe reach figures are gated correctly (this already worked)');
@@ -59,10 +70,23 @@ ok('the active count is published, because 40 is above the floor', /Currently re
 
 console.log('\nThe area breakdown must not hand that withheld state back');
 
+/* A bare \b42\b was the right idea and the wrong instrument. The report header
+   prints the generation time, so any run whose wall clock reads 09:42 matched
+   the timestamp and failed: a red suite that meant nothing, failing on a
+   schedule, in a gate people are meant to trust. The figure has to be found
+   where a figure lives, not anywhere in the document text. Verified with the
+   clock frozen at 09:42 - the raw text matches, the scrubbed text does not. */
+ok('the timestamp scrub actually removes the generation time, so the check below is not vacuous',
+  /Generated/.test(String(doc)) && !/\d{1,2}:\d{2}/.test(withoutTimestamps(doc)),
+  'the header no longer prints a clock time - the guard above needs rewording');
 ok('the screen no longer publishes the register total through area cells',
-  !/\b42\b/.test(screen), 'a bare 42 appeared on the donor screen');
+  !/\b42\b/.test(withoutTimestamps(screen)), 'a bare 42 appeared on the donor screen');
 ok('the printable report no longer publishes the register total through area cells',
-  !/\b42\b/.test(doc), 'a bare 42 appeared in the printable donor report');
+  !/\b42\b/.test(withoutTimestamps(doc)), 'a bare 42 appeared in the printable donor report');
+/* The check must be able to fail. Stated as a negative control so a future
+   edit cannot quietly turn it into a tautology. */
+ok('negative control: a figure of 42 in the report body is still detected',
+  /\b42\b/.test(withoutTimestamps('Care plans on file 42')));
 ok("the area chart's own share column cannot imply the total either",
   !/52\.4%/.test(screen) && !/47\.6%/.test(screen), 'a share derived from the full area sum was published');
 ok('the printable report publishes no such share',
@@ -78,7 +102,7 @@ ok('the explanation names the mechanism rather than saying "unavailable"',
 /* The property, stated as arithmetic: no released figure plus the released
    breakdown can recover a count below the floor. */
 ok('the subtraction that disclosed the withheld state no longer resolves',
-  !/22 52\.4%|Nyalenda 22/.test(screen) || /\b42\b/.test(screen) === false);
+  !/22 52\.4%|Nyalenda 22/.test(screen) || /\b42\b/.test(withoutTimestamps(screen)) === false);
 
 console.log('\nNegative controls: the rule must not fire when there is nothing to hide');
 
@@ -119,7 +143,7 @@ ok('and the page does not claim the cross-section reason for it',
 ok('negative control: 42 − 40 − 0 is a sub-floor count',
   42 - 40 - 0 === 2 && 2 < 5);
 ok('negative control: the same subtraction is impossible once 42 is withheld',
-  !/\b42\b/.test(screen));
+  !/\b42\b/.test(withoutTimestamps(screen)));
 
 run(`DB.load(); DB.seedDemo();`);
 console.log(`\n${passed} checks passed\n`);
