@@ -500,7 +500,7 @@ const COSTX = {
     const rows = this.lines(user, { areaId });
     const total = this.sum(rows);
     const patients = new Set(rows.filter(l=>l.patientId).map(l=>l.patientId));
-    return { mayNamePatient, total, patients:patients.size, avg: patients.size? total/patients.size : 0,
+    return { total, patients:patients.size, avg: patients.size? total/patients.size : 0,
       byCat:this.group(rows,l=>l.cat).sort((a,b)=>b.total-a.total), rows };
   },
 
