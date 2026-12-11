@@ -221,6 +221,55 @@ if (run('!!__out')) {
     'a refused open records no successful read', `${readOutsider.length} recorded`);
 }
 
+/* ---- audit: the assistant is a read of the record too -------------------- */
+
+/* Asking the assistant about a named patient returns that patient's clinical
+   detail, so it is a read. It wrote nothing: opening the same record from the
+   register was recorded and asking about it was not, which is the one route
+   that left clinical detail in front of a person with no trace of the ask. */
+run(`AUTH.user = DB.db.users.filter(function(x){ return x.username === 'kisumu.admin'; })[0]`);
+const assistantUser = run('AUTH.user && AUTH.user.roleId');
+ok(assistantUser === 'countyadmin',
+  'an account holding the assistant and a scoped register exists',
+  `got ${assistantUser}`);
+run('globalThis.__q = repo.patientList(AUTH.user)[0]');
+ok(!!run('__q'), 'that account can see a record to ask about');
+
+if (run('!!__q')) {
+  const beforeAsk = run('(DB.db.audit || []).length');
+  const answer = run(`(function(){
+      try { return String(AI.answer(AUTH.user, __q.name).text || ''); }
+      catch (e) { return 'ERR ' + e.message; }
+    })()`);
+  ok(answer.indexOf(run('__q.name')) !== -1,
+    'the assistant answers about the named patient', String(answer).slice(0, 80));
+  const readEntry = run(`(DB.db.audit || []).filter(function(a){
+      return a.action === 'patient.view' && a.entityId === __q.id
+        && a.meta && a.meta.via === 'assistant';
+    })`);
+  ok(run('(DB.db.audit || []).length') === beforeAsk + 1,
+    'asking the assistant appends exactly one audit entry',
+    `before ${beforeAsk}, after ${run('(DB.db.audit || []).length')}`);
+  ok(readEntry.length === 1, 'the entry is a patient.view of the record asked about',
+    `found ${readEntry.length}`);
+  ok(readEntry[0] && readEntry[0].actor === run('AUTH.user.id'),
+    'and names the person who asked');
+  ok(readEntry[0] && readEntry[0].meta && readEntry[0].meta.via === 'assistant',
+    'and records that the assistant was the route, not the register');
+
+  /* A question that names nobody must not manufacture a read. */
+  const beforeGeneral = run('(DB.db.audit || []).length');
+  run(`try { AI.answer(AUTH.user, 'how many patients are active'); } catch (e) {}`);
+  const generalReads = run(`(DB.db.audit || []).filter(function(a){
+      return a.action === 'patient.view' && a.meta && a.meta.via === 'assistant';
+    }).length`);
+  ok(run('(DB.db.audit || []).length') === beforeGeneral,
+    'a question about the caseload records no patient read',
+    `${run('(DB.db.audit || []).length') - beforeGeneral} entries added`);
+  ok(generalReads === 1, 'and the count of assistant reads did not grow',
+    `${generalReads} total`);
+}
+
 /* The claim on the refusal toast is that the attempt was logged. Pin the
    sentence to the behaviour so the two cannot drift apart. */
 const source = run(`String(ACTIONS['open-patient'])`);
