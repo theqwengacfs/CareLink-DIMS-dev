@@ -38,13 +38,38 @@ form({kind:'patient',id:pid,t:'verify'});
 run(`ACTIONS['submit-wf']()`);
 check('Assistant verifies against source', run(`DB.db.patients.find(p=>p.id==='${pid}').status==='approved_enrolment'`));
 
+/* Enrolment is a county Medical Case Manager office decision and cannot be made
+   by a field or administration account (care_workflow.js: mcm_office_required).
+   This block used to drive enrolment as kisumu.admin and asserted it succeeded,
+   which froze the superseded rule in place. The refusal is the requirement, so it
+   is asserted first — against the verified record, so the refusal under test is the
+   authority one and not an earlier scope failure — and the decision is then taken
+   by the MCM, at the office, with the confirmation the office form requires. */
 as('kisumu.admin');
-form({kind:'patient',id:pid,t:'enrol',needs:'Nutrition support and adherence follow-up',
-      expectedDays:75,rationale:'Presenting condition and household capacity at assessment',
-      objectives:'Stable weight across three visits',interventions:'Fortnightly home visit',responsible:'u-cg-nyal'});
-run(`ACTIONS['submit-wf']()`);
+/* The plan fields are the ones the office enrolment form carries. */
+const enrolCall = (officeConfirmed) => run(`CARE_REVIEW.localCommand(AUTH.user,'enrol_fresh',` +
+  `{patientId:'${pid}',reason:'Office decision recorded',officeConfirmed:${officeConfirmed},` +
+  `needs:'Nutrition support and adherence follow-up',expectedDays:75,` +
+  `rationale:'Presenting condition and household capacity at assessment',` +
+  `objectives:'Stable weight across three visits',interventions:'Fortnightly home visit',` +
+  `responsible:'u-cg-nyal'})`);
+const asAdmin = enrolCall(true);
+check('Administration cannot enrol a patient',
+      asAdmin.ok===false && asAdmin.code==='mcm_office_required', asAdmin.msg||'');
+check('Refused enrolment leaves the record untouched', run(`DB.db.patients.find(p=>p.id==='${pid}').status==='approved_enrolment'`));
+
+as('mcm.kisumu');
+const noConfirmation = enrolCall(false);
+check('The MCM must confirm the decision is being taken at the office',
+      noConfirmation.ok===false && noConfirmation.code==='mcm_office_required', noConfirmation.msg||'');
+
+const decision = enrolCall(true);
+check('The MCM enrols at the office', decision.ok===true, decision.msg||'');
 check('Patient enrolled', run(`DB.db.patients.find(p=>p.id==='${pid}').status==='active'`));
 check('Enrolment date stamped', !!run(`DB.db.patients.find(p=>p.id==='${pid}').enrolDate`));
+check('The office confirmation is stored on the record', run(`DB.db.patients.find(p=>p.id==='${pid}').enrolmentOfficeConfirmed===true`));
+check('Enrolment opens exactly one support cycle', run(`DB.db.careCycles.filter(c=>c.patientId==='${pid}').length===1`));
+check('Enrolment is attributed to the MCM', run(`DB.db.patients.find(p=>p.id==='${pid}').enrolledBy===AUTH.user.id`));
 
 as('caregiver.nyalenda');
 form({kind:'patient',id:pid,t:'recommend_discharge',reason:'Household stable; treatment completed.'});

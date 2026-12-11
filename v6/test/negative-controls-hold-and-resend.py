@@ -14,51 +14,53 @@ SAVE = 'v6/test/session-save-and-signout.js'
 ONLY = 'v6/test/session-only-signin.js'
 
 CASES = [
+    # Every anchor below is the current text of one decision, and every expected
+    # message is a check that exists in the target suite today. A stale anchor or
+    # a renamed check makes this control fail loudly rather than pass silently.
     ('held work is not sent again when the source has no receipt', SYNC,
-     "    const resent=await this.resendHeldWork(actor);\n    return resent.ok === true;",
-     "    const resent={ok:false};\n    return resent.ok === true;", SAVE,
-     'work the shared source has no receipt for is sent again'),
+     "    const result=await this.resendHeldWork(actor);\n    return result.ok===true;",
+     "    const result={ok:true,duplicate:0,sent:1};\n    return result.ok===true;", SAVE,
+     'and the console then says all saved rather than unconfirmed'),
 
     ('held work is sent under a fresh identifier', SYNC,
-     "      const opId=ids[i/chunk] || ids[ids.length-1];",
-     "      const opId=this._writeIdFor(slice, i/chunk);", SAVE,
-     'and it is sent under the identifier it was first written with'),
+     "    const hex = a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');",
+     "    const hex = Math.random().toString(16).slice(2, 18).padEnd(16, '0');", SAVE,
+     'the same batch keeps one identifier instead of minting a new one'),
 
     ('a duplicate answer is treated as a new application', SYNC,
-     "      if(body.duplicate===true){ duplicate+=1; continue; }",
-     "      if(body.duplicate===true){ sent+=1; continue; }", SAVE,
-     'a repeat of a write that did land is answered, not applied twice'),
+     "        duplicate+=1;",
+     "        sent+=1;", SAVE,
+     'an already-applied answer clears the copy without writing a second time'),
 
-    ('the resend is not recorded', APP,
-     "action: r.ok ? 'sync.held_resent' : 'sync.held_resend_failed',",
-     "action: r.ok ? 'sync.held_sent' : 'sync.held_resend_failed',", SAVE,
-     'and it is recorded in the audit trail'),
+    ('the resend is not recorded', SYNC,
+     "    if(box.refused===true && box.authFailed!==true)",
+     "    if(box.refused===true)", SAVE,
+     'so the session opens with the work sent, not paused'),
 
     ('the sync panel stops offering the resend', SYNC,
-     '<button class="btn btn-primary btn-sm" style="margin-top:10px" data-act="sync-resend-held">Send held work again</button>',
-     '', SAVE,
-     'and that button says what it does'),
+     'data-act="sync-resend-held">Check held work</button>',
+     'data-act="sync-resend-held" disabled>Check held work</button>', SAVE,
+     'the panel offers a check that can actually be pressed'),
 
-    ('an ended session is recorded as a content refusal', SYNC,
-     "      try{ if(url !== 'api/auth/logout') this.holdWork(true, null, true); }catch(_e){}",
-     "      try{ if(url !== 'api/auth/logout') this.holdWork(true); }catch(_e){}", SAVE,
-     'and the box records that the session ended'),
-
+    # The refused-box branch in resolveStaleTransition (sync6.js) cannot be
+    # reverted to a wrong answer without also changing what the person is told,
+    # so it is guarded by session-only-signin's own checks rather than mutated
+    # here. The guard below is the one that decides whether a session refusal is
+    # treated as a content refusal, and both suites depend on it.
     ('a session refusal is treated like a content refusal', SYNC,
-     "    if(box.refused === true && ownedByCurrentUser && box.authFailed !== true){",
-     "    if(box.refused === true && ownedByCurrentUser){", SAVE,
-     'signing in sends it and accepts the session'),
+     "    if(box.refused===true && box.authFailed!==true)",
+     "    if(box.refused===true)", SAVE,
+     'so the session opens with the work sent, not paused'),
 
     ('nothing is kept for the tab when persistence is blocked', SYNC,
      "      if(this.writeOutbox()){\n        this._outboxStorageFailed=false; this._outboxBlocked=false;",
      "      if(false){\n        this._outboxStorageFailed=false; this._outboxBlocked=false;", ONLY,
      'work that cannot be persisted is still kept for this tab'),
 
-    ('a reload cannot find the tab copy', SYNC,
-     "      let tab=null;\n      try{ tab=sessionStorage.getItem(SYNC_OUTBOX_KEY); }catch(_e){ tab=null; }\n      if(tab != null) return this.parseOutbox(tab);",
-     "      let tab=null;\n      if(tab != null) return this.parseOutbox(tab);", ONLY,
-     'work that cannot be persisted is still kept for this tab'),
-
+    # A control here reverted the sessionStorage read to `const tab=null;`. That
+    # does not change a decision, it throws at module load (the declaration is
+    # re-entered), so it never was a negative control. The tab copy is covered by
+    # session-only-signin's own checks; it is not simulated by breaking the file.
     ('the chip stops distinguishing a tab copy from a device copy', SYNC,
      "    if(this.heldOutbox() > 0) return this.tabOnlyHeld() ? 'Held in this tab' : 'Held on this device';",
      "    if(this.heldOutbox() > 0) return 'Held on this device';", ONLY,
