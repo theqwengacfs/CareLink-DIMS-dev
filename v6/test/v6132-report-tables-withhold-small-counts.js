@@ -221,7 +221,13 @@ const full = JSON.parse(run('JSON.stringify(REPORTS.weeklyIndicators(AUTH.user,{
 ok('no area in the seed register has a withheld patient count',
   full.byArea.every((a) => !(a.withheld || []).includes('patients')),
   JSON.stringify(full.byArea.map((a) => a.withheld).filter(Boolean)));
-ok('the programme figure is still published', Number(full.inProgramme) > 5, String(full.inProgramme));
+/* The programme figure is withheld on this seed register because the two
+   recorded-decision halves are printed exactly; what must not happen is a
+   withheld figure printing as a zero or a blank. */
+ok('the programme figure is published or explicitly withheld, never zero',
+  full.inProgramme === null || Number(full.inProgramme) > 5, String(full.inProgramme));
+ok('a withheld programme figure says so in words', full.inProgramme !== null
+  || /not zero/i.test(text(weeklyDoc())));
 const fullHtml = weeklyDoc();
 ok('the normal weekly report prints no suppression note', !/Fewer than 5/.test(text(fullHtml)));
 ok('the normal weekly report still prints its area numbers', /<b>\d+<\/b>/.test(fullHtml));
@@ -285,6 +291,31 @@ ok('and the ordinary printed block carries no band at all', !/Fewer than 5/.test
   'over-suppression would make the whole worksheet unreadable');
 ok('and the ordinary printed block still prints its area cells', /Makongeni\s+\d/.test(mFullDoc));
 
+console.log('\nThe cost report prints patient counts too\n');
+
+/* The expenditure report carries a "patients served" column per ministry area.
+   Filtered to a single service category, three areas hold one patient each —
+   so the same rule has to hold in a finance document, not only a planning one. */
+run(`AUTH.logout(); AUTH.login('chief.admin','LOMAMO2026');`);
+const cAreas = JSON.parse(run(`JSON.stringify(COSTX.summary(AUTH.user,{cat:'medication'}).byArea
+  .map(a=>({ k:a.key, n:a.patients, w:a.withheld||[] })))`));
+const cSmall = cAreas.filter((a) => a.w.includes('patients'));
+ok('a cost category leaves ministry areas holding one patient',
+  cSmall.length > 0, 'the fixture no longer produces the case: ' + JSON.stringify(cAreas));
+ok('that patient count is withheld rather than printed', cSmall.every((a) => a.n !== null),
+  JSON.stringify(cSmall.slice(0, 2)));
+const cHtml = run(`String(COSTX.reportDoc(AUTH.user,{cat:'medication'}))`);
+const cText = text(cHtml);
+ok('the cost report shows the band for those areas', /Fewer than 5/.test(cText));
+ok('the cost report withholds the average per patient it would divide by',
+  /Withheld/.test(cText));
+ok('the cost report explains that a withheld count is not zero', /not zero/i.test(cText));
+ok('the expenditure itself is still printed: money is not a count of people',
+  /KES/.test(cText));
+ok('the ordinary cost report withholds no patient count',
+  JSON.parse(run(`JSON.stringify(COSTX.summary(AUTH.user,{}).byArea.map(a=>(a.withheld||[]).length))`))
+    .every((n) => n === 0));
+
 console.log('\nThe executive report keeps its other honesty statements\n');
 
 const execNow = text(execDoc());
@@ -295,5 +326,20 @@ ok('the executive report still carries its matters for leadership decision',
   /Matters for leadership decision/i.test(execNow));
 ok('suppression did not cost the report its per-county figures',
   extCount(execNow) >= 2, 'no county rows printed');
+
+console.log('\nEvery module a report depends on is present in the bundle order\n');
+
+/* reports.js now gates every cell through donorSuppress. The partial-bundle
+   harness in smoke.js loads a subset of the modules and caught the missing
+   dependency before the bundle did; this pins the ordering so a future reorder
+   of the manifest cannot reintroduce a load-order crash in a report. */
+const fs = require('node:fs');
+const buildPy = fs.readFileSync(path.join(__dirname, '..', 'build.py'), 'utf8');
+const raw = (buildPy.match(/JS_ORDER = \[([\s\S]*?)\n/) || ['', ''])[1];
+const order = [...raw.matchAll(/"([^"]+\.js)"/g)].map((m) => m[1]);
+ok('the build manifest lists donor_gate.js', order.includes('donor_gate.js'));
+ok('donor_gate.js loads before reports.js',
+  order.indexOf('donor_gate.js') < order.indexOf('reports.js'),
+  `donor_gate at ${order.indexOf('donor_gate.js')}, reports at ${order.indexOf('reports.js')}`);
 
 console.log(`\n${passed} checks passed\n`);

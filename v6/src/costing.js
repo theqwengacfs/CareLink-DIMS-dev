@@ -402,7 +402,15 @@ const COSTX = {
     const total = this.sum(rows);
     const patientIds = new Set(rows.filter(l=>l.patientId).map(l=>l.patientId));
     const byCat = this.group(rows, l=>l.cat).sort((a,b)=>b.total-a.total);
-    const byArea = this.group(rows, l=>l.areaId).sort((a,b)=>b.total-a.total);
+    /* Small-number suppression on the per-area patient counts. These are the
+       same counts the planning reports carry, printed in a different document,
+       so a ministry area holding one patient printed 1 beside its expenditure.
+       Money is not a count of people and is left alone; the count of patients
+       behind a figure is what identifies them. */
+    const byArea = this.group(rows, l=>l.areaId).sort((a,b)=>b.total-a.total).map(a=>{
+      const cell = donorSuppress(a.patients);
+      return { ...a, patientsCell:cell, withheld: cell.suppressed ? ['patients'] : [] };
+    });
     const byCounty = this.group(rows, l=>l.countyId).sort((a,b)=>b.total-a.total);
     const byMonth = this.group(rows, l=>this.monthKey(l.date)).sort((a,b)=>a.key.localeCompare(b.key));
     const byDept = this.group(rows, l=>l.dept).sort((a,b)=>b.total-a.total);
@@ -511,8 +519,9 @@ const COSTX = {
 
       <h3>3. By ministry area</h3>
       <table class="rpt"><thead><tr><th>Ministry area</th><th class="num">Expenditure</th><th class="num">Patients</th><th class="num">Average per patient</th><th class="num">Share</th></tr></thead>
-      <tbody>${s.byArea.map(a=>`<tr><td>${esc(areaName(a.key))}</td><td class="num">${money(Math.round(a.total))}</td><td class="num">${num(a.patients)}</td>
-        <td class="num">${money(Math.round(a.avg))}</td><td class="num">${s.total?(100*a.total/s.total).toFixed(1)+'%':'-'}</td></tr>`).join('')||'<tr><td colspan="5">No attributed expenditure in scope.</td></tr>'}</tbody></table>
+      <tbody>${s.byArea.map(a=>`<tr><td>${esc(areaName(a.key))}</td><td class="num">${money(Math.round(a.total))}</td><td class="num">${a.patientsCell.suppressed?'Fewer than 5':num(a.patients)}</td>
+        <td class="num">${a.patientsCell.suppressed?'Withheld':money(Math.round(a.avg))}</td><td class="num">${s.total?(100*a.total/s.total).toFixed(1)+'%':'-'}</td></tr>`).join('')||'<tr><td colspan="5">No attributed expenditure in scope.</td></tr>'}</tbody></table>
+      ${s.byArea.some(a=>(a.withheld||[]).length) ? '<p class="xs">A patient count of “Fewer than 5” is withheld, together with the average per patient that divides by it: an area with so few patients would be described by its own row. The expenditure beside it is the cost of everything attributed to that area, not a per-person figure. A withheld count is not zero.</p>' : ''}
 
       <h3>4. By county office</h3>
       <table class="rpt"><thead><tr><th>County office</th><th class="num">Expenditure</th><th class="num">Patients</th><th class="num">Average per patient</th></tr></thead>
@@ -649,7 +658,7 @@ const COSTX = {
               {label:'Transport', values:s.byMonth.slice(-12).map(m=>Math.round(this.sum(s.rows.filter(l=>this.monthKey(l.date)===m.key && l.cat==='transport')))), color:'#475569'}
             ], fmt:v=>money(v), title:'Monthly expenditure by group', labelHead:'Month'}))}
           ${card('Average cost per patient by ministry area', chartRows({
-            rows:s.byArea.map(a=>({label:areaName(a.key), value:Math.round(a.avg)})), fmt:v=>money(v),
+            rows:s.byArea.filter(a=>!a.patientsCell.suppressed).map(a=>({label:areaName(a.key), value:Math.round(a.avg)})), fmt:v=>money(v),
             title:'Average cost per patient', valueHead:'Average', labelHead:'Ministry area', unit:'KES per patient'}))}
         </div>`
       + `<div style="margin-top:16px">${card('Cost categories in detail', table([
@@ -696,18 +705,18 @@ const COSTX = {
     if(st.tab==='area'){
       body = kpis
       + card('Ministry area expenditure', chartStacked({
-          labels:s.byArea.map(a=>areaName(a.key)),
+          labels:s.byArea.filter(a=>!a.patientsCell.suppressed).map(a=>areaName(a.key)),
           series:['foodbag','medication','transport','outpatient','inpatient','hygiene','support','tb','shif','consultation']
             .filter(k=>s.rows.some(l=>l.cat===k))
             .map(k=>({ label:costCatName(k), color:(COST_CAT[k]||{}).colour,
-              values:s.byArea.map(a=>Math.round(this.sum(s.rows.filter(l=>l.areaId===a.key && l.cat===k)))) })),
+              values:s.byArea.filter(a=>!a.patientsCell.suppressed).map(a=>Math.round(this.sum(s.rows.filter(l=>l.areaId===a.key && l.cat===k)))) })),
           fmt:v=>money(v), title:'Expenditure by ministry area and category', labelHead:'Ministry area'
         }), {sub:'Total expenditure for each ministry area, split by the service that produced the cost.'})
       + `<div style="margin-top:16px">${card('Ministry area cost table', table([
           {label:'Ministry area',render:a=>`<div class="cellname">${esc(areaName(a.key))}</div><div class="xs muted">${esc(countyName((DB.db.patients||[]).find(p=>p.areaId===a.key)?.countyId||user.countyId))}</div>`},
           {label:'Expenditure',cls:'num',render:a=>money(Math.round(a.total))},
-          {label:'Patients served',cls:'num',render:a=>num(a.patients)},
-          {label:'Average / patient',cls:'num',render:a=>`<b>${money(Math.round(a.avg))}</b>`},
+          {label:'Patients served',cls:'num',render:a=>a.patientsCell.suppressed?'<span class="xs">Fewer than 5</span>':num(a.patients)},
+          {label:'Average / patient',cls:'num',render:a=>a.patientsCell.suppressed?'<span class="xs">Withheld</span>':`<b>${money(Math.round(a.avg))}</b>`},
           {label:'Share',cls:'num',render:a=>(s.total?(100*a.total/s.total).toFixed(1):'0.0')+'%'},
           {label:'Distribution',render:a=>progressBar(a.total, Math.max(...s.byArea.map(x=>x.total),1))},
           {label:'Largest category',render:a=>{
@@ -721,7 +730,7 @@ const COSTX = {
             fmt:v=>money(v), title:'Average cost per patient by ministry area', labelHead:'Ministry area', valueHead:'Average cost'
           }), {sub:'Each ministry area compared on its own KES per patient scale.'})}
           ${card('Patients served by area', chartRows({
-            rows:s.byArea.slice(0,10).map(a=>({label:areaName(a.key), value:a.patients})),
+            rows:s.byArea.filter(a=>!a.patientsCell.suppressed).slice(0,10).map(a=>({label:areaName(a.key), value:a.patients})),
             fmt:v=>num(v)+' patients', title:'Patients served by ministry area', labelHead:'Ministry area', valueHead:'Patients served'
           }), {sub:'Beneficiary reach separated from currency totals for clean visual symmetry.'})}
         </div>`;
