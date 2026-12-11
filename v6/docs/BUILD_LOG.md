@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.33 |
+| Application | CareLink DIMS v6.11.34 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-24 |
+| Build date | 2026-12-25 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,58 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.34 — counting and naming are two different entitlements
+
+The render sweep cannot see the assistant. An answer is generated prose, not a
+view, so 684 clean renders can sit beside an assistant that answers:
+
+> **visit plan** → `DEMO Patient 001 (Nyahera, 45d) -> DEMO Patient 002 …`
+
+to an account that can open none of those records.
+
+### Leak 21 — `patient.list` read as "may identify"
+
+`AI.context()` set `canPatients = RBAC.has(user,'patient.list')`. That grant is
+permission to **enumerate** — `finance.kisumu` and `president` hold it
+legitimately for reconciliation, and can open zero records. Three places printed
+a name through it:
+
+| Site | Now gated on |
+|---|---|
+| `visit plan` → five priority stops | `canIdentify` |
+| `highest risk` / concerns → clinical priority list | `canIdentify` |
+| named-patient lookup | `canIdentify` |
+
+`canIdentify` = `patient.list` **and** `patient.view.basic` — the question
+`repo.patient()` asks.
+
+### The over-suppression this fix first caused
+
+The first attempt gated **both** names and counts on `canIdentify`. The finance
+officer then lost 36 records from its own reconciliation figures and was told:
+
+> *"Patient records are not within your authority, so I cannot summarise
+> caseload, concerns or hospital activity for you."*
+
+That is false, and it is the v6.11.30 defect repeated in a new place: **a count
+is not an identity**, and a count withheld with the same excuse teaches the
+reader the tool lies just as surely as a withheld name.
+
+So the two entitlements are now separate:
+
+| Account | `patients.total` | names in `visit plan` |
+|---|---|---|
+| `finance.kisumu` | **36** (25 active) | 0 — *"households not named to this account"* |
+| `president` | **50** (34 active) | 0 |
+| `kisumu.admin` | 36 (25 active) | **5** |
+
+`v6138` is now **33 checks**, and both fault injections fail it:
+
+| Injection | Result |
+|---|---|
+| names gated back on `patient.list` | `leaked=20` |
+| counts gated on `canIdentify` | counts `{total:0,…}` and *"not within your authority"* |
 
 ## v6.11.33 — a code in a sentence is still an identifier
 

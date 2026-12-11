@@ -143,6 +143,57 @@ for (const u of ['finance.kisumu', 'president']) {
      !/0700198277/.test(t) && /Contact and location withheld/.test(t));
 }
 
+console.log('\nGenerated prose is a surface too (Leak 21)\n');
+
+/* The render sweep cannot see the assistant: its answers are produced strings,
+   not views. The gate was `patient.list`, which is permission to enumerate,
+   and the finance officer and the president both hold it while being able to
+   open nothing - so "visit plan" and "highest risk" returned five patient
+   names each. The gate now asks what opening a record asks, and both
+   directions are asserted here: nothing outside the list, and the names still
+   there for an account that may open its records. */
+{
+  const QUESTIONS = ['visit plan', 'highest risk', 'concerns in my caseload'];
+  let aiLeaks = 0, aiSawNames = 0;
+  for (const u of ['finance.kisumu', 'president', 'kisumu.admin', 'coord.nyalenda']) {
+    run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const openableNames = new Set(JSON.parse(run(
+      "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+    let mine = 0;
+    for (const q of QUESTIONS) {
+      const a = String(run('AI.answer(AUTH.user,' + JSON.stringify(q) + ').text'));
+      const named = a.match(/DEMO Patient \d+/g) || [];
+      named.forEach(n => { if (!openableNames.has(n)) aiLeaks += 1; else mine += 1; });
+    }
+    if (openableNames.size) aiSawNames += mine;
+  }
+  ok('the assistant names no patient its reader cannot open', aiLeaks === 0, 'leaked=' + aiLeaks);
+  ok('the assistant still names patients for accounts that can open them', aiSawNames > 0, 'named=' + aiSawNames);
+
+  /* Counting and naming are separate entitlements. The first attempt at this
+     fix gated both, and told the finance officer that patient records were
+     "not within your authority" while removing 36 records from its own
+     reconciliation figures - the v6.11.30 over-suppression defect in a new
+     place. A count is not an identity. */
+  const financeCounts = (() => {
+    run("AUTH.logout(); AUTH.login('finance.kisumu','LOMAMO2026');");
+    return run('JSON.stringify(AI.context(AUTH.user).patients)');
+  })();
+  ok('the assistant still gives an enumerating account its reconciliation counts',
+     JSON.parse(financeCounts).total > 0, financeCounts);
+  const financeAnswer = (() => {
+    run("AUTH.logout(); AUTH.login('finance.kisumu','LOMAMO2026');");
+    return String(run('AI.answer(AUTH.user,"caseload").text'));
+  })();
+  ok('and does not tell that account patient records are out of its authority',
+     !/not within your authority/.test(financeAnswer), financeAnswer.slice(0, 80));
+  ok('but says plainly that the households are not named to it',
+     /not named to this account/.test(String((() => {
+       run("AUTH.logout(); AUTH.login('finance.kisumu','LOMAMO2026');");
+       return run('AI.answer(AUTH.user,"visit plan").text');
+     })())));
+}
+
 console.log('\nA code in a sentence is still an identifier (Leak 20)\n');
 
 /* The data-quality layer writes identifiers into prose. "LOM-NYA-1001 has no
