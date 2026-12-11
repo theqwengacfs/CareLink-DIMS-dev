@@ -38,8 +38,17 @@ console.log('\nOne deployment, no parallel links\n');
 const vercel = JSON.parse(read('vercel.json'));
 
 ok('there is exactly one Vercel configuration', exists('vercel.json'));
-ok('production deploys from main only',
-  JSON.parse(read('package.json')) && true);
+/* This check used to read `JSON.parse(read('package.json')) && true`, which is
+   `true` for any parseable package.json and can never fail. It now asserts the
+   thing the name claims: production is reached only through `main`, which means
+   `main` is explicitly enabled and nothing else in the deployment map is. */
+{
+  const map = vercel.git.deploymentEnabled;
+  const enabled = Object.entries(map).filter(([, allowed]) => allowed === true).map(([b]) => b);
+  ok('production deploys from main only',
+    enabled.length === 1 && enabled[0] === 'main',
+    enabled.length ? enabled.join(', ') : 'nothing is enabled, so nothing deploys');
+}
 ok('every branch is denied a preview deployment',
   vercel.git && vercel.git.deploymentEnabled && vercel.git.deploymentEnabled['*'] === false,
   JSON.stringify(vercel.git && vercel.git.deploymentEnabled));

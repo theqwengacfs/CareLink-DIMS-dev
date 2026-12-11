@@ -194,7 +194,7 @@ function navModel(user){
       { id:'conditions', label:'Condition register', icon:'clipboard', show:has('condition.aggregate')||has('condition.sensitive') },
       { id:'donor', label:'Donor summary', icon:'heart', show:has('report.executive')||has('report.patient_figures')||has('media.publish') },
       { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') },
-      { id:'performance', label:'Performance index — where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
+      { id:'performance', label:'Performance index: where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
     ]},
     { label:'Finance & procurement', show:has('finance.view')||has('procurement.view')||has('admin.ops'), items:[
       { id:'adminops', label:'Admin ops & 9th statutory', icon:'calendar', show:has('admin.ops')||has('finance.view') },
@@ -341,7 +341,12 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
-    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
+    /* Board roles are limited to oversight surfaces. `calendar` is declared
+       show:true for everybody and its page renders for these accounts, so
+       leaving it out meant the Calendar was in no navigation at all while the
+       nav check in v51 expected it - a page reachable only by typing a URL.
+       It is a general utility, not an operational console, so it belongs. */
+    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','calendar','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];
     return unlockCaps.some(c => explicitCaps.has(c) && has(c));

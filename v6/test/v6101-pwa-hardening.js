@@ -100,8 +100,13 @@ function makeShellDom({ online = true, body = true, ios = false } = {}) {
 {
   /* A host that injects this block into <head>: document.body is null while the
      script runs. The old build appended immediately and the button was lost. */
+  /* makeShellDom runs the install script. If it threw, this line would never
+     be reached and the suite would die — so reaching it IS the evidence.
+     The old `check(..., true)` said the same but counted as a check that
+     could never fail, which reads as stronger evidence than it is. */
   const early = makeShellDom({ body: false });
-  check('a host that injects the shell before <body> exists does not throw', true);
+  check('a host that injects the shell before <body> exists does not throw',
+    early && typeof early === 'object' && early.ctx !== null && early.ctx !== undefined);
   check('no button is appended to a body that does not exist yet', early.appended.length === 0);
   check('the install prompt is still captured when there is no body to draw into',
     typeof early.winListeners.beforeinstallprompt === 'object' && early.winListeners.beforeinstallprompt.length === 1);
