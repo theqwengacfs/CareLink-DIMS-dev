@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.31 |
+| Application | CareLink DIMS v6.11.32 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-22 |
+| Build date | 2026-12-23 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,82 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.32 — the detector stopped naming screens
+
+Every disclosure fixed before this release was found screen by screen, and each
+fix was correct on its own screen. That is why the question changed. Instead of
+asking *where else is a patient name printed*, the estate was rendered wholesale
+and asked *which patients can this account actually open*: **18 views × every
+role = 684 renders**, each compared against `repo.patient()`, the function that
+decides whether a record may be opened at all.
+
+### Leak 19 — one grant, five surfaces
+
+`finance` is granted `patient.list` **without** `patient.view.basic`
+(`v6/src/data.js:301`). That is coherent: a finance officer may enumerate the
+register to reconcile money against people, and may not open a case. Five
+surfaces read "this account is in the county" as "this account may identify":
+
+| Surface | What the finance officer was shown |
+|---|---|
+| Patient register | name, CareLink code, **telephone**, village, household GPS, weight/height, caregiver, **72 "Open" buttons** to records that refuse them |
+| Visits log | patient name, area, visit weight, visit notes, dead Open buttons |
+| Requests | patient name on three separate tables |
+| Clinic TCA panel | patient name with the Open button withheld beside it |
+| Clinic reminders strip | patient name (the filter was `areaIds`, not authority) |
+
+`president` shared the defect on two of the five (46 and 23 names). Neither
+account could open a single record: `openable = 0` for both.
+
+### The fix is one predicate, not five
+
+`donorMayNamePatient()` (`v6/src/donor_gate.js`) already mirrored the four
+checks inside `repo.patient()` in the same order. It is now applied to every
+column that reads a patient out of the register — 11 call sites across
+`views_patients.js`, `views_ops.js` and `clinic_appts_ui.js`.
+
+Withheld cells read **"Not named to this account"**, never blank, and the
+register states the position at page level: *"36 of 36 rows are listed without
+identity — this account holds `patient.list` for reconciliation and counting,
+but not `patient.view.basic` … A count of rows is not a count of people you may
+identify."*
+
+Contact detail and measurements are withheld **with** identity rather than
+separately. A phone number, a village and a weight are identifying on their own
+in a county of this size; withholding only the name while publishing the
+telephone number would be a fix in name only.
+
+### The detector, now a suite
+
+`v6/test/v6138-identity-matches-what-the-account-can-open.js` — 18 checks.
+It asserts the equivalence **in both directions**: every surface names exactly
+the patients the account can open, no more **and no less**. Over-suppression is
+recorded as a defect of the same severity, because a name withheld from someone
+entitled to it teaches them the screen lies.
+
+The requests page is asserted **exactly** (names printed == openable patients
+referenced by the rows shown) rather than sampled, because it is paginated by
+status rather than by page.
+
+Six fault injections each fail the suite and name the surface and the patients:
+
+| Injection | Result |
+|---|---|
+| Register identity column reverted | names `president/patients` 46, `finance.kisumu/patients` 32 |
+| Shared predicate loosened to area membership | all five Leak 19 surfaces reappear |
+| Requests identity column over-suppressed | `kisumu.admin expected 17 named 15` |
+| Register blanked for an entitled account | 5 accounts flagged by the positive control |
+| Why-banner removed | `finance.kisumu explains why at page level` fails |
+| Clinic TCA panel tightened to `false` | correctly does **not** fail — tightening is not a leak; the over-suppression check was then extended to `requests` to cover that direction |
+
+### Probe mistakes recorded in the suite, not repeated
+
+1. `contentFor(view)` with no user throws on `roleId`. The signature is
+   `contentFor(view, params, user)`.
+2. `try/catch{continue}` hid the fact that every `home` render was throwing.
+3. `DB.db.users` keys people by `username`, not `id` — sweeping `id` produced
+   **zero roles** and a perfectly clean, perfectly empty result.
 
 ## v6.11.31 — one account, two financial surfaces, two different answers
 

@@ -66,7 +66,10 @@ const CLINIC_APPT_UI = {
       </div>
       ${table([
         {label:'Patient', render:x=>{const p=DB.db.patients.find(y=>y.id===x.a.patientId);
-          return p?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`:'—';}},
+          if(!p) return '—';
+          return donorMayNamePatient(user,p)
+            ?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`
+            :`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))}</span></div>`;}},
         {label:'Clinic', render:x=>`${badge(CLINIC_APPT.short(x.a.clinic)||'Not stated', x.a.clinic?'b-info':'b-warn','nodot')}
           <span class="xs muted" style="display:block">${esc(x.a.targetFacility||x.r.facility||'')}</span>`},
         {label:'Date (TCA)', render:x=>`<span class="small mono">${fmtDate(x.a.date)}</span>
@@ -76,7 +79,7 @@ const CLINIC_APPT_UI = {
           ${x.a.superseded?`<span class="xs muted" style="display:block">${x.a.superseded} earlier date${x.a.superseded===1?'':'s'} kept</span>`:''}`},
         {label:'', cls:'act', render:x=>`<div class="row" style="gap:5px;justify-content:flex-end">
           ${CLINIC_APPT_UI.canRecord(user)?`<button class="btn btn-xs btn-ghost" data-act="open-tca" data-id="${x.r.id}">${ic('calendar',12)} Revise</button>`:''}
-          <button class="btn btn-xs btn-ghost" data-act="open-request" data-id="${x.r.id}">Open</button>
+          ${donorMayNamePatient(user,DB.db.patients.find(y=>y.id===x.a.patientId))?`<button class="btn btn-xs btn-ghost" data-act="open-request" data-id="${x.r.id}">Open</button>`:''}
         </div>`}
       ], rows, {emptyMsg:'No appointment date recorded in your scope.'})}
       ${overdue?alertBox('warn','A passed date is not an attendance record',
@@ -97,14 +100,19 @@ const CLINIC_APPT_UI = {
       const p=DB.db.patients.find(y=>y.id===x.patientId);
       if(!p) return true;                       /* unknown patient: do not hide */
       if(p.caregiverId===user.id) return true;   /* mine */
-      return (user.areaIds||[]).includes(p.areaId);
+      /* Area membership is not authority. A finance reader covers the county
+         without being able to open any patient record, so areaIds alone put
+         patients on this screen that the reader cannot open. Leak 19. */
+      return (user.areaIds||[]).includes(p.areaId) && donorMayNamePatient(user,p);
     });
     if(!rows.length) return '';
     const due=rows.filter(x=>x.days<=3).length;
     return card(`Clinic visit reminders${due?` — ${due} in the next 3 days`:''}`,
       table([
         {label:'Who', render:x=>{const p=DB.db.patients.find(y=>y.id===x.patientId);
-          return `<b class="small">${esc(p?p.name:'Patient')}</b>${p?`<span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:''}`;}},
+          if(!p) return '<b class="small">Patient</b>';
+          if(!donorMayNamePatient(user,p)) return `<b class="small muted">Not named to this account</b><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;
+          return `<b class="small">${esc(p.name)}</b><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
         {label:'When', render:x=>`<span class="small mono">${fmtDate(x.date)}</span>
           <span class="xs" style="display:block">${esc(this.daysText(x.days))}</span>`},
         {label:'Clinic & place', render:x=>`<span class="small">${esc(CLINIC_APPT.short(x.clinic)||'Clinic not stated')}</span>

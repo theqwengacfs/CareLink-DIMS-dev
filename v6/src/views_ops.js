@@ -27,7 +27,7 @@ function renderRequests(user, params){
     </div>
     ${pendingHospAck.length ? table([
       {label:'Request & Clinic', render:r=>`<div class="cellname">${esc(r.no||r.code)} · ${badge(r.postFollowUp.clinic,'b-info','nodot')}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
-      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);return p?`<b>${esc(p.name)}</b><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'-';}},
+      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<b>${esc(p.name)}</b><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:`<span class="muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
       {label:'Next Review', render:r=>`<span class="small mono">${fmtDate(r.postFollowUp.reviewDate)}</span>`},
       {label:'Caregiver Feedback to Hospital Dept', render:r=>`<span class="small">${esc(r.postFollowUp.feedbackToHospital)}</span>`},
       {label:'Hospital Dept Status', cls:'act', render:r=>HOSP_FOLLOWUP.canAck(user)
@@ -56,7 +56,7 @@ function renderRequests(user, params){
     ${PAGER.tabs([['','All']].concat(['submitted','approved','assigned','completed','reconciled','closed','rejected'].map(x=>[x,WORKFLOW.request.labels[x]])), f||'', 'req-filter', '', 'status')}
     ${table([
       {label:'Request',render:r=>`<div class="cellname">${esc(r.no)}<span class="sm">${esc(r.reason.slice(0,58))}</span></div>`},
-      {label:'Patient',render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);return p?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'-';}},
+      {label:'Patient',render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:`<span class="small muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
       {label:'Facility & Follow-Up',render:r=>`<span class="small">${esc(r.facility)}</span>${r.postFollowUp?`<div style="margin-top:3px">${badge(r.postFollowUp.clinic+' · '+fmtDate(r.postFollowUp.reviewDate), r.postFollowUp.hospitalAck?'b-ok':'b-info','nodot')}</div>`:''}`},
       {label:'Priority',render:r=>badge(titleCase(r.priority),r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-neutral')},
       {label:'Transport',render:r=>r.transport?.required?badge(money(r.transport.fare),'b-info','nodot'):'<span class="muted xs">-</span>'},
@@ -113,7 +113,7 @@ function renderLiaison(user){
     </div>
     ${feedbackItems.length ? card('Caregiver Post-Visit Clinic & Referral Feedback Queue', table([
       {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
-      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);return p?esc(p.name):'-';}},
+      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?esc(p.name):'<span class="muted">Not named to this account</span>';}},
       {label:'Clinic / Action', render:r=>badge(r.postFollowUp.clinic,'b-info','nodot')},
       {label:'Review Date', render:r=>fmtDate(r.postFollowUp.reviewDate)},
       {label:'Caregiver Feedback', render:r=>`<span class="small">${esc(r.postFollowUp.feedbackToHospital)}</span>`},

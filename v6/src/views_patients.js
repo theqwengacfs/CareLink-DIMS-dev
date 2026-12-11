@@ -689,6 +689,11 @@ function renderPatients(user, params){
     rows = [];
   }
   const total = rows.length;
+  /* How many of these rows this account cannot open. A register that lists a
+     whole county but withholds every identity is a reconciliation view, not a
+     case list, and the page has to say which one the reader is looking at. */
+  const nameable = rows.filter(p=>donorMayNamePatient(user,p)).length;
+  const withheldCount = total - nameable;
   /* A register that silently stops at 120 rows is a dead end. Pages keep the
      whole register reachable on a tablet without a scroll marathon. */
   const perPage = [50,100,200].includes(Number(DB.db?.settings?.rowsPerPage)) ? Number(DB.db.settings.rowsPerPage) : 50;
@@ -702,6 +707,9 @@ function renderPatients(user, params){
      ${RBAC.has(user,'patient.assess.create')?`<button class="btn btn-sm btn-primary" data-act="new-assessment">${ic('plus',15)} New assessment</button>`:''}`)
   + (!total && !(params.q||params.area||params.status)
     ? `<div class="alert info" style="margin-bottom:16px">${ic('info',18)}<div><b>No patients are currently visible to this account</b><span class="small">Check the shared online status and your ministry-area assignment. If the connection is healthy and the list remains empty, ask your administrator to verify that the shared register contains records for your area. An empty scoped list does not establish that the shared register is empty.</span></div></div>` : '')
+  + (withheldCount
+    ? `<div class="alert info" style="margin-bottom:16px">${ic('lock',17)}<div><b>${num(withheldCount)} of ${num(total)} rows are listed without identity</b><span class="small">This account holds <span class="mono">patient.list</span> for reconciliation and counting, but not <span class="mono">patient.view.basic</span>, so it cannot open a patient record. Names, CareLink codes, contact details, location and measurements are withheld for those rows rather than left blank. A count of rows is not a count of people you may identify.</span></div></div>`
+    : '')
   + card('', `
     <div class="reg-toolbar">
       <div class="reg-toolbar-main">
@@ -731,23 +739,23 @@ function renderPatients(user, params){
     </div>
     <div class="tbl-scroll reg-tbl-wrap">${table([
       {label:'Beneficiary & Catchment',render:p=>`<div class="reg-entity-cell">
-        <span class="reg-avatar" style="background:${p.age<18?'#0284C7':'#0F766E'}">${esc(initials(p.name))}</span>
+        <span class="reg-avatar" style="background:${p.age<18?'#0284C7':'#0F766E'}">${esc(donorMayNamePatient(user,p)?initials(p.name):'?')}</span>
         <div class="reg-entity-meta">
-          <div class="cellname">${esc(p.name)}</div>
-          <div class="reg-subline"><span class="mono">${esc(p.code)}</span><span>·</span><span>${esc(areaName(p.areaId))}</span><span class="reg-cohort-tag ${p.age<18?'is-child':''}">${p.sex==='F'?'F':'M'} · ${p.age}y</span></div>
+          <div class="cellname">${esc(donorMayNamePatient(user,p)?p.name:'Not named to this account')}</div>
+          <div class="reg-subline"><span class="mono">${esc(donorMayNamePatient(user,p)?p.code:'withheld')}</span><span>·</span><span>${esc(areaName(p.areaId))}</span><span class="reg-cohort-tag ${p.age<18?'is-child':''}">${p.sex==='F'?'F':'M'} · ${p.age}y</span></div>
         </div>
       </div>`},
-      {label:'Contact & Household GPS',render:p=>`<div class="small"><b class="mono">${esc(p.phone||'-')}</b><div class="xs muted">${esc(p.village||areaName(p.areaId))}${p.gps?` · <span class="mono">${(+p.gps.lat).toFixed(3)}, ${(+p.gps.lon).toFixed(3)}</span>`:''}</div></div>`},
-      {label:'Anthropometry & BMI',render:p=>{const c=p.clinical||{}; return `<div class="col" style="gap:3px;align-items:flex-start"><div class="xs mono"><b>${c.weightKg?c.weightKg+' kg':'-'}</b> / ${c.heightCm?c.heightCm+' cm':'-'}${c.muacCm?` · MUAC ${c.muacCm}cm`:''}</div>${typeof BMI_CLINICAL!=='undefined'&&c.bmi?BMI_CLINICAL.badgeHTML(c.bmi, true, p.age):`<span class="xs muted">BMI ${c.bmi||'-'}</span>`}</div>`;}},
+      {label:'Contact & Household GPS',render:p=>donorMayNamePatient(user,p)?`<div class="small"><b class="mono">${esc(p.phone||'-')}</b><div class="xs muted">${esc(p.village||areaName(p.areaId))}${p.gps?` · <span class="mono">${(+p.gps.lat).toFixed(3)}, ${(+p.gps.lon).toFixed(3)}</span>`:''}</div></div>`:`<div class="small muted">Not named to this account<span class="xs" style="display:block">Contact and location withheld with identity</span></div>`},
+      {label:'Anthropometry & BMI',render:p=>{if(!donorMayNamePatient(user,p)) return '<span class="xs muted">Withheld with identity</span>';const c=p.clinical||{}; return `<div class="col" style="gap:3px;align-items:flex-start"><div class="xs mono"><b>${c.weightKg?c.weightKg+' kg':'-'}</b> / ${c.heightCm?c.heightCm+' cm':'-'}${c.muacCm?` · MUAC ${c.muacCm}cm`:''}</div>${typeof BMI_CLINICAL!=='undefined'&&c.bmi?BMI_CLINICAL.badgeHTML(c.bmi, true, p.age):`<span class="xs muted">BMI ${c.bmi||'-'}</span>`}</div>`;}},
       {label:'Status',render:p=>pBadge(p.status)},
       {label:'Days',cls:'num mono',render:p=>`<b class="tnum">${PAT.days(p)}d</b>`},
-      {label:'Caregiver',render:p=>`<span class="small">${esc(userName(p.caregiverId).replace(/^Demo - /,''))}</span>`},
+      {label:'Caregiver',render:p=>donorMayNamePatient(user,p)?`<span class="small">${esc(userName(p.caregiverId).replace(/^Demo - /,''))}</span>`:'<span class="xs muted">-</span>'},
       {label:'Visits & Last Seen',render:p=>{const v=PAT.lastVisit(p); const vn=(DB.visitsFor?DB.visitsFor(p.id).length:0); return v?`<div class="small"><b class="mono">${vn} visits</b><div class="xs muted">Last ${fmtDate(v.date)}</div></div>`:`<span class="badge b-crit">none</span>`;}},
       {label:'Caregiver note',render:p=>(typeof CARE_NOTES!=='undefined')?CARE_NOTES.registerCell(p,latestNotes):'<span class="muted xs">—</span>'},
       {label:'Alerts',render:p=>{const c=PAT.concerns(p);return c.length?badge(c.length+' open',c.some(x=>x.level==='clinical')?'b-crit':'b-warn','nodot'):'<span class="muted">-</span>';}},
-      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open ${ic('chevron',11)}</button>`}
+      {label:'',cls:'act',render:p=>donorMayNamePatient(user,p)?`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open ${ic('chevron',11)}</button>`:'<span class="xs muted">No access</span>'}
     ], pageRows, {emptyMsg:'No patients match these filters.', click:true,
-      rowAttr:p=>`data-act="open-patient" data-id="${p.id}"`})}</div>`,
+      rowAttr:p=>donorMayNamePatient(user,p)?`data-act="open-patient" data-id="${p.id}"`:''})}</div>`,
     {foot:`<span>${ic('lock',13)} Records outside your county or ministry area are not returned by the data layer, even if a link is constructed manually.</span>
       <span style="margin-left:auto;display:flex;align-items:center;gap:8px">
         <span>Showing ${rows.length?((page-1)*perPage+1):0}-${Math.min(page*perPage,rows.length)} of ${num(rows.length)}</span>
@@ -1161,12 +1169,12 @@ function renderVisits(user, params){
     </div>`
   + card('Visit log', table([
       {label:'Date',render:v=>fmtDate(v.date)},
-      {label:'Patient',render:v=>`<div class="cellname">${esc(DB.db.patients.find(p=>p.id===v.patientId)?.name||'-')}<span class="sm">${esc(areaName(DB.db.patients.find(p=>p.id===v.patientId)?.areaId))}</span></div>`},
+      {label:'Patient',render:v=>{const _v=DB.db.patients.find(p=>p.id===v.patientId);return donorMayNamePatient(user,_v)?`<div class="cellname">${esc(_v.name||'-')}<span class="sm">${esc(areaName(_v.areaId))}</span></div>`:`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(_v&&_v.areaId))}</span></div>`;}},
       {label:'Type',render:v=>badge(titleCase(v.type),'b-neutral')},
       {label:'Outcome',render:v=>badge(titleCase(v.outcome),v.outcome==='not_found'?'b-warn':'b-ok')},
-      {label:'Weight',cls:'num',render:v=>v.weight?v.weight+' kg':'-'},
-      {label:'Notes',render:v=>`<span class="small muted">${esc((v.notes||'').slice(0,58))}</span>`},
-      {label:'',cls:'act',render:v=>`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${v.patientId}">Open</button>`}
+      {label:'Weight',cls:'num',render:v=>(donorMayNamePatient(user,DB.db.patients.find(p=>p.id===v.patientId))?(v.weight?v.weight+' kg':'-'):'<span class="xs muted">Withheld</span>')},
+      {label:'Notes',render:v=>donorMayNamePatient(user,DB.db.patients.find(p=>p.id===v.patientId))?`<span class="small muted">${esc((v.notes||'').slice(0,58))}</span>`:'<span class="xs muted">Withheld with identity</span>'},
+      {label:'',cls:'act',render:v=>donorMayNamePatient(user,DB.db.patients.find(p=>p.id===v.patientId))?`<button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${v.patientId}">Open</button>`:'<span class="xs muted">No access</span>'}
     ], vs.slice(0,40)), {foot:`<span>${ic('info',13)} A failed visit is documented with an outcome - never silently omitted.</span>`});
 }
 function renderPdca(user,params={}){return CARE_REVIEW.register(user,params);}

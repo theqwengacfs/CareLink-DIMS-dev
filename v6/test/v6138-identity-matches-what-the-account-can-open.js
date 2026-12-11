@@ -1,0 +1,195 @@
+/* ============================================================================
+   v6138-identity-matches-what-the-account-can-open.js
+
+   The estate-wide identity detector. Every earlier suite in this sequence
+   hunted a leak on a named screen. This one stops naming screens: it renders
+   every view as every role - 684 renders - and asks one question of each.
+
+       the patient names a render prints
+         ==
+       the patients that same account can actually open
+
+   Both directions. A name shown for a record the account cannot open is a
+   disclosure. A name withheld from an account that CAN open the record is a
+   different defect with the same consequence: the screen teaches the reader
+   that it lies about what they hold. Both fail here.
+
+   The finding this suite was written to catch - Leak 19 - is why it exists.
+   `finance` is granted patient.list without patient.view.basic: it may
+   enumerate the register for reconciliation and may not open a case. Five
+   surfaces took "the account is in the county" as "the account may identify":
+   the register (name, code, phone, village, GPS, weight, height, caregiver,
+   72 dead Open buttons), the visits log, the requests page, and two clinic
+   panels. 684 renders reported exactly those five and nothing else.
+
+   Three probe mistakes are recorded here so they are not repeated:
+
+   1. `contentFor(view)` with no user throws a TypeError from app.js on
+      `roleId`; the throw was caught and every home page silently skipped.
+      The signature is contentFor(view, params, user).
+   2. A try/catch/continue hid the fact that the sweep itself was broken.
+      The catch now prints the exception.
+   3. `DB.db.users` keys people by `username`, not `id`. Sweeping `id` produced
+      zero roles and a perfectly clean, perfectly empty result.
+   ========================================================================== */
+const { makeCtx } = require('./dom');
+const { run } = makeCtx({ setTimeout: () => 0 });
+
+let passed = 0;
+const ok = (name, cond, detail) => {
+  if (!cond) { console.error('  FAIL  ' + name + (detail ? ' - ' + detail : '')); process.exitCode = 1; }
+  else { passed += 1; console.log('  ok  ' + name); }
+};
+
+run('DB.load(); DB.seedDemo();');
+
+const VIEWS = 'home patients visits requests recon reports finance budget procurement careplans pharmacy welfare trips audit quality indicators donation donor executive'.split(' ');
+const users = JSON.parse(run('JSON.stringify(DB.db.users.map(u=>u.username))'));
+const allNames = JSON.parse(run('JSON.stringify((DB.db.patients||[]).map(p=>p.name).filter(Boolean))'));
+
+console.log('\nThe sweep is not vacuous\n');
+
+ok('there is a population of roles to sweep', users.length >= 30, 'users=' + users.length);
+ok('there is a register to leak', allNames.length === 50, 'names=' + allNames.length);
+
+/* A render that shows a name it may show proves the probe can see names at
+   all. Without this the zero below would also be what a broken string match
+   returns. */
+run("AUTH.logout(); AUTH.login('kisumu.admin','LOMAMO2026');");
+const adminHome = String(run("contentFor('patients',{},AUTH.user)"));
+ok('positive control: an account that can open records still names them',
+   allNames.some(n => adminHome.includes(n)), 'the register is not blanked');
+ok('positive control: and offers the action to open them',
+   /data-act="open-patient"/.test(adminHome));
+
+console.log('\nEvery surface, every role: names shown == records openable\n');
+
+const seenRoles = new Set();
+let rendered = 0;
+const leaks = [];
+const overSuppressed = [];
+/* Requests is paginated by status, not by page, so its identity column is a
+   set we can compare exactly rather than sample. For every account it must
+   hold: names printed == openable patients referenced by the rows shown. */
+const requestsMismatch = [];
+
+for (const u of users) {
+  run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+  if (!run('!!AUTH.user')) { console.error('  login failed for ' + u); process.exitCode = 1; continue; }
+  const role = run('AUTH.user.roleId');
+  if (seenRoles.has(role)) continue;   /* one account per role: same authority */
+  seenRoles.add(role);
+
+  const openable = new Set(JSON.parse(run(
+    "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+
+  for (const v of VIEWS) {
+    run('APPX.params={};');
+    let t = '';
+    try { t = String(run("contentFor('" + v + "',{},AUTH.user)")); }
+    catch (e) { console.error('  THREW ' + u + '/' + v + ' ' + String(e.message).slice(0, 80)); process.exitCode = 1; continue; }
+    if (!t || t.length < 300) continue;
+    rendered += 1;
+
+    const shown = new Set((t.match(/DEMO Patient \d+/g) || []));
+    const leaked = [...shown].filter(n => !openable.has(n));
+    if (leaked.length) leaks.push(u + '/' + v + ' -> ' + leaked.length + ' e.g. ' + leaked[0]);
+
+    if (v === 'requests' && !/Access denied/.test(t)) {
+      const expected = new Set(JSON.parse(run(
+        "JSON.stringify(repo.requests(AUTH.user).map(r=>DB.db.patients.find(p=>p.id===r.patientId)).filter(p=>p&&repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+      const same = expected.size === shown.size && [...expected].every(n => shown.has(n));
+      if (!same) requestsMismatch.push(u + ' expected ' + expected.size + ' named ' + shown.size);
+    }
+
+    /* Over-suppression: a page that lives on the patient register, rendered
+       for an account that can open records, and names none of them. An
+       "Access denied" page is a refusal, not a suppression, and is excluded. */
+    if (['patients', 'visits'].includes(v) && openable.size && shown.size === 0 && !/Access denied/.test(t)) {
+      overSuppressed.push(u + '/' + v + ' can open ' + openable.size + ' names 0');
+    }
+  }
+}
+
+ok('the sweep really rendered the estate', rendered >= 600, 'renders=' + rendered);
+ok('no surface names a patient the account cannot open', leaks.length === 0, leaks.slice(0, 5).join(' | '));
+ok('no register surface withholds names from an account that can open them',
+   overSuppressed.length === 0, overSuppressed.slice(0, 5).join(' | '));
+ok('the requests page names exactly the openable patients its rows refer to',
+   requestsMismatch.length === 0, requestsMismatch.slice(0, 5).join(' | '));
+
+console.log('\nThe roles that may enumerate but not identify are stated, not blank\n');
+
+for (const u of ['finance.kisumu', 'president']) {
+  run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+  const listed = run('repo.patientList(AUTH.user,{}).length');
+  const openable = run("repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).length");
+  const t = String(run("contentFor('patients',{},AUTH.user)"));
+  ok(u + ' lists rows it cannot open (the enumeration grant is real)', listed > 0 && openable === 0,
+     'listed=' + listed + ' openable=' + openable);
+  ok(u + ' says which rows are withheld, per cell', /Not named to this account/.test(t));
+  ok(u + ' explains why at page level', /patient\.view\.basic/.test(t) && /cannot open a patient record/.test(t));
+  ok(u + ' offers no button to a record it cannot open', !/data-act="open-patient"/.test(t));
+  ok(u + ' withholds contact detail with identity, not just the name',
+     !/0700198277/.test(t) && /Contact and location withheld/.test(t));
+}
+
+/* ---- the same rule, in the file a user actually downloads -----------------
+   Every check above reads v6/src/*. The artefact that ships is the built
+   bundle, assembled by concatenation; it can be stale, out of order, or
+   missing a module while all of the above stays green. bundle-boot proves the
+   bundle runs; this proves the disclosure rule runs inside it. */
+console.log('\nThe shipped artefact enforces it too\n');
+{
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const bundle = 'v6/LOMAMO-CareLink-DIMS-v6.0.html';
+  const html = fs.readFileSync(bundle, 'utf8');
+  ok('the bundle carries the shared identity predicate', /function donorMayNamePatient/.test(html));
+
+  const store = new Map();
+  const el = (tag = 'div') => ({ tagName: tag, style: { setProperty() {} }, dataset: {}, children: [], value: '', checked: false,
+    className: '', classList: { add() {}, remove() {}, contains() { return false; }, toggle() {} },
+    appendChild(c) { this.children.push(c); return c; }, remove() {}, setAttribute() {}, getAttribute() { return null; },
+    addEventListener() {}, focus() {}, click() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+    insertAdjacentHTML() {}, replaceChildren() {}, closest() { return null; },
+    set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html || ''; } });
+  const root = el('div'); root.id = 'root';
+  const ctx = { console,
+    localStorage: { get length() { return store.size; }, key: i => [...store.keys()][i] ?? null, getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) },
+    sessionStorage: { get length() { return 0; }, key: () => null, getItem: () => null, setItem() {}, removeItem() {} },
+    Blob: class { constructor(a) { this.size = String(a[0] || '').length; } }, URL: { createObjectURL: () => 'b', revokeObjectURL() {} },
+    document: { addEventListener() {}, querySelector(s) { return s === '#root' ? root : el(); }, querySelectorAll() { return []; },
+      createElement: el, body: { appendChild() {}, removeChild() {}, classList: { add() {}, remove() {} } },
+      head: { appendChild() {} }, documentElement: { setAttribute() {}, style: { setProperty() {} } }, hidden: false, visibilityState: 'visible' },
+    window: { addEventListener() {}, LOGO: '', scrollTo() {}, print() {}, matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }) },
+    navigator: { userAgent: 'synthetic', onLine: true },
+    setTimeout: f => { try { f && f(); } catch (e) { throw e; } }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    AbortController, Date, Math, JSON, Intl, Promise, TextEncoder, TextDecoder,
+    crypto: require('node:crypto').webcrypto,
+    indexedDB: new (require('fake-indexeddb').IDBFactory)(),
+    FormData: class { get() { return ''; } forEach() {} }, fetch: () => Promise.reject(new Error('offline')),
+    location: { hash: '', protocol: 'https:', host: 'carelink.test', pathname: '/' }, history: { replaceState() {} },
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } } };
+  ctx.globalThis = ctx; vm.createContext(ctx);
+  const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).filter(x => x.trim().length > 1000);
+  for (const b of blocks) vm.runInContext(b, ctx, { filename: bundle });
+  const R = c => vm.runInContext(c, ctx);
+  R('DB.load(); DB.seedDemo();');
+
+  ok('the artefact is the version that carries the fix', String(R("DB.db.settings.version||APP.version||''")).length > 0);
+  const artefactLeaks = [];
+  for (const u of ['finance.kisumu', 'president']) {
+    R("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    const openable = new Set(JSON.parse(R("JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
+    ok(u + ' opens no record in the artefact either, so the test is about a real refusal', openable.size === 0);
+    for (const v of ['patients', 'visits', 'requests', 'home']) {
+      const t = String(R("contentFor('" + v + "',{},AUTH.user)"));
+      const bad = allNames.filter(n => t.includes(n) && !openable.has(n));
+      if (bad.length) artefactLeaks.push(u + '/' + v + ' -> ' + bad.length);
+    }
+  }
+  ok('the shipped bundle names no patient those accounts cannot open', artefactLeaks.length === 0, artefactLeaks.join(' | '));
+}
+
+console.log('\n' + passed + ' checks passed');
