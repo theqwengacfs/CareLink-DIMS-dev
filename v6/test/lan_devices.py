@@ -1,7 +1,20 @@
 #!/usr/bin/env python3
 """Several devices through the kit's own server: messages, replies, read state, refusals,
 theme sync for one person across two tablets, and survival of a server restart.
-Needs Playwright with Chromium. Without it the suite says so and passes as 'skipped'."""
+
+Needs Playwright with Chromium. There are two ways for it to pass without testing
+anything, and they are not the same:
+
+  * Playwright is not installed  - a missing tool, said plainly, exit 0. This is
+    the ordinary developer machine and must not fail the suite.
+  * Playwright IS installed but no real browsers are available to it - a machine
+    that looks equipped and is not. That exits non-zero unless
+    CARELINK_ALLOW_NO_BROWSERS=1 is set, because otherwise a run that proved
+    nothing is indistinguishable from one that proved everything.
+
+The distinction matters because this suite exists to be run on real devices. A
+silent skip on a machine that has Playwright installed is how it would quietly
+stop running and nobody would notice."""
 import json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -40,7 +53,21 @@ def wait(pg, js, secs=20):
 start()
 try:
     with sync_playwright() as p:
-        b = p.chromium.launch(); errs = []
+        try:
+            b = p.chromium.launch()
+        except Exception as launcherr:
+            # Playwright imported, so this machine looks equipped - but it has no
+            # browser for it. Saying 'skipped' here would make a run that proved
+            # nothing look identical to one that proved everything.
+            if os.environ.get("CARELINK_ALLOW_NO_BROWSERS") == "1":
+                print("skipped: Playwright is installed but has no browser (" + str(launcherr).splitlines()[0] + ")")
+                sys.exit(0)
+            print("FAILED: Playwright is installed but chromium will not launch:",
+                  str(launcherr).splitlines()[0])
+            print("  Install one with 'playwright install chromium', or set")
+            print("  CARELINK_ALLOW_NO_BROWSERS=1 to record this as an explicit skip.")
+            sys.exit(1)
+        errs = []
         def device(label):
             pg = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
             pg.on("pageerror", lambda e: errs.append(label + ": " + str(e))); pg.goto(URL); pg.wait_for_timeout(700); return pg
