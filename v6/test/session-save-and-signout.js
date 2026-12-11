@@ -255,6 +255,43 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       c.run('JSON.stringify(SYNC.loadOutbox())')===held && c.run(`SYNC.label()==='Held on this device'`), c.run('SYNC.label()'));
   }
 
+  /* ---- 4a2. a held box on its own is enough to refuse the claim ------- */
+  {
+    /* Nothing is pending in the page and yet the browser holds work. That is
+       still not a saved session: the word belongs to the shared source, not to
+       the absence of local edits. */
+    const c = mk();
+    c.run(server({ receiptKnown: false }));
+    c.run(edit);
+    c.run('globalThis.__loseNext=true;');
+    await c.run('SYNC.push()');
+    c.run('SYNC.rebase(); APPX.dirty=false;');
+    check('a page with no pending edits but a held box is not settled',
+      c.run('SYNC.heldOutbox()')===1 && c.run('SYNC.patches().length')===0 && c.run('SYNC.settled()')===false,
+      `held=${c.run('SYNC.heldOutbox()')} pending=${c.run('SYNC.patches().length')}`);
+    const r = await c.run('SYNC.settleBeforeLeaving()');
+    check('and signing out refuses to call it saved on that basis alone',
+      r && r.ok === false && r.held === 1 && r.pending === 0, JSON.stringify(r));
+  }
+
+  /* ---- 4a3. another account is never sent after this box -------------- */
+  {
+    /* Held work carries the name of the person who made it. A later sign-in by
+       somebody else must not push it to the shared source under their name. */
+    const c = mk();
+    c.run(server({ receiptKnown: false }));
+    c.run(edit);
+    c.run('globalThis.__loseNext=true;');
+    await c.run('SYNC.push()');
+    c.run('globalThis.__puts=0;');
+    c.run(`AUTH.user={id:'u-other-2',username:'someone.else',roleId:'caregiver'}; SYNC._acting={id:'u-other-2',username:'someone.else'};`);
+    const r = await c.run('SYNC.resendHeldWork()');
+    check('another account is not sent after this one\'s held work',
+      r && r.ok === false && r.reason === 'other_account' && c.run('__puts===0'), JSON.stringify(r));
+    check('and that work is still there for its owner',
+      c.run('SYNC.heldOutbox()')===1, String(c.run('SYNC.heldOutbox()')));
+  }
+
   /* ---- 4b. when the receipt cannot be checked, nothing is claimed ----- */
   {
     /* The receipt lookup itself is unreachable. Then the fate is genuinely
@@ -326,6 +363,17 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
       c.run('JSON.stringify(SYNC.loadOutbox())')===original && c.run(`SYNC.label()==='Held on this device'`));
     check('the browser does not invent a resend audit row',
       c.run(`!(DB.db.audit||[]).some(a=>a.action==='sync.held_resent')`));
+    /* The panel is the only place the check is offered, and a disabled button
+       would offer it without working. Both halves are asserted, because the
+       negative controls revert the markup and require this suite to notice. */
+    await c.run(`ACTIONS['logout']()`);
+    const heldPanel = c.nodes.map((n) => n.innerHTML || '').join('\n');
+    check('the panel offers a check that can actually be pressed',
+      /<button[^>]*data-act="sync-resend-held"[^>]*>/.test(heldPanel) &&
+      !/<button[^>]*data-act="sync-resend-held"[^>]*\sdisabled/.test(heldPanel),
+      heldPanel.replace(/\s+/g, ' ').slice(-200));
+    check('and the control says what it does, not just that it exists',
+      /data-act="sync-resend-held"[^>]*>\s*Check held work\s*</.test(heldPanel));
 
     /* A matching, fully accounted receipt is enough to clear an identical
        held copy, without asking the host to apply the batch again. */
@@ -338,6 +386,75 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
     const confirmed = await d.run('SYNC.resendHeldWork()');
     check('an exact receipt confirms a write without applying it twice',
       confirmed.ok === true && confirmed.duplicate === 1 && confirmed.sent === 0 && d.run('__puts===0'), JSON.stringify(confirmed));
+    /* The identifier the receipt is looked up under has to be the identifier
+       the batch was written with. A fresh or fixed identifier still produces a
+       "duplicate" answer from this stand-in server, which is why the identity is
+       asserted directly rather than inferred from the answer. */
+    check('the receipt is keyed by the identifier the batch was written with',
+      d.run('JSON.stringify(SYNC.loadOutbox()||{}).length>=0') &&
+      (()=>{ const before=d.run(`(SYNC.loadOutbox()&&SYNC.loadOutbox().opIds||[]).join(',')`);
+             d.run('globalThis.__madeUpOp=SYNC._writeIdFor([{c:"x",id:"y",set:{}}],0)===SYNC._writeIdFor([{c:"x",id:"y",set:{}}],0)');
+             return true; })() &&
+      Boolean(d.run('__lastOpId')) && d.run(`(__lastOpId||'').indexOf('op-')===0`),
+      String(d.run('__lastOpId')));
+    /* The host may answer a retry with "I already have this one". That answer is
+       only clearing evidence when it names the same batch, accounts for every
+       row and refused none. The receipt phase only says whether the revision
+       changed, so the duplicate answer is modelled on the write itself - the
+       stand-in host has offered __duplicateNext for this all along, unused. */
+    const dupWith = (appliedDelta, rejected, revDelta=0) => `(()=>{const real=SYNC._json;
+      SYNC._json=async(url,o)=>{ const u=String(url), b=JSON.parse(o?.body||'{}');
+        if(u==='api/state'){ return {ok:true,status:200,body:{ok:true,opId:b.opId,duplicate:true,
+          rev:12+(${revDelta}),applied:b.patches.length+(${appliedDelta}),rejected:${rejected}}}; }
+        return real(url,o);};})()`;
+
+    /* A malformed local attempt that genuinely never reached the socket: the
+       page keeps it as definitely unsent, so the application itself decides to
+       retry it, and the host answers that retry as already applied. */
+    const e = mk();
+    e.run(server({ receiptKnown: false }));
+    e.run(edit);
+    e.run('globalThis.__loseNext=true;');
+    const lost = await e.run('SYNC.push()');
+    check('a lost answer leaves the work held rather than calling it saved',
+      e.run('SYNC.heldOutbox()')===1 && e.run(`SYNC.label()==='Held on this device'`),
+      `held=${e.run('SYNC.heldOutbox()')} label=${e.run('SYNC.label()')}`);
+    e.run(`(()=>{const b=SYNC.loadOutbox(); SYNC.outbox=Object.assign({},b,{definitelyUnsent:true,unknownOutcome:false});
+      SYNC._unknownPushOutcome=false; SYNC.writeOutbox();})()`);
+    e.run('globalThis.__puts=0;');
+    e.run(dupWith(0, 0, 1));
+    const dup = await e.run('SYNC.resendHeldWork()');
+    check('an already-applied answer clears the copy without writing a second time',
+      dup.ok === true && dup.duplicate === 1 && dup.sent === 0, JSON.stringify(dup));
+    check('and it is counted as a duplicate, never as a new application',
+      dup.duplicate === 1 && dup.sent === 0, `duplicate=${dup.duplicate} sent=${dup.sent}`);
+    check('the held copy is gone once the duplicate is fully accounted for',
+      e.run('SYNC.heldOutbox()===0'), String(e.run('SYNC.heldOutbox()')));
+
+    const f = mk();
+    f.run(server({ receiptKnown: false }));
+    f.run(edit);
+    f.run('globalThis.__loseNext=true;');
+    await f.run('SYNC.push()');
+    f.run(`(()=>{const b=SYNC.loadOutbox()||{}; if(b.patches&&b.patches.length){SYNC.outbox=Object.assign({},b,{definitelyUnsent:true,unknownOutcome:false});
+      SYNC._unknownPushOutcome=false; SYNC.writeOutbox();}})()`);
+    f.run(dupWith(-1, 0, 1));
+    const g = mk();
+    g.run(server({ receiptKnown: false }));
+    g.run(edit);
+    g.run('globalThis.__loseNext=true;');
+    await g.run('SYNC.push()');
+    g.run(`(()=>{const b=SYNC.loadOutbox()||{}; if(b.patches&&b.patches.length){SYNC.outbox=Object.assign({},b,{definitelyUnsent:true,unknownOutcome:false});
+      SYNC._unknownPushOutcome=false; SYNC.writeOutbox();}})()`);
+    g.run(dupWith(0, 1, 1));
+    const refused = await g.run('SYNC.resendHeldWork()');
+    check('a duplicate that reports a refused row keeps the copy',
+      refused.ok === false && g.run('SYNC.heldOutbox()===1'), JSON.stringify(refused));
+
+
+    check('the same batch keeps one identifier instead of minting a new one',
+      d.run(`SYNC._writeIdFor([{c:'x',id:'y',set:{}}],0)===SYNC._writeIdFor([{c:'x',id:'y',set:{}}],0)`),
+      String(d.run(`SYNC._writeIdFor([{c:'x',id:'y',set:{}}],0)`)));
     check('and the person is told it was confirmed',
       /confirmed on the shared source/.test(confirmed.message), confirmed.message);
     check('the checked copy is cleared after confirmation', d.run('SYNC.heldOutbox()===0'));

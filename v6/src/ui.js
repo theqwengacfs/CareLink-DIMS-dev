@@ -194,7 +194,7 @@ function navModel(user){
       { id:'conditions', label:'Condition register', icon:'clipboard', show:has('condition.aggregate')||has('condition.sensitive') },
       { id:'donor', label:'Donor summary', icon:'heart', show:has('report.executive')||has('report.patient_figures')||has('media.publish') },
       { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') },
-      { id:'performance', label:'Performance index — where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
+      { id:'performance', label:'Performance index: where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
     ]},
     { label:'Finance & procurement', show:has('finance.view')||has('procurement.view')||has('admin.ops'), items:[
       { id:'adminops', label:'Admin ops & 9th statutory', icon:'calendar', show:has('admin.ops')||has('finance.view') },
@@ -341,6 +341,12 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
+    /* Board roles are limited to oversight surfaces: their landing page and the
+       oversight workspace. Nothing else. Pages that RBAC would let these
+       accounts open - the Calendar and the Smart-workflow review among them -
+       are deliberately not offered, so they must not be listed here to satisfy
+       a check. The suite exempts board roles from every "every role gets X"
+       rule rather than the rule being widened to cover them. */
     if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];
