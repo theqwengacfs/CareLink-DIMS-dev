@@ -202,6 +202,20 @@ const MASTER_SOURCE_INTEGRITY = [
 ];
 
 /* ---------------- 5. The analysis service ---------------- */
+
+/* A suppressed workbook cell prints a band, never a zero. num(null) is "0" in
+   this codebase, so every withheld figure has to be rendered deliberately or
+   the suppression itself publishes a false count. */
+const mCell = (v) => (v === null || v === undefined) ? '<span class="xs muted">Fewer than 5</span>' : num(v);
+const mPct = (v) => (v === null || v === undefined) ? '<span class="xs muted">Withheld</span>' : (v*100).toFixed(1)+'%';
+/* A split withheld because its sibling is withheld is not a small number: it
+   may be thousands. Say which reason applies rather than printing a band that
+   would be a false statement about the size. */
+const mSplit = (v, byPartition) => (v === null || v === undefined)
+  ? `<span class="xs muted">${byPartition ? 'Withheld (partition)' : 'Fewer than 5'}</span>` : num(v);
+const mSplitPct = (v, byPartition) => (v === null || v === undefined)
+  ? `<span class="xs muted">${byPartition ? 'Withheld (partition)' : 'Fewer than 5'}</span>` : (v*100).toFixed(1)+'%';
+
 const MASTERX2 = {
   baseline(){ return MASTER_BASELINE; },
   bands(){ return MASTER_BANDS; },
@@ -227,29 +241,50 @@ const MASTERX2 = {
         const txt = ((c&&c.label)||'')+' '+(((p.clinical||{}).diagnosis)||'');
         return new RegExp(label,'i').test(txt);
       }).length;
+      /* Small-number suppression. These are the workbook's own cells, computed
+         live, so an area holding one patient printed 1 beside every other
+         number for that area and beside neighbours holding hundreds. The gate
+         is applied to the raw counts below; the computed shares, averages and
+         day totals are withheld alongside them because they either rest on the
+         hidden count or divide by it. */
+      const cells = {
+        patients: donorSuppress(ps.length),
+        inProgramme: donorSuppress(inProgramme.length),
+        minimalCare: donorSuppress(minimalCare.length),
+        discharged: donorSuppress(ps.filter(p=>p.status==='discharged'||(p.master||{}).dischargeMonth).length),
+        deceased: donorSuppress(ps.filter(p=>(p.master||{}).deceasedMonth || p.status==='deceased').length),
+        repeat: donorSuppress(ps.filter(p=>(p.master||{}).repeatPatient).length),
+        normalBag: donorSuppress(ps.filter(p=>(p.master||{}).normalBag || (p.master||{}).bagAtEnrolment==='BG1').length),
+        specialBag: donorSuppress(ps.filter(p=>(p.master||{}).specialBag || (p.master||{}).bagAtEnrolment==='SPB').length),
+        medicalOnly: donorSuppress(ps.filter(p=>(p.master||{}).medicalOnly).length),
+        over120: donorSuppress(over(120)),
+      };
+      const val = (c) => (c.suppressed ? null : c.value);
+      const hidden = Object.entries(cells).filter(([,c])=>c.suppressed).map(([k])=>k);
       return {
         areaId:id, area:areaName(id), county:countyName((COUNTIES.find(c=>c.areas.some(a=>a.id===id))||{}).id),
-        /* A152 */ patients: ps.length,
-        /* E152 */ newInMonth: ps.filter(p=>(p.master||{}).newInMonth).length,
-        /* F152 */ inProgramme: inProgramme.length,
-        /* H152 */ minimalCare: minimalCare.length,
-        /* K152 */ totalDays,
-        /* K153 */ patientCount: ps.length,
-        /* K154 */ averageDays: ps.length? Math.round(totalDays/ps.length) : 0,
-        /* L152 */ discharged: ps.filter(p=>p.status==='discharged'||(p.master||{}).dischargeMonth).length,
-        /* M152 */ deceased: ps.filter(p=>(p.master||{}).deceasedMonth || p.status==='deceased').length,
-        /* N152 */ repeat: ps.filter(p=>(p.master||{}).repeatPatient).length,
-        /* S152 */ orphansPrevented: sum(p=>(p.master||{}).orphansPrevented),
-        /* T152 */ becameOrphans: sum(p=>(p.master||{}).becameOrphans),
-        /* V152 */ normalBag: ps.filter(p=>(p.master||{}).normalBag || (p.master||{}).bagAtEnrolment==='BG1').length,
-        /* W152 */ specialBag: ps.filter(p=>(p.master||{}).specialBag || (p.master||{}).bagAtEnrolment==='SPB').length,
-        /* X152 */ medicalOnly: ps.filter(p=>(p.master||{}).medicalOnly).length,
-        /* K155 / K156 */ over120: over(120), over120Share: ps.length? over(120)/ps.length : 0,
-        over99: over(99), over100: over(100), over183: over(183),
-        /* K160 */ minimalCareShare: inProgramme.length? minimalCare.length/inProgramme.length : 0,
-        diseases:{ tb:disease('tb|tuberc'), cancer:disease('cancer|kaposi|cervical|uterine|esophag|lung'), wound:disease('wound'),
+        cells, withheld: hidden,
+        /* A152 */ patients: val(cells.patients),
+        /* E152 */ newInMonth: hidden.length ? null : ps.filter(p=>(p.master||{}).newInMonth).length,
+        /* F152 */ inProgramme: val(cells.inProgramme),
+        /* H152 */ minimalCare: val(cells.minimalCare),
+        /* K152 */ totalDays: hidden.length ? null : totalDays,
+        /* K153 */ patientCount: val(cells.patients),
+        /* K154 */ averageDays: hidden.length || !ps.length ? null : Math.round(totalDays/ps.length),
+        /* L152 */ discharged: val(cells.discharged),
+        /* M152 */ deceased: val(cells.deceased),
+        /* N152 */ repeat: val(cells.repeat),
+        /* S152 */ orphansPrevented: hidden.length? null : sum(p=>(p.master||{}).orphansPrevented),
+        /* T152 */ becameOrphans: hidden.length? null : sum(p=>(p.master||{}).becameOrphans),
+        /* V152 */ normalBag: val(cells.normalBag),
+        /* W152 */ specialBag: val(cells.specialBag),
+        /* X152 */ medicalOnly: val(cells.medicalOnly),
+        /* K155 / K156 */ over120: val(cells.over120), over120Share: hidden.length || !ps.length? null : over(120)/ps.length,
+        over99: hidden.length? null : over(99), over100: hidden.length? null : over(100), over183: hidden.length? null : over(183),
+        /* K160 */ minimalCareShare: hidden.length || !inProgramme.length? null : minimalCare.length/inProgramme.length,
+        diseases: hidden.length? null : { tb:disease('tb|tuberc'), cancer:disease('cancer|kaposi|cervical|uterine|esophag|lung'), wound:disease('wound'),
           meningitis:disease('meningit'), stroke:disease('stroke|cva'), malaria:disease('malaria'), hiv:disease('hiv|art') },
-        children: sum(p=>(p.household||{}).children)
+        children: hidden.length? null : sum(p=>(p.household||{}).children)
       };
     });
   },
@@ -278,10 +313,24 @@ const MASTERX2 = {
       const v = MASTER_BASELINE.villageAreas.reduce((n,a)=>n+(byArea[a]||0),0);
       return { month, slums:s, villages:v, all:s+v, slumPct:(s+v)? s/(s+v) : 0, villagePct:(s+v)? v/(s+v) : 0 };
     });
-    const byAreaLive = COUNTIES.flatMap(c=>c.areas).map(a=>({
-      area:a.name, cls:AREA_CLASS_LABEL[a.cls]||a.cls, n:ps.filter(p=>p.areaId===a.id).length
-    })).filter(x=>x.n>0);
-    return { slums, villages, all, slumPct: all? slums/all : 0, villagePct: all? villages/all : 0, baseline, byAreaLive };
+    /* Same small-number rule. A one-patient ministry area was charted as a bar
+       of one beside areas holding hundreds. */
+    const byAreaLive = COUNTIES.flatMap(c=>c.areas).map(a=>{
+      const raw = ps.filter(p=>p.areaId===a.id).length;
+      const c = donorSuppress(raw);
+      /* Keep the raw count only to decide whether the area belongs in the
+         list. It must never reach a printer. */
+      return { area:a.name, cls:AREA_CLASS_LABEL[a.cls]||a.cls, n:(c.suppressed?null:c.value), raw, cell:c,
+        withheld: c.suppressed ? ['n'] : [] };
+    }).filter(x=>x.raw>0);
+    /* Slums and villages partition the register, so if either side has a
+       withheld area, both split figures are withheld: publishing one and not
+       the other is the difference, and the total is the other subtrahend. */
+    const splitWithheld = byAreaLive.some(a=>a.withheld.length > 0);
+    return { slums: splitWithheld? null : slums, villages: splitWithheld? null : villages,
+      all: splitWithheld? null : all,
+      slumPct: splitWithheld||!all? null : slums/all, villagePct: splitWithheld||!all? null : villages/all,
+      splitWithheld, baseline, byAreaLive };
   },
 
   /* --- the workbook's cost per visited patient, against the live engine --- */
@@ -324,7 +373,14 @@ const MASTERX2 = {
     const sv = this.slumVillage(user);
     const cost = this.baselineCost(user);
     const yrs = this.yearSeries(user);
-    const tot = k => areas.reduce((n,a)=>n+(Number(a[k])||0),0);
+    /* A total is only a total if no row withheld its figure. Summing withheld
+       cells as zero both prints a false total and publishes the hidden row back
+       by subtraction, so a column with any withheld cell is withheld entire. */
+    const colWithheld = k => areas.some(a => (a.withheld||[]).length && (a[k]===null || a[k]===undefined));
+    const tot = k => colWithheld(k) ? null : areas.reduce((n,a)=>n+(Number(a[k])||0),0);
+    const totCell = k => (colWithheld(k) ? '<span class="xs muted">Withheld</span>' : num(tot(k)));
+    const totPct = (numK, denK) => (colWithheld(numK) || colWithheld(denK) || !tot(denK)) ? '<span class="xs muted">Withheld</span>'
+      : (100*tot(numK)/tot(denK)).toFixed(1)+'%';
     const body = `
       <h3>1. Ministry area summary block (the workbook's rows 152-160)</h3>
       <table class="rpt"><thead><tr>
@@ -345,19 +401,20 @@ const MASTERX2 = {
         <th class="num">Medical only<br><span class="xs">X152</span></th>
       </tr></thead><tbody>
         ${areas.map(a=>`<tr><td>${esc(a.area)}</td>
-          <td class="num">${num(a.patients)}</td><td class="num">${num(a.inProgramme)}</td><td class="num">${num(a.minimalCare)}</td>
-          <td class="num">${num(a.totalDays)}</td><td class="num">${num(a.averageDays)}</td><td class="num">${num(a.over120)}</td>
-          <td class="num">${(a.over120Share*100).toFixed(1)}%</td><td class="num">${num(a.discharged)}</td><td class="num">${num(a.deceased)}</td>
-          <td class="num">${num(a.repeat)}</td><td class="num">${num(a.orphansPrevented)}</td><td class="num">${num(a.becameOrphans)}</td>
-          <td class="num">${num(a.normalBag)}</td><td class="num">${num(a.specialBag)}</td><td class="num">${num(a.medicalOnly)}</td></tr>`).join('')}
-        <tr class="tot"><td>Total</td><td class="num">${num(tot('patients'))}</td><td class="num">${num(tot('inProgramme'))}</td>
-          <td class="num">${num(tot('minimalCare'))}</td><td class="num">${num(tot('totalDays'))}</td>
-          <td class="num">${tot('patients')? Math.round(tot('totalDays')/tot('patients')) : 0}</td>
-          <td class="num">${num(tot('over120'))}</td><td class="num">${tot('patients')? (100*tot('over120')/tot('patients')).toFixed(1)+'%' : '-'}</td>
-          <td class="num">${num(tot('discharged'))}</td><td class="num">${num(tot('deceased'))}</td><td class="num">${num(tot('repeat'))}</td>
-          <td class="num">${num(tot('orphansPrevented'))}</td><td class="num">${num(tot('becameOrphans'))}</td>
-          <td class="num">${num(tot('normalBag'))}</td><td class="num">${num(tot('specialBag'))}</td><td class="num">${num(tot('medicalOnly'))}</td></tr>
+          <td class="num">${mCell(a.patients)}</td><td class="num">${mCell(a.inProgramme)}</td><td class="num">${mCell(a.minimalCare)}</td>
+          <td class="num">${mCell(a.totalDays)}</td><td class="num">${mCell(a.averageDays)}</td><td class="num">${mCell(a.over120)}</td>
+          <td class="num">${mPct(a.over120Share)}</td><td class="num">${mCell(a.discharged)}</td><td class="num">${mCell(a.deceased)}</td>
+          <td class="num">${mCell(a.repeat)}</td><td class="num">${mCell(a.orphansPrevented)}</td><td class="num">${mCell(a.becameOrphans)}</td>
+          <td class="num">${mCell(a.normalBag)}</td><td class="num">${mCell(a.specialBag)}</td><td class="num">${mCell(a.medicalOnly)}</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="num">${totCell('patients')}</td><td class="num">${totCell('inProgramme')}</td>
+          <td class="num">${totCell('minimalCare')}</td><td class="num">${totCell('totalDays')}</td>
+          <td class="num">${(colWithheld('patients')||colWithheld('totalDays')) ? '<span class="xs muted">Withheld</span>' : (tot('patients') ? Math.round(tot('totalDays')/tot('patients')) : 0)}</td>
+          <td class="num">${totCell('over120')}</td><td class="num">${totPct('over120','patients')}</td>
+          <td class="num">${totCell('discharged')}</td><td class="num">${totCell('deceased')}</td><td class="num">${totCell('repeat')}</td>
+          <td class="num">${totCell('orphansPrevented')}</td><td class="num">${totCell('becameOrphans')}</td>
+          <td class="num">${totCell('normalBag')}</td><td class="num">${totCell('specialBag')}</td><td class="num">${totCell('medicalOnly')}</td></tr>
       </tbody></table>
+      ${areas.some(a=>(a.withheld||[]).length) ? `<p class="xs">Cells reading “Fewer than 5” are withheld: an area with so few people would be described by its own row. A column with any withheld cell is withheld at the total as well, because the visible rows subtracted from a total would give the hidden one back. A withheld cell is not zero.</p>` : ''}
 
       <h3>2. Duration bands - both schemes, side by side</h3>
       <table class="rpt"><thead><tr><th>Scheme</th><th>Band</th><th class="num">Patients</th><th class="num">Share</th><th>What it means</th><th>Source</th></tr></thead>
@@ -372,9 +429,10 @@ const MASTERX2 = {
       <tbody>
         ${sv.baseline.map(b=>`<tr><td>${esc(b.month)}</td><td class="num">${num(b.slums)}</td><td class="num">${num(b.villages)}</td><td class="num">${num(b.all)}</td>
           <td class="num">${(b.slumPct*100).toFixed(1)}%</td><td class="num">${(b.villagePct*100).toFixed(1)}%</td><td class="xs">master workbook baseline</td></tr>`).join('')}
-        <tr class="tot"><td>Live register now</td><td class="num">${num(sv.slums)}</td><td class="num">${num(sv.villages)}</td><td class="num">${num(sv.all)}</td>
-          <td class="num">${(sv.slumPct*100).toFixed(1)}%</td><td class="num">${(sv.villagePct*100).toFixed(1)}%</td><td class="xs">this system</td></tr>
+        <tr class="tot"><td>Live register now</td><td class="num">${mSplit(sv.slums, sv.splitWithheld)}</td><td class="num">${mSplit(sv.villages, sv.splitWithheld)}</td><td class="num">${mSplit(sv.all, sv.splitWithheld)}</td>
+          <td class="num">${mSplitPct(sv.slumPct, sv.splitWithheld)}</td><td class="num">${mSplitPct(sv.villagePct, sv.splitWithheld)}</td><td class="xs">this system</td></tr>
       </tbody></table>
+      ${sv.splitWithheld ? `<p class="xs">The live split is withheld because a ministry area in this classification holds fewer than five people. Slums and villages partition the register, so a published side, or a published ratio, would give the hidden area back. The figures are not zero, and they are not small - they are the register's own total, withheld from this page.</p>` : ''}
       <p class="xs">Slums = ${MASTER_BASELINE.slumAreas.map(areaName).join(', ')} · Villages = ${MASTER_BASELINE.villageAreas.map(areaName).join(', ')}. The classification is the same one held on the county configuration, so the ratio cannot drift from the register.</p>
 
       <h3>4. Cost per visited patient - the workbook's own measure</h3>
@@ -432,13 +490,20 @@ const MASTERX2 = {
        <button class="btn btn-sm btn-primary" data-act="master-report">${ic('receipt',15)} Master register summary</button>`)
     + `<div class="tabs cost-tabs">${tabs.map(([id,label])=>`<button class="tab ${tab===id?'active':''}" data-act="master-tab" data-tab="${id}">${esc(label)}</button>`).join('')}</div>`;
 
+    /* The on-screen console reads the same gated rows as the printable
+       document, so a withheld area must not appear as a zero in a KPI, a chart
+       bar, or a counted "across N ministry areas". */
+    const anyHidden = (k) => areas.some(a => (a.withheld||[]).length && (a[k]===null || a[k]===undefined));
+    const kpiNum = (k) => anyHidden(k) ? '<span class="xs">Withheld</span>' : num(areas.reduce((n,a)=>n+(Number(a[k])||0),0));
+    const chartable = areas.filter(a => a.patients !== null && a.patients !== undefined);
+
     let body='';
     if(tab==='summary'){
       body = `<div class="grid g4" style="margin:16px 0">
-          ${kpi('Patients on the register', num(areas.reduce((n,a)=>n+a.patients,0)), 'Across '+num(areas.filter(a=>a.patients).length)+' ministry areas', 'info', 'users')}
-          ${kpi('Average days in programme', num(areas.reduce((n,a)=>n+a.totalDays,0) && Math.round(areas.reduce((n,a)=>n+a.totalDays,0)/Math.max(1,areas.reduce((n,a)=>n+a.patients,0)))), 'The workbook\u2019s K154 = K152 / K153', 'warn', 'clock')}
-          ${kpi('Minimal care (>183 days)', num(areas.reduce((n,a)=>n+a.minimalCare,0)), 'Column H =IF(AND(L="",K>183),"x","")', 'crit', 'alert')}
-          ${kpi('Children rescued from orphanhood', num(areas.reduce((n,a)=>n+a.orphansPrevented,0)), 'Column S, counted on discharge', 'ok', 'heart')}
+          ${kpi('Patients on the register', kpiNum('patients'), anyHidden('patients') ? 'Withheld: a ministry area holds fewer than five people and the areas add up to this figure' : 'Across '+num(areas.filter(a=>a.patients).length)+' ministry areas', 'info', 'users')}
+          ${kpi('Average days in programme', (anyHidden('patients')||anyHidden('totalDays')) ? '<span class="xs">Withheld</span>' : num(areas.reduce((n,a)=>n+a.totalDays,0) && Math.round(areas.reduce((n,a)=>n+a.totalDays,0)/Math.max(1,areas.reduce((n,a)=>n+a.patients,0)))), 'The workbook\u2019s K154 = K152 / K153', 'warn', 'clock')}
+          ${kpi('Minimal care (>183 days)', kpiNum('minimalCare'), 'Column H =IF(AND(L="",K>183),"x","")', 'crit', 'alert')}
+          ${kpi('Children rescued from orphanhood', kpiNum('orphansPrevented'), 'Column S, counted on discharge', 'ok', 'heart')}
         </div>`
       + card('Rows 152-160, computed live', `<div class="tbl-wrap"><table class="tbl compact align-sym">
           <thead><tr><th>Ministry area</th><th class="num">A152<br>Patients</th><th class="num">F152<br>In prog.</th>
@@ -449,23 +514,23 @@ const MASTERX2 = {
             <th class="num">V152<br>Normal bag</th><th class="num">W152<br>Special bag</th><th class="num">X152<br>Medical only</th></tr></thead>
           <tbody>${areas.map(a=>`<tr>
             <td><div class="cellname">${esc(a.area)}</div><div class="xs muted">${esc(a.county)}</div></td>
-            <td class="num">${num(a.patients)}</td><td class="num">${num(a.inProgramme)}</td><td class="num">${num(a.minimalCare)}</td>
-            <td class="num">${num(a.totalDays)}</td><td class="num"><b>${num(a.averageDays)}</b></td><td class="num">${num(a.over120)}</td>
-            <td class="num">${(a.over120Share*100).toFixed(1)}%</td><td class="num">${(a.minimalCareShare*100).toFixed(1)}%</td>
-            <td class="num">${num(a.discharged)}</td><td class="num">${num(a.deceased)}</td><td class="num">${num(a.repeat)}</td>
-            <td class="num">${num(a.orphansPrevented)}</td><td class="num">${num(a.becameOrphans)}</td>
-            <td class="num">${num(a.normalBag)}</td><td class="num">${num(a.specialBag)}</td><td class="num">${num(a.medicalOnly)}</td></tr>`).join('')}</tbody>
+            <td class="num">${mCell(a.patients)}</td><td class="num">${mCell(a.inProgramme)}</td><td class="num">${mCell(a.minimalCare)}</td>
+            <td class="num">${mCell(a.totalDays)}</td><td class="num"><b>${mCell(a.averageDays)}</b></td><td class="num">${mCell(a.over120)}</td>
+            <td class="num">${mPct(a.over120Share)}</td><td class="num">${mPct(a.minimalCareShare)}</td>
+            <td class="num">${mCell(a.discharged)}</td><td class="num">${mCell(a.deceased)}</td><td class="num">${mCell(a.repeat)}</td>
+            <td class="num">${mCell(a.orphansPrevented)}</td><td class="num">${mCell(a.becameOrphans)}</td>
+            <td class="num">${mCell(a.normalBag)}</td><td class="num">${mCell(a.specialBag)}</td><td class="num">${mCell(a.medicalOnly)}</td></tr>`).join('')}</tbody>
         </table></div>`,
         { sub:'Every column heading carries the cell reference from the workbook, so a figure here can be tied back to the sheet.',
           foot:'<span>G152 and G154:G157 in the source are #REF!; minimal care is counted from the intact column H rule instead. See Source integrity.</span>' })
       + `<div class="grid g2" style="margin-top:16px">
-          ${card('Average days in programme by ministry area', chartRows({rows:areas.filter(a=>a.patients).map(a=>({label:a.area, value:a.averageDays})).sort((x,y)=>y.value-x.value), title:'Average days', valueHead:'Days', labelHead:'Ministry area', colours}))}
+          ${card('Average days in programme by ministry area', chartRows({rows:chartable.filter(a=>a.averageDays!==null).map(a=>({label:a.area, value:a.averageDays})).sort((x,y)=>y.value-x.value), title:'Average days', valueHead:'Days', labelHead:'Ministry area', colours}))}
           ${card('Disease counts per area (live register)', chartStacked({
-            labels:areas.filter(a=>a.patients).map(a=>a.area),
-            series:[{label:'TB', values:areas.filter(a=>a.patients).map(a=>a.diseases.tb), color:colours[0]},
-                    {label:'Cancer', values:areas.filter(a=>a.patients).map(a=>a.diseases.cancer), color:colours[2]},
-                    {label:'HIV / ART', values:areas.filter(a=>a.patients).map(a=>a.diseases.hiv), color:colours[3]},
-                    {label:'Wound', values:areas.filter(a=>a.patients).map(a=>a.diseases.wound), color:colours[4]}],
+            labels:chartable.map(a=>a.area),
+            series:[{label:'TB', values:chartable.map(a=>a.diseases?a.diseases.tb:0), color:colours[0]},
+                    {label:'Cancer', values:chartable.map(a=>a.diseases?a.diseases.cancer:0), color:colours[2]},
+                    {label:'HIV / ART', values:chartable.map(a=>a.diseases?a.diseases.hiv:0), color:colours[3]},
+                    {label:'Wound', values:chartable.map(a=>a.diseases?a.diseases.wound:0), color:colours[4]}],
             title:'Conditions by ministry area', labelHead:'Ministry area'}),
             {sub:RBAC.has(user,'condition.aggregate')||RBAC.has(user,'condition.view')? 'From the confirmed condition register.' : 'Counts only; no clinical detail is shown to this account.'})}
         </div>`;
@@ -539,14 +604,14 @@ const MASTERX2 = {
 
     if(tab==='slumvillage'){
       body = `<div class="grid g4" style="margin:16px 0">
-          ${kpi('Slum-based patients', num(sv.slums), (sv.slumPct*100).toFixed(1)+'% of the register', 'info', 'building')}
-          ${kpi('Village-based patients', num(sv.villages), (sv.villagePct*100).toFixed(1)+'% of the register', 'ok', 'route')}
-          ${kpi('Ratio', sv.all? (sv.slumPct*100).toFixed(0)+' : '+(sv.villagePct*100).toFixed(0) : '-', 'Slums to villages, as Extra MI columns T and U', 'warn', 'columns')}
+          ${kpi('Slum-based patients', sv.splitWithheld?'<span class="xs">Withheld</span>':num(sv.slums), sv.splitWithheld?'A ministry area holds fewer than five people; the split is withheld together':'The two categories partition the register', 'info', 'building')}
+          ${kpi('Village-based patients', sv.splitWithheld?'<span class="xs">Withheld</span>':num(sv.villages), sv.splitWithheld?'A ministry area holds fewer than five people; the split is withheld together':'The two categories partition the register', 'ok', 'route')}
+          ${kpi('Ratio', sv.slumPct!==null? (sv.slumPct*100).toFixed(0)+' : '+(sv.villagePct*100).toFixed(0) : '<span class="xs">Withheld</span>', 'Slums to villages, as Extra MI columns T and U', 'warn', 'columns')}
           ${kpi('Baseline months', num(sv.baseline.length), 'Extra MI!Q5:U13', 'ok', 'archive')}
         </div>`
       + card('Live ratio by ministry area', chartShare(
-          [{label:'Slum-based (urban)', value:sv.slums, color:colours[0]},
-           {label:'Village-based', value:sv.villages, color:colours[3]}],
+          [{label:'Slum-based (urban)', value:sv.slums||0, color:colours[0]},
+           {label:'Village-based', value:sv.villages||0, color:colours[3]}],
           {title:'Slums versus villages', fmt:v=>num(v)+' patients'}))
       + `<div class="grid g2" style="margin-top:16px">
           ${card('Baseline trend from the workbook', chartLine({
@@ -555,7 +620,7 @@ const MASTERX2 = {
                     {label:'% villages', values:sv.baseline.map(b=>Math.round(b.villagePct*1000)/10), color:colours[3]}],
             fmt:v=>v+'%', title:'Slum/village share per month', unit:'per cent'}))}
           ${card('Patients per classification', chartRows({
-            rows:sv.byAreaLive.map(a=>({label:a.area+' ('+a.cls+')', value:a.n})),
+            rows:sv.byAreaLive.filter(a=>a.n!==null).map(a=>({label:a.area+' ('+a.cls+')', value:a.n})),
             title:'Register by ministry area', valueHead:'Patients', labelHead:'Ministry area', colours}))}
         </div>`
       + `<div style="margin-top:16px">${card('The workbook\u2019s own split', table([

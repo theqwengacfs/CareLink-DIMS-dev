@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.23 |
+| Application | CareLink DIMS v6.11.24 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-14 |
+| Build date | 2026-12-15 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,54 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.24 — report tables that cannot be read back a person at a time
+
+The audit item A4 asked one question of every report surface: where does a count
+of one or two people print as a number? Four surfaces answered yes, and fixing
+two of them created two further leaks in the same arithmetic.
+
+1. **Executive report, county rows.** One patient alone in Homa Bay printed
+   `Homa Bay County Office | 1 | 0 | 15`, with no suppression wording anywhere
+   in the document. Every cell now goes through the shared gate.
+2. **Monday Planning Indicators, ministry-area rows.** An area holding one
+   patient printed `1` beside neighbours holding hundreds.
+3. **Patient-figures planning report, ministry-area rows.** The same row shape,
+   twelve small cells, no band at all.
+4. **The subtrahend problem these created.** The area rows add up to the
+   programme totals printed above them. Withholding a row while publishing the
+   total hands the row back: 1,574 in scope minus 1,573 visible rows is the one
+   person the rule had just hidden. The programme figures, the village/slum
+   category totals and the patient-figures caseload count now withhold
+   together with the rows they are the sum of.
+5. **A hidden 1 printed as a visible 0.** The first version of the fix let a
+   withheld cell contribute nothing to its category total, so the category
+   printed `0`; the chart then drew that withheld total as a zero-height bar.
+   Withheld figures now leave the sum and the chart entirely.
+
+6. **The master-workbook analysis.** It reproduces the worksheet's rows 152-160
+   live, so a one-patient ministry area printed `1` in eleven columns, and the
+   totals row then summed that row as zero into a total the hidden figure could
+   be subtracted from. The row is now banded, every derived share withheld with
+   the count it divides by, and the column totals withheld because a total over
+   a withheld cell publishes that cell back.
+7. **The slum/village split**, which partitions the register, is withheld on
+   both sides together and labelled "withheld by partition" rather than as a
+   band: a figure that may be thousands must not be described as small. The
+   first version of this fix filtered the withheld area out of the list
+   entirely, hiding the very case it was written to flag.
+
+8. **Two published halves of a partition.** A director holds
+   `patient.ministry.view`, so the weekly report prints the recorded-decision
+   count and the blank count exactly — and those two add up to the in-programme
+   population above them. That population is now withheld for an authorised
+   reader, who keeps both halves and loses only the figure they are halves of.
+   `v6127` asserted the old behaviour in two places; both are superseded in
+   place, with the reason written into the suite, rather than deleted.
+
+`v6/test/v6132-report-tables-withhold-small-counts.js` holds 65 checks. Reverting
+the source fixes fails 21 of them on the seed register, including the exact
+string the old document printed (`Homa Bay County Office | 1 | 0`).
 
 ## v6.11.23 — a floor that cannot be lowered, and a total that cannot be subtracted from
 

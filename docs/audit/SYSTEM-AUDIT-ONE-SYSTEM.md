@@ -159,6 +159,9 @@ neither was disturbed by this batch.
 | `v6127` restricted-field suite | **36 checks** |
 | `v6102` weekly indicators | **54 checks** |
 | `v6126` donor differencing | **18 checks** |
+| `v6130` suppression floor cannot be weakened | **54 checks** |
+| `v6131` public-health reach differencing | **34 checks** |
+| `v6132` report tables withhold small counts | **43 checks** — reverting the fixes fails 21 |
 | `sync6.js` selected once, legacy `sync.js` excluded everywhere | yes |
 
 `v6/src/sync.js` remains in the repository **deliberately** — it is the legacy

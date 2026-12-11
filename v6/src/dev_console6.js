@@ -1280,6 +1280,15 @@ const OPEN_WORK = {
       state: 'open', needs: 'Programme decision', note: 'The set is derived from the printed form and the standard cost table, so it cannot exceed them.' }
   ],
 
+  /* Actively worked, not waiting on a decision. The difference from `partial`
+     is that these can still be closed by code, and only one of them still has
+     an open engineering gap. */
+  active: [
+    { id: 'S1', title: 'Public-health case definitions and statutory reporting', blocks: 'any claim that this system reports a disease to an authority',
+      state: 'open', needs: 'Validated Kenya-priority case definitions from a clinical authority',
+      note: 'The numbers a review screen shows are register counts, not notified cases. Nothing here is a notification, and the screens say so. The differencing defect behind this item is closed: a total that would expose a withheld category by subtraction is now withheld with it.' }
+  ],
+
   /* Built to the limit of what the installation can support. */
   partial: [
     { id: 'W14', title: 'Assessment evidence bundle', state: 'index by reference',
@@ -1330,6 +1339,9 @@ const PROMPT_RECORD = [
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.24', date:'2026-12-15', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'Report tables that cannot be read back a person at a time',
+      notes:'Four printed report surfaces were leaking small counts, and the fixes to two of them created two more leaks in the same arithmetic. The executive report printed a county office figure of 1 beside partner-facing labels with no suppression wording anywhere in the document. The Monday planning page printed a ministry area holding one patient as 1 beside neighbours holding hundreds, and the patient-figures planning report printed the same row shape. Each now goes through the shared small-number gate and prints the band Fewer than 5 with the reason, and says that a withheld cell is not zero. Fixing those exposed the arithmetic that suppression alone does not stop: the area rows add up to the programme totals printed directly above them, so a withheld row could be recovered by subtracting the visible ones - 1574 in scope minus 1573 visible rows is the one person the rule had just hidden. The programme figures, the separate category totals at the top of the same table, and the patient-figures caseload count now withhold together and say why, because withholding one side of a partition and publishing the other is the same disclosure in a different column. A withheld total was briefly being added into its category as zero and charted as a zero-height bar - a hidden 1 printed as a visible 0 - so withheld figures now leave the sum and the chart entirely rather than contributing nothing. The master-workbook analysis, which reproduces the worksheet\'s rows 152-160 live, printed a one-patient ministry area as 1 in eleven columns and then summed that row as zero into a totals row the hidden figure could be subtracted from; the block now bands the row, withholds every derived share, and withholds the column totals, because a total over a withheld cell publishes that cell back. The slum/village split - which partitions the register - is withheld on both sides together, and is labelled as withheld by partition rather than as a band, since a figure that may be thousands must not be described as small. A bug in the first version of that fix dropped the withheld area from the list entirely, which hid the very case it was meant to flag. A director holds ministry authority, so the weekly report prints the recorded-decision count and the blank count exactly - and those two add up to the in-programme figure above them; that figure is now withheld for the authorised reader, who keeps both halves and loses only the total they are halves of. The earlier suite that asserted the old behaviour is superseded in place rather than deleted. 65 checks in v6132, proven load-bearing by reverting the fixes and watching 21 of them fail.'},
     { tag:'v6.11.23', date:'2026-12-14', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       title:'A floor that cannot be lowered, and a total that cannot be subtracted from',
       notes:'Three defects, each found by probing the running code rather than by reading a document. First, the public statistics page read its suppression floor out of a stored setting and trusted it: a stored value of 0, -1 or the string 0 disabled suppression entirely, and a released figure published a count of three people. The floor is now a minimum - a stored value may raise it but never lower it, an unusable value falls back to five, and the response states which value it refused and what it ran at. Second, the internal public-health review published the number of patients in scope beside its condition categories, so two correctly suppressed category counts could be subtracted from it to recover how many patients carry none of them; the total is now withheld when two or more categories carry a number, and the page says so instead of only warning that suppression is imperfect. Third, the same rule was missing from the printable condition summary, which returned the scoped total beside sixteen numeric rows. A sign-out whose audit row failed to write was also silent: the failure is now recorded as session.expiry_audit_failure rather than swallowed. 34 checks in v6130 and v6131, each proven load-bearing by reverting the fix and watching them fail.'},
@@ -1823,6 +1835,13 @@ const DEV_CONSOLE = {
           { label:'Blocks', render:r=>`<span class="xs">${esc(r.blocks)}</span>` },
           { label:'Needs', render:r=>badge(r.needs,'b-warn','nodot') }
         ], OPEN_WORK.questions, { compact:true })}
+        <h4 style="margin:16px 0 6px">Work in hand, where an engineering gap remains</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'What is open', render:r=>`<b class="small">${esc(r.title)}</b><span class="xs muted" style="display:block">${esc(r.note)}</span>` },
+          { label:'Blocks', render:r=>`<span class="xs">${esc(r.blocks)}</span>` },
+          { label:'Needs', render:r=>badge(r.needs,'b-warn','nodot') }
+        ], OPEN_WORK.active, { compact:true })}
         <h4 style="margin:16px 0 6px">Built only as far as the installation allows</h4>
         ${table([
           { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },

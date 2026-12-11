@@ -517,13 +517,13 @@ function buildReportDocInner(type, params, user){
     // version, and weekly actuals cannot be compared to monthly targets.
     // Withhold comparisons rather than substitute one county's target.
     const rows = [
-      ['Active patients at cut-off', f.active.length, 'active_caseload'],
-      ['Initial and repeat assessment records (not unique patients)', f.newAssessed.length, 'new_assessed'],
+      ['Active patients at cut-off', f.totalWithheld.active ? null : f.active.length, 'active_caseload'],
+      ['Initial and repeat assessment records (not unique patients)', f.totalWithheld.newEnrol ? null : f.newAssessed.length, 'new_assessed'],
       ['Approved for enrolment', f.approved.length, null],
-      ['Enrolled this reporting week', f.enrolledPeriod.length, null],
+      ['Enrolled this reporting week', f.totalWithheld.newEnrol ? null : f.enrolledPeriod.length, null],
       ['Discharged in report period', f.dischargedWeek.length, null],
       ['Discharged month to date', f.dischargedMonth.length, 'discharged_month'],
-      ['Requiring follow-up', f.followup.length, null],
+      ['Requiring follow-up', f.totalWithheld.followup ? null : f.followup.length, null],
       ['Not found at home (report period)', f.notFound.length, null],
       ['Inpatients', null, 'inpatient'],
       ['Outpatients (tracked)', null, 'outpatient'],
@@ -534,10 +534,10 @@ function buildReportDocInner(type, params, user){
       ['Blanket support records', f.support['Blanket']||0, null],
       ['Special bag support records', f.support['Special bag']||0, null],
       ['Children recorded as supported in households (unverified)', f.childSupportCoverage.recorded?f.orphans:null, null],
-      ['Hospital requests submitted', f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
-      ['Hospital requests approved', f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
-      ['Hospital requests completed', f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
-      ['Hospital requests outstanding', f.hosp.filter(r=>!['closed','rejected'].includes(r.status)).length, null]
+      ['Hospital requests submitted', f.totalWithheld.requests ? null : f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
+      ['Hospital requests approved', f.totalWithheld.requests ? null : f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
+      ['Hospital requests completed', f.totalWithheld.requests ? null : f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
+      ['Hospital requests outstanding', f.totalWithheld.requests ? null : f.hosp.filter(r=>!['closed','rejected'].includes(r.status)).length, null]
     ];
     const targetRows = ['active_caseload','new_assessed','discharged_month'].map(k=>{
       const actual = k==='active_caseload'? f.active.length : k==='new_assessed'? f.newAssessed.length : f.dischargedMonth.length;
@@ -545,13 +545,16 @@ function buildReportDocInner(type, params, user){
         <td class="tnum">Unavailable</td><td class="tnum">Unavailable</td><td>Review required</td></tr>`;
     }).join('');
 
+    const pfCell = (c) => (!c ? 'Unavailable' : c.suppressed ? 'Fewer than 5' : num(c.value));
     const areaRows = f.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
-      <td class="tnum">${a.active}</td><td class="tnum">${a.newEnrol}</td><td class="tnum">${a.discharged}</td><td class="tnum">${a.followup}</td><td class="tnum">${a.requests}</td></tr>`).join('');
+      <td class="tnum">${pfCell(a.cells&&a.cells.active)}</td><td class="tnum">${pfCell(a.cells&&a.cells.newEnrol)}</td><td class="tnum">${pfCell(a.cells&&a.cells.discharged)}</td><td class="tnum">${pfCell(a.cells&&a.cells.followup)}</td><td class="tnum">${pfCell(a.cells&&a.cells.requests)}</td></tr>`).join('');
+    const pfSuppressNote = (f.byArea||[]).some(a=>(a.withheld||[]).length)
+      ? '<p style="font-size:11px;color:#5F6B7A">Cells showing “Fewer than 5” are withheld under the small-number rule: a count that low in one ministry area would describe the people in it. A withheld cell is not zero, and the column must not be added up as though it were.</p>' : '';
 
     const body = `
       <h4>1. Programme indicators</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Definition source</th></tr></thead><tbody>
-        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[0].startsWith('Children recorded')?esc(`${f.childSupportCoverage.recorded} valid values; ${f.childSupportCoverage.unknown} missing or invalid`):r[1]===null?'Verified hospital episode data not available':esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
+        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[0].startsWith('Children recorded')?esc(`${f.childSupportCoverage.recorded} valid values; ${f.childSupportCoverage.unknown} missing or invalid`):r[1]===null?(r[2]==='inpatient'||r[2]==='outpatient'?'Verified hospital episode data not available':'Withheld: a ministry area in this report shows fewer than five people, and the area rows add up to this figure. It is not zero.'):esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
       </tbody></table>
 
       <h4>2. Caseload calculation</h4>
@@ -561,22 +564,23 @@ function buildReportDocInner(type, params, user){
         <tr><td>Less: discharges effective in period</td><td class="tnum" style="text-align:right">−${num(f.dischargedPeriod.length)}</td></tr>
         <tr><td>Transfers and other authorised status changes</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
         <tr style="font-weight:700"><td>Partial calculation excluding transfers</td><td class="tnum" style="text-align:right">${num(f.closingCalc)}</td></tr>
-        <tr><td>System active count at cut-off</td><td class="tnum" style="text-align:right">${num(f.active.length)}</td></tr>
-        <tr><td>Variance</td><td class="tnum" style="text-align:right">${f.closingCalc-f.active.length}</td></tr>
+        <tr><td>System active count at cut-off</td><td class="tnum" style="text-align:right">${f.totalWithheld.active?'Withheld':num(f.active.length)}</td></tr>
+        <tr><td>Variance</td><td class="tnum" style="text-align:right">${f.totalWithheld.active?'Withheld':f.closingCalc-f.active.length}</td></tr>
       </tbody></table>
       <p style="font-size:11px;color:#5F6B7A">Transfers and other changes are not assessed. This partial calculation and its variance do not establish a reconciled closing caseload or explain a discrepancy; review the sources.</p>
       ${chartWaterfall([
         {label:'Opening caseload', value:f.opening.length, kind:'total'},
         {label:'Enrolments', value:f.enrolledPeriod.length, color:CHART_PALETTE[3]},
         {label:'Discharges', value:-f.dischargedPeriod.length, color:CHART_PALETTE[6]},
-        {label:'Partial calculation', value:f.closingCalc, kind:'total'},
-        {label:'System count', value:f.active.length, kind:'total'}
-      ], {title:'Caseload movement in the period', height:220,
-        caption:'Partial calculation excludes unassessed transfers and other changes; it is not a reconciled balance.'})}
+        {label:'Partial calculation', value:f.closingCalc, kind:'total'}
+      ].concat(f.totalWithheld.active ? [] : [{label:'System count', value:f.active.length, kind:'total'}])
+      , {title:'Caseload movement in the period', height:220,
+        caption:'Partial calculation excludes unassessed transfers and other changes; it is not a reconciled balance.' + (f.totalWithheld.active ? ' The system active count is withheld, so no bar is drawn for it: a withheld figure is not zero.' : '')})}
 
       <h4>3. Ministry area breakdown</h4>
       <table><thead><tr><th>Ministry area</th><th>Classification</th><th style="text-align:right">Active</th><th style="text-align:right">New</th><th style="text-align:right">Discharged</th><th style="text-align:right">Follow-up</th><th style="text-align:right">Requests</th></tr></thead>
       <tbody>${areaRows}</tbody></table>
+      ${pfSuppressNote}
 
       <h4>3b. Ministry area profile</h4>
       ${chartGrouped({
@@ -617,13 +621,31 @@ function buildReportDocInner(type, params, user){
     const w = REPORTS.weeklyIndicators(user,{countyId,date:params.date});
     const row = (label, value, note) => `<tr><td>${esc(label)}</td><td class="tnum" style="text-align:right"><b>${value===null?'<span style="font-weight:400">Unavailable</span>':num(value)}</b></td><td style="font-size:10px;color:#5F6B7A">${esc(note||'')}</td></tr>`;
     const childRow=(label,key,value)=>{const c=w.childFieldCoverage[key];return row(label,c.recorded?value:null,`Legacy field; unverified. ${c.recorded} records contain valid values; ${c.unknown} are missing or invalid.`);};
+    /* A withheld cell prints a band with its reason. It is never a blank and
+       never a zero: an area holding one patient used to print "1" beside
+       neighbours holding hundreds. */
+    const wcell = (c) => (!c ? 'Unavailable' : c.suppressed ? 'Fewer than 5'
+      : `<b>${num(c.value)}</b>`);
+    /* The two categories partition the programme figure, so publishing one and
+       withholding the other hands the reader the difference. If either is
+       withheld, neither total is printed. */
+    const kindWithheld = !!(w.byKind.village.withheld || w.byKind.slum.withheld);
+    const kindTotal = (k) => (kindWithheld ? 'Withheld'
+      : `<b>${num(k.total)}</b>`);
     const areaRows = w.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
-      <td class="tnum">${num(a.patients)}</td><td class="tnum">${num(a.inProgramme)}</td><td class="tnum">${num(a.discharged)}</td>
-      <td class="tnum">${num(a.visits)}</td><td class="tnum">${num(a.weights)}</td><td class="tnum">${num(a.notFound)}</td></tr>`).join('');
+      <td class="tnum">${wcell(a.cells&&a.cells.patients)}</td><td class="tnum">${wcell(a.cells&&a.cells.inProgramme)}</td><td class="tnum">${wcell(a.cells&&a.cells.discharged)}</td>
+      <td class="tnum">${wcell(a.cells&&a.cells.visits)}</td><td class="tnum">${wcell(a.cells&&a.cells.weights)}</td><td class="tnum">${wcell(a.cells&&a.cells.notFound)}</td></tr>`).join('');
+    const areaSuppressNote = w.programmeWithheldByAreas
+      ? '<p style="font-size:11px;color:#5F6B7A">The programme figure is withheld along with the ministry-area cells below: the area rows add up to it, so the published total minus the visible rows would recover an area count of fewer than five people. It is not zero.</p>'
+      : w.inProgrammeWithheld
+        ? '<p style="font-size:11px;color:#5F6B7A">The programme figure is withheld because the two recorded-decision counts below add up to it. Both halves are printed exactly, to a reader entitled to them; the population they are halves of is not, so neither half can be read as a remainder. It is not zero.</p>'
+        : (w.byArea||[]).some(a=>(a.withheld||[]).length)
+          ? '<p style="font-size:11px;color:#5F6B7A">Cells showing “Fewer than 5” are withheld under the small-number rule: a count that low in one ministry area would describe the people in it. A withheld cell is not zero, and the column must not be added up as though it were.</p>'
+          : '';
     const body = `
       <h4>1. Programme position this week</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Basis</th></tr></thead><tbody>
-        ${row('Patients in programme', w.inProgramme, 'Active, extension and discharge-recommended cases')}
+        ${row('Patients in programme', w.inProgramme, w.inProgrammeReason || 'Active, extension and discharge-recommended cases')}
         ${row('Discharged this week', w.dischargedInPeriod, 'Discharge date inside the period')}
         ${childRow('Legacy recorded orphan-prevention field', 'childrenRescued', w.childrenRescued)}
         ${childRow('Legacy recorded orphanhood field', 'becameOrphans', w.becameOrphans)}
@@ -675,11 +697,14 @@ function buildReportDocInner(type, params, user){
 
       <h4>6. Ministry areas, villages and slums</h4>
       <table><thead><tr><th>Category</th><th style="text-align:right">Areas</th><th style="text-align:right">Patients</th></tr></thead><tbody>
-        <tr><td>Village-based</td><td class="tnum" style="text-align:right">${num(w.byKind.village.areas)}</td><td class="tnum" style="text-align:right"><b>${num(w.byKind.village.total)}</b></td></tr>
-        <tr><td>Slum-based (urban)</td><td class="tnum" style="text-align:right">${num(w.byKind.slum.areas)}</td><td class="tnum" style="text-align:right"><b>${num(w.byKind.slum.total)}</b></td></tr>
+        <tr><td>Village-based</td><td class="tnum" style="text-align:right">${num(w.byKind.village.areas)}</td><td class="tnum" style="text-align:right">${kindTotal(w.byKind.village)}</td></tr>
+        <tr><td>Slum-based (urban)</td><td class="tnum" style="text-align:right">${num(w.byKind.slum.areas)}</td><td class="tnum" style="text-align:right">${kindTotal(w.byKind.slum)}</td></tr>
       </tbody></table>
+      ${kindWithheld
+        ? '<p style="font-size:11px;color:#5F6B7A">Both category totals are withheld because one of the categories contains a withheld ministry area. The two categories partition the programme figure, so publishing the other total would let it be subtracted to recover the hidden number. Neither total is zero.</p>' : ''}
       <table style="font-size:10.5px;margin-top:8px"><thead><tr><th>Ministry area</th><th>Category</th><th style="text-align:right">Patients</th><th style="text-align:right">In programme</th><th style="text-align:right">Discharged</th><th style="text-align:right">Visits</th><th style="text-align:right">Weights</th><th style="text-align:right">Not found</th></tr></thead>
       <tbody>${areaRows||'<tr><td colspan="8">No ministry areas in scope</td></tr>'}</tbody></table>
+      ${areaSuppressNote}
       <p style="font-size:11px;color:#5F6B7A">${esc(w.basis)}</p>`;
     return reportShell({ title:'Weekly Planning Indicators',
       sub:'Monday–Friday working week · dated activity comes from recorded events; standing totals use the current register. The 52-week numbering convention is provisional pending the official calendar.',
@@ -780,11 +805,25 @@ function buildReportDocInner(type, params, user){
 
   if(type==='executive'){
     const ex = REPORTS.executive(user);
-    const rows = ex.counties.map(c=>`<tr><td>${esc(c.county.name)}</td><td class="tnum">${c.active}</td><td class="tnum">${c.discharged}</td>
-      <td class="tnum">${c.requests}</td><td class="tnum">${RBAC.has(user,'finance.view')?money(c.spend):'restricted'}</td><td class="tnum">${money(c.budget)}</td></tr>`).join('');
+    /* A withheld cell prints its reason as a band, never a blank, a zero or the
+       word null. A blank beside a number invites the reader to assume zero. */
+    const cellText = (cell, format) => {
+      if(!cell) return 'Unavailable';
+      if(cell.value === 0) return '0';
+      if(cell.suppressed) return 'Fewer than 5';
+      return format ? format(cell.value) : String(cell.value);
+    };
+    const suppressNote = ex.counties.some(c=>(c.withheld||[]).length)
+      ? `<p style="font-size:11px;margin:6px 0 0">Cells showing “Fewer than 5” are withheld: a count below five people in a county office would describe individuals. Withheld figures are not zero and must not be added up as if they were.</p>`
+      : '';
+    const rows = ex.counties.map(c=>`<tr><td>${esc(c.county.name)}</td>
+      <td class="tnum">${esc(cellText(c.cells&&c.cells.active))}</td>
+      <td class="tnum">${esc(cellText(c.cells&&c.cells.discharged))}</td>
+      <td class="tnum">${esc(cellText(c.cells&&c.cells.requests))}</td>
+      <td class="tnum">${RBAC.has(user,'finance.view')?money(c.spend):'restricted'}</td><td class="tnum">${money(c.budget)}</td></tr>`).join('');
     const body=`
       <h4>County performance</h4>
-      <table><thead><tr><th>County office</th><th style="text-align:right">Active</th><th style="text-align:right">Discharged</th><th style="text-align:right">Requests</th><th style="text-align:right">Spend (MTD)</th><th style="text-align:right">Monthly budget</th></tr></thead><tbody>${rows}</tbody></table>
+      <table><thead><tr><th>County office</th><th style="text-align:right">Active</th><th style="text-align:right">Discharged</th><th style="text-align:right">Requests</th><th style="text-align:right">Spend (MTD)</th><th style="text-align:right">Monthly budget</th></tr></thead><tbody>${rows}</tbody></table>${suppressNote}
       <h4>Data-integrity position</h4>
       <p style="font-size:12px">${ex.quality.length} observations, of which ${ex.quality.filter(q=>q.level==='crit').length} are critical.</p>
       ${ex.quality.filter(q=>q.level==='crit').slice(0,8).map(q=>`<p style="font-size:11px;margin:2px 0">• ${esc(q.text)}</p>`).join('')||'<p style="font-size:12px">No critical findings.</p>'}
