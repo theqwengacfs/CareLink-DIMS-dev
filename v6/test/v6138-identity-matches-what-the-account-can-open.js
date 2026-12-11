@@ -397,6 +397,33 @@ console.log('\nThe shipped artefact enforces it too\n');
     }
   }
   ok('the shipped bundle names no patient those accounts cannot open', artefactLeaks.length === 0, artefactLeaks.join(' | '));
+
+  /* The greeting check above greps the bundle. This runs it. Three free-text
+     fields carry a fixture that names its own patient, and the shipped file is
+     asked which accounts can read them - the fixes are only real if they are
+     in the artefact, since the artefact is the only thing a user downloads. */
+  const fixture = () => {
+    R('DB.db.careNotes=(DB.db.careNotes||[]).filter(n=>n.id!=="b-note");');
+    R('DB.db.careNotes.push({id:"b-note",patientId:"p001",countyId:"kisumu",areaId:"nyalenda",kind:"barrier",'
+      + 'body:"BUNDLE-NOTE missed the ART refill again.",at:new Date().toISOString(),by:"caregiver.nyalenda"});');
+    R('DB.db.requests[0].reason="BUNDLE-REASON transport, mother accompanying.";');
+    R('DB.db.concerns.forEach(c=>{c.detail="BUNDLE-DETAIL "+String(c.detail||"");});');
+  };
+  fixture();
+  const artefactText = {};
+  for (const u of ['kisumu.admin', 'finance.kisumu', 'president']) {
+    R("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
+    artefactText[u] = String(R('contentFor("patients",{},AUTH.user)'))
+      + String(R('contentFor("requests",{},AUTH.user)'))
+      + String(R('contentFor("attention",{},AUTH.user)'));
+  }
+  ok('the artefact still shows free text to an account that may open the record',
+     /BUNDLE-NOTE/.test(artefactText['kisumu.admin']));
+  for (const u of ['finance.kisumu', 'president']) {
+    ok('the artefact withholds the caregiver note body from ' + u, !/BUNDLE-NOTE/.test(artefactText[u]));
+    ok('the artefact withholds the request reason from ' + u, !/BUNDLE-REASON/.test(artefactText[u]));
+    ok('the artefact withholds the concern detail from ' + u, !/BUNDLE-DETAIL/.test(artefactText[u]));
+  }
 }
 
 console.log('\n' + passed + ' checks passed');
