@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.25 |
+| Application | CareLink DIMS v6.11.26 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-16 |
+| Build date | 2026-12-17 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,39 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.26 — the rule behind A4, written as a test instead of argued screen by screen
+
+Every suppression decision in this audit was made one surface at a time: is this
+table's floor low enough, does this pivot need a band, does this ledger need a
+name. Each argument was sound and each was local, which is why nothing stopped
+the next aggregate from publishing a figure its reader could not have reached.
+
+The rule they were all groping for is shorter: **an aggregate may only be
+published to a reader who could compute it themselves.** If you can list the
+patients, a count of them tells you nothing you did not already have — suppress
+it and the screen contradicts its own arithmetic. If you cannot list them, any
+figure you did not have before is a disclosure, however small it looks.
+
+`v6134` applies that rule to every aggregate surface and every account in the
+register at once — 141 checks — so a new surface joins the audit by existing
+rather than by someone remembering to argue about it. It found no new leak,
+which is the point: the rule holds, and now something proves it each run.
+
+It also pins the two cases settled in v6.11.25 as executable statements rather
+than comments. The analytics pivot is sound because **no account gets a grid it
+could not have built from its own list** — measured across all 60+ accounts, the
+non-enumerators receive 0 rows and a 0 grand total, not a suppressed-looking
+zero. The cost ledger needed a rule of its own because its audience genuinely
+includes accounts that cannot enumerate; those keep the spend and lose the name.
+
+Auditability of the check itself caught a real flaw. The first version asserted
+`named === 0` on a flag — and passed against a reverted build, because the
+pre-fix code has no `named` property at all, and `undefined !== true` is quietly
+fine with leaking. A check that passes when the mechanism is missing proves
+nothing. It now judges the output: it looks for the patient's actual name and
+actual code in each row. Against the pre-fix ledger it fails 9 times, naming the
+accounts and the row counts (33, 26, 33, 33).
 
 ## v6.11.25 — the cost ledger stops naming patients to accounts that may not open them
 
