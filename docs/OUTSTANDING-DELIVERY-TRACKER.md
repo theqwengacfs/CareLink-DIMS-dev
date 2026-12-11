@@ -96,6 +96,12 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
 9. **Care-cycle drawer/archive — partial in draft.** Replace the live scoped source-count manifest with a complete, immutable, correctly attributed cycle file and append-only access audit; design scoped notifications without expanding clinical access.
 10. **International medical workspace — partial.** Existing authorized PDCA sharing and line discussions do not constitute the complete workspace. Define and enforce its approved scope.
 11. **Referral and Care Cycle File — open.** Gather linked sources with correct attribution; define audience, consent, purpose, redaction, provenance and legally reviewed, scoped audited export. Do not default patient data to public.
+
+    **The public half of "do not default to public" is now measured.** The unauthenticated portal is built from the same database the clinical registers read, and it states in its own banner that "zero patient names, National IDs, CCC numbers or individual disease profiles are ever exposed". `v6/test/public-portal-disclosure.mjs` holds that sentence to the behaviour: with nobody signed in, no patient name, patient code, household GPS coordinate or Kenyan mobile number survives once the published staff listing is excluded, and no control on the portal resolves to a clinical action. Injecting one patient name and code fails two checks.
+
+    Measuring it correctly took three attempts, and the mistakes are recorded in the suite because they are the kind that ship as green. The first count "found" fourteen leaked patient names; all fourteen were fifteen **staff** cards — "Daniel Naphtaly Ombija · Head of Media" contains the patient "Naphtaly Ombija" as a substring, because common Kenyan name pairs collide. Word-boundary matching did not help: a space is a boundary. The check was only settled by removing the staff listing and re-testing, and the suite now says so.
+
+    **Still open:** the care-cycle file and referral pack themselves — linked sources, attribution, consent, purpose, redaction, provenance and a legally reviewed scoped export — and whether anything is released publicly at all is the Foundation's decision, not the code's.
 12. **PDCA formats and individual period — partial in draft.** Review normal/extended formatting and transitions; implement the MCM-confirmed individual period without bypassing the existing clinical authorization chain.
 13. **Search and AI — partial.** Specify coverage, per-record permission checks, freshness, audit, evaluation and approved processing. Do not expose unshared records or make unverified medical claims.
 
@@ -203,6 +209,29 @@ global scheduler) and the UI says so and hides the buttons. Public-statistics
 suppression already implements primary *and* complementary suppression with a
 named release, and was exercised with small, zero, negative, fractional, string
 and single-cell inputs without finding a way to recover a hidden cell.
+
+## Record integrity — measured once, as a regression guard
+
+Nothing in a browser store enforces that a visit belongs to a patient that
+exists. `v6/test/record-integrity.mjs` measures the seeded dataset across nine
+links: 48,785 visits and 4,000 patients, plus concerns, transactions, requests,
+documents, conditions and form records. At this commit there are **zero** dangling
+references, zero blank required links, zero duplicate identifiers, and every
+patient sits in a ministry area and county that the catalogue defines.
+
+The suite also injects a dangling visit, a duplicate patient identifier and a
+patient in an unknown area, and asserts the same checks report them — because a
+green result that cannot go red is not evidence.
+
+It also answers the client half of the role-catalogue question: a forged `roles`
+row with `perms:['*']` and a global scope does not widen what the browser grants
+or returns. `role-catalogue-authority.mjs` already covers the server refusing the
+same forgery.
+
+**This proves the shape of the synthetic dataset, not that live data is intact.**
+Live integrity needs the approved private process (row 13). Deletion paths that
+could create orphans are the place this would break first, and are not exercised
+here.
 
 ## Completion evidence for each item
 
