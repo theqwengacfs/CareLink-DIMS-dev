@@ -465,13 +465,28 @@ const COSTX = {
     const budgets = (db.budgets||[]).filter(b=> (roleObj(user.roleId)||{scope:{}}).scope?.geo==='global' || (roleObj(user.roleId)||{}).scope?.crossCounty || !filter.countyId || b.countyId===filter.countyId || b.countyId===user.countyId);
     const budgetTotal = budgets.reduce((n,b)=>n+(Number(b.amount)||0),0);
 
+    /* A count of people is a different thing from a sum of money.
+       A procurement or stores account holds cost.ledger and no patient.list:
+       it may not open a single patient record, so "2,010 patients with a
+       recorded cost" tells it how many people the programme serves - a fact
+       about people it is not entitled to, and one that is recoverable by no
+       arithmetic from the expenditure beside it. The expenditure stays: a
+       procurement officer is entitled to know what the programme spends. Only
+       the count of people is withheld, and it says so rather than printing a
+       blank, because a blank reads as zero and every rate divided by it lies.
+       Accounts that can list patients already have the count, so withholding
+       it from them would be a screen contradicting its own data. */
+    const mayCountPatients = RBAC.has(user,'patient.list');
     return {
-      rows, total, patientCount:patientIds.size, lineCount:rows.length,
-      avgPerPatient: patientIds.size? total/patientIds.size : 0,
+      rows, total, mayCountPatients,
+      patientCount: mayCountPatients ? patientIds.size : null,
+      lineCount:rows.length,
+      avgPerPatient: (mayCountPatients && patientIds.size)? total/patientIds.size : 0,
       avgPerLine: rows.length? total/rows.length : 0,
-      costPerPatientDay: daysTotal? total/daysTotal : 0,
-      patientDays: daysTotal,
-      byCat, byArea, byCounty, byMonth, byDept, byBag, bySource, byDisease, byCategory, perPatient,
+      costPerPatientDay: (mayCountPatients && daysTotal)? total/daysTotal : 0,
+      patientDays: mayCountPatients ? daysTotal : null,
+      byCat: mayCountPatients ? byCat : byCat.map(c=>({...c, patients:null, avg:0})),
+      byArea, byCounty, byMonth, byDept, byBag, bySource, byDisease, byCategory, perPatient,
       canSeeDisease, lens:this.lensFor(user),
       budgetTotal, budgetVariance: budgetTotal? (budgetTotal-total) : 0,
       budgetUsedPct: budgetTotal? (total/budgetTotal*100) : 0,
@@ -513,10 +528,10 @@ const COSTX = {
       <h3>1. Summary</h3>
       <table class="rpt"><thead><tr><th>Measure</th><th class="num">Value</th><th>How it is computed</th></tr></thead><tbody>
         <tr><td>Total expenditure attributed to patients</td><td class="num">${money(s.total)}</td><td>Sum of every cost line in scope</td></tr>
-        <tr><td>Patients with a recorded cost</td><td class="num">${num(s.patientCount)}</td><td>Distinct patients in scope</td></tr>
-        <tr><td>Average cost per patient</td><td class="num">${money(Math.round(s.avgPerPatient))}</td><td>Total / patients - the master workbook's "Cost p.p.p."</td></tr>
-        <tr><td>Patient-days in programme</td><td class="num">${num(s.patientDays)}</td><td>Sum of counted days in programme (master column K)</td></tr>
-        <tr><td>Cost per patient-day</td><td class="num">${money(Math.round(s.costPerPatientDay*100)/100)}</td><td>Total / patient-days</td></tr>
+        <tr><td>Patients with a recorded cost</td><td class="num">${s.mayCountPatients? num(s.patientCount) : '<span class="muted">Withheld</span>'}</td><td>${s.mayCountPatients? 'Distinct patients in scope' : 'Your account may not open a patient record'}</td></tr>
+        <tr><td>Average cost per patient</td><td class="num">${s.mayCountPatients? money(Math.round(s.avgPerPatient)) : '<span class="muted">Withheld</span>'}</td><td>${s.mayCountPatients? 'Total / patients - the master workbook\'s "Cost p.p.p."' : 'Divides by the withheld count'}</td></tr>
+        <tr><td>Patient-days in programme</td><td class="num">${s.mayCountPatients? num(s.patientDays) : '<span class="muted">Withheld</span>'}</td><td>${s.mayCountPatients? 'Sum of counted days in programme (master column K)' : 'A count of people\'s days in care'}</td></tr>
+        <tr><td>Cost per patient-day</td><td class="num">${s.mayCountPatients? money(Math.round(s.costPerPatientDay*100)/100) : '<span class="muted">Withheld</span>'}</td><td>Total / patient-days</td></tr>
         <tr><td>Cost lines</td><td class="num">${num(s.lineCount)}</td><td>Transactions, support issues, visit forms, requests, TB dispensing</td></tr>
         <tr><td>Budget for the same reach</td><td class="num">${money(s.budgetTotal)}</td><td>Approved budget lines</td></tr>
         <tr><td>Variance</td><td class="num">${money(s.budgetVariance)}</td><td>Budget less attributed expenditure (${s.budgetUsedPct.toFixed(1)}% used)</td></tr>
@@ -525,9 +540,9 @@ const COSTX = {
       <h3>2. By cost category</h3>
       <table class="rpt"><thead><tr><th>Category</th><th class="num">Amount</th><th class="num">Share</th><th class="num">Patients</th><th class="num">Average per patient</th><th>Master workbook source</th></tr></thead>
       <tbody>${s.byCat.map(c=>`<tr><td>${esc(costCatName(c.key))}</td><td class="num">${money(Math.round(c.total))}</td>
-        <td class="num">${s.total? (100*c.total/s.total).toFixed(1)+'%':'-'}</td><td class="num">${num(c.patients)}</td>
-        <td class="num">${money(Math.round(c.avg))}</td><td class="xs">${esc((COST_CAT[c.key]||{}).master||'')}</td></tr>`).join('')}
-        <tr class="tot"><td>Total</td><td class="num">${money(Math.round(s.total))}</td><td class="num">100.0%</td><td class="num">${num(s.patientCount)}</td><td class="num">${money(Math.round(s.avgPerPatient))}</td><td></td></tr>
+        <td class="num">${s.total? (100*c.total/s.total).toFixed(1)+'%':'-'}</td><td class="num">${s.mayCountPatients? num(c.patients) : '<span class="muted">Withheld</span>'}</td>
+        <td class="num">${s.mayCountPatients? money(Math.round(c.avg)) : '<span class="muted">Withheld</span>'}</td><td class="xs">${esc((COST_CAT[c.key]||{}).master||'')}</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="num">${money(Math.round(s.total))}</td><td class="num">100.0%</td><td class="num">${s.mayCountPatients? num(s.patientCount) : '<span class="muted">Withheld</span>'}</td><td class="num">${s.mayCountPatients? money(Math.round(s.avgPerPatient)) : '<span class="muted">Withheld</span>'}</td><td></td></tr>
       </tbody></table>
 
       <h3>3. By ministry area</h3>
@@ -648,8 +663,8 @@ const COSTX = {
 
     const kpis = `<div class="grid g4" style="margin:16px 0">
         ${kpi('Total attributed cost', money(Math.round(s.total)), `${num(s.lineCount)} cost lines in scope`, 'ok', 'wallet')}
-        ${kpi('Average cost per patient', money(Math.round(s.avgPerPatient)), `${num(s.patientCount)} patients with a recorded cost`, 'info', 'users')}
-        ${kpi('Cost per patient-day', money(Math.round(s.costPerPatientDay*100)/100), `${num(s.patientDays)} patient-days in programme`, 'warn', 'clock')}
+        ${kpi('Average cost per patient', money(Math.round(s.avgPerPatient)), s.mayCountPatients? `${num(s.patientCount)} patients with a recorded cost` : `${num(s.lineCount)} cost lines, de-identified`, 'info', 'users')}
+        ${kpi('Cost per patient-day', s.mayCountPatients? money(Math.round(s.costPerPatientDay*100)/100) : 'Withheld', s.mayCountPatients? `${num(s.patientDays)} patient-days in programme` : 'Needs a count of patients', 'warn', 'clock')}
         ${kpi('Budget used', s.budgetTotal? s.budgetUsedPct.toFixed(1)+'%' : 'No budget', s.budgetTotal? money(Math.round(s.budgetVariance))+' remaining' : 'Budget lines not set', s.budgetUsedPct>100?'crit':'ok', 'layers')}
       </div>`;
 

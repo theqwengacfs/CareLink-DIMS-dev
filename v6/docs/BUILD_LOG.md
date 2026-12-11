@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.26 |
+| Application | CareLink DIMS v6.11.27 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-17 |
+| Build date | 2026-12-18 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,44 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.27 — a count of people is not a sum of money
+
+The rule from v6.11.26 was applied by name: a list of aggregates, each checked.
+That only ever covers surfaces somebody remembered to list. `v6135` does not need
+the list. It asks every registered surface for every distinct role and reads what
+comes back — is there a number next to the word "patients", and can this reader
+enumerate patients at all? — 252 renders across 36 roles. A screen added next
+month is covered the moment it renders.
+
+**It immediately found leak 17.** The cost console told a stores clerk, and a
+procurement officer, that **2,010 patients have a recorded cost**. Neither can
+open a single patient record. The expenditure beside that figure is legitimately
+theirs — a procurement officer is entitled to know what the programme spends —
+but the number of people behind it is a fact about people, and no arithmetic on
+the expenditure yields it.
+
+The distinction the earlier passes had missed is that these are two different
+kinds of number on one screen. So they are treated differently. Every money
+figure stays exactly as it was. The count of patients, the patient-days, the
+average per patient and the per-category patient columns are withheld from
+accounts without `patient.list`, stated as "Withheld" with the reason, and the
+cost-per-patient-day KPI says "Needs a count of patients" rather than printing a
+rate divided by a hidden denominator. Accounts that can list patients see all of
+it, unchanged — withholding from them would be a screen contradicting its own
+data.
+
+Verified: `procurement` and `clerk.stores.kisumu` get 5,572,226 and no count;
+`finance.kisumu` gets the same money with 2,010 patients; `director` gets all of
+it. Reverting the fix fails `v6135`, naming the account and the surface.
+
+The detector had to be taught to see first. Its initial pattern counted
+`de-001 patients active in the programme` as a figure and reported five leaks in
+the indicator catalogue that did not exist. A count is a standalone number; an
+identifier preceded by a letter, digit or hyphen is not. The suite now plants a
+count and asserts the pattern catches it, plants an indicator id and asserts it
+does not, and counts what it inspected — a detector that inspected nothing would
+otherwise report a clean bill of health forever.
 
 ## v6.11.26 — the rule behind A4, written as a test instead of argued screen by screen
 

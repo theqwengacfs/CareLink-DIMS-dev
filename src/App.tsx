@@ -3,7 +3,7 @@ import React from 'react';
 export default function App() {
   return (
     <iframe
-      src="/carelink-v6.html?v=6.11.26&release=20261217-reader-can-verify"
+      src="/carelink-v6.html?v=6.11.27&release=20261218-count-of-people"
       title="CareLink C-DIMS — LOMAMO Foundation Operating System"
       style={{
         border: 'none',
