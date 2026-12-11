@@ -72,7 +72,15 @@ two of them created two further leaks in the same arithmetic.
     than left to whichever order a loader happens to use. `bundle-boot`'s order
     guard caught the divergence at once.
 
-`v6/test/v6132-report-tables-withhold-small-counts.js` holds 76 checks. Reverting
+11. **Over-suppression, caught by an older suite.** The first version of the
+    workbook fix nulled a whole row when one cell was withheld: an area of one
+    patient lost its disease counts and its duration bands as well as its
+    patient count, and `v62` failed five arithmetic assertions because of it.
+    Each cell is now judged on its own terms. The day totals stay withheld with
+    the count they sum, because 290,510 days minus the visible 290,170 would
+    have handed back the hidden area's 340.
+
+`v6/test/v6132-report-tables-withhold-small-counts.js` holds 79 checks. Reverting
 the source fixes fails 21 of them on the seed register, including the exact
 string the old document printed (`Homa Bay County Office | 1 | 0`). The suite
 also pins the manifest order, so the dependency above cannot silently return.
