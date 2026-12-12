@@ -301,7 +301,8 @@ function chartGrouped(opts){
     }).join('');
     return `${g}<text class="axis-x" x="${(x0+groupW/2).toFixed(1)}" y="${H-(dense && i%2===1 ? 9 : 21)}" text-anchor="middle">${esc(String(l).slice(0,15))}</text>`;
   }).join('');
-  const rows = labels.map((l,i)=>{ const r={period:l}; series.forEach(s=>{ r[s.label]=opts.fmt?opts.fmt(s.values[i]):fmtNum(s.values[i]); }); return r; });
+  const rows = labels.map((l,i)=>{ const r={period:l}; series.forEach(s=>{ const v=Number(s.values[i])||0;
+    r[s.label]=(opts.bandSmall!==false && v>0 && v<5) ? 'Fewer than 5' : (opts.fmt?opts.fmt(s.values[i]):fmtNum(s.values[i])); }); return r; });
   const tbl = chartTable([{key:'period',label:opts.labelHead||'Category'},...series.map(s=>({key:s.label,label:s.label,cls:'num mono'}))], rows, {title:opts.title||'Comparison table'});
   if(isChartTableMode()) return tbl;
   return `<figure class="chart-fig" style="margin:0">

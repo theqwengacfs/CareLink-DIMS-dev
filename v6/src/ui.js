@@ -421,13 +421,67 @@ function pageHead(title, sub, actions=''){
 function emptyState(title, msg, icon='info', action=''){
   return `<div class="empty"><div class="ico">${ic(icon,24)}</div><h4>${esc(title)}</h4><p>${msg}</p>${action}</div>`;
 }
+/* ---------- A4: small counts are withheld, and the withholding is stated ----
+   The condition register has banded counts 1-4 since it was written, per row,
+   in one report. Every other count in the estate - printed documents, the
+   Monday page, home visits by caregiver - printed the bare figure. A count of
+   three people is not an aggregate; beside a village, a caregiver or a
+   condition it identifies them, and two counts published a release apart are
+   subtracted to recover a third that was withheld.
+
+   The rule lives here, in the one builder that draws a table on a screen and
+   on a printed document alike, because a rule applied by argument is a rule
+   applied where somebody remembered. It is opt-out only for money: a cost is
+   not a person. */
+const SMALL_COUNT_MIN = 5;
+const COUNT_UNIT = /\b(patients?|children|child|people|persons?|households?|caregivers?|families|family|orphans?|widows?|deceased|clients?|beneficiaries|members|individuals|adults|minors|girls|boys|women|men|mothers?|fathers?|visits?|cases?|records?|referrals?|requests?|sessions|beds|nets|bags|entries)\b/i;
+const NON_PERSON_UNIT = /\b(kes|ksh|usd|eur|%|percent|shillings?|budget|cost|spent|paid|committed|remaining|amount|value|score|rate|days?|weeks?|months?|years?|hours?)\b/i;
+const NUMERIC_COL = /^-?\d[\d,]*(\.\d+)?%?$/;
+function isPersonCount(row, col, headers){
+  if(!col) return false;
+  if(/^(period|year|month|day|days|week|no|no\.|number|#|date|code|id|ref)$/i.test(String(col.key||''))) return false;
+  const head = String(col.label||'') + ' ' + String(col.group||'');
+  if(NUMERIC_COL.test(head.trim())) return false;         /* header is only its period */
+  const unit = String(col.key||'') + ' ' + String(col.unit||'') + ' ' + head;
+  if(NON_PERSON_UNIT.test(unit) && !COUNT_UNIT.test(unit)) return false;
+  if(/count|total|opening|closing|active|caseload|not found|deceased|orphan|supported|reached|issued|seen/i.test(head) && !NON_PERSON_UNIT.test(head)) return true;
+  return headers ? headers.some(h => COUNT_UNIT.test(h) && !NON_PERSON_UNIT.test(h)) : false;
+}
+function smallCount(value, col, headers){
+  if(value === null || value === undefined || typeof value === 'boolean') return null;
+  const n = typeof value === 'number' ? value : (typeof value === 'string' && /^\s*\d[\d,]*\s*$/.test(value) ? Number(value.replace(/,/g,'')) : NaN);
+  if(!Number.isFinite(n) || n < 1 || n >= SMALL_COUNT_MIN) return null;
+  const colKey = String((col&&col.key)||'');
+  if(/^(period|year|month|week|no|number|date|code|id|ref|rank|order|index|pct|percent|age)$/i.test(colKey)) return null;
+  if(col && (col.money || col.raw)) return null;
+  if(col && col.label && NUMERIC_COL.test(String(col.label).trim()) && !col.unit) return null;
+  if(!isPersonCount(null, col, headers)) return null;
+  return { n, text: 'Fewer than ' + SMALL_COUNT_MIN };
+}
 function table(cols, rows, opts={}){
   if(!rows.length) return opts.empty || emptyState('No records', opts.emptyMsg||'Nothing matches the current filter.', 'file');
   const head = cols.map(c=>`<th class="${c.cls||''}" ${c.w?`style="width:${c.w}"`:''}>${c.label}</th>`).join('');
+  /* Differencing: when a total column sits beside two or more count columns,
+     the total is the number nobody published, and it is what two withheld cells
+     are subtracted from. One published count with the total is already public;
+     two counts plus the total is a third count. */
+  const countCols = cols.filter(c=>isPersonCount(null,c,cols.map(x=>String(x.label||''))));
+  const totalCols = cols.filter(c=>typeof c.total==='function');
+  const hideTotal = totalCols.length > 0 && countCols.length >= 2;
+  const headers = cols.map(c=>String(c.label||''));
   const body = rows.map((r,i)=>{
     /* data-label lets a narrow screen turn each row into a small card rather
        than a table that has to be dragged sideways. */
-    const tds = cols.map(c=>`<td class="${c.cls||''}" data-label="${esc(String(c.label||'').replace(/"/g,''))}">${typeof c.render==='function'? c.render(r,i): esc(r[c.key]??'')}</td>`).join('');
+    const tds = cols.map(c=>{
+      const lbl = esc(String(c.label||'').replace(/"/g,''));
+      if(hideTotal && typeof c.total==='function')
+        return `<td class="${c.cls||''}" data-label="${lbl}" title="Withheld: two or more counts are shown beside this total, which would let it be subtracted to recover one of them.">Withheld</td>`;
+      if(typeof c.render==='function')
+        return `<td class="${c.cls||''}" data-label="${lbl}">${c.render(r,i)}</td>`;
+      const small = smallCount(r[c.key], c, headers);
+      if(small) return `<td class="${c.cls||''}" data-label="${lbl}" title="Counts of one to four people are withheld as a band. The figure is between 1 and 4.">${small.text}</td>`;
+      return `<td class="${c.cls||''}" data-label="${lbl}">${esc(r[c.key]??'')}</td>`;
+    }).join('');
     return `<tr ${opts.rowAttr?opts.rowAttr(r):''}>${tds}</tr>`;
   }).join('');
   return `<div class="tbl-wrap"><table class="tbl ${opts.click?'click':''} ${opts.compact?'compact':''}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;

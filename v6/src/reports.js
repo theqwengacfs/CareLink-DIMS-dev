@@ -337,9 +337,15 @@ const REPORTS = {
     const maySeeFaith = RBAC.has(user,'patient.ministry.view');
     const recordedFaith = inProgramme.filter(p=>String(p.faithRecord||'').toLowerCase()==='reported').length;
     const faithNotRecorded = inProgramme.length - recordedFaith;
+    /* The band states its own reason where it is printed: a reader who sees
+       "Fewer than 5" with no explanation supplies their own, usually "none".
+       The explanation travels as text rather than markup because the cell
+       escapes what it is given - a span here would print as source. */
     const faithBand = !faithNotRecorded ? 'None'
       : faithNotRecorded < 5 ? 'Fewer than 5'
       : faithNotRecorded < 10 ? '5 to 9' : '10 or more';
+    const faithBandReason = faithNotRecorded > 0 && faithNotRecorded < 5
+      ? 'Counts of one to four people are withheld as a band, not a number. A withheld figure is not zero.' : '';
 
     /* ---- hospital activity in the period ---- */
     const hosp = (DB.db.requests||[]).filter(r=>idset.has(r.patientId) && (!countyId || r.countyId===countyId));
@@ -419,6 +425,7 @@ const REPORTS = {
       savedInChrist: maySeeFaith ? recordedFaith : null,
       faithNotRecorded: maySeeFaith ? faithNotRecorded : null,
       faithBand,
+      faithBandReason,
       faithRestricted: !maySeeFaith,
       notFoundAtHome, visitsSeen, visitsRecorded: visitsInPeriod.length,
       inpatient, outpatient, hospitalRequests: hospInPeriod.length,

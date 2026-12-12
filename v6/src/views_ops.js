@@ -552,8 +552,10 @@ function buildReportDocInner(type, params, user){
     }).join('');
 
     const pfCell = (c) => (!c ? 'Unavailable' : c.suppressed ? 'Fewer than 5' : num(c.value));
+    const pfReason = (c) => (c && c.suppressed)
+      ? ' title="Counts of one to four people are withheld as a band, not a number. A withheld cell is not zero and must not be added up as one."' : '';
     const areaRows = f.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
-      <td class="tnum">${pfCell(a.cells&&a.cells.active)}</td><td class="tnum">${pfCell(a.cells&&a.cells.newEnrol)}</td><td class="tnum">${pfCell(a.cells&&a.cells.discharged)}</td><td class="tnum">${pfCell(a.cells&&a.cells.followup)}</td><td class="tnum">${pfCell(a.cells&&a.cells.requests)}</td></tr>`).join('');
+      <td class="tnum"${pfReason(a.cells&&a.cells.active)}>${pfCell(a.cells&&a.cells.active)}</td><td class="tnum"${pfReason(a.cells&&a.cells.newEnrol)}>${pfCell(a.cells&&a.cells.newEnrol)}</td><td class="tnum"${pfReason(a.cells&&a.cells.discharged)}>${pfCell(a.cells&&a.cells.discharged)}</td><td class="tnum"${pfReason(a.cells&&a.cells.followup)}>${pfCell(a.cells&&a.cells.followup)}</td><td class="tnum"${pfReason(a.cells&&a.cells.requests)}>${pfCell(a.cells&&a.cells.requests)}</td></tr>`).join('');
     const pfSuppressNote = (f.byArea||[]).some(a=>(a.withheld||[]).length)
       ? '<p style="font-size:11px;color:#5F6B7A">Cells showing “Fewer than 5” are withheld under the small-number rule: a count that low in one ministry area would describe the people in it. A withheld cell is not zero, and the column must not be added up as though it were.</p>' : '';
 
@@ -630,6 +632,8 @@ function buildReportDocInner(type, params, user){
     /* A withheld cell prints a band with its reason. It is never a blank and
        never a zero: an area holding one patient used to print "1" beside
        neighbours holding hundreds. */
+    const wReason = (c) => (c && c.suppressed)
+      ? ' title="Counts of one to four people are withheld as a band, not a number. A withheld cell is not zero and must not be added up as one."' : '';
     const wcell = (c) => (!c ? 'Unavailable' : c.suppressed ? 'Fewer than 5'
       : `<b>${num(c.value)}</b>`);
     /* The two categories partition the programme figure, so publishing one and
@@ -639,8 +643,8 @@ function buildReportDocInner(type, params, user){
     const kindTotal = (k) => (kindWithheld ? 'Withheld'
       : `<b>${num(k.total)}</b>`);
     const areaRows = w.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
-      <td class="tnum">${wcell(a.cells&&a.cells.patients)}</td><td class="tnum">${wcell(a.cells&&a.cells.inProgramme)}</td><td class="tnum">${wcell(a.cells&&a.cells.discharged)}</td>
-      <td class="tnum">${wcell(a.cells&&a.cells.visits)}</td><td class="tnum">${wcell(a.cells&&a.cells.weights)}</td><td class="tnum">${wcell(a.cells&&a.cells.notFound)}</td></tr>`).join('');
+      <td class="tnum"${wReason(a.cells&&a.cells.patients)}>${wcell(a.cells&&a.cells.patients)}</td><td class="tnum"${wReason(a.cells&&a.cells.inProgramme)}>${wcell(a.cells&&a.cells.inProgramme)}</td><td class="tnum"${wReason(a.cells&&a.cells.discharged)}>${wcell(a.cells&&a.cells.discharged)}</td>
+      <td class="tnum"${wReason(a.cells&&a.cells.visits)}>${wcell(a.cells&&a.cells.visits)}</td><td class="tnum"${wReason(a.cells&&a.cells.weights)}>${wcell(a.cells&&a.cells.weights)}</td><td class="tnum"${wReason(a.cells&&a.cells.notFound)}>${wcell(a.cells&&a.cells.notFound)}</td></tr>`).join('');
     const areaSuppressNote = w.programmeWithheldByAreas
       ? '<p style="font-size:11px;color:#5F6B7A">The programme figure is withheld along with the ministry-area cells below: the area rows add up to it, so the published total minus the visible rows would recover an area count of fewer than five people. It is not zero.</p>'
       : w.inProgrammeWithheld
@@ -695,7 +699,7 @@ function buildReportDocInner(type, params, user){
       <h4>5. Recorded decisions</h4>
       <table><tbody>
         <tr><td>Households with a recorded decision</td><td class="tnum" style="text-align:right"><b>${w.savedInChrist===null?'Restricted':num(w.savedInChrist)}</b></td></tr>
-        <tr><td>Households with no recorded decision</td><td class="tnum" style="text-align:right">${w.faithRestricted?esc(w.faithBand||'Not published'):num(w.faithNotRecorded)}</td></tr>
+        <tr><td>Households with no recorded decision</td><td class="tnum" style="text-align:right"${w.faithBandReason?` title="${esc(w.faithBandReason)}"`:''}>${w.faithRestricted?esc(w.faithBand||'Not published'):num(w.faithNotRecorded)}</td></tr>
       </tbody></table>
       <p style="font-size:11px;color:#5F6B7A">${w.faithRestricted
         ? 'The recorded-decision count is restricted to the ministry and leadership roles. This report therefore publishes neither side of the split: it prints the number of households in the programme and a band for the blank field, but never the exact blank count, because that count subtracted from the programme figure is the restricted figure. The blank records remain visible to an authorised reader in the console; they are not published here.'
@@ -821,13 +825,17 @@ function buildReportDocInner(type, params, user){
       if(cell.suppressed) return 'Fewer than 5';
       return format ? format(cell.value) : String(cell.value);
     };
+    /* The reason travels on the cell, not inside it: the value is escaped, so a
+       span written into the value would print as source. */
+    const cellReason = (cell) => (cell && cell.suppressed)
+      ? ' title="Counts of one to four people are withheld as a band, not a number. A withheld cell is not zero and must not be added up as one."' : '';
     const suppressNote = ex.counties.some(c=>(c.withheld||[]).length)
       ? `<p style="font-size:11px;margin:6px 0 0">Cells showing “Fewer than 5” are withheld: a count below five people in a county office would describe individuals. Withheld figures are not zero and must not be added up as if they were.</p>`
       : '';
     const rows = ex.counties.map(c=>`<tr><td>${esc(c.county.name)}</td>
-      <td class="tnum">${esc(cellText(c.cells&&c.cells.active))}</td>
-      <td class="tnum">${esc(cellText(c.cells&&c.cells.discharged))}</td>
-      <td class="tnum">${esc(cellText(c.cells&&c.cells.requests))}</td>
+      <td class="tnum"${cellReason(c.cells&&c.cells.active)}>${esc(cellText(c.cells&&c.cells.active))}</td>
+      <td class="tnum"${cellReason(c.cells&&c.cells.discharged)}>${esc(cellText(c.cells&&c.cells.discharged))}</td>
+      <td class="tnum"${cellReason(c.cells&&c.cells.requests)}>${esc(cellText(c.cells&&c.cells.requests))}</td>
       <td class="tnum">${RBAC.has(user,'finance.view')?money(c.spend):'restricted'}</td><td class="tnum">${money(c.budget)}</td></tr>`).join('');
     const body=`
       <h4>County performance</h4>
@@ -1018,7 +1026,7 @@ function buildReportDocInner(type, params, user){
       <table><thead><tr><th>Condition</th><th>Classification</th><th>Sensitivity</th><th style="text-align:right">Patients</th></tr></thead><tbody>
         ${agg.rows.map(r=>`<tr><td>${esc(r.label)}</td><td>${esc((COND.def(r.key)||{}).cls||'-')}</td>
           <td>${r.sensitive?'Sensitive':'Standard'}</td>
-          <td class="tnum">${r.n===null?esc(r.band):r.n}</td></tr>`).join('')||'<tr><td colspan="4">No conditions recorded</td></tr>'}
+          <td class="tnum"${r.n===null?' title="Counts of one to four people are withheld as a band, not a number. A withheld figure is not zero."':''}>${r.n===null?esc(r.band):r.n}</td></tr>`).join('')||'<tr><td colspan="4">No conditions recorded</td></tr>'}
       </tbody></table>
       <h4>2. Suppression statement</h4>
       <p style="font-size:12px">${agg.note||'No category fell below the reporting threshold of five patients.'}
@@ -1034,8 +1042,83 @@ function buildReportDocInner(type, params, user){
    omitted by one builder: a document whose sources hold nothing says so in one
    place, on the page, instead of leaving a reader to infer a measured zero from
    a column of noughts. */
+/* ---------- A4 on printed documents -----------------------------------------
+   The report documents are hand-written tables, and the small-number rule was
+   applied by argument: patient_figures bands its ministry-area cells at
+   "Fewer than 5" and then prints the same three people three paragraphs lower
+   under "Opening active caseload", "Partial calculation" and "System active
+   count". Gating one of two blocks that draw the same records is worse than
+   gating neither, because the page looks audited.
+
+   The rule is now applied to the finished document, to every table on it, on
+   the way out. A cell is banded when its row and column heads describe people
+   and its text is a bare 1-4; money, percentages, durations and bare year or
+   month columns are left alone, because a cost is not a person. Each banded
+   cell states what was withheld and why, in place.
+   ---------------------------------------------------------------------------- */
+const DOC_PERSON = /\b(patients?|children|child|people|persons?|households?|caregivers?|families|orphans?|widows?|deceased|clients?|beneficiaries|members|adults|minors|girls|boys|women|men|mothers?|fathers?|visits?|support records|requests?|referrals?|inpatients?|outpatients?|caseload|enrolled|discharged|follow.?up|assessed|found at home|calculation|transfers?|indicators?|milestones?|awaiting|outstanding|submitted|approved|completed|rejected|screened|counselled|tested|village-based|slum-based|ministry area)\b/i;
+const DOC_NOT_PERSON = /\b(kes|ksh|usd|eur|percent|%|shillings?|budget|cost|spent|paid|committed|remaining|amount|value|score|rate|days?|weeks?|months?|years?|hours?|variance|column|cell)\b/i;
+const DOC_BARE = /^(\d{1,3})$/;
+const DOC_FINANCIAL_ROW = /\b(transactions?|receipts?|payments?|fares?|amounts?|budgets?|costs?|spent|paid|invoices?|vouchers?|reconciled|reconciliation (?:total|amount)|balances?|minutes|hours|days?|weeks?|months?|years?|average|rate)\b/i;
+function bandSmallCountsInDoc(html){
+  if(typeof html !== 'string' || html.indexOf('<table') < 0) return html;
+  const tables = html.split(/(<table[\s\S]*?<\/table>)/g);
+  return tables.map(chunk => {
+    if(chunk.indexOf('<table') !== 0) return chunk;
+    const rows = chunk.split(/(<tr[\s\S]*?<\/tr>)/g);
+    let tableHeads = [];
+    const out = rows.map(rowHtml => {
+      if(rowHtml.indexOf('<tr') !== 0) return rowHtml;
+      const cells = rowHtml.split(/(<t[hd][\s\S]*?<\/t[hd]>)/g);
+      const texts = [];
+      for(let i=0;i<cells.length;i++){
+        if(cells[i].indexOf('<t')===0){
+          const inner = cells[i].replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
+          texts.push(inner);
+        }
+      }
+      if(/<th[\s>]/.test(rowHtml)) { tableHeads = texts; return rowHtml; }   /* header row */
+      let col = -1;
+      return cells.map(c => {
+        if(c.indexOf('<t')!==0) return c;
+        col += 1;
+        const inner = c.replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
+        const m = DOC_BARE.exec(inner);
+        if(!m) return c;
+        const n = Number(m[1]);
+        if(n < 1 || n >= 5) return c;
+        /* The row's identifying text is not always its first cell: caseload and
+           movement tables put an empty cell first and the label in the second
+           cell. Read every text cell in the row except the ones that are
+           themselves bare numbers, so the label is found wherever it sits. */
+        /* A duration is a unit, not a subject: "60 days · 2" is two people at
+           the sixty-day milestone, so the "days" must not be read as the row
+           being about time. Durations and percentages are removed before the
+           row is described, not after. */
+        const stripUnits = t => t.replace(/\b\d+\s*(days?|weeks?|months?|years?)\b/gi,' ')
+                                 .replace(/\b\d+(\.\d+)?\s*%/g,' ')
+                                 .replace(/\b\d+(st|nd|rd|th)\b/gi,' ')
+                                 .replace(/\s+/g,' ').trim();
+        const rowText = texts.filter(t => t && !DOC_BARE.test(t)).map(stripUnits).filter(Boolean).join(' ')
+          || stripUnits(texts[0]||'');
+        const colHead = tableHeads[col] || '';
+        const context = rowText + ' ' + colHead;
+        /* A row that is explicitly about money, a document or a duration is
+           never a person count, whatever the column above it is headed. "Requests
+           awaiting reconciliation" and "Transactions posted" share a column, and
+           only one of them counts people. */
+        if(DOC_FINANCIAL_ROW.test(rowText)) return c;
+        if(!DOC_PERSON.test(context)) return c;
+        if(DOC_NOT_PERSON.test(rowText) && !DOC_PERSON.test(rowText)) return c;
+        return c.replace(/>[\s\S]*</, '><span title="Counts of one to four people are withheld as a band, not a number: beside a village, a caregiver or a condition, a figure that low describes the people in it.">Fewer than 5</span><');
+      }).join('');
+    }).join('');
+    return out;
+  }).join('');
+}
+
 function buildReportDoc(type, params, user){
-  const html = buildReportDocInner(type, params, user);
+  const html = bandSmallCountsInDoc(buildReportDocInner(type, params, user));
   if(!/class="report-doc"/.test(html)) return html;
   let countyId = 'all';
   try{ countyId = reportCountyForUser(user, params && params.countyId); }catch(_e){}

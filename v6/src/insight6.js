@@ -456,6 +456,15 @@ const PLAN6 = {
       return { ok:false, error:'Your role does not schedule field visits.' };
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
     if(!p) return { ok:false, error:'That patient is not in the register.' };
+    /* The capability gate above asks whether the account may schedule visits;
+       it never asked which patients. Any id in the register was accepted, and
+       the caller is told the patient's code in the confirmation - so an account
+       could enumerate the whole register a code at a time, and put a patient
+       from another ministry area on its own plan. Leak 38. */
+    if(!donorMayNamePatient(user, p)){
+      AUDIT.deny(user, 'visitplan.add', { patientId:p.id }, 'patient outside scope');
+      return { ok:false, error:'That patient is outside the area you are responsible for.' };
+    }
     if(!['active','extension','discharge_recommended'].includes(p.status))
       return { ok:false, error:`${p.code} is ${String(p.status).replace(/_/g,' ')}; the planner only proposes patients under active care.` };
     const at = String(date || todayISO()).slice(0,10);

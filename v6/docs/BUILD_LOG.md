@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.43 |
+| Application | CareLink DIMS v6.11.44 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-03 |
+| Build date | 2027-01-04 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,84 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.44 — a rule applied by argument is a rule applied where somebody remembered
+
+Audit item **A4: small-count and differencing disclosure**, in its own words.
+
+The rule existed in this codebase before this release. It lived in one report,
+per row, applied by hand — and beside it, on the same pages, the same counts were
+printed in full:
+
+| Document | Printed | Already banded nearby |
+|---|---|---|
+| `patient_figures` | *Opening active caseload (start of period) = 3*, *Partial calculation = 3*, *System active count = 3* | its own ministry-area cells: *Fewer than 5* |
+| `weekly_indicators` | *Village-based 4*, *Slum-based 3* | the same areas one line above |
+| `home_visits` | *Caregiver, Nyalenda 4 · Ahero 3 · Ombeyi 2 · Manyatta 1* | — |
+| `hospital_ops` | *Service completed 1 · Returned 1 · Open 2* | — |
+
+With three patients in scope, a bare count of one to four people appeared in
+**six of the eleven printable documents**.
+
+### Where the rule lives now
+
+Two shared places, so it is applied where nobody remembered:
+
+1. **`table()` in `ui.js`** — the builder every screen and document table uses:
+   person-count cells band, and a total column is withheld when two or more
+   count columns sit beside it (differencing).
+2. **`bandSmallCountsInDoc()` in `views_ops.js`** — one pass over the finished
+   report document, because the documents are hand-written `<table>`s.
+
+A withheld figure is **a band that says what it is** — *Fewer than 5*, with the
+reason on the cell or in the band — never a blank. A reader shown a blank
+supplies their own explanation, and it is usually zero.
+
+**Money is exempt by construction**, and that is asserted rather than assumed:
+a 3 KES probe line still prints in `expenditure`. Banding a cost would be the
+over-suppression defect these suites are equally required to catch.
+
+### Three probe defects, recorded
+
+All the same mistake in different clothes:
+
+1. Scanning the document for the digit `3` found chart geometry, axis ticks and
+   a five-digit hash. A count is a **cell whose row and column heads describe
+   people**.
+2. Reading the row's context from its **first cell**. Caseload and movement
+   tables put an empty cell first and the label in the second, so `" | | 60 days
+   | | 2 |"` read as a duration.
+3. A detector whose vocabulary arrived in the sandbox **escaped twice**, so
+   `\b` became a literal backslash-b. It matched nothing, could not fire, and
+   certified the fix it was written to test. The scan now runs in the parent
+   process on plain strings and **prints its own positive control** before it is
+   trusted.
+
+### Leak 38 — the list was scoped, the action behind it was not
+
+`PLAN6.add` checked whether the account may schedule visits and never asked which
+patient. Any id in the register was accepted and confirmed with the patient's
+code, so an account could enumerate the register one code at a time and could put
+a patient from another ministry area on its own plan. The suggestion list was
+correctly scoped; the action behind it was not.
+
+```
+coord.nyalenda  plan-add p003 (Ahero)  ->  "LOM-AHE-1003 is on your plan"
+                after v6.11.44         ->  "That patient is outside the area you are responsible for."
+```
+
+### Fault injection
+
+Switching the document rule off fails **6 checks in a captured child process**,
+reported as a count so that a passing run never prints the word FAIL anywhere.
+
+### Totals
+
+`v6139` **42 checks** (new) · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot`
+64 · `views` all render · `lint` 21/21.
+
+A4 running total: **38 disclosures closed, 1 claim withdrawn** after its own
+fault injection passed.
 
 ## v6.11.43 — an account is not a role
 
