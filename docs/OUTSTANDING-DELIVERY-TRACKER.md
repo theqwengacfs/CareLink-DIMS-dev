@@ -111,7 +111,9 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
 
     **The assistant was the one unrecorded read.** Asking the assistant about a patient returns that patient's clinical detail — diagnosis, weight, adherence — and wrote no audit entry at all, while opening the same record from the register did. So clinical detail could be put in front of a person with no trace of the ask. The named-patient answer now appends a `patient.view` naming the person, the record and the route (`meta.via='assistant'`, so an inquiry can tell it from a register open). A question that names nobody records no read, which the suite also pins.
 
-    **Still open:** freshness guarantees, retrieval evaluation, approved processing and model governance, and the coverage question for anything indexed outside the register. Scope and read-audit are now measured, not asserted.
+    **The age of the records is now stated with the answer.** Every reply already carried an `at` field, and `at` is `todayISO()` — the moment the question was asked. It says nothing about the data. A caseload figure computed from a snapshot saved thirty days ago, or from a browser that had lost the host entirely, came back identical to one computed from the live database: same shape, same wording, same confidence, on numbers people act on. `v6/test/assistant-freshness.mjs` now drives the sync layer through the states it can report and checks what the answer says in each: `connected` with a save today; `connected` with a save thirty days ago, which must state the age and warn that anything recorded since is absent; one day, which must not read "1 days"; `device`, where no central server has ever answered, which must say the records are on this device only and may be missing updates made elsewhere; and a save date in the future, which must be called a clock disagreement rather than printed as a negative age. The age is also exposed as a structured `dataFresh` field so a renderer or log can read it without parsing prose. Removing the suffix fails ten of nineteen checks.
+
+    **Still open:** retrieval evaluation, approved processing and model governance, and the coverage question for anything indexed outside the register. Scope, read-audit and the age of the records are now measured, not asserted.
 14. **Device layouts — partial.** Shared chart/cost-card layout improvements and sampled synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md); other draft workspace layout changes are not included. Complete role-by-role PC, tablet, phone, zoom, keyboard and assistive-technology acceptance; sampled browser coverage is not universal device acceptance.
 15. **PWA and sync — open.** Select managed-device proof and trusted 24-hour expiry; implement an encrypted scoped vault, safe command policy, isolated durable queues, idempotent receipts, atomic acknowledgements, conflict recovery, integrity-protected audit, revocation and real-device tests. Draft PR #75 has partial fail-closed handling, not complete sync recovery. See [offline security requirements](OFFLINE_SECURITY_REQUIREMENTS.md).
 16. **Pane behavior — partial in draft.** Verify touch, keyboard and browser behavior, preferences and navigation on supported devices.
@@ -209,6 +211,31 @@ global scheduler) and the UI says so and hides the buttons. Public-statistics
 suppression already implements primary *and* complementary suppression with a
 named release, and was exercised with small, zero, negative, fractional, string
 and single-cell inputs without finding a way to recover a hidden cell.
+
+## Caseload definition — one number, or no number
+
+The assistant answered "how many patients do we have" with a figure that contradicted itself two sentences later:
+
+```
+Your authorised caseload is **3363 active** patients (4000 records visible in total; ...)
+Rolling caseload check: opening 1678 + new 0 minus discharged 0 = **1678** (system active count 1678).
+```
+
+Both numbers came from the same database and the same signed-in person. The reply then offered the reader an explanation — "Difference indicates a status change or date outside the period" — which told her that her own records were inconsistent. The fault was three separate definitions of "in care" living in three files, and none of them was wrong on its own terms:
+
+1. **Which counties the report may count.** `patientFigures` resolved scope from the role alone. The lead MCM holds a deliberate two-county clinical reach (`leadMcmClinicalCounty`), honoured by `repo.scope` and by `RBAC.patientVisible` but not by the report. She read a 4,000-patient register and was told her caseload was 1,678. **1,685 patients** were missing from a report built to count them.
+2. **Whether an un-enrolled record is a beneficiary.** The demonstration register stamps an `enrolledAt` onto every record it creates, including the assessment pipeline, so a cycle start taken from that field alone pulled **18 patients still being assessed** into the active caseload. This was not one account's problem: with only this fault reintroduced, **53 accounts across 32 roles** disagree between the register and the report.
+3. **Whether `discharge_recommended` is still care.** It is: the state machine's only route in is from `active`/`extension`, and it can be declined back to `active`. `bmi_clinical6` and `insight6` already counted it; the register count did not. **16 patients** sat on the wrong side of that.
+
+`CARE_STATUS` in `core.js` now defines `inCare` and `pipeline` once, and the register count, the Patient Figures report, the BMI register, the insight counts and the assistant's per-county line all read it. All four now agree at **3,379**, and the executive snapshot's counties sum to it (1,669 + 1,710).
+
+`v6/test/caseload-definition.mjs` (21 checks) pins the agreement rather than any particular total, so it keeps holding as the register changes: it compares register, report and per-county line for every scoped account, asserts the assistant's top and bottom figures match and that it no longer prints the inconsistency sentence, and moves one established patient back into assessment to confirm both counts drop by exactly one. Each of the three faults, reintroduced alone, fails it.
+
+## TB refill status — the cover has to run out before it is called run out
+
+`TBCARE.nextDue` decided a refill's status from the refill window alone. A ten-day course given nine days ago still had a dose left — `daysToExhaust` was `0` — but the row read **`overdue`**, with copy saying "The cover ran out on *<a date still to come>*". `daysToExhaust` is not rendered anywhere, so the status word was the only signal a person had. Keeping an accurate stock count meant a patient reading as needing tablets they still held, and the patient who had genuinely run out read identically. On a course that must not be interrupted that is the worse way round: the board becomes noise and the row that matters stops standing out.
+
+The status is now anchored on the cover, not the window — `overdue` and `missed` both claim the patient has no tablets left, so they may not be used while any remain — and the window only decides the wording. `v6/test/tb-refill-status.mjs` (18 checks) pins eight boundary days from freshness to past the grace period, cross-checks every `overdue`/`missed` row against its own `daysToExhaust`, refuses any panel that dates a run-out in the future, and requires an open window with cover remaining to be described in terms of the cover it still has. Reverting the ternary fails two checks.
 
 ## Record integrity — measured once, as a regression guard
 
