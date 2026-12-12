@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.52 |
+| Application | CareLink DIMS v6.11.53 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-12 |
+| Build date | 2027-01-13 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,50 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.53 — eleven documents, not two
+
+The last open item of A4 was **cross-release differencing**, and it was open for
+the reason this audit keeps rediscovering: it had been asserted for **two report
+families out of eleven** — the condition register and the donor report — and those
+two were asserted because they were the two somebody had thought about.
+
+The attack needs no bug. Print the same document for the whole register, then for
+a single ministry area:
+
+```
+wide release   area counts withheld, programme total withheld   (correct)
+narrow release the same, for one area                          (correct)
+the pair       narrow − wide = the withheld cell               (disclosed)
+```
+
+`v6139` now **enumerates the report catalogue** instead of naming two types:
+
+| Check | What it asks |
+|---|---|
+| catalogue is enumerable | ≥ 9 report types found, so this is not a sample |
+| issued in both scopes | every type renders wide **and** narrow |
+| no silent narrow release | a type that banded in the wide release must not publish in the narrow one without a word |
+| pair arithmetic | no narrow release publishes counts beside a wide release with no suppression at all |
+
+### Fault injection — both directions
+
+```
+note suppressed      FAIL  the expenditure band carries its reason where it is printed
+                     FAIL  the quality band carries its reason where it is printed
+                     FAIL  the donor band carries its reason where it is printed
+band removed         FAIL  eleven document checks, each naming the figures that escaped
+                     (e.g. "1 in \"Visits recorded\" | 4 in \"Village-based Withheld\"")
+band + note present  ok    89 checks passed
+```
+
+### What this does not do
+
+It catches the pair **the software generates**. It cannot stop a reader holding two
+documents the software never compared. That limitation is stated in the test, in
+`docs/audit/A4-SMALL-COUNT-DISCLOSURE.md`, and — since v6.11.52 — in every
+document that withholds anything. That is disclosure of the risk, not a defence
+against it.
 
 ## v6.11.52 — the document tells you what the band cannot do
 

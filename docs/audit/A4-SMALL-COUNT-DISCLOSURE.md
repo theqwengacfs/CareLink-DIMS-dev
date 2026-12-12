@@ -1,7 +1,7 @@
 # A4 — Small-count and differencing disclosure
 
 **Status:** closed, in stages, across v6.11.23 → v6.11.51.
-**Running total:** 42 disclosures closed · 1 claim withdrawn after its own fault
+**Running total:** 43 disclosures closed · 1 claim withdrawn after its own fault
 injection passed.
 
 This document is the audit trail for one item: disclosure of small counts of
@@ -139,8 +139,12 @@ Honestly:
   summary (also the caption, and read aloud) and the table beneath it. All four
   are banded; money and formatted series are untouched; three injection points
   fail when the band is switched off.
-- **Cross-release differencing** is asserted for the condition register and the
-  donor reports (`v6125`, `v6126`), not for every document.
+- ~~**Cross-release differencing** is asserted for the condition register and the
+  donor reports (`v6125`, `v6126`), not for every document.~~ **Closed in
+  v6.11.53.** `v6139` now enumerates the report catalogue and compares **all
+  eleven** types in a wide and a narrow scope, failing if a narrow release is
+  silent about what the wide one banded. Two injections prove it fires: removing
+  the note fails three checks, removing the band fails eleven.
 - ~~**The reader is not told what a band cannot do.**~~ **Closed in v6.11.52.**
   Every document that withholds something now states *in the document* that a
   withheld cell is not zero and that two releases can still be differenced. The

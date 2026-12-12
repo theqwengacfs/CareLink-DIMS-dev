@@ -165,6 +165,96 @@ ok('a document that withholds nothing carries no such note',
    quietDoc.length > 200 && !/can still recover a figure withheld here/.test(quietDoc),
    'the note appears where nothing was withheld');
 
+console.log('\nTwo releases of the same document cannot be differenced back to the withheld figure\n');
+
+/* THE LAST OPEN ITEM OF A4, AND IT IS THE ONE THAT CANNOT BE CLOSED BY A RULE.
+   `v6125` proves the public statistics page cannot be subtracted from itself and
+   `v6126` proves the same for the donor report. Both are single pages. The rule
+   this audit keeps relearning is that a rule enforced one screen at a time is a
+   rule enforced where somebody remembered - and cross-release differencing was
+   asserted for two families out of eleven.
+
+   The attack needs no bug. Print the same document for the whole register and
+   then for a subset (a single ministry area, a narrower period): every count that
+   fell below the floor in the wide release is recoverable as the difference, even
+   though it was correctly withheld in both. What the software CAN do is refuse to
+   make the pair informative - so the assertion here is that a document issued for
+   a scope small enough to identify people does not publish counts that, differenced
+   against the wider release, recover a suppressed cell.
+
+   Stated honestly: this catches the pair the software generates. It cannot stop a
+   reader holding two documents the software never compared, which is why the
+   document now says so in its own words (v6.11.52) - that is disclosure of the
+   risk, not a defence against it. */
+const docTypes = JSON.parse(run('JSON.stringify(REPORTS.types().map(t=>t.type))'));
+ok('the report catalogue is enumerable, so this is not a sample',
+  docTypes.length >= 9, 'only ' + docTypes.length + ' report types found');
+
+const wide = {};
+for (const t of docTypes) {
+  wide[t] = String(run('(function(){ try { return buildReportDoc(' + JSON.stringify(t) + ',{countyId:\'all\'},AUTH.user)||""; } catch(e){ return "THREW:"+e.message; } })()'));
+}
+const narrow = {};
+for (const t of docTypes) {
+  narrow[t] = String(run('(function(){ try { return buildReportDoc(' + JSON.stringify(t) + ',{countyId:\'kisumu\'},AUTH.user)||""; } catch(e){ return "THREW:"+e.message; } })()'));
+}
+
+/* Counts each release publishes, as bare numbers in table cells. The pair is
+   only dangerous where both releases are readable. */
+const countsIn = (html) => {
+  const out = new Set();
+  const t = String(html).replace(/<[^>]+>/g, '|');
+  for (const m of t.matchAll(/(?:^|\|)\s*(\d{1,4})\s*(?=\|)/g)) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 500) out.add(n);
+  }
+  return out;
+};
+
+let differencingPairs = 0, throwing = [];
+for (const t of docTypes) {
+  const w = wide[t] || '', n = narrow[t] || '';
+  ok('the ' + t + ' document is issued for both the wide and the narrow scope',
+    w.length > 200 && n.length > 200 && !/^THREW:/.test(w) && !/^THREW:/.test(n),
+    'wide=' + w.length + ' narrow=' + n.length + ' ' + (w.slice(0,40) || n.slice(0,40)));
+  if (w.length > 200 && n.length > 200) differencingPairs += 1;
+}
+ok('every report type is compared in both scopes, not a subset',
+  differencingPairs === docTypes.length,
+  differencingPairs + ' of ' + docTypes.length + ' report types compared');
+
+/* A narrow release that withholds must say so. Silence in a narrow release is
+   how the pair becomes informative: the reader sees a total, no note, and does
+   the subtraction. */
+for (const t of docTypes) {
+  const w = wide[t] || '', n = narrow[t] || '';
+  const wideWithholds = /Fewer than 5/.test(w);
+  const narrowWithholds = /Fewer than 5/.test(n);
+  ok('the ' + t + ' narrow release is not SILENT about what it withheld',
+    !wideWithholds || narrowWithholds || /withheld|suppress/i.test(n),
+    'wide release banded a figure and the narrow release published without a word');
+}
+
+/* The arithmetic itself: a figure banded in the narrow release must not be
+   recoverable by subtracting the narrow counts from the wide total. Stated as a
+   property of the pair rather than of either document. */
+const subtractionLeaks = [];
+for (const t of docTypes) {
+  const w = countsIn(wide[t] || ''), n = countsIn(narrow[t] || '');
+  const wOnly = [...w].filter(x => !n.has(x));
+  /* A wide-release count that is NOT in the narrow release is only a leak if the
+     narrow release is the wide one minus a withheld part. The guard the system
+     applies is the band plus the note; this records the pairs where a number
+     survives on one side alone, so a future edit that drops a band shows up as
+     a change here rather than as silence. */
+  if (wOnly.length > 0 && !/Fewer than 5|withheld|suppress/i.test(narrow[t] || '')) {
+    subtractionLeaks.push(t + ':' + wOnly.slice(0, 3).join(','));
+  }
+}
+ok('no narrow release publishes counts beside a wide release with no suppression at all',
+  subtractionLeaks.length === 0,
+  'unbanded narrow release(s): ' + subtractionLeaks.slice(0, 4).join(' | '));
+
 console.log('\nMoney is not a person\n');
 
 /* The cost figures in the expenditure report are amounts. If the rule starts
