@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.53 |
+| Application | CareLink DIMS v6.11.54 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-13 |
+| Build date | 2027-01-14 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,58 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.54 — a closing condition nobody checked
+
+Issue **#173** names its own closing condition: *"Verification that the hosted
+`api/index.js` never grows a `/api/files` route until storage authorization,
+scanning and access audit exist."*
+
+Nothing verified it. A closing condition nobody checks is a hope.
+
+### Writing the check corrected three of my own errors
+
+| I assumed | What the run showed |
+|---|---|
+| the hosted API has no document route | it **has** one — and it **fails closed** with `503 document_storage_unavailable` and a sentence saying why |
+| a match for `server.py` meant the handler reaches the legacy server | it matched a **comment describing** that legacy server, not a reach |
+| my single-document regex worked | it matched nothing, so it **could not have failed** — a regex that cannot fire |
+
+The first was the important one. The claim that matters was never *"no route"*, it
+was ***"no route can serve a document"*** — which is true, stronger, and not what
+I set out to assert.
+
+### What the suite does now
+
+It **drives the real exported handler** with real requests rather than reading it:
+
+| Request | Expected |
+|---|---|
+| `GET /api/files` | 503, `document_storage_unavailable`, no `patient` column, no listing |
+| `GET /api/files/<id>` | same gate, no `sha`/`mime`/`bytes` metadata |
+| `POST /api/files` | 503, does not claim success |
+| `GET /api/state` | **not** the document refusal — positive control, so the 503s prove something about documents rather than about everything |
+
+Plus: the guard precedes the data routes (a guard after an answering handler never
+runs); it returns rather than falling through; it covers `files`, `files/<id>` and
+nested paths; and the legacy server still exists, so #173 is still **tracked, not
+silently deleted**.
+
+### Fault injection
+
+```
+guard disabled   FAIL  the hosted handler routes document requests to a guard
+                 ... 9 failures total, including the driven requests
+guard restored   ok   24 checks passed
+```
+
+### What is still open in #173
+
+The **legacy** `/api/files` in `v6/server.py` still has no document-level
+authorization. It is not the deployed API, and closing it needs storage
+authorization, malware scanning and an access audit — item 3 in
+`PENDING-AND-OPEN-ITEMS.md`, blocked on a supplier decision. This release proves
+the exposure **cannot reach production**; it does not fix the exposure.
 
 ## v6.11.53 — eleven documents, not two
 
