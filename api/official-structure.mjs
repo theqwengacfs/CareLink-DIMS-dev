@@ -2018,7 +2018,7 @@ export default {
       "external": true,
       "scope": {
         "geo": "global",
-        "records": "global",
+        "records": "shared",
         "crossCounty": true
       },
       "perms": [
