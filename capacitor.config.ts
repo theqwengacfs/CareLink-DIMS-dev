@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'CareLink',
   webDir: 'public',
   server: {
-    url: 'http://10.0.2.2:8000',
+    url: 'https://care-link-dims-dev-three.vercel.app',
     cleartext: true,
     allowNavigation: [
       'care-link-dims-dev-three.vercel.app',
