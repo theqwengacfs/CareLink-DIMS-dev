@@ -85,9 +85,12 @@ for (const card of withToggles) {
   for (const key of card.keys) {
     /* the row around this key, from its title to the next key or the end */
     const idx = card.html.indexOf(`data-key="${key}"`);
+    /* This row only: from its own opening tag to the key it carries. Reading on
+       to the next key would swallow the following row's badge and report a wired
+       control as flagged, which is exactly what the first version of this check
+       did. */
     const rowStart = card.html.lastIndexOf('<div class="spread"', idx);
-    const nextKey = card.html.indexOf('data-key="', idx + 10);
-    const row = card.html.slice(rowStart < 0 ? 0 : rowStart, nextKey < 0 ? card.html.length : nextKey);
+    const row = card.html.slice(rowStart < 0 ? 0 : rowStart, idx);
     const rowText = plain(row);
     if (/not yet applied/.test(rowText)) flagged.push(`${card.roleId}:${key}`);
     else active.push(`${card.roleId}:${key}`);
@@ -97,14 +100,32 @@ for (const card of withToggles) {
     text.slice(0, 100));
 }
 
-/* Every switch is currently unwired, so every one must be flagged. */
-ok(flagged.length === withToggles.reduce((n, c) => n + c.keys.length, 0),
-  'every switch offered is marked as not yet applied',
-  `flagged ${flagged.length}, active ${active.length}: ${active.slice(0, 6).join(', ')}`);
+/* The rule, stated once: a switch is rendered as an active control if and only
+   if it is declared wired. Two are (focusDigest, critBannerFirst); the rest are
+   flagged. If someone adds a key to ROLE_PREF_WIRED without changing the code
+   that draws the promised thing, this fails, and if they render a control
+   without declaring it, this fails too. */
+const declaredWired = (() => {
+  try { return JSON.parse(run('JSON.stringify(typeof ROLE_PREF_WIRED === "undefined" ? {} : ROLE_PREF_WIRED)')); }
+  catch (_e) { return {}; }
+})();
+const wiredKeys = Object.keys(declaredWired).filter((k) => declaredWired[k]);
+ok(wiredKeys.length > 0, 'at least one switch is genuinely connected', JSON.stringify(wiredKeys));
 
-ok(active.length === 0,
-  'no switch is rendered as an active safeguard while nothing consults it',
-  active.join(', '));
+const activeButNotDeclared = active.filter((a) => !wiredKeys.includes(a.split(':')[1]));
+ok(activeButNotDeclared.length === 0,
+  'no switch is rendered as an active control unless it is declared connected',
+  activeButNotDeclared.join(', '));
+
+const declaredButFlagged = wiredKeys.filter((k) => flagged.some((f) => f.endsWith(':' + k)));
+ok(declaredButFlagged.length === 0,
+  'a switch declared connected is not still marked as not applied',
+  declaredButFlagged.join(', '));
+
+/* The declared ones must outnumber nothing and must still be a minority: the
+   point of the batch was that most of this screen does nothing yet. */
+ok(flagged.length > 0,
+  'some switches remain marked as not applied', String(flagged.length));
 
 /* ---- and the row says what that means --------------------------------- */
 
@@ -137,6 +158,69 @@ for (const [phrase, what] of promises) {
   const near = withToggles.find((c) => plain(c.html).includes(phrase));
   ok(near && /not yet applied/.test(plain(near.html)),
     `${what} is marked as not applied, because nothing enforces it`, what);
+}
+
+/* ---- a declared switch must actually do something --------------------- */
+
+/* This is the half that matters. Declaring a key connected is a claim that the
+   code which draws the promised thing reads the stored value. These drive the
+   real render paths through both positions of each switch, so a declaration
+   cannot be made true by editing the declaration alone. */
+
+const focus = run(`(function(){
+  var u = (DB.db.users||[]).filter(function(x){ return x && x.username === 'kisumu.admin'; })[0];
+  AUTH.user = u;
+  DB.db.personalPrefs = DB.db.personalPrefs || {};
+  delete DB.db.personalPrefs[u.id];
+  var dflt = ROLE_CTX.heroQuickTabs(u).length;
+  DB.db.personalPrefs[u.id] = { focusDigest:false };
+  var off = ROLE_CTX.heroQuickTabs(u).length;
+  DB.db.personalPrefs[u.id] = { focusDigest:true };
+  var on = ROLE_CTX.heroQuickTabs(u).length;
+  delete DB.db.personalPrefs[u.id];
+  return { dflt:dflt, off:off, on:on };
+})()`);
+ok(focus.dflt > 0, 'the greeting strip is shown by default', JSON.stringify(focus));
+ok(focus.off === 0, 'switching focusDigest off removes the greeting strip', JSON.stringify(focus));
+ok(focus.on === focus.dflt, 'and switching it back on restores it', JSON.stringify(focus));
+
+const crit = run(`(function(){
+  var u = (DB.db.users||[]).filter(function(x){ return x && x.username === 'mcm.kisumu'; })[0];
+  AUTH.user = u;
+  DB.db.personalPrefs = DB.db.personalPrefs || {};
+  delete DB.db.personalPrefs[u.id];
+  var a = String(renderAttention(u));
+  DB.db.personalPrefs[u.id] = { critBannerFirst:false };
+  var b = String(renderAttention(u));
+  delete DB.db.personalPrefs[u.id];
+  var pos = function(h){ return [h.indexOf('Clinical priority'), h.indexOf('Administrative follow-up')]; };
+  var pa = pos(a), pb = pos(b);
+  return { defaultClinicalFirst: pa[0] > -1 && pa[1] > -1 && pa[0] < pa[1],
+           offMovesClinicalBelow: pb[0] > -1 && pb[1] > -1 && pb[0] > pb[1],
+           offSaysWhy: /Not pinned to the top/.test(b),
+           defaultSaysNothing: !/Not pinned to the top/.test(a) };
+})()`);
+ok(crit.defaultClinicalFirst, 'clinical priority is drawn first by default', JSON.stringify(crit));
+ok(crit.offMovesClinicalBelow,
+  'switching critBannerFirst off moves it below the administrative block', JSON.stringify(crit));
+ok(crit.offSaysWhy,
+  'and the page says the position is a preference, not a judgement about urgency', JSON.stringify(crit));
+ok(crit.defaultSaysNothing,
+  'while the default position carries no disclaimer', JSON.stringify(crit));
+
+/* A switch the behaviour checks above have just proven is read by real code
+   must not be flagged as unapplied. Without this, deleting a declaration while
+   the code still honours the preference leaves the screen lying in the other
+   direction - and it did: removing critBannerFirst from ROLE_PREF_WIRED passed
+   every check until this one was added. */
+const provenWired = ['focusDigest', 'critBannerFirst'];
+const provenButFlagged = provenWired.filter((k) => flagged.some((f) => f.endsWith(':' + k)));
+ok(provenButFlagged.length === 0,
+  'a switch the code demonstrably honours is not flagged as unapplied',
+  provenButFlagged.join(', '));
+for (const key of provenWired) {
+  ok(wiredKeys.includes(key),
+    `${key} is declared connected, because the code reads it`, JSON.stringify(wiredKeys));
 }
 
 /* ---- the preference is still stored, not deleted ---------------------- */

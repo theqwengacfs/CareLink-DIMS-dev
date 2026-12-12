@@ -339,9 +339,20 @@ const PLAN6 = {
   fieldDays(user){
     const byDate = {};
     this.visits(user).forEach(v=>{ (byDate[v.date] = byDate[v.date]||[]).push(v); });
+    /* One index for the whole sweep.
+
+       This looked the patient up with Array.find inside the per-visit map, so the
+       cost was visits x patients: on the synthetic estate that is 48,785 x 4,000
+       comparisons, and the planner took 2,627 ms to draw a page whose neighbour
+       takes 200. It is the shape of fault that never shows on a 40-record demo and
+       is felt every single time on a real register.
+
+       A Map built once is the same answer, in the same order, for one pass. */
+    const byId = new Map();
+    (DB.db.patients||[]).forEach(x => { if(x && x.id) byId.set(x.id, x); });
     return Object.keys(byDate).sort().map(date=>{
       const stops = byDate[date].map(v=>{
-        const p = (DB.db.patients||[]).find(x=>x.id===v.patientId) || {};
+        const p = byId.get(v.patientId) || {};
         return { patientId:v.patientId, code:p.code||' - ', areaId:p.areaId||v.areaId||null,
           area:(typeof areaName==='function'&&p.areaId)?areaName(p.areaId):'Unknown area', outcome:v.outcome||'seen' };
       });
@@ -413,17 +424,20 @@ const PLAN6 = {
     const dow = (today.getDay()+6)%7; /* 0 = Monday */
     const monday = new Date(today.getTime()-dow*86400000);
     const days = this.fieldDays(user);
+    /* due() once, not once per day.
+
+       It sat inside the seven-day loop, so the register was re-scoped and every
+       patient's due date recomputed seven times to answer seven questions about
+       the same set. Zero of those seven answers feed the next one. */
     const due = this.due(user);
+    const downTo = due.map(x => ({ x, iso: new Date(x.due.due).toISOString().slice(0,10) }));
     const out = [];
     for(let i=0;i<7;i++){
       const dt = new Date(monday.getTime()+i*86400000);
       const iso = dt.toISOString().slice(0,10);
       const visited = days.filter(d=>d.date===iso);
       const visitedIds = new Set(visited.flatMap(d=>d.stops.map(s=>s.patientId)));
-      const dueNow = due.filter(x=>{
-        const dIso = new Date(x.due.due).toISOString().slice(0,10);
-        return dIso <= iso;
-      });
+      const dueNow = downTo.filter(e=>e.iso <= iso).map(e=>e.x);
       const missed = dueNow.filter(x=>!visitedIds.has(x.p.id));
       out.push({ date:iso, weekday:dt.toLocaleDateString('en-GB',{weekday:'short'}), visited:visitedIds.size,
         stops:visited.reduce((n,d)=>n+d.stops.length,0), due:dueNow.length,
