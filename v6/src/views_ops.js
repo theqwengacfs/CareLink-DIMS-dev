@@ -1129,8 +1129,30 @@ function bandSmallCountsInDoc(html){
   }).join('');
 }
 
+/* The statement that belongs with any document that withheld something. It is
+   added here, after the banding, and not in reportShell: the shell is handed an
+   unbanded body, so a check for a band inside it can never fire - the same
+   wrong-layer mistake this audit made twice before. A band protects the people
+   it describes; it does not make two releases unlinkable, and a reader who is
+   not told that will trust the band further than it deserves. */
+const DIFFERENCING_NOTE = `<p class="rpt-differencing-note" style="font-size:10.5px;color:#5F6B7A;margin:10px 0 0;border-top:1px solid #E3E7EE;padding-top:8px">
+  <b>About the withheld figures.</b> A cell reading “Fewer than 5” is <b>withheld, not zero</b>, and must not be added up as one.
+  Withholding protects the people a small count describes; it does not make two releases unlinkable. Comparing this document
+  with an earlier or later one — including one issued for a narrower period, a single ministry area or a subset of the register —
+  can still recover a figure withheld here, by subtraction. That risk is stated rather than implied, and it is a reason to control
+  who holds both documents, not a reason to trust the band alone.
+</p>`;
+
+function withDifferencingNote(html){
+  if(!/Fewer than 5/.test(html)) return html;
+  if(/rpt-differencing-note/.test(html)) return html;
+  const at = html.lastIndexOf('<div class="rfoot">');
+  if(at < 0) return html;
+  return html.slice(0,at) + DIFFERENCING_NOTE + html.slice(at);
+}
+
 function buildReportDoc(type, params, user){
-  const html = bandSmallCountsInDoc(buildReportDocInner(type, params, user));
+  const html = withDifferencingNote(bandSmallCountsInDoc(buildReportDocInner(type, params, user)));
   if(!/class="report-doc"/.test(html)) return html;
   let countyId = 'all';
   try{ countyId = reportCountyForUser(user, params && params.countyId); }catch(_e){}

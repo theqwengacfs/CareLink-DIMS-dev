@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.51 |
+| Application | CareLink DIMS v6.11.52 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-11 |
+| Build date | 2027-01-12 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,54 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.52 — the document tells you what the band cannot do
+
+A band protects the people it describes. **It does not make two releases
+unlinkable.** An earlier or later document — one issued for a narrower period, a
+single ministry area, or a subset of the register — can still recover a withheld
+figure by subtraction.
+
+That was true, it was written in the audit paper, and it was written **nowhere a
+reader would ever see it**. Every document that withholds something now carries
+the statement: a cell reading “Fewer than 5” is *withheld, not zero*, and
+comparing two releases can still recover it. A document that withholds nothing
+carries no note, so the sentence cannot become furniture people learn to skip.
+
+### It took three attempts, and one was the old mistake
+
+```
+attempt 1   note in reportShell()      never fired: the shell is handed an
+                                       UNBANDED body
+attempt 2   trigger on /withheld/i     matched the note's own text, so every
+                                       document qualified - self-triggering
+attempt 3   withDifferencingNote()     added at the same layer as the banding,
+                                       where the band is known to have happened
+```
+
+Attempt 1 is the **third** time in this audit that a rule was placed one layer
+away from the data it was meant to read.
+
+### The suite that noticed
+
+`v6139` failed with:
+
+```
+FAIL  the banding call site is where this suite expects it
+      — views_ops.js has changed shape; update the injection rather than deleting it
+```
+
+That check exists to stop the injection from silently becoming a no-op. The
+anchor was updated rather than deleted, and the injection now **keeps the note
+and removes only the band**, so its failure still means what it says.
+
+```
+64 checks passed
+ok  removing the document banding makes the detector fail
+      (the injected run failed 5 checks, in a captured child process)
+```
+
+`v6125` 22 · `v6126` 22 · `views` render · `lint` 21/21 · `smoke` 25/26.
 
 ## v6.11.51 — a trend line is a table with a shape
 

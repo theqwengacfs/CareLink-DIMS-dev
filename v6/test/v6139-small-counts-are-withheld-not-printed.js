@@ -146,6 +146,25 @@ for (const t of bandedDocs) {
      ' - a withheld cell that does not say why invites the reader to assume zero');
 }
 
+console.log('\nThe document says what the band cannot do\n');
+
+/* A band protects the people it describes. It does not make two releases
+   unlinkable, and a reader who is not told that will trust the band further than
+   it deserves. Every document that withholds anything now carries the statement;
+   a document that withholds nothing does not, so the note cannot become
+   furniture that readers learn to skip. */
+for (const t of bandedDocs) {
+  ok('the ' + t + ' document states that two releases can still be differenced',
+     /can still recover a figure withheld here/.test(docs[t] || ''),
+     'a withheld figure with no warning about comparison');
+  ok('the ' + t + ' document says a withheld cell is not zero',
+     /withheld, not zero/.test(docs[t] || ''));
+}
+const quietDoc = run("(function(){try{return buildReportDoc('referral',{countyId:'kisumu'},AUTH.user)||''}catch(e){return ''}})()");
+ok('a document that withholds nothing carries no such note',
+   quietDoc.length > 200 && !/can still recover a figure withheld here/.test(quietDoc),
+   'the note appears where nothing was withheld');
+
 console.log('\nMoney is not a person\n');
 
 /* The cost figures in the expenditure report are amounts. If the rule starts
@@ -206,8 +225,12 @@ const inject = (from, to, label) => {
 };
 
 if (!process.env.A4_INJECTED) {
-const injection = inject('const html = bandSmallCountsInDoc(buildReportDocInner(type, params, user));',
-  'const html = buildReportDocInner(type, params, user);',
+/* The anchor moved in v6.11.52: the differencing note is added at the same layer
+   as the banding, so the two happen in one expression. The injection removes the
+   banding and KEEPS the note - if the suite still fails, it fails because the
+   band is gone, not because the document changed shape. */
+const injection = inject('const html = withDifferencingNote(bandSmallCountsInDoc(buildReportDocInner(type, params, user)));',
+  'const html = withDifferencingNote(buildReportDocInner(type, params, user));',
   'removing the document banding makes the detector fail');
 if (injection === null) {
   ok('the banding call site is where this suite expects it', false,
