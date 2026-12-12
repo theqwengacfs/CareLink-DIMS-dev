@@ -207,6 +207,9 @@ function chartLine(opts){
   const min = opts.min!==undefined? opts.min : Math.min(0, ...all);
   const span = (max-min)||1;
   const {grid, inner, plotW} = chartFrame(W,H,padL,padR,padT,padB,max,{fmtY:opts.fmtY, ticks:opts.ticks||4});
+  /* Defined at function scope: the marker tooltip, the value label, the
+     accessible summary and the table beneath the chart all need it. */
+  const lineHidden = (v) => opts.bandSmall !== false && Number(v) > 0 && Number(v) < 5;
   const xAt = i => padL + (labels.length===1? plotW/2 : plotW*i/(labels.length-1));
   const yAt = v => padT + inner - inner*((Number(v)||0)-min)/span;
   const stepShow = labels.length > 9 ? 2 : 1;
@@ -216,20 +219,26 @@ function chartLine(opts){
     const d = pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
     const area = opts.area!==false && series.length<=2
       ? `<path d="${d} L${pts[pts.length-1][0].toFixed(1)} ${(padT+inner).toFixed(1)} L${pts[0][0].toFixed(1)} ${(padT+inner).toFixed(1)} Z" fill="${c}" opacity=".11"></path>` : '';
-    const marks = pts.map((p,i)=>`<g><title>${esc(s.label)} · ${esc(labels[i])}: ${esc(opts.fmt?opts.fmt(s.values[i]):fmtNum(s.values[i]))}</title>${chartMarker(s.marker||CHART_MARKERS[si%CHART_MARKERS.length], p[0], p[1], c, opts.markers===false?0.001:3.6)}</g>`).join('');
+    /* A line chart publishes its numbers in three places, not one: the marker's
+       tooltip, the value label above it, and the accessible summary - which is
+       also the figcaption when no caption is supplied. All three are banded for
+       a count below five. A trend line that spells out "3 patients" is the same
+       disclosure as a table cell that does, in a shape no table scanner will
+       ever find. */
+    const marks = pts.map((p,i)=>`<g><title>${esc(s.label)} · ${esc(labels[i])}: ${lineHidden(s.values[i])?'withheld, fewer than 5':esc(opts.fmt?opts.fmt(s.values[i]):fmtNum(s.values[i]))}</title>${chartMarker(s.marker||CHART_MARKERS[si%CHART_MARKERS.length], p[0], p[1], c, opts.markers===false?0.001:3.6)}</g>`).join('');
     const vals = opts.values!==false ? pts.map((p,i)=>{
       if(i % stepShow !== 0 && i !== pts.length-1) return '';
       const dy = si % 2 === 1 ? 16 : -10;
       const yTxt = Math.max(12, Math.min(padT+inner-4, p[1]+dy));
-      return `<text class="val" x="${p[0].toFixed(1)}" y="${yTxt.toFixed(1)}" text-anchor="middle">${esc(fmtCompact(s.values[i]))}</text>`;
+      return `<text class="val" x="${p[0].toFixed(1)}" y="${yTxt.toFixed(1)}" text-anchor="middle">${esc(lineHidden(s.values[i])?'under 5':fmtCompact(s.values[i]))}</text>`;
     }).join('') : '';
     return `${area}<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"></path>${marks}${vals}`;
   }).join('');
   const denseX = labels.length > 8;
   const xlab = labels.map((l,i)=>`<text class="axis-x" x="${xAt(i).toFixed(1)}" y="${H-(denseX && i%2===1 ? 10 : 23)}" text-anchor="middle">${esc(String(l).slice(0,12))}</text>`).join('');
-  const summary = `${opts.title||'Trend'}: ` + series.map(s=>`${s.label} (${s.values.map(v=>fmtNum(v)).join(', ')})`).join('; ');
+  const summary = `${opts.title||'Trend'}: ` + series.map(s=>`${s.label} (${s.values.map(v=>lineHidden(v)?'fewer than 5':fmtNum(v)).join(', ')})`).join('; ');
   const key = series.length>1 ? `<div class="chart-key">${series.map((s,i)=>`<span class="ck"><i style="background:${s.color||colours[i%colours.length]}"></i>${esc(s.label)}</span>`).join('')}</div>` : '';
-  const rows = labels.map((l,i)=>{ const r={period:l}; series.forEach(s=>{ r[s.label]=opts.fmt?opts.fmt(s.values[i]):fmtNum(s.values[i]); }); return r; });
+  const rows = labels.map((l,i)=>{ const r={period:l}; series.forEach(s=>{ r[s.label]=lineHidden(s.values[i])?'Fewer than 5':(opts.fmt?opts.fmt(s.values[i]):fmtNum(s.values[i])); }); return r; });
   const tbl = chartTable([{key:'period',label:opts.labelHead||'Period'},...series.map(s=>({key:s.label,label:s.label,cls:'num mono'}))], rows, {title:opts.title||'Trend table'});
   if(isChartTableMode()) return tbl;
   return `<figure class="chart-fig" style="margin:0">${key}

@@ -238,6 +238,29 @@ ok('the condition register withholds its total when two or more counts are publi
 ok('a suppressed category is a band with a note, never a zero',
    agg.err || agg.banded === 0 || agg.note === true, JSON.stringify(agg));
 
+console.log('\nA trend line is a table with a shape\n');
+
+/* A line chart publishes its numbers in four places: the marker tooltip, the
+   value label, the accessible summary (which is also the caption when no
+   caption is given), and the table rendered beneath it. Banding a table and
+   leaving a line chart beside it spelling out "3 patients" discloses the same
+   count in a shape no table scanner will ever find. */
+const lineChart = run(`chartLine({ labels:['2024','2025','2026'],
+  series:[{label:'Patients enrolled', values:[40, 3, 12]}],
+  title:'Patients enrolled by year', caption:'' })`);
+const lineText = String(lineChart);
+ok('a line chart bands a count below five in its tooltip',
+   lineText.indexOf('withheld, fewer than 5') >= 0, 'no band in the marker tooltip');
+ok('it bands the value label as well as the tooltip',
+   lineText.indexOf('>under 5<') >= 0, 'no band on the value label');
+ok('it does not spell the small count out anywhere a reader can find it',
+   !/>\s*3\s*</.test(lineText) && !/: 3\b/.test(lineText), 'the figure 3 survives in the chart');
+ok('a count above the floor is still shown (positive control)',
+   /40/.test(lineText) && /12/.test(lineText), 'the chart withheld a publishable figure');
+ok('money and other formatted series are untouched by the band',
+   (() => { const c = String(run(`chartLine({ labels:['Jan','Feb'], series:[{label:'Cost', values:[4000, 3]}], fmt:v=>'KES '+v })`));
+     return c.indexOf('KES 4000') >= 0; })(), 'a formatted money series was banded');
+
 console.log('\nA screen that names the people it counts\n');
 
 /* The rule has an exception, and it is a real one: suppression protects people

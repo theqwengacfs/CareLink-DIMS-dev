@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.50 |
+| Application | CareLink DIMS v6.11.51 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-10 |
+| Build date | 2027-01-11 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,45 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.51 — a trend line is a table with a shape
+
+The last openly unclosed item in the small-count audit.
+
+Grouped bars and their table were banded two releases ago; a **line series** was
+not. A line chart publishes its numbers in **four** places:
+
+| Where | Read by |
+|---|---|
+| the marker tooltip | a mouse |
+| the value label above the marker | everyone |
+| the accessible summary — also the caption when none is given | **a screen reader** |
+| the table beneath the chart | anyone who asks for it |
+
+Banding one and leaving the rest is the same defect this sequence keeps finding:
+gating one of two blocks that draw the same records.
+
+All four are banded for a count below five. The positive control checks that a
+publishable figure in the same series still prints, so the rule cannot degenerate
+into withholding everything, and a formatted money series is untouched.
+
+### Fault injection
+
+```
+band switched off   FAIL  a line chart bands a count below five in its tooltip
+                    FAIL  it bands the value label as well as the tooltip
+                    FAIL  it does not spell the small count out anywhere a reader can find it
+band restored       ok    49 checks passed
+```
+
+### What remains open, honestly
+
+- **Cross-release differencing** is asserted for the condition register and the
+  donor reports (`v6125`, `v6126`), not for every document.
+- **Suppression is not confidentiality.** Two overlapping documents can still
+  reveal a small count to a reader who does the arithmetic. No amount of banding
+  inside one document prevents that, and [the A4 audit](../audit/A4-SMALL-COUNT-DISCLOSURE.md)
+  says so in as many words.
 
 ## v6.11.50 — a red gate that had been red for a year
 
