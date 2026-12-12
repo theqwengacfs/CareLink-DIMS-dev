@@ -88,6 +88,11 @@ function cellScan(html) {
       const n = Number(t);
       if (n < 1 || n >= 5) return;
       if (DOC_FINANCIAL_ROW.test(rowText)) return;
+      /* A row carrying money is a money row, whatever else is in it: the
+         expenditure line reads "Outpatient expenses | KES 420,000 | ... | 4% |
+         3 transactions", and the word "transactions" must not turn the count
+         beside a shilling figure into a person. */
+      if (/\b(KES|KSh|USD|EUR)\b/.test(rowText) || /\b\d[\d,]*(\.\d+)?\s*%/.test(rowText)) return;
       if (!DOC_PERSON.test(rowText + ' ' + (heads[i] || ''))) return;
       if (DOC_NOT_PERSON.test(rowText) && !DOC_PERSON.test(rowText)) return;
       hits.push({ n, row: rowText.slice(0, 70), col: String(heads[i] || '').slice(0, 24) });

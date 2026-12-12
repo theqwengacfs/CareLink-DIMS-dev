@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.46 |
+| Application | CareLink DIMS v6.11.47 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-06 |
+| Build date | 2027-01-07 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,36 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.47 — money is not a person, in every row
+
+The small-count rule was too eager in exactly the way these releases have been
+closing leaks from the other direction.
+
+The expenditure document prints one line per category:
+
+```
+Outpatient expenses | KES 420,000 | KES 0 | KES 18,687 | KES 4,998 | KES 401,313 | 4% | 3 transactions
+```
+
+The exclusion list looked for `transactions`, `receipts`, `payments`, `fares` —
+so the row was excluded, until the wider person vocabulary consulted for the
+same row found the word **outpatients** in the category name and banded the
+transaction count sitting beside a shilling figure.
+
+> A row carrying money is a money row, whatever else is in it.
+
+The rule now leaves every cell alone in any row containing a currency figure or a
+percentage. **Both the rule and the test scanner were corrected together**,
+because a detector that disagrees with the rule it is testing reports on itself.
+
+A banded expense line tells a finance officer their own accounts are unavailable,
+and the number it hides is not a person. That is the same severity as a leak.
+
+### Totals
+
+`v6139` 43 · `v6140` 9 · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21 · `suite-registration` 12/12.
 
 ## v6.11.46 — two suites, and what they are for
 

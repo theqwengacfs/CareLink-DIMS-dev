@@ -1108,6 +1108,11 @@ function bandSmallCountsInDoc(html){
            awaiting reconciliation" and "Transactions posted" share a column, and
            only one of them counts people. */
         if(DOC_FINANCIAL_ROW.test(rowText)) return c;
+        /* A row carrying money is a money row, whatever else it is headed: the
+           expenditure line reads "Outpatient expenses | KES 420,000 | ... |
+           4% | 3 transactions", and the word "transactions" in its last cell
+           must not turn the count beside a shilling figure into a person. */
+        if(/\b(KES|KSh|USD|EUR)\b/.test(rowText) || /\b\d[\d,]*(\.\d+)?\s*%/.test(rowText)) return c;
         if(!DOC_PERSON.test(context)) return c;
         if(DOC_NOT_PERSON.test(rowText) && !DOC_PERSON.test(rowText)) return c;
         return c.replace(/>[\s\S]*</, '><span title="Counts of one to four people are withheld as a band, not a number: beside a village, a caregiver or a condition, a figure that low describes the people in it.">Fewer than 5</span><');
