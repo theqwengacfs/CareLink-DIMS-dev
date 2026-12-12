@@ -2,8 +2,23 @@
 
 Recorded after the **v6.11.10** release (PR #157 merged as `7ef691f`), updated for
 **v6.11.11–v6.11.16** (PR #159 merged as `08aa99c`) and **v6.11.17** (donor gate
-and delete-ledger guard). This is a sequencing record, not a claim of completion,
-security, clinical acceptance or production readiness.
+and delete-ledger guard), and re-read at **v6.11.55**.
+
+**Two entries below have moved since this was written** and are corrected in
+place rather than left to mislead:
+
+- **Item 3** said legacy file routes lack per-document authorization. Still true,
+  and it now also has a check: the *deployed* handler refuses every document
+  route with `503 document_storage_unavailable`, verified dynamically in
+  `v6141` (24 checks) against the exact commit Vercel built. The exposure cannot
+  reach production. Storage, scanning and sharing remain blocked on the supplier.
+- **Item 4** gained its last engineering part: cross-release differencing is now
+  asserted across **all eleven** report types in a wide and a narrow scope
+  (`v6139`, 89 checks), not the two families it used to cover. The case
+  definitions are still a clinical-authority question.
+
+This is a sequencing record, not a claim of completion, security, clinical
+acceptance or production readiness.
 
 The platform calls the target "production" because that is the Vercel environment
 name. For this project it is a **shared development, testing and demonstration
