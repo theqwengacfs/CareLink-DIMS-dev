@@ -5,8 +5,8 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.55** (PR #188), Vercel production
-> `dpl_HxE5dYjbfERod12E8synwfx7uDvg` at commit `b36cb38`, READY/PROMOTED, alias
+> Deployed through **v6.11.55** (PR #188 merged as `2f39fd8`), Vercel production
+> `dpl_EjQD2kchpoqBYL5Pqf8yA4jkpph8`, READY/PROMOTED, alias
 > `care-link-dims-dev-three.vercel.app`. Read from the Vercel API on 2026-12-12, not
 > recalled. The **rev 505 / 36 accounts** figures below were last observed at v6.11.5
 > and have **not** been re-read since — do not treat them as current.

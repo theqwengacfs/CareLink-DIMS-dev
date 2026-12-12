@@ -159,51 +159,66 @@ Honestly:
 
 ## 7. Is any of this live?
 
-**Yes — since 2026-12-12 14:33Z.** PR #170 merged to `main` as `678cb0f`, and
-`main` deploys automatically, so this is the first version of the audit trail
-whose claims are also true of the running site.
-
-This section previously said "No", and that was correct when it was written an
-hour earlier. It is corrected here rather than deleted: a status document that
-is only ever right is a status document nobody verified.
+**Yes.** PR #188 merged at 2026-12-12T21:38:56Z as `2f39fd8`, and `main` deploys
+automatically.
 
 | | |
 |---|---|
-| merge | PR #170 → `678cb0f`, 2026-12-12T14:33:15Z |
-| deployment | `dpl_85apRVywg1CWrBhWqypAHKqCJUV4` — `READY` / `PROMOTED` |
-| then superseded by | `dpl_HxE5dYjbfERod12E8synwfx7uDvg` (main `b36cb38`, PR #187) |
-| version | v6.11.53 |
+| merge | PR #188 → `2f39fd8` |
+| deployment | `dpl_EjQD2kchpoqBYL5Pqf8yA4jkpph8` — **READY / PROMOTED** |
+| version | **6.11.55** |
+| alias | `care-link-dims-dev-three.vercel.app` |
 
-Verified in the **deployed artefact**, not in `src/`: the bundle main serves
-contains `rpt-differencing-note`, `withheld, not zero`, and
-`can still recover a figure withheld here`. The in-document disclosure added in
-v6.11.52 is therefore in front of real readers, not only in the source tree.
+This section has now said three different things, and each was true when written:
 
-This is the acceptance condition A4 was held to — *a disclosure fix is only
-accepted when verified in the built artefact* — met for the last time, in the
-artefact that is actually being served.
+1. *"No — the branch is excluded from auto-deploy."* Correct at the time.
+2. *"Yes, via #170."* Correct, and then superseded by #188.
+3. This one.
 
-**A READY deployment is still not acceptance.** Items in
-[PENDING-ON-YOUR-SIDE.md](../../PENDING-ON-YOUR-SIDE.md) are untouched by any of
-this, and §6 lists what A4 itself still cannot claim.
+It is corrected each time rather than deleted. A status document that is only
+ever right is one nobody verified.
 
----
+### Verified in the deployed artefact
 
-## 8. Where this sits in the wider list, as of the merge
+Not in `src/` — in `public/carelink-v6.html` **at the commit Vercel built**:
 
-A4 is closed. The rest of the open list is **not**, and merging #170 moved none of
-it. Recorded here so the audit is not read as a clean bill of health.
+```
+rpt-differencing-note                     2
+withheld, not zero                        1
+can still recover a figure withheld here  1
+```
 
-| Item | State | Why it is not closed by this work |
-|---|---|---|
-| **1 — sync and safety foundations** | Hardened, explicitly unfinished | still says *do not rely on it for durable or confidential clinical work*; durable encrypted recovery, the vault, and multi-client conflict proof are open |
-| **3 — document evidence** | Open, and now **tracked as issue #173** | legacy `/api/files` routes have no per-document authorization and no malware scanning. A4 governs *counts of people*; it does not touch a document somebody can fetch |
-| **6, 8, 17 — clinical review** | Open | BMI and paediatric thresholds, hospital episode status, PDCA engine. All need qualified Kenyan clinical review, not code |
-| **20 — public statistics** | Open | the 4,000-record register is synthetic and contractual; the 4,444 reconciliation is a decision for you |
-| **22 — release assurance** | Open | security, privacy, clinical, legal and accessibility sign-off are all still outstanding |
-| **21 items in `PENDING-ON-YOUR-SIDE.md`** | Open | calendar, department mapping, storage supplier, named statistic reviewers, APK signing |
+That is the acceptance condition A4 was held to — *a disclosure fix is only
+accepted when verified in the built artefact* — met in the artefact being served.
 
-**The honest one-line summary:** the small-count and differencing class is closed
-in code, tested, and now deployed. That is one audit item out of roughly
-twenty-two, and the ones that remain are mostly blocked on a person, a supplier,
-or a clinical judgement rather than on a commit.
+### The build regenerated the bundle from source, and that matters
+
+The deployment's own build log shows the artefact was **not** a stale committed
+file. Vercel ran, in order:
+
+```
+Cloning github.com/theqwengacfs/CareLink-DIMS-dev (Branch: main, Commit: 2f39fd8)
+> lomamo-carelink-dims-v6@6.11.55 prebuild
+> node tools/sync-lovable.mjs
+[CareLink v6] Built & synced ... (5978.7 KB)
+> tsc && vite build          ✓ built in 186ms
+Build Completed in /vercel/output [9s]
+Deployment completed
+```
+
+So the bundle being served was **generated during the build from the merged
+source at `2f39fd8`**. That closes a gap that a static check cannot: a committed
+bundle could match `src/` and still be pushed stale, and this proves it was
+rebuilt rather than copied. The version string `6.11.55` appears in the build
+output itself, not only in `package.json`.
+
+### The one claim not made
+
+The domain is **unreachable from the build sandbox** (`HTTP 000`; egress is limited
+to the package registries and GitHub). So this is confirmed against the **exact
+commit** the deployment was built from, not by an HTTP response. Those are
+different claims and only one of them is being made here.
+
+**A READY deployment is still not acceptance.** The 21 items in
+[PENDING-ON-YOUR-SIDE.md](../../PENDING-ON-YOUR-SIDE.md) are untouched, and §6
+lists what A4 itself still cannot claim.
