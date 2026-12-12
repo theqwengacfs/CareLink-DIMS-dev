@@ -1,0 +1,22 @@
+# Main #118 integration review — not release cleared
+
+This is a working integration against main commit `456539b2faa8066c278e544a297b6e1c85845f08`, not a production release recommendation. The existing working files were preserved in a local ephemeral archive before reconciling upstream changes. The archive is not a hosted backup. Clinical and operational work must not depend on it as disaster recovery.
+
+## Open blockers
+
+Synthetic API probes against exact main reproduced the following. These are code-path findings, not evidence of actual exploitation or the configuration of a live provider.
+
+- Generic approval writes on main can record a request as approved with an invented countersigner. The local integration **pauses** all generic hosted approval writes and disables hosted browser approval actions and execution; it preserves existing records. This is containment, not an implemented or verified dual-control workflow: authenticated server-attributed initiation, countersignature, execution and legacy review/migration are still required. Do not rely on old approval rows to authorize sensitive actions.
+- Generic `opId` writes on main have incompatible duplicate accounting and can overwrite malformed receipts. The local integration returns validated, content-free indexed outcomes for new receipts, refuses legacy count-only or malformed receipts, rejects mixed receipt protocols and fails closed at 5,000 retained receipts rather than silently evicting one. A full ledger will therefore pause new `opId` writes until an authorized retention/recovery procedure exists. Current sharded heads bind this ledger during recovery; older heads and complete root rollback remain weaker. Browser IDs are now cryptographically random when supported, without embedding content, but they are **not durably journaled**; uncertain or partially applied browser work still pauses for review, not automatic recovery. The two receipt protocols remain separate, and the opt-in one is not used by the normal client. Independent sync review and real concurrent-device acceptance remain necessary.
+- A Vercel preview on main without isolated-trial configuration can access the ordinary configured store if shared credentials are present. The local integration rejects ordinary preview API requests before diagnostics or KV access; explicitly isolated trials retain their existing separate-store/host checks. Actual deployed environment configuration and database separation remain unverified; this local guard is not yet deployed.
+- The first integrated full regression failed in the single-client takeover test. An isolated rerun and a subsequent complete `npm run test:all` both passed; the earlier failure's cause is not established and the test may be timing-sensitive. Repository-only privacy checks do not compare against the authorized patient workbook. Independent security/clinical review, real-data restore rehearsal, document authorization and malware scanning, and native-device acceptance remain outstanding.
+
+## Local integration increments
+
+- Capability-governed historical deltas now use the current unique scoped row rather than client-supplied historical ownership. The synthetic scope tests pass.
+- The owner-only schedule draft gate now checks existing and proposed ownership without trusting the client `before` image, and rejects colliding or malformed stored collections. Synthetic tests cover cross-owner overwrite and forged deletion.
+- Departmental collection authority now resolves a unique active user before applying grants; the legacy chief fallback refuses colliding IDs, malformed overrides and explicit exact or wildcard denials. Full, paged and delta reads apply the same containment. Inventory view grants and management no longer override an explicit view denial, and a management denial no longer exposes sensitive asset fields through the chief role. These tests use synthetic accounts and do not verify real account policy.
+- Editing the content of an already verified form requires verification authority; generic deletion remains blocked by clinical-history retention. Synthetic authority tests cover both cases.
+- Both generated application bundles were rebuilt from the reconciled sources. These narrow checks do not validate all integration semantics or make a production deployment safe.
+
+The per-collection storage implementation remains an inactive proof of concept with synthetic fake-KV tests. No hosted migration, restore rehearsal or switchover was performed.

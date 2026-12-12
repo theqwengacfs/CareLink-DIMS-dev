@@ -25,8 +25,9 @@ const APP = {
   shortName: 'CareLink',
   formerName: 'LOMAMO C-DIMS',
   full: 'CareLink — LOMAMO Foundation Unified Operating System (CareLink C-DIMS)',
-  version: '6.9.6',
-  build: '2026.10.29',
+  /* APP_VERSION - the single source of truth for the version number. */
+  version: '6.11.22',
+  build: '2026.11.28',
   schema: 6,
   org: 'LOMAMO Foundation Kenya',
   motto: 'Love Matters Most',
@@ -153,7 +154,7 @@ const CAPS = {
 
   /* CareLink v6.3 strict departmental, clinical & partner capabilities */
   'pmi.check':        { g:'Patients', l:'Check returning-patient history & discharge advisories' },
-  /* v6.9.6 — the weekly planning page counts recorded decisions but not their
+  /* v6.9.7 — the weekly planning page counts recorded decisions but not their
      content. Only a ministry or leadership role may read who was recorded, so
      the aggregate is gated by the same capability rather than being inferred
      from holding a reporting capability. */
@@ -290,7 +291,7 @@ const ROLES = [
     scope:{ geo:'county', records:'county' },
     perms:['patient.list','patient.view.basic','patient.view.clinical','patient.assess.create','visit.create','visit.view','pdca.create','pdca.review','media.upload','report.departmental','ai.use', 'condition.view', 'condition.record', 'condition.confirm', 'condition.sensitive', 'care.view', 'care.log', 'care.incident'] },
 
-  { id:'mediahead', name:'Media & Information Governance Head', dept:'media', accent:'#7C3AED', consoleTitle:'Media & Governance',
+  { id:'mediahead', name:'Media & Information Governance Head', dept:'media', accent:'#7C3AED', consoleTitle:'Media & Information Governance',
     scope:{ geo:'global', records:'global', crossCounty:true },
     perms:['media.view','media.consent.manage','media.publish','media.library.manage','policy.manage','kb.manage',
       'patient.list','patient.view.basic','report.departmental','ai.use','system.backup','system.audit'] },
@@ -416,7 +417,7 @@ const INDICATORS = {
   inpatient:{ l:'Inpatients', def:'Patients with an open hospital admission record at cut-off (admission recorded, discharge not yet recorded).', src:'hospital_encounter.admitted_at' },
   outpatient:{ l:'Outpatients (tracked)', def:'Hospital outpatient encounters recorded in the period, de-duplicated per patient per day.', src:'hospital_encounter.type="outpatient"' },
   support:{ l:'Support items issued', def:'Physical items (foodbags, Bibles, nets, mattresses, blankets, special bags) issued and evidenced in the period, by item type. Not monetary transfers.', src:'support_issue' },
-  orphans_prevented:{ l:'Children supported by orphan-prevention work', def:'Children in enrolled households who meet the approved orphan-prevention outcome definition (education continuity + nutrition + guardian care plan, verified at assessment and review). NOT every child in a household.', src:'household_child + outcome_verification' },
+  orphans_prevented:{ l:'Children supported by orphan-prevention work', def:'Children in enrolled households who meet the approved orphan-prevention outcome definition (health and nutrition + guardian care plan, verified at assessment and review). NOT every child in a household.', src:'household_child + outcome_verification' },
   salvation:{ l:'Reported faith engagement', def:'Patients who voluntarily record a faith decision, where the patient consents to its recording. Restricted field: visible only to authorised ministry and leadership roles. Never used as a performance target for staff.', src:'patient.faith_record (restricted)' },
   hosp_submitted:{ l:'Hospital requests submitted', def:'Hospital appointment/transport requests submitted in the period.', src:'hospital_request.submitted_at' },
   hosp_approved:{ l:'Hospital requests approved', def:'Requests approved by the Medical Case Manager in the period.', src:'hospital_request.decided_at' },
@@ -609,6 +610,12 @@ function seedDemo(db, now){
   Object.entries(perCounty).forEach(([c,lines])=>{
     Object.entries(lines).forEach(([line,amount])=>{
       budgets.push({ id:'b-'+c+'-'+line, countyId:c, line, amount, period:'2026-10', version:1, effectiveFrom:'2026-10-01', setBy:'u-ksm-admin', demo:true });
+      /* The current month carries the same registered lines so the projection
+         has something to project against. October 2026 is a closed period and
+         keeps its single version; November 2026 is the open one, and every row
+         here is a labelled synthetic figure, not a real allocation. */
+      budgets.push({ id:'b-'+c+'-'+line+'-nov', countyId:c, line, amount, period:'2026-11', version:1, effectiveFrom:'2026-11-01', setBy:'u-ksm-admin', demo:true, synthetic:true,
+        note:'Synthetic November 2026 line seeded for the development workspace.' });
     });
   });
 
@@ -812,7 +819,7 @@ function seedDemo(db, now){
     if(hasPlan){
       p.carePlan = {
         needs: ['Nutrition and household food security','Adherence support and clinic escort',
-                'Wound care and hygiene','Psychosocial support and school re-entry',
+                'Wound care and hygiene','Psychosocial support and family care',
                 'Transport to hospital appointments'][i%5],
         objectives: ['Stable weight across three consecutive visits','No missed clinical appointment in the quarter',
                      'Caregiver able to describe the treatment plan','Household able to sustain care without support'][i%4],

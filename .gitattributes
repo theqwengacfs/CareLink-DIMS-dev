@@ -1,0 +1,2 @@
+# Gradle's Windows launcher is intentionally CRLF so cmd.exe users receive its native form.
+*.bat text eol=crlf whitespace=cr-at-eol

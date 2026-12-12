@@ -8,8 +8,8 @@ import zlib from 'node:zlib';
 import {dispatchWithDeviceCookie} from './device-cookies.cjs';
 import {isSnapshotRead,conditionalPrimaryRead} from './kv-primary-read.cjs';
 import R from '../src/care_rules.js';
-export async function clinicalFixture(){
- const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null;
+export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
+ const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null,onSnapshotRead=null,loseCommitResponse=false,maxPrimaryBytes=Infinity;
  const reply=(result,status=200)=>({ok:status>=200&&status<300,status,json:async()=>({result})});
  globalThis.fetch=async(input,init={})=>{
   const url=new URL(String(input));assert.equal(url.origin,'https://clinical-fixture.test','synthetic tests must not contact a provider');
@@ -24,13 +24,19 @@ export async function clinicalFixture(){
   }
   if(op==='GET')return reply(kv.get(a[0])??null);
   assert.equal(op,'EVAL');const [script,count,key,...args]=a;assert.equal(Number(count),1);
-  if(isSnapshotRead(script))return reply(conditionalPrimaryRead(kv,key,args[0]));
+  if(isSnapshotRead(script)){
+   if(onSnapshotRead)onSnapshotRead(key);
+   return reply(conditionalPrimaryRead(kv,key,args[0]));
+  }
   if(script==="return redis.call('GET', KEYS[1])")return reply(kv.get(key)??null);
   if(failWrite)return {ok:false,status:503,json:async()=>({error:'Synthetic write outage'})};
   if(script.includes('redis.sha1hex')){
+   if(Buffer.byteLength(String(args[1]))>maxPrimaryBytes)return {ok:false,status:413,json:async()=>({error:'Synthetic primary value too large'})};
    if(beforeCommit){const change=beforeCommit;beforeCommit=null;change();}
    const old=kv.get(key),digest=old==null?'missing':crypto.createHash('sha1').update(old).digest('hex');
-   if(digest!==args[0])return reply(old===args[1]?2:0);kv.set(key,args[1]);return reply(1);
+   if(digest!==args[0])return reply(old===args[1]?2:0);kv.set(key,args[1]);
+   if(loseCommitResponse){loseCommitResponse=false;return {ok:false,status:503,json:async()=>({error:'Synthetic lost commit response'})};}
+   return reply(1);
   }
   if(kv.get(key)!==String(args[0]))return reply(0);if(script.includes('DEL'))kv.delete(key);return reply(1);
  };
@@ -58,7 +64,13 @@ export async function clinicalFixture(){
  r=await call('auth/change-password',{method:'POST',token:chief,body:{current:chiefPw,password:'Synthetic#ChiefPrivate2030!'}});assert.equal(r.status,200,JSON.stringify(r.body));
  const accounts=[['caregiver.nairobird','caregiver','kisumu',['nairobird'],'fx-caregiver'],['coord.nairobird','coordinator','kisumu',['nairobird'],'fx-coordinator'],
   ['mcm.kisumu','mcm','kisumu',[],'fx-mcm'],['synthetic-homa-mcm.localtest','mcm','homabay',[],'fx-homa-mcm'],['synthetic-intl.localtest','intl.medical','kisumu',[],'fx-intl'],
-  ['kisumu.admin','countyadmin','kisumu',[],'fx-admin'],['synthetic-finance.localtest','finance','kisumu',[],'fx-finance']].map(([username,roleId,countyId,areaIds,id])=>({id,username,roleId,countyId,areaIds,name:'Synthetic fixture '+roleId,status:'active',active:true,unconfirmed:false}));
+  ['kisumu.admin','countyadmin','kisumu',[],'fx-admin'],['synthetic-finance.localtest','finance','kisumu',[],'fx-finance'],
+  ['synthetic-assistant.localtest','assistant','kisumu',[],'fx-assistant'],['synthetic-homa-assistant.localtest','assistant','homabay',[],'fx-homa-assistant'],
+  ['synthetic-director.localtest','director','kisumu',[],'fx-director']].map(([username,roleId,countyId,areaIds,id])=>({id,username,roleId,countyId,areaIds,name:'Synthetic fixture '+roleId,status:'active',active:true,unconfirmed:false}));
+ if(referralDesk)accounts.push({id:'fx-referral-clinician',username:'synthetic-ccc.localtest',roleId:'ccc.clinician',countyId:'kisumu',areaIds:[],name:'Synthetic referral clinician',status:'active',active:true,unconfirmed:false});
+ /* Callers may add their own synthetic seats (for example an unregistered
+    volunteer) without editing the shared roster every other suite depends on. */
+ for(const extra of extraAccounts)accounts.push({status:'active',active:true,unconfirmed:false,name:'Synthetic fixture '+(extra&&extra.roleId||'account'),...extra});
  r=await call('setup/activate-global',{method:'POST',token:chief,body:{users:accounts,accounts:accounts.map(a=>({...a,password:'Synthetic#Temporary2029!'}))}});assert.equal(r.status,200,JSON.stringify(r.body));
  const issued=new Map(r.body.issued.map(a=>[a.username,a.password])),tokens={chief},passwords={chief:'Synthetic#ChiefPrivate2030!'};
  for(const a of accounts){
@@ -75,5 +87,6 @@ export async function clinicalFixture(){
  const fields=R.cleanFields(Object.fromEntries(R.FIELDS.map(([key,label,type])=>[key,type==='date'?R.addDays(today,30):type==='number'?'1':'Synthetic observed '+label])));
  const plan={needs:'Synthetic need',objectives:'Synthetic measurable objective',interventions:'Synthetic planned support',expectedDays:60,rationale:'Synthetic office rationale',officeConfirmed:true};
  return {call,command,handler,kv,jar,tokens,passwords,accounts,today,db,fields,plan,state,change,
-  setWriteFailure(value){failWrite=value;},onCommit(fn){beforeCommit=fn;}};
+  setWriteFailure(value){failWrite=value;},setMaxPrimaryBytes(value){maxPrimaryBytes=value;},onCommit(fn){beforeCommit=fn;},
+  onSnapshotRead(fn){onSnapshotRead=fn;},loseNextCommitResponse(){loseCommitResponse=true;}};
 }

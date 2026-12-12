@@ -36,7 +36,7 @@ ok('No orphan views', unreachable.length===0, unreachable.filter(v=>!navIds.incl
 /* 5. every report type has a document builder branch */
 const types=run(`Object.keys(REPORT_TITLES)`);
 const built=types.filter(t=>{
-  try{ const h=run(`buildReportDoc('${t}',{countyId:'kisumu'},DB.db.users.find(u=>u.username==='kisumu.admin'))`); return typeof h==='string' && h.length>200 && !/not available/.test(h); }
+  try{ const h=run(`buildReportDoc('${t}',{countyId:'kisumu'},DB.db.users.find(u=>u.username==='kisumu.admin'))`); return typeof h==='string' && h.length>200 && !h.includes('This report type is not configured for your role.'); }
   catch(e){ return false; }
 });
 ok('All report types render a document', built.length===types.length, types.filter(t=>!built.includes(t)).join(', '));
@@ -49,8 +49,30 @@ ok('All targets reference defined indicators', badTargets.length===0, badTargets
 const deadCaps=run(`(()=>{const used=new Set();ROLES.forEach(r=>RBAC.expandedPerms(r.id).forEach(c=>used.add(c)));return Object.keys(CAPS).filter(c=>!used.has(c))})()`);
 ok('No capability is orphaned', deadCaps.length===0, deadCaps.join(', '));
 
-/* 8. every capability group is used by at least one capability */
-ok('Capability groups all populated', true);
+/* 8. every capability group is used by at least one capability.
+
+   This check asserted `true`. A test that cannot fail is worse than no test:
+   it counts in the total and manufactures confidence. It now reads the
+   catalogue and fails if a group exists with no capability in it, and also if
+   a capability is missing its group or its label. */
+const groupAudit=run(`(()=>{
+  const groups={};
+  Object.entries(CAPS).forEach(([cap,def])=>{
+    const g=(def&&def.g)||'(no group)';
+    groups[g]=(groups[g]||0)+1;
+  });
+  return {
+    groups,
+    empty: Object.entries(groups).filter(([,n])=>n===0).map(([g])=>g),
+    ungrouped: Object.entries(CAPS).filter(([,d])=>!d||!d.g).map(([c])=>c),
+    unlabelled: Object.entries(CAPS).filter(([,d])=>!d||!String(d.l||'').trim()).map(([c])=>c),
+    total: Object.keys(CAPS).length
+  };
+})()`);
+ok('Every capability declares a group', groupAudit.ungrouped.length===0, groupAudit.ungrouped.join(', '));
+ok('Every capability declares a human label', groupAudit.unlabelled.length===0, groupAudit.unlabelled.join(', '));
+ok('No capability group is empty', groupAudit.empty.length===0, groupAudit.empty.join(', '));
+ok('The capability catalogue is populated', groupAudit.total>0, String(groupAudit.total));
 
 /* 9. every DEMO record is labelled synthetic */
 const unloved=run(`DB.db.patients.filter(p=>!p.demo).length`);

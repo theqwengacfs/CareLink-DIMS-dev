@@ -38,6 +38,13 @@ const PROD_SETUP = {
     return String(cfg || OFFICIAL_EMAIL_DOMAIN).replace(/^@+/, '').trim().toLowerCase() || OFFICIAL_EMAIL_DOMAIN;
   },
 
+  hasHostedContext() {
+    // A temporarily unavailable hosted workspace must never silently become
+    // a device-only credential issuer or unaudited exporter.
+    return Boolean((typeof SYNC !== 'undefined' && (SYNC.sessionToken || SYNC.server?.setup)) ||
+      (typeof APPX !== 'undefined' && APPX.host?.setup) || this.lastPack?.hostedSource);
+  },
+
   ownsCredentialPack(actor = (typeof AUTH !== 'undefined' ? AUTH.user : null)) {
     const pack = this.lastPack;
     return Boolean(actor && actor.roleId === 'chief' && pack &&
@@ -57,98 +64,178 @@ const PROD_SETUP = {
 
   /* Step 4 completion of 4-Step Online Setup:
      Establishes system & global organogram structures, configures Chief System Admin
-     with mandatory password change on Official Sign-In, and enables "Activate System Globally". */
+     with mandatory password change on Official Sign-In, and enables "Activate System Globally".
+
+     Commissioning is staged, never destructive. The candidate installation is
+     built in a detached document; the live workspace and device storage are not
+     rewritten before the request, and a failed or unverified attempt never
+     restores an old snapshot over work someone else has since done. On a hosted
+     installation the candidate never becomes the local document at all - the
+     shared source is the only authority - so there is nothing here to roll back.
+     A device-only installation still commissions itself, but writes once, at the
+     end, and only if the workspace is unchanged from when it started. */
+  /* The unconfirmed outcome is a property of this device, not of the page. It is
+     written to durable storage the moment an attempt cannot be verified, so a
+     reload, a second tab or a reopened browser cannot offer first-run setup
+     again over an installation that may already exist. It is cleared only by a
+     confirmed commissioning (or an explicit operator action that is deliberately
+     not exposed here). No password, name or patient data is stored in it. */
+  setupUnconfirmedKey: 'carelink.setup.unconfirmed.v1',
+  setupUnconfirmedRecord() {
+    try {
+      const raw = (typeof Store !== 'undefined' && Store.get) ? Store.get(this.setupUnconfirmedKey) : null;
+      if (!raw) return null;
+      const rec = JSON.parse(raw);
+      return rec && typeof rec === 'object' && rec.at ? rec : { at: String(raw).slice(0, 40), reason: 'Recorded by an earlier build' };
+    } catch (_e) { return { at: '', reason: 'The stored record could not be read; setup stays blocked.' }; }
+  },
+  markSetupUnconfirmed(reason) {
+    this._setupUnconfirmed = true;
+    try {
+      const rec = { at: new Date().toISOString(), reason: String(reason || '').slice(0, 200) };
+      if (typeof Store !== 'undefined' && Store.set) Store.set(this.setupUnconfirmedKey, JSON.stringify(rec));
+    } catch (_e) {}
+    return this._setupUnconfirmed;
+  },
+  clearSetupUnconfirmed() {
+    this._setupUnconfirmed = false;
+    try { if (typeof Store !== 'undefined' && Store.del) Store.del(this.setupUnconfirmedKey); } catch (_e) {}
+  },
+
   async completeFourStepHostSetup({ orgNameVal, orgName, shortNameVal, shortName, emailDomain, loginUrl, portalUrl, primaryCounty, chiefName, chiefUsername, chiefPassword, chiefTempPassword, seedMode }) {
     if(this.isGloballyActivated()) throw new Error('First-run setup is locked after global activation.');
-    const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
+    const hosted = Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available());
     if(hosted && seedMode !== 'empty'){
       throw new Error('Live Vercel setup must start with an empty patient register. After setup, use Master data import before global activation to upload the complete reference master in verified chunks; the full package exceeds Vercel\'s 4.5 MB Function request limit.');
     }
+    if(this._setupBusy) throw new Error('Setup is already pending. Wait for the current attempt to finish; nothing has been sent twice.');
+    const persisted = this.setupUnconfirmedRecord();
+    if(this._setupUnconfirmed || persisted) throw new Error('An earlier setup outcome is unconfirmed. Check the shared installation before retrying; no new request was sent.');
+    const pendingWork = Boolean(
+      (typeof AUTH !== 'undefined' && (AUTH.user || AUTH.session || AUTH.online)) || SYNC.sessionToken ||
+      (typeof APPX !== 'undefined' && APPX.dirty) || SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy ||
+      (SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()) || (SYNC.unconfirmedOutbox && SYNC.unconfirmedOutbox()) || (SYNC.hasPendingLocal && SYNC.hasPendingLocal()));
+    if(pendingWork) throw new Error('Setup is paused while a session or pending work exists. Keep device data intact and arrange authorized review; no setup request was sent.');
+
     const domain = OFFICIAL_EMAIL_DOMAIN;
     const portal = String(loginUrl || portalUrl || this.defaultPortalUrl()).trim();
     const chiefUser = String(chiefUsername || 'chief.admin').trim().toLowerCase();
     const chiefFull = String(chiefName || 'Chief System Administrator').trim();
-    const effectivePw = chiefPassword || chiefTempPassword || 'TempSetup#2026!';
+    /* No default credential: a commissioning password that ships in the source
+       is not a password. */
+    const effectivePw = String(chiefPassword || chiefTempPassword || '');
+    if(!effectivePw) throw new Error('An explicit Chief password is required; no default credential was used.');
     const effectiveOrg = orgNameVal || orgName || 'LOMAMO Foundation Kenya';
     const effectiveShort = shortNameVal || shortName || 'LOMAMO';
-    const previousRaw = JSON.stringify(DB.db || DB.blank());
-    const previousHost = typeof APPX !== 'undefined' ? APPX.host : null;
-    const previousServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
-    const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
-    const rollback = () => {
-      try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
-      if(typeof APPX !== 'undefined'){ APPX.host = previousHost; APPX.dirty = previousDirty; }
-      if(typeof SYNC !== 'undefined') SYNC.server = previousServer;
+
+    const liveDb = DB.db;
+    const initialDb = JSON.stringify(liveDb);
+    const initialHost = typeof APPX !== 'undefined' ? APPX.host : null;
+    const initialServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
+    const initialRev = typeof SYNC !== 'undefined' ? SYNC.rev : undefined;
+    const initialUser = typeof AUTH !== 'undefined' ? AUTH.user : null;
+    const initialSession = typeof AUTH !== 'undefined' ? AUTH.session : null;
+    const initialToken = typeof SYNC !== 'undefined' ? SYNC.sessionToken : null;
+    const initialOnline = typeof AUTH !== 'undefined' ? AUTH.online : false;
+    const initialDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
+    const initialScreen = typeof APPX !== 'undefined' ? APPX.screen : undefined;
+    const unchanged = () => {
+      try {
+        return DB.db === liveDb && JSON.stringify(DB.db) === initialDb &&
+          (typeof APPX === 'undefined' || (APPX.dirty === initialDirty && APPX.host === initialHost && APPX.screen === initialScreen)) &&
+          (typeof SYNC === 'undefined' || (SYNC.server === initialServer && SYNC.rev === initialRev && SYNC.sessionToken === initialToken)) &&
+          (typeof AUTH === 'undefined' || (AUTH.user === initialUser && AUTH.session === initialSession && AUTH.online === initialOnline)) &&
+          !(typeof SYNC !== 'undefined' && (SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy)) &&
+          !(typeof SYNC !== 'undefined' && SYNC.transitionWorkAtRisk && SYNC.transitionWorkAtRisk()) &&
+          !(typeof SYNC !== 'undefined' && SYNC.unconfirmedOutbox && SYNC.unconfirmedOutbox()) &&
+          !(typeof SYNC !== 'undefined' && SYNC.hasPendingLocal && SYNC.hasPendingLocal());
+      } catch (_e) { return false; }
+    };
+    const finish = () => {
+      if (typeof SYNC !== 'undefined') {
+        clearTimeout(SYNC._timer);
+        if (SYNC.stopPolling) SYNC.stopPolling();
+        if (SYNC.storeToken) SYNC.storeToken(null);
+      }
+      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:!hosted});
+      if (typeof APPX !== 'undefined') APPX.dirty = false;
     };
 
-    DB.reset();
-    const now = new Date();
-    seedOfficial(DB.db, now, { patients: seedMode === 'empty' ? 0 : DEMO_REGISTER.patients, mustChange: true });
-
-    let admin = (DB.db.users || []).find(u => u.username === chiefUser || u.roleId === 'chief');
-    const cSalt = newSalt();
-    const cHash = strongHash(effectivePw, cSalt);
-    if (!admin) {
-      admin = {
-        id: 'u-chief', username: chiefUser, name: chiefFull, roleId: 'chief',
-        departmentId: 'exec', countyId: primaryCounty || 'kisumu', areaIds: []
+    this._setupBusy = true;
+    try {
+      /* Build a detached candidate. DB.reset()/DB.save() on the live document is
+         what used to rewrite retained storage before the request. */
+      const staged = DB.blank();
+      /* Hosted commissioning is forced to an empty register above; a device-only
+         installation keeps the historical seed choice. Either way it is seeded
+         into the detached candidate, never into the live document. */
+      seedOfficial(staged, new Date(), { patients: seedMode === 'empty' ? 0 : DEMO_REGISTER.patients, mustChange: true });
+      let admin = (staged.users || []).find(u => u && (u.username === chiefUser || u.roleId === 'chief'));
+      if (!admin) {
+        admin = { id: 'u-chief', username: chiefUser, name: chiefFull, roleId: 'chief',
+          departmentId: 'exec', countyId: primaryCounty || 'kisumu', areaIds: [] };
+        staged.users.unshift(admin);
+      }
+      Object.assign(admin, {
+        name: chiefFull, username: chiefUser, email: hosted ? '' : `${chiefUser}@lomamo.example`,
+        status: 'pending_activation', active: true, mustChange: true, mustChangePassword: true,
+        dpaFirstLoginRequired: true, demo: false, execTeam: true
+      });
+      staged.settings = staged.settings || {};
+      staged.settings.security = Object.assign({ loginAttempts: 6, passwordMinLength: 12, sessionLock: true }, staged.settings.security || {});
+      staged.settings.idleMinutes = staged.settings.idleMinutes || 30;
+      staged.settings.org = {
+        name: effectiveOrg, shortName: effectiveShort, county: primaryCounty || 'kisumu',
+        primaryCounty: primaryCounty || 'kisumu', emailDomain: domain, loginUrl: portal
       };
-      DB.db.users.unshift(admin);
-    }
-    admin.name = chiefFull;
-    admin.username = chiefUser;
-    admin.email = hosted ? '' : `${chiefUser}@lomamo.example`; // no mailbox is inferred
-    admin.salt = cSalt;
-    admin.hash = cHash;
-    admin.status = 'pending_activation';
-    admin.active = true;
-    /* Chief System Administrator MUST change password right after signing in on Official Sign-In */
-    admin.mustChange = true;
-    admin.mustChangePassword = true;
-    admin.dpaFirstLoginRequired = true;
-    admin.demo = false;
-    admin.execTeam = true;
+      staged.settings.onboarding = { complete: true, step: 4 };
+      staged.settings.hostSetupComplete = true;
+      staged.settings.awaitingGlobalActivation = true;
+      staged.settings.globallyActivated = false;
+      staged.meta = Object.assign({}, staged.meta || {}, {
+        setupComplete: true, hostCommissionedAt: todayISO(), globallyActivated: false,
+        label: 'Host Commissioned · Awaiting Global Activation'
+      });
 
-    DB.db.settings = DB.db.settings || {};
-    DB.db.settings.security = Object.assign({ loginAttempts: 6, passwordMinLength: 12, sessionLock: true }, DB.db.settings.security || {});
-    DB.db.settings.idleMinutes = DB.db.settings.idleMinutes || 30;
-    DB.db.settings.org = {
-      name: effectiveOrg,
-      shortName: effectiveShort,
-      county: primaryCounty || 'kisumu',
-      primaryCounty: primaryCounty || 'kisumu',
-      emailDomain: domain,
-      loginUrl: portal
-    };
-    DB.db.settings.onboarding = { complete: true, step: 4 };
-    DB.db.settings.hostSetupComplete = true;
-    DB.db.settings.awaitingGlobalActivation = true;
-    DB.db.settings.globallyActivated = false;
-    DB.db.meta = Object.assign({}, DB.db.meta || {}, {
-      setupComplete: true,
-      hostCommissionedAt: todayISO(),
-      globallyActivated: false,
-      label: 'Host Commissioned · Awaiting Global Activation'
-    });
-    AUDIT.append({
-      actor: admin.id,
-      action: 'system.host_setup_completed',
-      entity: 'system',
-      entityId: 'four-step-host-setup',
-      detail: `4-Step Online Setup completed for ${DB.db.settings.org.name}. Returning to Official Sign-In for Chief Admin (${chiefUser}) password change & Global System Activation.`
-    });
-    if(!hosted) DB.save();
+      if (!hosted) {
+        /* Device-only commissioning is the only authority on this device, so the
+           candidate carries its own credential - but it is installed once, at the
+           end, and never over a workspace that changed underneath it. */
+        const cSalt = newSalt();
+        admin.salt = cSalt;
+        admin.hash = strongHash(effectivePw, cSalt);
+        if (!unchanged()) throw new Error('Setup paused because the workspace changed. No credential or account was created; keep device data intact.');
+        const previousDb = DB.db;
+        try {
+          DB.db = staged;
+          DB.migrate();
+          AUDIT.append({
+            actor: admin.id,
+            action: 'system.host_setup_completed',
+            entity: 'system',
+            entityId: 'four-step-host-setup',
+            detail: `4-Step Online Setup completed for ${effectiveOrg}. Returning to Official Sign-In for Chief Admin (${chiefUser}) password change & Global System Activation.`
+          });
+          DB.save();
+        } catch (e) {
+          DB.db = previousDb;
+          throw new Error('The commissioning account could not be written on this device. Nothing was replaced; keep device data intact. ' + (e && e.message ? e.message : ''));
+        }
+        finish();
+        return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: false, rev: 0 };
+      }
 
-    /* On a hosted PC this is a transaction from the user's perspective.  A
-       refused/offline request, or a health read that cannot confirm the new
-       commissioned state, must never produce a success screen. */
-    if(hosted){
+      /* Server-side credential derivation is authoritative; a client-generated
+         hash in the candidate is neither needed nor trusted. */
+      for (const user of staged.users || []) {
+        if (user && typeof user === 'object') { delete user.hash; delete user.salt; }
+      }
       const setupBody = JSON.stringify({
-        admin: { name: chiefFull, username: chiefUser, email: admin.email, password: effectivePw, countyId: primaryCounty || 'kisumu', mustChange: true },
-        org: DB.db.settings.org,
+        admin: { name: chiefFull, username: chiefUser, email: '', password: effectivePw, countyId: primaryCounty || 'kisumu', mustChange: true },
+        org: staged.settings.org,
         awaitingGlobalActivation: true,
         globallyActivated: false,
-        db: DB.db
+        db: staged
       });
       const setupBytes = typeof TextEncoder !== 'undefined'
         ? new TextEncoder().encode(setupBody).length
@@ -156,12 +243,12 @@ const PROD_SETUP = {
       /* Keep a margin below Vercel's 4.5 MB Function limit. This is a
          fail-closed preflight, not permission to split a live installation
          into an unverified series of public setup writes. */
-      if(setupBytes > 4 * 1024 * 1024){
-        rollback();
+      if (setupBytes > 4 * 1024 * 1024) {
         throw new Error('The setup package exceeds the safe Vercel request-size limit. Choose "Start with an empty patient register"; no setup request was sent and no completion is being claimed.');
       }
+      if (!unchanged()) throw new Error('Setup paused because the workspace changed before sending. No setup request was sent.');
       let response;
-      try{
+      try {
         response = await SYNC._json('api/setup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -169,15 +256,17 @@ const PROD_SETUP = {
           skipAuthHeader: true,
           timeoutMs: 25000
         });
-      }catch(e){
-        rollback();
-        throw new Error('The shared online database could not be reached. Setup was not completed locally.');
+      } catch (_e) {
+        this.markSetupUnconfirmed('The setup request could not be completed.');
+        throw new Error('The setup outcome is unconfirmed. Keep device data intact and check the shared installation before retrying; no completion is being claimed.');
       }
-      if(!response || !response.ok || !response.body || response.body.ok !== true){
-        const authoritative = typeof hostProbe === 'function' ? await hostProbe() : null;
-        rollback();
-        if(authoritative){ APPX.host = authoritative; SYNC.server = authoritative; }
-        throw new Error((response && response.body && response.body.error) || 'The shared online database refused setup. No completion is being claimed.');
+      if (!response || !response.ok || !response.body || response.body.ok !== true) {
+        this.markSetupUnconfirmed((response && response.body && response.body.error) || 'The setup request was refused or answered without a completion.');
+        throw new Error((response && response.body && response.body.error) || 'The setup outcome is unconfirmed. Check the shared installation before retrying.');
+      }
+      if (!unchanged()) {
+        this.markSetupUnconfirmed('The API accepted setup but the workspace changed.');
+        throw new Error('The API accepted setup, but the workspace changed. Keep local work intact and verify the shared installation before continuing.');
       }
       let health = null;
       if (typeof hostProbe === 'function') {
@@ -187,35 +276,27 @@ const PROD_SETUP = {
           if (health && health.setup === true && health.globallyActivated !== true) break;
         }
       }
-      if(!health || health.setup !== true || health.globallyActivated === true){
-        /* The API already acknowledged a KV write.  Keep a fail-closed
-           commissioned marker while verification is pending, rather than
-           rolling back to a fresh-looking page that could offer demo/setup
-           again.  This still does not return setup success. */
-        APPX.host = Object.assign({}, previousHost || {}, health || {}, {
-          setup:true, commissioned:true, demoMode:false,
-          globallyActivated:Boolean(health && health.globallyActivated)
-        });
-        SYNC.server = APPX.host;
-        try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
-        throw new Error('The API accepted setup, but a fresh health read did not verify it. No completion is being claimed; check the shared installation before retrying.');
+      if (!health || health.setup !== true || health.globallyActivated === true || !unchanged()) {
+        this.markSetupUnconfirmed('The API accepted setup but a fresh health read could not verify it.');
+        /* The API already acknowledged a KV write, so the installation may well
+           be commissioned. Claiming success is wrong; quietly reverting to a
+           fresh-looking page that offers setup or demo again is worse. */
+        if (typeof APPX !== 'undefined') {
+          APPX.host = Object.assign({}, initialHost || health || {}, { setup: true, commissioned: true, demoMode: false, globallyActivated: Boolean(health && health.globallyActivated) });
+        }
+        if (typeof SYNC !== 'undefined') SYNC.server = typeof APPX !== 'undefined' ? APPX.host : health || { setup: true };
+        throw new Error('The API accepted setup, but a fresh health read or unchanged workspace could not verify it. Keep local work intact and check the shared installation before retrying.');
       }
       APPX.host = health;
       SYNC.server = health;
       SYNC.rev = health.rev || response.body.rev || 0;
-      try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
-      APPX.dirty = false;
+      /* Confirmed commissioning is the only thing that clears the fence. */
+      this.clearSetupUnconfirmed();
+      finish();
+      return { ok: true, chiefUsername: chiefUser, chiefEmail: '', loginUrl: portal, cloudVerified: true, rev: SYNC.rev };
+    } finally {
+      this._setupBusy = false;
     }
-
-    if (typeof SYNC !== 'undefined') {
-      clearTimeout(SYNC._timer);
-      if (SYNC.stopPolling) SYNC.stopPolling();
-      if (SYNC.storeToken) SYNC.storeToken(null);
-    }
-    if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout();
-    if (typeof SYNC !== 'undefined') clearTimeout(SYNC._timer);
-    if (typeof APPX !== 'undefined') APPX.dirty = false;
-    return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: hosted, rev: hosted ? SYNC.rev : 0 };
   },
 
   /* Chief System Administrator clicks "Activate System Globally":
@@ -223,7 +304,7 @@ const PROD_SETUP = {
      expiring temporary passwords; only explicitly attested mailboxes are
      returned. Unconfirmed seats and the Chief credential are never reissued. */
   async activateSystemGlobally(opts = {}) {
-    const actor = (typeof SILENT_OVERRIDE !== 'undefined' && SILENT_OVERRIDE.realActor()) || AUTH.user;
+    let actor = (typeof SILENT_OVERRIDE !== 'undefined' && SILENT_OVERRIDE.realActor()) || AUTH.user;
     if (!actor || actor.roleId !== 'chief') {
       toast('Chief System Administrator Only', 'Only the Chief System Administrator can Activate System Globally.', 'err');
       return null;
@@ -232,8 +313,16 @@ const PROD_SETUP = {
     const portalUrl = String(opts.loginUrl || opts.portalUrl || this.defaultPortalUrl()).trim();
     const roster = (typeof OFFICIAL_ROSTER !== 'undefined' && Array.isArray(OFFICIAL_ROSTER)) ? OFFICIAL_ROSTER : [];
     const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
+    if(!hosted && this.hasHostedContext()){
+      toast('Global activation paused', 'Reconnect and sign in to the shared source; no device-only activation was performed.', 'err');
+      return null;
+    }
     if(hosted && !SYNC.sessionToken){
       toast('Sign in required', 'Global activation must be confirmed by the shared online Chief Administrator session.', 'err');
+      return null;
+    }
+    if(hosted && (SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal())){
+      toast('Global activation paused', 'The workspace has pending or unconfirmed work. Save it or arrange authorized review before activation; no activation was sent.', 'warn');
       return null;
     }
     const previousRaw = JSON.stringify(DB.db || DB.blank());
@@ -241,13 +330,22 @@ const PROD_SETUP = {
     const previousServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
     const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
     const rollback = () => {
+      // Hosted staging is isolated; restoring a pre-request snapshot here
+      // would discard edits made while the network request was in flight.
+      if(hosted) return;
       try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
       if(typeof APPX !== 'undefined'){ APPX.host = previousHost; APPX.dirty = previousDirty; }
       if(typeof SYNC !== 'undefined') SYNC.server = previousServer;
     };
 
-    DB.db.users = DB.db.users || [];
+    const liveDb=DB.db, stagedDb=hosted?JSON.parse(previousRaw):DB.db;
+    if(hosted){
+      DB.db=stagedDb;
+      actor=(stagedDb.users||[]).find(u=>u && u.id===actor.id) || {...actor};
+    }
     const packRows = [];
+    try{
+    DB.db.users = DB.db.users || [];
 
     /* Activation never guesses or rewrites the Chief's mailbox. Mailbox
        authority belongs to the separate, authenticated server attestation. */
@@ -356,12 +454,22 @@ const PROD_SETUP = {
       entityId: 'global-activation',
       detail: `Chief System Admin (${actor.username}) activated CareLink globally across ${packRows.length + 1} organogram accounts (@${domain}); demo & host-setup screens permanently removed.`
     });
+    }finally{
+      // Staging is synchronous. Never leave the live workspace pointing at a
+      // synthetic request copy across the following asynchronous operations.
+      if(hosted)DB.db=liveDb;
+    }
     if(!hosted) DB.save();
 
     /* Activation is not complete until the shared online source has both
        committed the activation and confirmed it on a fresh health read.  The
        same request also provisions every temporary staff password in KV. */
     if(hosted){
+      const activationToken=SYNC.sessionToken,activationId=AUTH.user?.id,activationUsername=AUTH.user?.username;
+      const sameSession=()=>Boolean(activationToken && SYNC.sessionToken===activationToken && AUTH.user &&
+        AUTH.user.id===activationId && AUTH.user.username===activationUsername);
+      SYNC._activationBusy=true;
+      try{
       let response;
       try{
         response = await SYNC._json('api/setup/activate-global', {
@@ -372,11 +480,11 @@ const PROD_SETUP = {
             emailDomain: domain,
             loginUrl: portalUrl,
             activatedBy: actor.username,
-            users: DB.db.users,
-            settings: DB.db.settings,
-            meta: DB.db.meta,
+            users: stagedDb.users,
+            settings: stagedDb.settings,
+            meta: stagedDb.meta,
             accounts: packRows.map(row => {
-              const u = (DB.db.users || []).find(x => String(x.username || '').toLowerCase() === row.username);
+              const u = (stagedDb.users || []).find(x => String(x.username || '').toLowerCase() === row.username);
               return { id:u && u.id, username:row.username, name:row.name, email:row.email,
                 roleId:u && u.roleId, countyId:u && u.countyId, areaIds:u && u.areaIds, departmentId:u && u.departmentId };
             })
@@ -387,8 +495,16 @@ const PROD_SETUP = {
         toast('Global activation not confirmed', 'The shared online source could not be reached. No success is being claimed.', 'err');
         return null;
       }
+      if(!sameSession()){
+        toast('Activation outcome needs review','The Chief session changed while activation was in flight. No credential sheet is released; the server may have applied the request.','warn');
+        return null;
+      }
       if(!response || !response.ok || !response.body || response.body.ok !== true || !Array.isArray(response.body.issued)){
         const authoritative = typeof hostProbe === 'function' ? await hostProbe() : null;
+        if(!sameSession()){
+          toast('Activation outcome needs review','The Chief session changed during the activation check. No credential sheet is released; the server may have applied the request.','warn');
+          return null;
+        }
         rollback();
         if(authoritative){ APPX.host = authoritative; SYNC.server = authoritative; }
         toast('Global activation not confirmed', (response && response.body && response.body.error) || 'The online source refused activation or credential provisioning.', 'err');
@@ -402,6 +518,10 @@ const PROD_SETUP = {
           if (health && health.globallyActivated === true) break;
         }
       }
+      if(!sameSession()){
+        toast('Activation outcome needs review','The Chief session changed while activation was being confirmed. No credential sheet is released; the server may have applied the request.','warn');
+        return null;
+      }
       if(!health || health.globallyActivated !== true){
         /* The write was acknowledged, so fail closed while the confirming
            read is unavailable.  Do not issue a sheet or report success, but
@@ -411,13 +531,24 @@ const PROD_SETUP = {
           setup:true, commissioned:true, demoMode:false, globallyActivated:true, demoDisabled:true
         });
         SYNC.server = APPX.host;
-        try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
         toast('Global activation not confirmed', 'The API accepted activation, but a fresh health read did not confirm it. No credential sheet or success is being issued; verify the shared installation before retrying.', 'err');
         return null;
       }
       APPX.host = health;
       SYNC.server = health;
-      SYNC.rev = health.rev || response.body.rev || 0;
+      // Read the server's projected state rather than treating staged client
+      // values as if they were exactly accepted. pullFull refuses replacement
+      // if another edit arrived while activation was in flight.
+      const refreshed=await SYNC.pullFull({minRev:Math.max(Number(health.rev)||0,Number(response.body.rev)||0)});
+      if(!sameSession()){
+        toast('Activation outcome needs review','The Chief session changed during workspace refresh. No credential sheet is released; the server may have applied the request.','warn');
+        return null;
+      }
+      if(refreshed && AUTH.user){
+        const current=(DB.db.users||[]).find(u=>u && u.id===AUTH.user.id);
+        if(current)AUTH.user=current;
+      }
+      if(!refreshed)toast('Activation confirmed; refresh pending','The server activated the installation, but this workspace was not replaced. Preserve current work and refresh after it is safely resolved.','warn');
       const issuedNames = new Set(response.body.issued.map(x => String(x.username || '').toLowerCase()));
       /* Do not hand out a sheet row for an account the server did not issue.
          In particular, a preserved private password must never be accompanied
@@ -432,8 +563,7 @@ const PROD_SETUP = {
         row.whatsappBlock=`${row.name}\nUsername: ${row.username}\nConfirmed work email: ${row.email||'not confirmed — use username'}\nLogin: ${portalUrl}\nSingle-use temporary password: ${row.tempPassword}\nExpires: ${row.expiresAt||'per system.config'} — replace privately before opening a workspace.`;
         row.smsText=row.whatsappBlock;
       }
-      try{ Store.set(DB.KEY, JSON.stringify(DB.db)); }catch(_e){}
-      APPX.dirty = false;
+      }finally{SYNC._activationBusy=false;}
     }
 
     /* Build formatted Team WhatsApp Broadcast Sheet grouped by Department */
@@ -472,6 +602,7 @@ const PROD_SETUP = {
     this.lastWhatsappSheet = waLines.join('\n');
     this.lastPack = {
       ok: true,
+      hostedSource: hosted,
       generatedAt: todayISO(),
       chiefUsername: actor.username,
       emailDomain: domain,
@@ -485,14 +616,22 @@ const PROD_SETUP = {
   },
 
   deliverExport(format, rows, deliver) {
-    if (typeof SYNC === 'undefined' || !SYNC.available()) return deliver();
+    if (typeof SYNC === 'undefined' || !SYNC.available()) {
+      if(this.hasHostedContext()){
+        toast('Export not released','The shared source is unavailable; no confidential file was downloaded. Reconnect and request an authorised export.','err');
+        return false;
+      }
+      return deliver();
+    }
+    const pack = this.lastPack && rows===this.lastPack.rows ? this.lastPack : null;
     const actor=AUTH.user && AUTH.user.username,token=SYNC.sessionToken,epoch=ENTRY_ADMIN.epoch;
+    if(!token){toast('Export not released','An active Chief session is required.','err');return false;}
     return SYNC._json('api/admin/staff-accounts/export-log',{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({format,usernames:rows.map(row=>row.username)})
     }).then(result=>{
-      if(!result.ok || !AUTH.user || AUTH.user.username!==actor || AUTH.user.roleId!=='chief' || SYNC.sessionToken!==token || ENTRY_ADMIN.epoch!==epoch){
-        toast('Export not released',result.body.error||'The Chief session changed. No confidential file was downloaded.','err');return false;
+      if(!result.ok || !SYNC.available() || !AUTH.user || AUTH.user.username!==actor || AUTH.user.roleId!=='chief' || SYNC.sessionToken!==token || ENTRY_ADMIN.epoch!==epoch || (pack && (this.lastPack!==pack || !this.ownsCredentialPack()))){
+        toast('Export not released',result.body?.error||'The Chief session or pack changed. No confidential file was downloaded.','err');return false;
       }
       return deliver();
     }).catch(()=>{toast('Export not released','The host could not record the export audit. Retry online; no file was downloaded.','err');return false;});
@@ -812,96 +951,12 @@ const PROD_SETUP = {
   },
 
   async regeneratePackForMustChangeUsers() {
-    const actor = AUTH.user;
-    if (!actor || actor.roleId !== 'chief') {
-      toast('Chief System Administrator Only', 'Only the Chief System Administrator may generate an initial SMS credential pack.', 'err');
-      return null;
-    }
-    const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
-    const previousRaw = JSON.stringify(DB.db || DB.blank());
-    const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
-    const rollback = () => {
-      try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
-      if(typeof APPX !== 'undefined') APPX.dirty = previousDirty;
-    };
-    const targets = this.pendingPackTargets(actor);
-    if (!targets.length) {
-      toast('All accounts already personalised', 'Every active user has already set their private password. Use per-user reset in Users & Accounts if an individual forgot theirs.', 'info');
-      return null;
-    }
-    const packRows = [];
-    for (const u of targets) {
-      const tempPassword = hosted ? '' : this.generateStrongPassword(14);
-      if(!hosted){const salt=newSalt();u.salt=salt;u.hash=strongHash(tempPassword,salt);}
-      u.demo = false;
-      u.mustChange = true;
-      u.mustChangePassword = true;
-      u.dpaFirstLoginRequired = true;
-      const cleanName = u.name.replace(/^Demo - /, '');
-      packRows.push({
-        name: cleanName,
-        username: u.username,
-        tempPassword,
-        role: (roleObj(u.roleId) || {}).name || u.roleId,
-        county: u.countyId ? countyName(u.countyId) : 'Head Office (All Counties)',
-        smsText: `CareLink C-DIMS: Hello ${cleanName}, sign in at ${location.origin} | Username: ${u.username} | One-Time Password: ${tempPassword} . You will set your own private password on first login.`
-      });
-    }
-    /* A hosted credential sheet is only valid when the online credential
-       vault issued the same passwords.  Never fall back to the browser's
-       locally generated hashes after a failed request. */
-    if(hosted){
-      let resp;
-      try{
-        resp = await SYNC._json('api/credentials/provision', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ accounts: targets.map(u => ({
-            id: u.id, username: u.username, email:u.email || undefined, name: u.name.replace(/^Demo - /, ''),
-            roleId: u.roleId, departmentId: u.departmentId, countyId: u.countyId,
-            areaIds: u.areaIds, jobTitle: u.jobTitle
-          })) })
-        });
-      }catch(_e){
-        rollback();
-        toast('Credential pack not confirmed', 'The shared online source could not be reached. No local-only credential sheet was issued.', 'err');
-        return null;
-      }
-      const srvList = resp && resp.body && Array.isArray(resp.body.issued) ? resp.body.issued : [];
-      if(!resp || !resp.ok || srvList.length !== targets.length){
-        rollback();
-        toast('Credential pack not confirmed', (resp && resp.body && resp.body.error) || 'The online source did not issue every requested credential. No local-only sheet was issued.', 'err');
-        return null;
-      }
-      packRows.length = 0;
-      srvList.forEach(cp => {
-        const pw = cp.tempPassword || cp.password;
-        const match = targets.find(t => t.username === String(cp.username).toLowerCase());
-        if(match){delete match.hash;delete match.salt;match.email=cp.email||'';}
-        packRows.push({
-          name: cp.name,
-          username: cp.username,
-          email: cp.email || '',
-          department: cp.departmentId || (match && match.departmentId) || '',
-          tempPassword: pw,
-          expiresAt: cp.expiresAt,
-          role: cp.roleName || (roleObj(cp.roleId) || {}).name || cp.role || cp.roleId || '',
-          county: cp.county || (cp.countyId ? countyName(cp.countyId) : 'Head Office'),
-          smsText: cp.smsText || `CareLink C-DIMS: Hello ${cp.name}, sign in at ${location.origin} | Username: ${cp.username} | One-Time Password: ${pw} . Set your own private password on first login.`
-        });
-      });
-    }
-
-    AUDIT.append({
-      actor: actor.id,
-      action: 'system.sms_credential_pack_generated',
-      entity: 'users',
-      entityId: String(packRows.length),
-      detail: `Generated one-time SMS credential pack for ${packRows.length} account(s); first-login private password enforced.`
-    });
-    DB.save();
-    this.lastPack = { kind:'pending-only', generatedAt: todayISO(), chiefUsername: actor.username, siteUrl: location.origin, count: packRows.length, rows: packRows };
-    return this.lastPack;
+    // Legacy bulk issuance mutated the browser before the host confirmed the
+    // result and could restore a whole stale snapshot after a failed request.
+    // Preserve pending work and do not issue credentials on this path until
+    // authority, concurrency and individual handoff are reviewed.
+    toast('Bulk credential issue paused','Use the authorised individual account process. No credentials were issued and existing work was not changed.','warn');
+    return null;
   },
 
   openReactivationModal(recover = false) {
@@ -922,9 +977,12 @@ const PROD_SETUP = {
 
   async runReactivation(recover = false) {
     const actor = AUTH.user;
-    if(!actor || actor.roleId !== 'chief' || !SYNC.available()) return toast('Chief online session required', '', 'err');
+    if(!actor || actor.roleId !== 'chief' || !SYNC.available() || !SYNC.sessionToken) return toast('Chief online session required', '', 'err');
     if(this._reactivating) return;
-    const password = String(document.querySelector('#reactivationPassword')?.value || '');
+    const sessionToken=SYNC.sessionToken, epoch=ENTRY_ADMIN.epoch, actorId=actor.id, actorUsername=actor.username;
+    const passwordField=document.querySelector('#reactivationPassword');
+    const reactivationSheet=passwordField?.closest?.('.modal-back');
+    const password = String(passwordField?.value || '');
     const confirmation = String(document.querySelector('#reactivationConfirm')?.value || '');
     if(!password || (!recover && confirmation !== 'REBUILD')) return toast('Confirmation required', 'Enter your password and, when rebuilding, type REBUILD.', 'warn');
     if(!recover && (SYNC._inflight || APPX.dirty)) return toast('Save pending work first', 'Wait for the current save to finish, then retry the rebuild.', 'warn');
@@ -935,6 +993,10 @@ const PROD_SETUP = {
         method:'POST', headers:{'Content-Type':'application/json'}, timeoutMs:55000,
         body:JSON.stringify({password, ...(recover ? {} : {confirm:confirmation})})
       });
+      if(!SYNC.available() || SYNC.sessionToken!==sessionToken || ENTRY_ADMIN.epoch!==epoch || !AUTH.user || AUTH.user.id!==actorId || AUTH.user.username!==actorUsername || AUTH.user.roleId!=='chief'){
+        toast('Result needs review','The Chief session changed. No credential pack was released; the server may have applied the request. Contact an authorised administrator before retrying.','warn');
+        return;
+      }
       if(!r.ok || !Array.isArray(r.body.issued)) {
         const detail = r.body.error || 'The server did not confirm this operation.';
         toast('Reactivation not confirmed', detail + (r.status >= 500 && !recover ? ' Use Recover recent pack before trying another rebuild.' : ''), 'err');
@@ -942,13 +1004,21 @@ const PROD_SETUP = {
       }
       const rows = r.body.issued.map(row=>({ ...row, county:countyName(row.county),
         loginUrl:location.origin, smsText:`CareLink: Sign in at ${location.origin} with username ${row.username}${row.email?' or confirmed work email '+row.email:''}. Your private handoff contains a single-use temporary password, expiring ${row.expiresAt||'under system.config'}. Use an approved registered browser and set a private password before opening a workspace.` }));
-      this.lastPack = { kind:recover ? 'recovered-rebuild' : 'official-rebuild', generatedAt:todayISO(), chiefUsername:actor.username, siteUrl:location.origin,
+      this.lastPack = { kind:recover ? 'recovered-rebuild' : 'official-rebuild', hostedSource:true, generatedAt:todayISO(), chiefUsername:actor.username, siteUrl:location.origin,
         count:rows.length, rows, expiresAt:r.body.expiresAt };
       this.lastWhatsappSheet = '';
-      closeAllModals();
+      const issuedPack=this.lastPack;
+      /* Close only the credential sheet; an unrelated unfinished form can be
+         underneath it and must not be dismissed by this response. */
+      if(reactivationSheet) dismissModal(reactivationSheet);
       /* Never discard edits made while the rebuild request was in flight. */
       const hasPending = APPX.dirty || SYNC._inflight;
       const refreshed = !hasPending && await SYNC.pullFull({minRev:r.body.rev});
+      if(!SYNC.available() || SYNC.sessionToken!==sessionToken || ENTRY_ADMIN.epoch!==epoch || !AUTH.user || AUTH.user.id!==actorId || AUTH.user.username!==actorUsername || AUTH.user.roleId!=='chief' || this.lastPack!==issuedPack){
+        if(this.lastPack===issuedPack)this.clearCredentialPack();
+        toast('Result needs review','The Chief session changed during refresh. No credential pack was released; the server may have applied the request.','warn');
+        return;
+      }
       if(!refreshed){
         SYNC.stopPolling();
         toast('Pack ready; refresh needed', hasPending
@@ -1187,10 +1257,174 @@ const SILENT_OVERRIDE = {
   }
 };
 
+/* ---------------- 2a2. Open-work ledger ----------------
+   There is one system and one deployment. This ledger is where the outstanding
+   work lives, so that "what is still open" is answered by the system itself
+   rather than by reading a file beside it.
+
+   It is deliberately small and deliberately honest. Every entry states what is
+   open, why it cannot be closed by code, and who can close it. Nothing here is
+   invented: an item leaves this list when it is built, and a question leaves it
+   when someone answers it. */
+
+const OPEN_WORK = {
+  /* Held on a decision — the software must not guess the answer. */
+  questions: [
+    { id: 'Q1', title: 'Donor disclosure rule', blocks: 'the threshold, what may never be shared, the Kenyan-law basis to cite',
+      state: 'open', needs: 'Foundation decision', note: 'The gate enforces a floor of five and withholds differenceable breakdowns. The rule itself has not been stated, so the page says so and cites no statute.' },
+    { id: 'Q3', title: 'Programme default cycle length', blocks: 'a default progress bar where no care plan states a length',
+      state: 'open', needs: 'Programme decision', note: 'The 12-month repeat boundary is already enforced. Only the default length is unsigned.' },
+    { id: 'Q4', title: 'Official TB regimen lengths', blocks: 'progress against a standard regimen',
+      state: 'open', needs: 'Clinical decision', note: 'Bars read the prescriber recorded dates instead. No protocol length is encoded.' },
+    { id: 'Q5', title: 'Home-visit medicine list beyond Septrin and Pyridoxine', blocks: 'the issued set beyond what the register already names',
+      state: 'open', needs: 'Programme decision', note: 'The set is derived from the printed form and the standard cost table, so it cannot exceed them.' }
+  ],
+
+  /* Built to the limit of what the installation can support. */
+  partial: [
+    { id: 'W14', title: 'Assessment evidence bundle', state: 'index by reference',
+      note: 'It references records and prints the form it reports. It is not a vault: this project has no private object store and no malware scanning.' },
+    { id: 'W19', title: 'Offline sign-in key', state: 'design only, by policy',
+      note: 'Paused until an encrypted scoped vault and a managed-device proof exist. A key over a plaintext store is a liability.' },
+    { id: 'W18', title: 'Windows client', state: 'not built',
+      note: 'Android exists and is contained. A Windows installer needs a code-signing certificate and publisher identity.' }
+  ],
+
+  /* Standing ceilings from the platform register. */
+  ceilings: [
+    { id: 'C1', title: 'Sync and safety foundations', note: 'Do not rely on it for durable or confidential clinical work.' },
+    { id: 'C2', title: 'Clinical source integrity', note: 'SOAP entry and the home-visit shortcut remain disabled pending private review.' },
+    { id: 'C3', title: 'Document evidence and sharing', note: 'Blocked on a supplier; legacy file routes lack per-document authority and scanning.' }
+  ],
+
+  statement(){ return 'One system, one deployment. This list is the open work, held here rather than in a document beside the software. A green suite is not acceptance.'; },
+  count(){ return this.questions.filter(q=>q.state==='open').length; }
+};
+
+/* ---------------- 2a3. Prompt record ----------------
+   The instruction that produced a change belongs with the change. This record
+   holds the instructions this system was built from, marked for whether the
+   words here are the user's own or an index of them.
+
+   Two honesty rules apply. "verbatim" means the text below is what was asked,
+   quoted. "indexed" means the original message was long and is summarised; the
+   full text is preserved in docs/audit/ and this row points at it. Nothing in
+   this list is presented as done merely because it was asked for - the outcome
+   column says what happened. */
+
+const PROMPT_RECORD = [
+  { date:'2026-12-14', kind:'verbatim', asked:'I am working on one system, and I need it to stay like that. There is no testing version or environment separate from this. If anything, strip it of all separate versions and let it remain one unified development system immediately. Everything is or MUST be captured there since it is a development suite. Audit the system and ensure it is fully development. All changes and prompts should be captured in this system and tested live on the Vercel deployment. Do not create any separate live links whatsoever.',
+    outcome:'v6.11.22 — per-branch preview deployments denied, .preview/ (seven standalone HTML renderings) deleted, open work and this prompt record added to the console.', tags:['one system','no preview','capture prompts'] },
+  { date:'2026-12-14', kind:'verbatim', asked:'Merge to main.',
+    outcome:'PR #166 and #167 merged by the user; this branch merged main twice and resolved the vault, bundle and BUILD_LOG conflicts.', tags:['merge'] },
+  { date:'2026-12-11', kind:'indexed', asked:'The Android app version must be the system version, not a third number.',
+    outcome:'Merged as #169 — one version string across package, bundle, Android and audit.', tags:['android','version'] },
+  { date:'2026-12-09', kind:'indexed', asked:'Carry on. B3: the assessment bundle should print as a signed form.',
+    outcome:'Closed on main by a parallel branch as ASSESSMENT_BUNDLE.printableForm(); the duplicate implementation here was withdrawn rather than merged.', tags:['withdrawn'] },
+  { date:'2026-12-09', kind:'indexed', asked:'Android and a nineteen-point extension (public health surveillance, equipment loans, BMI and MUAC, weekly food bags, and the rest).',
+    outcome:'Item-by-item verdicts in docs/audit/PROMPT-AUDIT-002 and the release ledger; several items remain open and are listed under Open Work.', tags:['nineteen points'] },
+  { date:'2026-12-08', kind:'indexed', asked:'Four prompt batches A-D, roughly 68 distinct requirements, including nine that were cut off mid-sentence or referenced screenshots that were never supplied.',
+    outcome:'Doc-rated in docs/audit/PROMPT-AUDIT-001. The incomplete and screenshot-missing items are recorded as unclosable rather than quietly counted as done.', tags:['68 requirements'] }
+];
+
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
-    { tag:'v6.9.6', date:'2026-11-22', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+    { tag:'v6.11.22', date:'2026-12-14', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'One system, one deployment, and the open work inside it',
+      notes:'There is one system and one deployment, so the platform is configured to stop producing parallel ones. Every branch is now denied a preview deployment, which removes the per-branch live links that made the same application appear in several places at once; production still deploys from main, so the one link survives. The local .preview folder is gone - it held seven standalone HTML renderings of the application, including a stale v6.11.4 snapshot, and a second rendering of a system that must remain one is exactly what should not exist beside it. Outstanding work is now captured inside the system rather than in a document next to it: the development console gains an Open Work tab listing the four questions still held on a decision (Q1 donor disclosure rule, Q3 programme default cycle, Q4 regimen lengths, Q5 medicine list), the three items built only as far as the installation allows (W14 index by reference, W19 paused by policy, W18 not built), and the three standing ceilings from the platform register, each in the register own words - including that the sync foundations must not be relied on for durable or confidential clinical work. Every entry states who can close it, and none is waiting on a test. The same console now also carries the prompt record - the instructions this system was built from, each marked as either the user own words or an index of a longer message, together with what actually happened to it, including the request that was withdrawn as a duplicate and the ones still open. The preview deployments that already existed were then deleted live - eight of them, which config alone would not have removed, since disabling new previews does not silence links already answering. 39 checks.'},
+    { tag:'v6.11.21', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'The weekly planning report stopped publishing a restricted figure one subtraction away. A reader without ministry authority was shown "Restricted" against the recorded-decision count, and then the exact blank count directly below it, beside the exact programme total: blank subtracted from the programme was the restricted count, to the person. The panel called the blank count the figure an audit could act on, which was true of the arithmetic and false of the restriction. A reader without the capability now gets a band - none, fewer than five, five to nine, ten or more - and neither side of the split; the band is deliberately not invertible. A reader who holds the capability still receives both exact counts, which the suite asserts, so the fix cannot have been made by suppressing the field for everyone. The earlier test that required a field role to receive the blank count is superseded, not deleted: it now requires the band.'},
+    { tag:'v6.11.19', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'The donor summary no longer contradicts itself. It used to withhold the programme total because one care state was too small to publish, and then publish the ministry-area breakdown directly beneath it, whose figures add up to that same total: subtract the care states on the page and the withheld one came back. It said no hidden figure could be recovered by subtraction while supplying the arithmetic to do it. Both the screen and the printable report now withhold that breakdown, and say which total it would have reproduced, whenever publishing it would give the hidden figure back.'},
+    { tag:'v6.11.18', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Printing a form is now a read, and is authorised like one. The print action used to look a form up by its identifier and print whatever it found, so a link or a stale tab was enough to print another patient\'s record; authority now lives in one function that both the record page and the print action call. The assessment evidence bundle can finally print the signed form it says is present, under the reader\'s own authority, and says plainly when the record is still a draft. Public statistics no longer leak a small group by subtraction: when a released breakdown of the same people would let a withheld figure be recovered from a released total, the smaller headline figure is withheld instead and the page says why.'},
+    { tag:'v6.11.17', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'The donor summary no longer says more than it does. Every donor-facing figure now passes one gate: a figure resting on fewer than five people is withheld with a reason, a breakdown containing one is withheld in full because the visible cells plus the total would hand back the hidden one, and the programme total is published only when the three care states account for the whole register. The report used to publish raw counts while its own text said no patient was identifiable; a reader scoped to one ministry area received a single small cell describing a small community. The classification now states what the gate did instead of claiming approval it had not been given.'},
+            { tag:'v6.11.16', date:'2026-12-11', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'A mark is a mark, and an index is not a vault',
+      notes:'W15 signature gate: an assessment carries a signature record in three states - signed, draft, unsignable. An unsigned assessment is a draft and is not deliberated, and the refusal says so rather than returning false. The gate records how the mark was made - stylus, touch, or a typed name - and copies the ink record method verbatim. A typed name is stored as evidence that a paper form was signed; it is not itself a signature, and the panel says so. Nothing is compared with a reference, no handwriting analysis runs, and no confidence score exists; verification stays a separate named act. A signature presented against another patient record is refused, and nothing is recorded. Re-signing adds a row naming the mark it replaces; no signature is ever overwritten. W14 assessment evidence bundle: six sections indexed by reference, each present, absent or unreadable with a reason when empty. The installation has a key-value store and Redis and no object store and no scanning service, so the bundle is an index and says on every render that it is not a backup, does not hold copies, and cannot restore. The index hash detects change in the listing; it does not prove a file exists. 74 checks.'},
+            { tag:'v6.11.15', date:'2026-12-10', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'How far along, and how that is known',
+      notes:'W8 progress bars: TB treatment against the regimen the prescriber recorded, and the programme cycle against the care plan own planned length. No protocol length is encoded, because official regimen lengths have not been stated. A missing date means no bar and a stated reason, never an assumed regimen; overdue is a day count, not a rounded 100%; interrupted treatment reads as interrupted. A coverage panel counts how much of the cohort the bars actually describe. W9 home-visit materials: the issued set is derived from the printed visit form and the standard cost table, each entry stating its source; an issue hangs off a real visit, is attributed, additive, and flags nothing without evidence. 84 checks.'},
+{ tag:'v6.11.14', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'Where the work waits, an honest forecast, and a blind copy that stays blind',
+      notes:'W6 performance index: timeliness, completion and capture, each with its definition, denominator and record count. It holds no per-person field and no combined score, and the suite checks that mechanically. W17 budget projection: burn rate and month end from recorded spend, refusing to project under three elapsed days or with no registered amount. W16 inbox: To, CC and BCC stored apart, so a CC cannot read what a BCC was sent; attachments by reference, read through the document store. 98 checks.'},
+{ tag:'v6.11.13', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Completeness is checked per condition, attributed to the record that should hold the value and never scored against a person; caregivers can write attributed notes on the area register; the clinical review queue is ordered by submission with only the oldest actionable.'},
+    { tag:'v6.11.12', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Hospital attendance is reported only from records that prove a visit; a clinic date (TCA) is recorded once and read by every desk; caregiver reminders are built from those dates and never invented.'},
+    { tag:'v6.11.11', date:'2026-12-09', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Work is autosaved to an account-bound device draft while you type; a paused sign-in states whose work is held and how much; a master import writes patients in enrollment order per ministry area.'},
+    { tag:'v6.11.10', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A save that is still being sent can no longer be claimed twice. Every push carries the identity of the workspace it started from, so an answer that arrives after the account, session, token, role, geography or scope changed is kept as a warning instead of being written into someone else\'s session. A read that is refused part-way now leaves the register exactly as it was, a heartbeat cannot carry an old token into a new session, and a screen that was left mid-action can be signed out of honestly once its work is saved. An account activated across the whole foundation now receives the clinical records it was granted, instead of an empty area list that denied every one of them.'},
+    { tag:'v6.11.9', date:'2026-12-11', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Held work is no longer a dead end. Work the shared source says it never received is sent again under the identifier it was first written with, so a save finishes without a duplicate row; a session that ended mid-save is finished by signing in, not by an administrator; a browser that refuses lasting storage still keeps the work for its own tab, across a reload; and the sync panel offers "Send held work again" wherever a held copy exists.'},
+    { tag:'v6.11.8', date:'2026-12-10', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A session ends saved, or it does not end. Signing out - by button, by inactivity, or by switching account - saves first and tells you the result; a save whose answer was lost is confirmed by server receipt instead of being left as an unexplained warning; a box left by an earlier session clears itself within twenty seconds; and the chip now finally says "Online - all saved" when that is true, including "Saved - this page only" where the browser keeps no copy.'},
+    { tag:'v6.11.7', date:'2026-12-09', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'A browser that will not keep a copy is no longer confused with a browser holding an unreadable box. In an in-app preview, a private window or a locked-down webview, saving, the sync chip and sign-in now say what is true - the shared source is the only record - instead of pausing everything until an administrator appears. Signing in also finishes a save the person came back for, and a sign-in no longer retires unsaved page work.'},
+    { tag:'v6.11.6', date:'2026-12-08', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Sign-in is never a dead end: work left in the page by one account no longer locks the machine for everybody else. The paused screen offers a recorded handover that names the earlier account, keeps what it can under that account, counts and audits what it must discard, and starts the next person from the shared record.'},
+    { tag:'v6.11.5', date:'2026-11-30', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Dates name the day they mean: a Kenyan civil date is no longer shifted by the device clock or by parsing a bare date as UTC, and a form filled after midnight no longer stores yesterday. A replayed delete says nothing was lost, long tables repeat their headings on every printed page, and the public header reflows at 400% zoom.'},
+    { tag:'v6.11.4', date:'2026-11-28', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'The identity block is three bands, so a role name is never cut to "Ministry Area ..."; wide tables, registers and reports say when they slide and show how much is off-screen.'},
+    { tag:'v6.11.3', date:'2026-11-27', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Text on a tinted panel gets its own solved ink; Foundation White keeps its default with a coloured corner tab and a scrolling banner; the fifteen institutional themes carry their own palettes.'},
+    { tag:'v6.11.2', date:'2026-11-27', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      notes:'Selected tabs take their fill and the ink on that fill from one solved pair; the audit resolves the real cascade over 18,720 theme x scheme x signature pages.'},
+    { tag:'v6.11.0', date:'2026-11-27', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      summary:'Adds the Monday Procurement Protocol — the 180-patient weekly envelope, the alternate Bag 1 / Bag 2 issue, and an item-level foodbag budget the Procurement Office buys against — fixes a colour clash that made the current role chip unreadable on a dark console, and makes sign-in latency attributable instead of guessed at.',
+      changes:['Monday Procurement Protocol (new workspace): every Monday the Active Programme Register is counted after discharges, deaths and completions, taken off the 180-patient weekly envelope, and the remainder is that week\'s new-intake target; household and headcount are shown side by side because a couple household takes one Bag 2 rather than two Bag 1s',
+        'Alternate bag issue: Bag 1 and Bag 2 are bought and issued every week but each patient alternates, so no patient receives the same bag twice running; a patient in a hospital ward takes the bedside pack (milk and oranges) instead of a dry household bag',
+        'Item-level foodbag budget: per-bag item quantities multiplied by bags to issue, priced per unit, with both household baskets bought each week; a line reads "working" until Procurement keys the verified quotation price, and the sheet says which figures are which',
+        'Monday weeks can be closed and frozen, so a later price change cannot rewrite what was ordered; reopening is explicit and audited',
+        'Colour fix: a filled surface now takes both its fill and its ink from one solved pair (--console-cN-fill / --console-cN-ink), so the current role chip, the selected navigation tile, the "all" sheet chip, the quick button and the workspace mode segment can no longer end up with dark text on a dark highlight; three Admin Ops index badges were moved above 4.5:1 as well',
+        'Sign-in latency is now attributed: the server counts KV round-trips per request and reports stage timings for /api/auth/login when asked (?timing=1), so a slow sign-in can be measured rather than guessed at',
+        'A device that already holds the current document at the host revision no longer re-downloads the whole workspace on sign-in; the owner check makes sure another account\'s document is never reused',
+        'Admission no longer reconstructs an entire sharded workspace merely to read the device register',
+        'Phone layout: inner pages were drawing two role-tab rows (the banner\'s and the context strip\'s); the strip now owns the only tab row, and the Layout chip can no longer clip its own label',
+        'Tablet tier verified as its own layout rather than a stretched phone: one-column introduction, 2x2 metrics, 44px targets and no double-tap zoom between 760px and 1000px',
+        'Measured on the wire at the contractual 4,000-patient register: the sign-in response is 1.1 KB, the workspace it then needs is 0.04 MB compressed (90.8% smaller than the plain snapshot), and an already-current device downloads 0.1 KB instead of the register'] },
+    { tag:'v6.10.0', date:'2026-11-22', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      summary:'Restored the console banner to its pre-6.9 height and finished the colour system it sits in: the role-tab strip is navigation below the banner again instead of content inside it, every accent is drawn from the console\'s own signature rather than a second fixed palette, and page changes, sheets and switches now animate.',
+      changes:['The coloured introduction card ends after the greeting, the actions and the quick metrics; the role tabs and the Layout control are a tab bar directly below it, so the gradient stops at the line under the copy exactly as it did before the strip was folded in',
+        'Desktop card padding is stated once (the base .ws67-hero 18px 22px 14px) with a 10px gap to the strip: a later breathing-room block had been re-imposing 26px 28px 22px over the compact value, which is what actually grew the banner; phone and short-screen variants follow the same rule, and no stylesheet is allowed to paint the strip back into the band',
+        'Colour coherence: the light-mode block that pinned its own hex tints onto the metric cards and role chips, the fixed five-colour Foundation feature palette, the mauve page sheet, the blue-to-mauve sheet header and the three fixed navigation-tile fills now all derive from the console signature (--console-c1..c6 and --console-hero-1..3)',
+        'Status, alert, warning and critical colours keep their semantic palettes; only navigation and identity colour is derived',
+        'Role chips below the banner carry their own signature hue with a filled current chip, and the header pills, Layout summary and active shortcut follow the signature too',
+        'Motion: page changes use the browser View Transition where available with a short CSS fade-and-lift fallback; sheets fade and scale in and play a closing frame before removal, with removal guaranteed by a timer; switches, segmented controls and tabs animate colour and transform only',
+        'All motion is removed for prefers-reduced-motion, for the Interface animation switch and under @media print, and no rule animates width, height, margin, padding or font size',
+        'New suite v6100-banner-height-motion-and-scheme-coherence (25 checks) pins the card boundary, the strip placement, the signature-derived palette and every motion guard'],
+      highlights:['B3'] },
+    { tag:'v6.9.9', date:'2026-11-26', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      summary:'Corrected the public statistics endpoint on the deployed architecture: a commissioned installation that keeps the register as a verified reference master was reporting every programme total as zero.',
+      changes:['GET api/public/statistics no longer assumes the patient rows are in the process answering the request; a commissioned host holds the register as a verified reference master in KV, so reading the rows alone reported 0 patients discharged and 0 active caseload on a live installation',
+        'The endpoint now states which source answered (register rows or register metadata) and returns the register size it can see',
+        'Programme totals the register cannot support for a request are withheld with an explanation, never reported as a number, so a public page can no longer say "0 patients discharged" while the programme is running',
+        'Organisational structure (2 county offices, 10 ministry areas, 16 departments) is described once the installation is commissioned, and left at zero before that, because reporting the product defaults as the Foundation organisation would be an invented figure',
+        'departmentsOperating is now read from the generated official structure rather than from a database collection that does not hold departments',
+        'New checks in public-statistics-governance (29 total) cover the commissioned-with-no-rows shape as well as the rows-in-hand shape'],
+      highlights:['B5'] },
+    { tag:'v6.9.8', date:'2026-11-22', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      summary:'Closed the six unbuilt requirements from the verbatim prompt audit: governed public statistics, scoped announcements, stylus handwriting capture, offline sign-in, the PDCA pattern review and the Bible reference registry.',
+      changes:['Public portal statistics now come from the central database through a governance gate (GET api/public/statistics): every figure carries its basis, reviewer and disclosure state, counts below five are suppressed, and the portal can print only figures a named reviewer has released',
+        'Announcements can be addressed to everyone, a county, a department, an area, a role or named people, with read and acknowledgement receipts; an audience a role cannot reach is refused rather than silently widened',
+        'Handwriting capture records pressure-aware strokes from a stylus, finger or mouse, and is always labelled a captured stroke, never a verified signature; typed names are captioned as typed',
+        'Offline sign-in is opt-in per account, created only after a successful online sign-in, stored as a PBKDF2-SHA256 record with its own salt and 210,000 iterations, and expires after the configured number of days without an online sign-in; an offline session never claims work is saved centrally',
+        'The PDCA review engine learns the fill pattern of the closed cycles in the register and reads a new cycle against it, naming the field, the reason and the basis; it is advisory only and never approves',
+        'A Bible reference registry reads references as people write them, offers seven translations with their permission state recorded, and shows the reference rather than copying text the licence does not allow',
+        'New suites: public-statistics-governance (20), scoped-announcements (37), stylus-handwriting (38), offline-signin (30), pdca-review-engine (26), scripture-registry (36), devotion-fairness (12) and workspace-tab-reveal (14)'],
+      highlights:['B5','D21','D19','C1','D17','A6','A5','B4'] },
+    { tag:'v6.9.7', date:'2026-11-26', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
+      summary:'Reconciled the verbatim Foundation prompt set against the code, corrected the report period labelling across every document family and added the issuing department to every report.',
+      changes:['Every report family now states the period it actually covers: weekly reports by 52-week number and Monday-Friday span, monthly reports by month, leadership summaries by quarter',
+        'No printed document still carries the rolling "7 days to" window',
+        'Every report names the department that issued it, read from the org chart',
+        'New tests/report-period-labels.js (26 checks) pins the mapping, the 52-week clamp and the Mon/Fri bounds',
+        'docs/audit/PROMPT-SOURCE-OF-TRUTH.md records the verbatim prompt set; docs/audit/PROMPT-AUDIT-001.md records per-line verdicts and evidence against ~68 requirements'] },
+    { tag:'v6.9.7', date:'2026-11-22', channel:'Production', schema:6, author:'CareLink OS Core Engineering',
       summary:'Hardened the installed application (install button, offline and new-version notices, a bounded navigation fallback), measured every department palette against the contrast rule it is drawn with, and added the weekly planning page and the report gaps the usage trial report names.',
       changes:['Install button is now actually attached on every host; an offline strip, a new-version reload notice and an "Offline on this device" status chip were added',
         'Held work is replayed the moment the network returns, not at the next poll',
@@ -1398,7 +1632,7 @@ const DEV_CONSOLE = {
 
   render(user, params = {}) {
     if (!this.canAccess(user)) return deniedPanel('dev.console');
-    if (params.tab) DEV_CONSOLE_STATE.tab = params.tab;
+    applyRouteState(DEV_CONSOLE_STATE,params);
     const tab = DEV_CONSOLE_STATE.tab;
     const real = SILENT_OVERRIDE.realActor() || user;
     const isChief = real.roleId === 'chief';
@@ -1408,7 +1642,7 @@ const DEV_CONSOLE = {
     const awaitingFirstLogin = users.filter(u => u.mustChangePassword).length;
     const pendingPackCount = PROD_SETUP.pendingPackTargets(real).length;
     const namedRosterCount = typeof OFFICIAL_ROSTER !== 'undefined' ? OFFICIAL_ROSTER.filter(r=>!r.unconfirmed && r.roleId!=='chief').length : 0;
-    const overrideLogs = (DB.db.audit || []).filter(a => String(a.action || '').startsWith('system.silent_override')).slice(-30).reverse();
+    const overrideLogs = AUDIT.verify().unavailable?[]:(DB.db.audit || []).filter(a => String(a.action || '').startsWith('system.silent_override')).slice(-30).reverse();
 
     VERSION_CONTROL.ensureStore();
     const vcsSnaps = DB.db.versionControl.snapshots || [];
@@ -1416,6 +1650,8 @@ const DEV_CONSOLE = {
 
     const tabs = [
       ['vcs', `Version Control (${vcsSnaps.length})`],
+      ['openwork', `Open Work (${OPEN_WORK.count()})`],
+      ['prompts', `Prompt Record (${PROMPT_RECORD.length})`],
       ['telemetry', 'Online Site Database & Shared AI'],
       ['provisioning', 'First-Run Setup & SMS Credential Pack'],
       ...(isChief ? [['override', 'Chief Admin Silent Override']] : []),
@@ -1444,7 +1680,7 @@ const DEV_CONSOLE = {
       ${kpi('Active System Release', `v${APP.version}`, `Schema v${APP.schema} · Checksum ${liveChecksum}`, 'ok', 'flow')}
       ${kpi('Site Database Engine', cs ? cs.storageMode : ((typeof SYNC !== 'undefined' && SYNC.online) ? 'Online Synced DB' : 'Unified Site DB Ready'), `${num(users.length)} accounts · ${num((DB.db.patients||[]).length)} patients`, 'info', 'database')}
       ${kpi('DPA Password Privacy', `${num(personalised)} private`, `${num(awaitingFirstLogin)} awaiting 1st-login change`, 'ok', 'lock')}
-      ${kpi('VCS Checkpoints & Audit', `${num(vcsSnaps.length)} tags`, `${num(overrideLogs.length)} override audit logs`, 'info', 'shieldcheck')}
+      ${kpi('VCS Checkpoints & Audit', `${num(vcsSnaps.length)} tags`, AUDIT.verify().unavailable?'Shared audit history withheld':`${num(overrideLogs.length)} local override logs`, 'info', 'shieldcheck')}
     </div>`;
 
     const tabBar = `<div class="tabs" role="tablist" style="margin-bottom:16px">
@@ -1499,16 +1735,8 @@ const DEV_CONSOLE = {
           <button class="btn btn-xs btn-primary" data-act="dev-probe-cloud">${ic('refresh', 12)} Run Live Endpoint Probe</button>
           ${typeof SYNC !== 'undefined' ? `<button class="btn btn-xs btn-ghost" data-act="open-sync">${ic('database', 12)} Online Sync Status</button>` : ''}
         </div>`)}
-        ${card('Shared Online Intelligence (`/api/ai/chat`)', `<div class="dl">
-          <dt>Routing Mode</dt><dd><b>Server-Mediated Shared Online Intelligence</b> (all signed-in accounts share one online AI service)</dd>
-          <dt>Zero-Localhost Guarantee</dt><dd>${badge('No browser localhost calls · Relative /api/ai/* proxy', 'b-ok', 'nodot')}</dd>
-          <dt>Active Provider</dt><dd class="mono">${esc(cs?.aiProvider || AI.status.provider || 'online')}</dd>
-          <dt>Active Model</dt><dd class="mono">${esc(cs?.aiModel || AI.status.model || 'Cloud / Deterministic CareLink Summary')}</dd>
-          <dt>Role-Scoped Redaction</dt><dd>Prompts are scoped to each user's RBAC lens; HR &amp; Media never receive clinical identifiers</dd>
-        </div>
-        <div style="margin-top:12px" class="row">
-          <button class="btn btn-xs btn-primary" data-act="toggle-ai">${ic('sparkles', 12)} Open Shared Intelligence Drawer</button>
-        </div>`)}
+        ${card('Assistant processing paused', `<div class="alert warn"><div><b>Online model processing is unavailable pending review.</b><span class="small">Local rule-based responses are unvalidated. Scope, redaction and processor protections have not been independently established.</span></div></div>
+        <button class="btn btn-xs btn-ghost" data-act="toggle-ai">${ic('sparkles', 12)} Open assistant</button>`)}
       </div>`
       + card('Live Database Collections Inventory', table([
         { label: 'Collection Key', render: r => `<span class="mono bold">${esc(r.name)}</span>` },
@@ -1521,22 +1749,21 @@ const DEV_CONSOLE = {
       const pack = PROD_SETUP.ownsCredentialPack(real) ? PROD_SETUP.lastPack : null;
       body = `<div class="alert info" style="margin-bottom:16px">${ic('shield', 18)}<div>
         <b>Production First-Run &amp; Strict Privacy Password Architecture (Kenya Data Protection Act, 2019)</b>
-        <span class="small">The official rebuild issues a new confidential document for the named roster; the separate pending-account generator is only a subset. Every issued temporary password is single-use and expires under system.config. Approved browser and private-password replacement are mandatory before workspace access.</span>
+        <span class="small">Pending-account bulk issuance is paused. The separate hierarchy rebuild is destructive and must not be used as a workaround. Confirm individual account status through the authorised online process; do not share a credential pack or patient data.</span>
       </div></div>`
       + (isChief && PROD_SETUP.isGloballyActivated() ? card('Rebuild the official hierarchy', `<p class="small">Reconcile the Kisumu and Homa Bay roster and issue ${num(namedRosterCount)} named officers single-use temporary passwords; they expire under system.config and must be replaced privately on an approved browser before work. Only confirmed existing work mailboxes are included. Unconfirmed seats stay disabled. Your current Chief sign-in and non-account records are retained; all other legacy accounts, including any other Chief accounts, are replaced or deactivated.</p>
           <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-danger" data-act="dev-open-reactivation">Rebuild &amp; reactivate</button>
           <button class="btn btn-ghost" data-act="dev-open-recover-reactivation">Recover recent pack</button></div>
           <p class="hint">The Chief password is required. If the response is interrupted, recover the encrypted pack within 24 hours before retrying.</p>`) : '')
       + `<div class="grid g2" style="margin-bottom:16px">
-        ${card('Pending accounts only — not the full roster', `<p class="small muted" style="margin-top:0">This creates credentials only for ${num(pendingPackCount)} eligible pending accounts, not the ${num(namedRosterCount)}-officer official rebuild. Previously personalised and unconfirmed accounts are excluded. To issue the complete named roster use <b>Rebuild &amp; reactivate</b> above.</p>
+        ${card('Pending accounts only — not the full roster', `<p class="small muted" style="margin-top:0">Bulk issue is paused pending an authority, concurrency and private-handoff review. Use the authorised individual account process; do not rebuild accounts as a workaround. Local pending counts do not prove active account status.</p>
           <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
-            ${isChief ? `<button class="btn btn-sm btn-primary" data-act="dev-gen-sms-pack">${ic('key', 14)} Generate pending-only pack (${num(pendingPackCount)} accounts)</button>` : ''}
             <button class="btn btn-sm btn-ghost" data-act="goto-onboard">${ic('sparkles', 14)} Open First-Run Setup Wizard</button>
           </div>
           ${pack ? `<div class="divider"></div>
             <div class="alert ok" style="margin-top:10px">${ic('check', 16)}<div>
               <b>${pack.kind === 'official-rebuild' ? 'Official rebuild' : pack.kind === 'recovered-rebuild' ? 'Recovered rebuild (still-valid only)' : 'Pending accounts only'} credential pack ready (${num(pack.count)} accounts)</b>
-              <span class="small">Generated ${fmtDateTime(pack.generatedAt)}. Download now for SMS dispatch; temporary passwords are never persisted in cleartext.</span>
+              <span class="small">Generated ${fmtDateTime(pack.generatedAt)}. Passwords may have expired or been used; downloaded files contain readable credentials and require controlled private handling.</span>
             </div></div>
             <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
               ${isChief ? `<button class="btn btn-sm btn-primary" data-act="dev-dl-credentials">${ic('download', 14)} Download Confidential Account Document</button>` : ''}
@@ -1545,15 +1772,9 @@ const DEV_CONSOLE = {
           <dt>Minimum Length</dt><dd><b>12 characters</b> (enforced on first sign-in)</dd>
           <dt>Character Classes</dt><dd>Uppercase + Lowercase + Digit + Special Symbol</dd>
           <dt>Identity Check</dt><dd>Rejects username, personal name parts &amp; previous temporary password</dd>
-          <dt>Zero-Knowledge Storage</dt><dd>Salted PBKDF2-HMAC-SHA256; server strips <code>hash</code> &amp; <code>salt</code> from all API responses</dd>
+          <dt>Credential storage</dt><dd>Salted PBKDF2-HMAC-SHA256 is used for stored password verifiers. Downloaded packs contain readable temporary passwords and need separate protection.</dd>
         </div>`)}
-      </div>`
-      + (pack ? card('Preview of Current One-Time SMS Credential Pack (In-Memory Only)', table([
-          { label: 'Staff Name', render: r => `<b>${esc(r.name)}</b>` },
-          { label: 'Username', render: r => `<code class="mono">${esc(r.username)}</code>` },
-          { label: 'One-Time SMS Password', render: r => `<code class="mono bold">${esc(r.tempPassword)}</code>` },
-          { label: 'Role & County', render: r => `<span class="small">${esc(r.role)} · ${esc(r.county)}</span>` }
-        ], pack.rows.slice(0, 25)), { sub: `Showing first ${Math.min(25, pack.rows.length)} of ${pack.rows.length} generated SMS credentials.` }) : '');
+      </div>`;
     }
 
     if (tab === 'override' && isChief) {
@@ -1586,7 +1807,46 @@ const DEV_CONSOLE = {
           { label: 'Target', render: a => `<span class="mono xs">${esc(a.entity)}:${esc(a.entityId)}</span>` },
           { label: 'Audit Detail', render: a => `<span class="small">${esc(a.detail)}</span>` },
           { label: 'Chain Hash', render: a => `<span class="mono xs muted">${esc(a.hash)}</span>` }
-        ], overrideLogs, { emptyMsg: 'No silent override sessions have been initiated yet.' }))}</div>`;
+        ], overrideLogs, { emptyMsg: AUDIT.verify().unavailable?'Shared audit history is withheld; prior sessions are unknown.':'No local silent override sessions are shown.' }))}</div>`;
+    }
+
+    if (tab === 'openwork') {
+      body = card('What is still open in this system', `
+        <p class="small muted" style="margin:0 0 12px">${esc(OPEN_WORK.statement())}</p>
+        <h4 style="margin:14px 0 6px">Held on a decision</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'What is open', render:r=>`<b class="small">${esc(r.title)}</b><span class="xs muted" style="display:block">${esc(r.note)}</span>` },
+          { label:'Blocks', render:r=>`<span class="xs">${esc(r.blocks)}</span>` },
+          { label:'Needs', render:r=>badge(r.needs,'b-warn','nodot') }
+        ], OPEN_WORK.questions, { compact:true })}
+        <h4 style="margin:16px 0 6px">Built only as far as the installation allows</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'State', render:r=>badge(r.state,'b-neutral','nodot') },
+          { label:'Why', render:r=>`<span class="xs muted">${esc(r.note)}</span>` }
+        ], OPEN_WORK.partial, { compact:true })}
+        <h4 style="margin:16px 0 6px">Standing ceilings on the whole system</h4>
+        ${table([
+          { label:'Item', render:r=>`<b class="mono">${esc(r.id)}</b>` },
+          { label:'Ceiling', render:r=>`<b class="small">${esc(r.title)}</b>` },
+          { label:'In the register\'s own words', render:r=>`<span class="xs">${esc(r.note)}</span>` }
+        ], OPEN_WORK.ceilings, { compact:true })}
+        <div class="note" style="margin-top:14px">Nothing in this list is waiting on a test. Each entry is waiting on a person, a certificate or a decision — and the software refuses to invent any of the three.</div>
+      `);
+    }
+
+    if (tab === 'prompts') {
+      body = card('The instructions this system was built from', `
+        <p class="small muted" style="margin:0 0 12px">A change without the instruction that asked for it cannot be judged later. Each row is either the words as supplied (<b>verbatim</b>) or an index of a longer message whose full text is preserved in <span class="mono">docs/audit/</span>. The outcome column records what happened, including where nothing was built.</p>
+        ${table([
+          { label:'Date', render:r=>`<span class="mono xs">${esc(r.date)}</span>` },
+          { label:'Basis', render:r=>badge(r.kind, r.kind==='verbatim'?'b-ok':'b-neutral','nodot') },
+          { label:'What was asked', render:r=>`<span class="small">${esc(r.asked)}</span>` },
+          { label:'What happened', render:r=>`<span class="xs muted">${esc(r.outcome)}</span>` }
+        ], PROMPT_RECORD, { compact:true })}
+        <div class="note" style="margin-top:14px">An instruction being recorded is not evidence that it was obeyed. Where a request could not be met — a certificate that does not exist, a decision nobody has made, a screenshot never supplied — the outcome says so.</div>
+      `);
     }
 
     if (tab === 'diagnostics') {
@@ -1596,11 +1856,11 @@ const DEV_CONSOLE = {
         { name: 'Homa Bay Kenya Reports restricted to Kisumu Head Office Admin', pass: ADMIN_OPS.canPrepareKenyaReport({ roleId: 'countyadmin', countyId: 'kisumu', status: 'active' }) && !ADMIN_OPS.canPrepareKenyaReport({ roleId: 'countyadmin', countyId: 'homabay', status: 'active' }) },
         { name: 'Silent Override restricted exclusively to Chief System Administrator', pass: SILENT_OVERRIDE.canOverride({ roleId: 'chief', status: 'active' }) && !SILENT_OVERRIDE.canOverride({ roleId: 'director', status: 'active' }) && !SILENT_OVERRIDE.canOverride({ roleId: 'it', status: 'active' }) },
         { name: 'Workspace Non-Zoom Fixed Shell (`--zoom: 1`)', pass: typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement).getPropertyValue('--zoom').trim() !== '0.9' : true },
-        { name: 'Audit Trail Hash-Chain Integrity', pass: AUDIT.verify().ok }
+        { name: 'Audit Trail Hash-Chain Integrity', pass: AUDIT.verify().unavailable?null:AUDIT.verify().ok }
       ];
       body = card('Live Architecture, Privacy & UI Invariant Checks', table([
         { label: 'Invariant Check', render: c => `<b>${esc(c.name)}</b>` },
-        { label: 'Verification', render: c => badge(c.pass ? 'PASS' : 'FAIL', c.pass ? 'b-ok' : 'b-crit') }
+        { label: 'Verification', render: c => badge(c.pass===null?'UNAVAILABLE':c.pass?'PASS':'FAIL', c.pass===null?'b-warn':c.pass?'b-ok':'b-crit') }
       ], checks), {
         actions: `<button class="btn btn-xs btn-ghost" data-act="run-security-test">${ic('play', 12)} Run Full RBAC Self-Test</button>`
       });
@@ -1611,7 +1871,7 @@ const DEV_CONSOLE = {
 };
 
 Object.assign(ACTIONS, {
-  'dev-tab': d => { DEV_CONSOLE_STATE.tab = d.tab || 'telemetry'; render(); },
+  'dev-tab': d => { DEV_CONSOLE_STATE.tab = d.tab || 'telemetry'; render(); revealLanding(landingTarget(APPX.view)); },
   'dev-probe-cloud': () => DEV_CONSOLE.probeCloud(),
   'dev-open-reactivation': () => PROD_SETUP.openReactivationModal(false),
   'dev-open-recover-reactivation': () => PROD_SETUP.openReactivationModal(true),

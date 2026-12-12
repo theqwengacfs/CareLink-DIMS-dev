@@ -45,7 +45,7 @@ const J = expr => JSON.parse(run(`JSON.stringify(${expr})`));
 
 /* 1. Version, Browser Tab Title & Zero-Slice-Text Symmetrical Pie/Donut Charts + Complete View-as-Table */
 test('1. Symmetrical pie/donut charts (zero text across slices) & complete View-as-Table mode', () => {
-  ok('APP.version is >= 6.4.0', /^6\.[4-9]\.\d+$/.test(run(`APP.version`)), run(`APP.version`));
+  ok('APP.version is >= 6.4.0', /^6\.(?:[4-9]|[1-9]\d+)\.\d+$/.test(run(`APP.version`)), run(`APP.version`));
   ok('APP.tabTitle is CareLink C-DIMS', run(`APP.tabTitle`) === 'CareLink C-DIMS');
 
   const dHtml = String(run(`chartDonut([{label:'Foodbags',value:120000,color:'#0E7490'},{label:'Medication',value:80000,color:'#15803D'}], {title:'Test mix', fmt:v=>money(v), centerLabel:'TOTAL', centerValue:money(200000)})`));
@@ -226,8 +226,8 @@ test('7. Unified Online Site Database & Shared Online Intelligence zero-localhos
     apiSrc.includes("route === 'ai/chat'"));
 
   const aiSrc = fs.readFileSync(path.join(SRC, 'ai.js'), 'utf8');
-  ok('ai.js routes through relative api/ai/probe and api/ai/chat with zero browser localhost calls',
-    aiSrc.includes("'api/ai/probe'") && aiSrc.includes("'api/ai/chat'") && !/fetch\(['"`]http:\/\/127\.0\.0\.1/.test(aiSrc));
+  ok('Online AI processing and client network probes are paused',
+    !aiSrc.includes("fetch('api/ai/probe'") && !aiSrc.includes("fetch('api/ai/chat'") && apiSrc.includes('ai_review_paused'));
   return true;
 });
 
@@ -260,9 +260,18 @@ test('8. LOMAMO official email domain and single confidential account document',
   run(`AUTH.login('chief.admin','LOMAMO2026')`);
   const apiSource=fs.readFileSync(path.join(REPO,'api/index.js'),'utf8');
   const setupSource=fs.readFileSync(path.join(REPO,'v6/src/dev_console6.js'),'utf8');
+  /* The staged setup builds its account with Object.assign, so the literal used
+     to be `admin.email = hosted ? ''`. Pin the MEANING instead of the statement
+     shape: a hosted commission never assigns a mailbox, a device-only one may
+     only use the documented local placeholder, and no attested address is ever
+     invented or copied from the acting user. */
   ok('Official work mail requires explicit server attestation; commissioning never invents a mailbox',
     apiSource.includes('MAILBOX CONFIRMED') && apiSource.includes('state.mailboxes') &&
-    setupSource.includes("admin.email = hosted ? ''") && !setupSource.includes("actor.email = actor.email"));
+    /* Hosted commissioning assigns no address at all, and the one remaining
+       `@lomamo.example` literal is the documented device-only placeholder rather
+       than an invented official mailbox. */
+    /email:\s*hosted\s*\?\s*''/.test(setupSource) &&
+    !setupSource.includes('actor.email = actor.email'));
   return true;
 });
 

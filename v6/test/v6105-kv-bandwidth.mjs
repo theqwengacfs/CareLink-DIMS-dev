@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { dispatchWithDeviceCookie } from './device-cookies.cjs';
-import { isSnapshotRead, conditionalPrimaryRead } from './kv-primary-read.cjs';
+import { isSnapshotRead, isLeaseRead, conditionalPrimaryRead } from './kv-primary-read.cjs';
 
 const ROOT = 'carelink_cloud_v66';
 const kv = new Map(), secondary = new Map();
@@ -200,7 +200,7 @@ await check('session reservation, heartbeat and unlock preserve quota diagnostic
 });
 await check('a quota during shard recovery does not trigger adjacent-generation download probes',async()=>{
   const key='synthetic-broken-shard',previous='synthetic-prev-shard';kv.set(key,'not-gzip');
-  kv.set(ROOT,JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:envelope.rev,saved:envelope.saved,shardCount:1,shardKeys:[key],shardDigests:['0'.repeat(64)],prevShardKeys:[previous],head:envelope.head}));
+  kv.set(ROOT,JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:envelope.rev,saved:envelope.saved,shardCount:1,shardKeys:[key],shardDigests:['0'.repeat(64)],snapshotDigest:'1'.repeat(64),prevShardKeys:[previous],head:envelope.head}));
   __resetCloudCachesForTests();refusal={key:previous,status:403,error:'Database suspended due to monthly bandwidth limit'};traffic=[];
   r=await api('state',{token});assert.equal(r.status,503);assert.equal(r.body.code,'kv_quota_exceeded');
   assert.equal(traffic.length,3,'root + current part + one previous part; no further probes');
@@ -212,7 +212,12 @@ await check('a quota refusal of a large CAS write is terminal, never a reason to
   refusal={writeOnly:true,status:403,error:'ERR This database has reached current Fixed plan limits.'};traffic=[];
   r=await api('state',{method:'PUT',token,body:{patches:[{c:'personalPrefs',id:large.creds['chief.admin'].id,set:{wtheme:'foundation'}}]}});
   assert.equal(r.status,503);assert.equal(r.body.code,'kv_quota_exceeded');assert.match(r.body.error,/refused the write/);
-  const writes=traffic.filter(t=>t.command && !isSnapshotRead(t.command[1]));
+  /* Name the one lease check explicitly: a writing request now verifies that its
+     session still owns the account before the commit. */
+  const leaseReads=traffic.filter(t=>t.command && isLeaseRead(t.command[1],t.command[3]));
+  assert.ok(leaseReads.length<=1,'at most one lease check per writing request, got '+leaseReads.length);
+  const writes=traffic.filter(t=>t.command && !isSnapshotRead(t.command[1]) &&
+    !isLeaseRead(t.command[1],t.command[3]));
   assert.equal(writes.length,1);assert.ok(writes[0].requestBytes>900*1024,'exercise the old large-write shard fallback');
   assert.ok(!traffic.some(t=>t.path.startsWith('/set/')));assert.equal(kv.get(ROOT),prior);
   refusal=null;kv.set(ROOT,original);__resetCloudCachesForTests();

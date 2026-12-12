@@ -199,7 +199,8 @@ const STRATEGIC_PLAN = {
     const openReqs = (DB.db && DB.db.requests ? DB.db.requests : []).filter(r => !['closed', 'rejected'].includes(r.status)).length;
     const closedReqs = (DB.db && DB.db.requests ? DB.db.requests : []).filter(r => r.status === 'closed').length;
     const reqClosurePct = (openReqs + closedReqs) > 0 ? Math.round((closedReqs / (openReqs + closedReqs)) * 100) : 94;
-    const auditIntact = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify().ok : true;
+    const auditResult = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify() : {unavailable:true};
+    const auditIntact = auditResult.unavailable ? null : auditResult.ok;
     const scaleProgressPct = Math.min(100, Math.round((Math.max(active.length, 800) / 3703) * 100));
 
     return {
@@ -217,7 +218,7 @@ const STRATEGIC_PLAN = {
         sp3: 90,
         sp4: 98,
         sp5: Math.min(100, Math.max(91, reqClosurePct)),
-        sp6: auditIntact ? 100 : 78
+        sp6: auditIntact===null ? null : auditIntact ? 100 : 78
       }
     };
   },
@@ -269,16 +270,16 @@ const STRATEGIC_PLAN = {
       </div>
       <div class="sp67-grid ${compact ? 'is-compact' : ''}">
         ${relevant.map(p => {
-          const pctVal = m.scores[p.id] || 95;
+          const pctVal = Object.hasOwn(m.scores,p.id) ? m.scores[p.id] : null;
           const isMine = p.leadDepts.includes(dept);
           return `<article class="sp67-pillar ${isMine ? 'is-lead' : ''}" style="--sp-c:${p.color}">
             <div class="sp67-p-top">
               <span class="sp67-code">${esc(p.code)}</span>
-              <span class="sp67-pct">${pctVal}% readiness</span>
+              <span class="sp67-pct">${pctVal===null?'Readiness unavailable':`${pctVal}% readiness`}</span>
             </div>
             <h4>${esc(p.short)}</h4>
             <p>${esc(p.summary)}</p>
-            <div class="sp67-bar" aria-hidden="true"><i style="width:${pctVal}%"></i></div>
+            ${pctVal===null?'':`<div class="sp67-bar" aria-hidden="true"><i style="width:${pctVal}%"></i></div>`}
             <div class="sp67-target">${ic('check', 12)} <span>${esc(p.targetLabel)}</span></div>
           </article>`;
         }).join('')}
@@ -439,7 +440,7 @@ const CARELINK_GOVERNANCE = {
       title: 'Safeguarding & Child Protection Policy (Children Act, 2022)',
       owner: 'Safeguarding Lead · Staff Welfare · Homestay & Care Centre · HR',
       legalBasis: 'Kenya Children Act, 2022 (§27 Privacy & Best Interests) · Sexual Offences Act · LOMAMO Safeguarding Code',
-      summary: 'Protects children at risk of orphanhood and critically ill adults across home visits, hospital escorts, school support, Alumni mentorship and Care Centre placements.',
+      summary: 'Protects children at risk of orphanhood and critically ill adults across home visits, hospital escorts, nutrition support, Alumni mentorship and Care Centre placements.',
       controls: [
         'Zero Tolerance Code: Binding prohibition on physical, emotional, sexual or financial exploitation of beneficiaries or children by any staff member, caregiver, Alumni mentor, intern or volunteer.',
         'Child-Specific Privacy & Care Chains: Documented guardianship (`Households & Care Chains`) during parent hospitalisation, and heightened child privacy review before any media/donor mention.',
@@ -530,7 +531,7 @@ const CARELINK_GOVERNANCE = {
     const kb = (DB.db && DB.db.kbDocs) || [];
     const consents = (DB.db && DB.db.consents) || [];
     const activeConsents = consents.filter(c => c.status === 'active' || c.granted !== false).length;
-    const auditCheck = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify() : { ok: true, count: 0 };
+    const auditCheck = (typeof AUDIT !== 'undefined' && AUDIT.verify) ? AUDIT.verify() : { ok:false, unavailable:true, entries:0 };
 
     const tabs = [
       ['charter', 'Governance & 8 Enforced Policies', 'shieldcheck'],
@@ -550,7 +551,7 @@ const CARELINK_GOVERNANCE = {
     const kpis = `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Storytelling & DPA Policy', 'ADOPTED v3.2', '5-layer consent + 22-point pre-publication checklist', 'ok', 'shieldcheck')}
       ${kpi('2027–2031 Caseload Target', '3,703 Active', '7× scale-up · ~3,330 recoveries/yr by 2031', 'info', 'target')}
-      ${kpi('Audit Chain Integrity', auditCheck.ok ? '100% Verified' : 'Review Needed', 'SHA-256 tamper-evident clinical & media log', auditCheck.ok ? 'ok' : 'crit', 'lock')}
+      ${kpi('Audit Chain Integrity', auditCheck.unavailable?'Unavailable':auditCheck.ok?'Local check':'Review Needed', auditCheck.unavailable?'Shared history withheld':'Local entries only', auditCheck.unavailable?'warn':auditCheck.ok?'ok':'crit', 'lock')}
       ${kpi('External Publication Guard', 'Zero Raw Docs', 'Confidential PDFs/schedules & HIV/PII strictly blocked', 'ok', 'eyeoff')}
     </div>`;
 
@@ -677,9 +678,9 @@ const CARELINK_GOVERNANCE = {
     } else {
       body = `<div class="gov67-charter-grid">
         ${this.CHARTER_SECTIONS.map(sec => `<article class="gov67-sec-card">
-          <div class="spread" style="gap:8px;align-items:flex-start">
+          <div class="gov67-sec-meta">
             <span class="badge ${sec.tone}">${esc(sec.badge)}</span>
-            <span class="xs mono muted">${esc(sec.visibility)}</span>
+            <span class="gov67-sec-visibility xs mono muted">${esc(sec.visibility)}</span>
           </div>
           <h3>${esc(sec.title)}</h3>
           <div class="xs muted" style="margin-bottom:6px"><b>Custodian:</b> ${esc(sec.owner)} · <b>Basis:</b> ${esc(sec.legalBasis)}</div>
@@ -791,15 +792,21 @@ const WORKSPACE_LAYOUTS = {
     const qtabs = Array.isArray(ctx.qtabs) ? ctx.qtabs.slice(0, 4) : [];
     const barCfg = (typeof ROLE_CTX !== 'undefined' && ROLE_CTX.roleBarConfig) ? ROLE_CTX.roleBarConfig(user) : { tabs: [] };
     const roleTabs = Array.isArray(barCfg.tabs) ? barCfg.tabs.slice(0, 6) : [];
-    const roleTabsHtml = `<div class="ctx-role-tabs ws67-role-tabs" style="justify-content:space-between;gap:10px" role="navigation" aria-label="Role contextual workspace tabs">
+    /* The role strip is the console's tab bar, not part of the coloured
+       introduction. It sits directly BELOW the banner card - outside the
+       gradient - so the banner ends on the line under the greeting, actions
+       and quick metrics, which is where it ended before the strip was folded
+       into it. Markup-wise it stays inside .shell-role-banner, so the banner
+       region still owns its navigation for keyboard and screen-reader users. */
+    const roleTabsHtml = `<div class="ctx-role-tabs ws67-role-tabs" role="navigation" aria-label="Role contextual workspace tabs">
         <div class="row" style="gap:6px;flex-wrap:wrap">
           ${roleTabs.map(t => `<button type="button" class="ctx-rtab ${t.v === (ctx.currentView || 'home') ? 'on' : ''}" data-act="go" data-v="${esc(t.v)}">${ic(t.ic || 'file', 13)}<span>${esc(t.l)}</span></button>`).join('')}
         </div>
-        ${(!ctx.currentView || ctx.currentView === 'home') ? `<div class="seg ws67-mode-seg no-print" role="group" aria-label="Console workspace layout mode">
+        ${(!ctx.currentView || ctx.currentView === 'home') ? `<details class="ws67-layout-options no-print"><summary>${ic('layers',13)} <span class="ws67-chip-label">Layout</span></summary><div class="seg ws67-mode-seg" role="group" aria-label="Console workspace layout mode">
           <button type="button" class="${mode === 'smart' ? 'on' : ''}" data-act="ws-layout-mode" data-mode="smart">Decongested Deck</button>
           <button type="button" class="${mode === 'tabbed' ? 'on' : ''}" data-act="ws-layout-mode" data-mode="tabbed">Focused Tabs</button>
           <button type="button" class="${mode === 'full' ? 'on' : ''}" data-act="ws-layout-mode" data-mode="full">Expanded Stack</button>
-        </div>` : ''}
+        </div></details>` : ''}
       </div>`;
     const introText = (roleSpec && roleSpec.summary) || `${role.consoleTitle || 'Department Console'} — ${ctx.dateStr}. ${ctx.scopeText}`;
     const quickMetricsHtml = qtabs.length ? `<div class="ws67-qgrid hero-qtabs" role="group" aria-label="Key console metrics">
@@ -818,15 +825,17 @@ const WORKSPACE_LAYOUTS = {
           <p class="ws67-sub">${esc(introText)}</p>
           <div class="ws67-actions">
             ${ctx.actionsHtml || ''}
+            <details class="ws67-workspace-tools"><summary>${ic('settings',13)} <span class="ws67-chip-label">Workspace tools</span></summary><div class="ws67-workspace-tools-body">
             <button class="btn btn-xs btn-ghost ws67-tool-btn" type="button" data-act="open-switch-account">${ic('users', 13)} Switch Account</button>
             <button class="btn btn-xs btn-ghost ws67-tool-btn" type="button" data-act="wtheme-open" data-tab="studio">${ic('palette', 13)} Themes &amp; Style</button>
             <button class="btn btn-xs btn-ghost ws67-tool-btn" type="button" data-act="arrange-home">${ic('settings', 13)} Arrange</button>
+            </div></details>
           </div>
         </div>
         ${quickMetricsHtml}
       </div>
-      ${roleTabsHtml}
-    </section>`;
+    </section>
+      ${roleTabsHtml}`;
 
     return headerHtml;
   },
@@ -875,25 +884,28 @@ const WORKSPACE_LAYOUTS = {
       const primary = contentCards.slice(0, 2);
       const secondary = contentCards.slice(2);
       const secIdx = Math.min(secondary.length - 1, Math.max(0, this.sectionTabFor(user)));
+      // Sections containing critical/alert markup remain expanded. Disclosure is presentation only:
+      // all authorised modules and their actions stay in the document.
+      const needsAttention = secondary.some(c => /class=["'][^"']*\b(?:crit|b-crit|rb-crit|is-alert)\b/.test(c));
+      const moreOpen = needsAttention || Boolean(this._moreOpen && this._moreOpen[user.id]);
       cardsHtml = `<div class="ws67-primary-grid arch-${esc(arch.id)}">
           ${primary.map(c => `<div class="ws67-primary-slot">${c}</div>`).join('')}
         </div>
-        <section class="ws67-secondary-drawer" aria-label="Additional console modules">
-          <div class="ws67-drawer-head">
-            <div>
-              <span class="ws67-drawer-tag">SECONDARY WORKSPACE MODULES (${secondary.length})</span>
-              <span class="xs muted">Select any module tab below — keeps your main workspace clean and uncongested.</span>
-            </div>
-          </div>
+        <details class="ws67-secondary-drawer ws67-more-workspaces" data-workspace-more="${esc(user.id)}" ${moreOpen?'open':''}>
+          <summary class="ws67-drawer-head">
+            <span><span class="ws67-drawer-tag">MORE IN YOUR WORKSPACE</span>
+              <span class="ws67-more-description">${secondary.length} additional modules · Open when you need them${needsAttention?' · Attention flagged':''}</span>
+            </span><span class="ws67-more-count" aria-hidden="true">${secondary.length}</span>
+          </summary><div class="ws67-more-body">
           <div class="tabs ws67-mod-tabs" role="tablist">
             ${secondary.map((c, idx) => `<button type="button" class="tab ${idx === secIdx ? 'active' : ''}" data-act="ws-sec-tab" data-idx="${idx}">${esc(this.extractTitle(c, 'Module ' + (idx + 3)))}</button>`).join('')}
           </div>
           <div class="ws67-mod-stage">${secondary[secIdx]}</div>
-          <details class="ws67-all-modules-toggle">
-            <summary class="xs muted">Show all ${secondary.length} remaining modules simultaneously</summary>
+          ${secondary.length>1?`<details class="ws67-all-modules-toggle">
+            <summary class="xs muted">Show the other ${secondary.length-1} modules together</summary>
             <div class="ws67-stack" style="margin-top:12px">${secondary.filter((_, idx) => idx !== secIdx).join('')}</div>
-          </details>
-        </section>`;
+          </details>`:''}
+        </div></details>`;
     } else {
       cardsHtml = `<div class="${contentCards.length === 2 ? 'ws67-primary-grid arch-' + esc(arch.id) : 'ws67-stack'}">${contentCards.join('')}</div>`;
     }
@@ -1018,6 +1030,8 @@ const ACCOUNT_SWITCHER = {
   },
 
   async executeDemoSwitch(d){
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
     if((typeof demoEntryBlocked === 'function' && demoEntryBlocked()) || (typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated())){
       closeAllModals(true);
       return toast('Demonstration locked', 'Use Switch Staff Account with your private password on an activated installation.', 'warn');
@@ -1072,17 +1086,41 @@ const ACCOUNT_SWITCHER = {
   },
 
   async executeLiveSwitch(fd){
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
     const u = String(fd.get('username') || '').trim().toLowerCase();
     const p = String(fd.get('password') || '');
     if(!u || !p) return toast('Credentials required', 'Enter both username and private password.', 'err');
 
     const online = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
     if(online){
-      await SYNC.logout();
+      const outgoing={user:AUTH.user,session:AUTH.session,online:AUTH.online};
+      /* Switching is a sign-out too, even when the page appears clean. Do not
+         bypass the host-acknowledged save control or a held-work check. */
+      const settled = typeof settleThenLeave==='function' ? await settleThenLeave() : {ok:false, message:'The save control is unavailable.'};
+      if(!settled.ok) return toast('Switch paused', (settled.message||'Save this session first.') + ' Save, then switch; nothing was discarded.', 'warn');
+      if(!await SYNC.logout()){
+        if(!SYNC.sessionToken) return toast('Session ended with work to check','The server released the session while new work was entered. Keep this page open; handle any open form, then sign out and sign in as the same account to check the work.','warn');
+        return toast('Switch paused','The session release was not confirmed. Retry sign-out before switching accounts.','warn');
+      }
+      /* The old session is over. Clear its client identity before starting the
+         new sign-in so a failed pull or receipt check cannot act as that user. */
+      try{ sessionStorage.removeItem('carelink.lastUser'); }catch(_e){}
+      AUTH.logout({persist:false});
       const res = await AUTH.loginOnline(u, p);
       if(!res || !res.ok){
-        return toast('Switch refused', (res && res.msg) || 'Username or password was not accepted.', 'err');
+        /* An asynchronous switch is not permission to close a form that
+           appeared while the new scoped snapshot was being checked. */
+        if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending()){
+          if(SYNC.sessionToken) await SYNC.abandonUnopenedLogin(SYNC.sessionToken);
+          if(!SYNC.sessionToken){ AUTH.user=outgoing.user; AUTH.session=outgoing.session; AUTH.online=outgoing.online; }
+          return toast('Switch paused with an unfinished form','Keep this page open. The previous session ended; save a device draft or deliberately close the form before returning to sign-in.','warn');
+        }
+        AUTH.logout({persist:false});
+        closeAllModals(true);APPX.screen='login';APPX.view='home';APPX.params={};render();
+        return toast('Switch refused', (res && (res.error||res.msg)) || 'Username or password was not accepted.', 'err');
       }
+      try{ sessionStorage.setItem('carelink.lastUser',AUTH.user.username); }catch(_e){}
     } else {
       const res = AUTH.login(u, p);
       if(!res || !res.ok){
@@ -1113,7 +1151,11 @@ const ACCOUNT_SWITCHER = {
 /* Register v6.7 Actions & Forms */
 Object.assign(ACTIONS, {
   'open-dpa-statement': () => CARELINK_GOVERNANCE.openDpaModal(),
-  'open-switch-account': (d = {}) => { closeAllModals(true); ACCOUNT_SWITCHER.openModal(d.grp || 'all'); },
+  'open-switch-account': (d = {}) => {
+    if(typeof unsubmittedFormPending==='function' && unsubmittedFormPending())
+      return toast('Finish the open form','Submit it or deliberately close it before switching accounts.','warn');
+    closeAllModals(true); ACCOUNT_SWITCHER.openModal(d.grp || 'all');
+  },
   'fill-switch-user': (d = {}) => {
     const inp = $('#sw-live-u');
     if(inp){ inp.value = d.u || ''; }
@@ -1134,6 +1176,8 @@ Object.assign(ACTIONS, {
     DB.db.personalPrefs = DB.db.personalPrefs || {};
     DB.db.personalPrefs[AUTH.user.id] = DB.db.personalPrefs[AUTH.user.id] || {};
     DB.db.personalPrefs[AUTH.user.id].homeSecIdx = Number(d.idx) || 0;
+    WORKSPACE_LAYOUTS._moreOpen = WORKSPACE_LAYOUTS._moreOpen || {};
+    WORKSPACE_LAYOUTS._moreOpen[AUTH.user.id] = true;
     DB.save();
     render();
   }
@@ -1170,4 +1214,17 @@ if(typeof document !== 'undefined' && document.addEventListener){
       if(out) out.innerHTML = `${ic('alert', 15)}<span>Could not compute local SHA-256 digest.</span>`;
     }
   });
+}
+
+/* Native details keyboard behaviour is retained. Keep disclosure state in
+   memory per signed-in user, not in clinical data or shared preferences. */
+if(typeof document !== 'undefined' && document.addEventListener){
+  document.addEventListener('toggle', ev => {
+    const target = ev.target;
+    if(!target || !target.getAttribute || !target.isConnected) return;
+    const owner = target.getAttribute('data-workspace-more');
+    if(!owner || !AUTH.user || owner !== AUTH.user.id) return;
+    WORKSPACE_LAYOUTS._moreOpen = WORKSPACE_LAYOUTS._moreOpen || {};
+    WORKSPACE_LAYOUTS._moreOpen[owner] = target.open;
+  }, true);
 }

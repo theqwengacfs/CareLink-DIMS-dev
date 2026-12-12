@@ -207,12 +207,15 @@ global.fetch = async (input, init = {}) => {
   assert.equal((await (await apiFetch('api/health')).json()).landingTheme,'clinic','audited config save is authoritative before activation');
   await pcAdmin.run('SYNC.push()');
 
+  // Capture the synthetic caregiver subset before activation refreshes the
+  // Chief's deliberately non-clinical projection.
+  const nyalendaPatientIds = JSON.parse(pcAdmin.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id))`));
   /* Activate System Globally */
   const actPack = await pcAdmin.run('PROD_SETUP.activateSystemGlobally(AUTH.user)');
   assert.ok(actPack && actPack.count > 0 && Array.isArray(actPack.rows), 'Global activation must succeed');
   const nyalendaEntry = actPack.rows.find(e => e.username === 'caregiver.ombeyi');
   assert.ok(nyalendaEntry && nyalendaEntry.tempPassword, 'Credential issued for caregiver.ombeyi');
-  const nyalendaPatientIds = JSON.parse(pcAdmin.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id))`));
+  assert.equal(pcAdmin.run('DB.db.patients.length'), 0, 'Chief refresh withholds clinical records');
 
   /* Provision a new county staff account with official email via /api/credentials/provision */
   let customTempPw = 'Temp#Seed9876!Ab';
@@ -287,6 +290,19 @@ global.fetch = async (input, init = {}) => {
   assert.equal(tabletA.run('DB.db.patients.length'), nyalendaPatientIds.length, 'Tablet A must hold only its assigned ministry-area patients');
   assert.deepEqual(JSON.parse(tabletA.run(`JSON.stringify(DB.db.patients.map(p=>p.id))`)), nyalendaPatientIds, 'No cross-area patient records may reach Tablet A');
 
+  /* Legacy host-wide IndexedDB snapshots may belong to a different account.
+     Refresh must ignore them even at the same revision and ask the host for
+     this caregiver's own scope, rather than show an empty Chief snapshot or
+     retain a broader clinical snapshot. All data here is synthetic. */
+  tabletA.run(`SYNC._idbReadSnapshot=async()=>({rev:SYNC.rev, saved:SYNC.saved,
+    db:Object.assign({},DB.db,{patients:[]})});`);
+  assert.equal(await tabletA.run('SYNC.pullFull()'), true);
+  assert.deepEqual(JSON.parse(tabletA.run(`JSON.stringify(DB.db.patients.map(p=>p.id))`)), nyalendaPatientIds, 'An empty snapshot from another account cannot hide this caregiver’s patients');
+  tabletA.run(`SYNC._idbReadSnapshot=async()=>({rev:SYNC.rev, saved:SYNC.saved,
+    db:Object.assign({},DB.db,{patients:[{id:'outside-synthetic',countyId:'homabay',areaId:'other'}]})});`);
+  assert.equal(await tabletA.run('SYNC.pullFull()'), true);
+  assert.deepEqual(JSON.parse(tabletA.run(`JSON.stringify(DB.db.patients.map(p=>p.id))`)), nyalendaPatientIds, 'Another account’s broader snapshot is never adopted');
+
   /* CRITICAL: Run SYNC.tick() and LIVE.start() when unchanged -> 0 shard reads, 4,000 patients preserved, no logout! */
   shardGets = 0;
   tabletA.run('LIVE.start()');
@@ -331,28 +347,30 @@ global.fetch = async (input, init = {}) => {
     applyTheme();
   `);
   await tabletA.run('SYNC.push()');
+  assert.equal(tabletA.run('SYNC.heldOutbox()'),0,'first-login placeholder must not create a refused held settings patch');
 
   /* Pulling full state on Tablet A must NOT wipe personalPrefs */
   await tabletA.run('SYNC.pullFull()');
   assert.equal(tabletA.run('WTHEME.resolveId(AUTH.user)'), 'harbour', 'Personal theme must survive SYNC.pullFull()');
   assert.equal(tabletA.run('WTHEME.studio(AUTH.user).font'), 'editorial', 'Personal studio font must survive SYNC.pullFull()');
 
-  /* A second device cannot sign in concurrently; after an explicit hand-off,
-     the same account can continue on PC B and retain its cloud preferences. */
+  /* An independent PC waits for logout, then receives shared preferences. */
   const pcCaregiverB = makeHostedClient('pc');
   await pcCaregiverB.run('boot()');
   await pcCaregiverB.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw })}))`);
-  assert.equal(pcCaregiverB.run('AUTH.user'), null, 'A second device must not open the account while Tablet A holds its active session');
-  assert.match(pcCaregiverB.run('LOGIN6.error'), /active online session/i, 'The sign-in screen must explain the single-session restriction');
-  await tabletA.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  assert.ok(!pcCaregiverB.run('AUTH.user'), 'A competing client is refused');
+  await tabletA.run('ACTIONS.logout()');
+  assert.equal(tabletA.run('AUTH.user'),null,'the first client completes an acknowledged save and release');
   await pcCaregiverB.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw })}))`);
-  assert.equal(pcCaregiverB.run('WTHEME.resolveId(AUTH.user)'), 'harbour', 'Cloud personalPrefs must sync harbour theme to PC B after hand-off');
+  assert.equal(pcCaregiverB.run('AUTH.user && AUTH.user.username'), 'caregiver.ombeyi', 'A new client signs in immediately after logout');
+  assert.equal(pcCaregiverB.run('WTHEME.resolveId(AUTH.user)'), 'harbour', 'Cloud personalPrefs must sync harbour theme to PC B');
   assert.equal(pcCaregiverB.run('WTHEME.studio(AUTH.user).font'), 'editorial', 'Cloud personalPrefs must sync editorial font to PC B');
   assert.equal(pcCaregiverB.run('DB.db.personalPrefs[AUTH.user.id].textScale'), 110, 'Cloud personalPrefs must sync textScale to PC B');
   assert.equal(pcCaregiverB.run('DB.db.patients.length'), nyalendaPatientIds.length, 'PC B must load only its assigned ministry-area patients');
-  await pcCaregiverB.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  await pcCaregiverB.run('ACTIONS.logout()');
+  assert.equal(pcCaregiverB.run('AUTH.user'),null,'the second client completes an acknowledged save and release');
   await tabletA.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw })}))`);
-  assert.equal(tabletA.run('AUTH.user && AUTH.user.username'), 'caregiver.ombeyi', 'Tablet A can regain its session after the explicit hand-off back');
+  assert.equal(tabletA.run('AUTH.user && AUTH.user.username'), 'caregiver.ombeyi', 'Tablet A can sign in again after PC B signs out');
 
   /* Install a Custom Visual Pack with a custom dark theme on Chief Admin PC -> rehydrates on Tablet A via SYNC.tick()! */
   const customPackRes = pcAdmin.run(`WTHEME.installCustomPack(AUTH.user, JSON.stringify({
@@ -427,7 +445,8 @@ global.fetch = async (input, init = {}) => {
   assert.equal(freshBrowser.run('AUTH.mustChange'), false, 'ACT-redeemed account must have mustChange cleared');
 
   const emgNewPw = 'Solar#Peak2027!Safe8';
-  await tabletA.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  await tabletA.run('ACTIONS.logout()');
+  assert.equal(tabletA.run('AUTH.user'),null,'the active client finishes save-control sign-out before recovery');
   const recBrowser = makeHostedClient('pc');
   await recBrowser.run('boot()');
   await recBrowser.run(`FORMS.emergency6(__fd(${JSON.stringify({

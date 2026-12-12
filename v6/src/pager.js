@@ -38,10 +38,11 @@ const NAVH = {
   move(delta){
     const i = this.idx + delta;
     if(i < 0 || i >= this.stack.length) return false;
+    const previous=this.idx;
     this.idx = i;
     const e = this.stack[i];
     this._moving = true;
-    try{ go(e.view, e.params); } finally { this._moving = false; }
+    try{ if(go(e.view, e.params)===false) this.idx=previous; } finally { this._moving = false; }
     return true;
   },
   back(){ return this.move(-1); },
@@ -52,7 +53,15 @@ const NAVH = {
     if(typeof AUTH==='undefined' || !AUTH.user) return;
     const n = ev && ev.state && typeof ev.state.n==='number' ? ev.state.n : null;
     if(n===null || n===this.idx) return;
+    const previous=this.idx;
     this.move(n - this.idx);
+    if(this.idx===previous){
+      /* The browser already changed its address before a dirty form refused
+         navigation. Repair both the route and the index on that entry. */
+      const params=(typeof APPX!=='undefined' && APPX.params) || {};
+      const q=Object.keys(params).length ? '?'+Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&') : '';
+      try{ history.replaceState(Object.assign({},ev.state||{},{n:previous}), '', `#/${APPX.view}${q}`); }catch(_e){}
+    }
   },
   /* Writes the new page into the browser history where that is allowed. */
   mirror(target){
@@ -73,8 +82,13 @@ const PAGER = {
     return { flat:f, i, prev: i>0? f[i-1] : null, next: (i>=0 && i<f.length-1)? f[i+1] : null, total:f.length };
   },
 
-  b(act, label, icon, attrs, disabled, cls){
-    return `<button class="pg ${cls||''}" data-act="${act}" ${attrs||''} ${disabled?'disabled aria-disabled="true"':''}>${icon||''}<span class="pg-l">${esc(label)}</span></button>`;
+  /* A disabled control that says nothing is a dead end for a screen reader:
+     `disabled` also takes the element out of the tab order, so any explanation
+     inside it is never announced. When the destination does not exist, the
+     reason goes in the title instead of leaving the button silent. */
+  b(act, label, icon, attrs, disabled, cls, why){
+    const a = disabled && why && !/title="/.test(attrs||'') ? ` title="${esc(why)}"` : '';
+    return `<button class="pg ${cls||''}" data-act="${act}" ${attrs||''}${a} ${disabled?'disabled aria-disabled="true"':''}>${icon||''}<span class="pg-l">${esc(label)}</span></button>`;
   },
 
   /* The bar under every console page. */
@@ -83,11 +97,11 @@ const PAGER = {
     const bk = NAVH.peek(-1), fw = NAVH.peek(1);
     const nm = e => e? ((a.flat.find(x=>x.id===e.view)||{}).label || '') : '';
     return `<nav class="pager" aria-label="Move between pages">
-      ${PAGER.b('nav-back','Back',ic('back',16),'title="'+esc(nm(bk)?('Back to '+nm(bk)):'Back')+'"',!NAVH.canBack(),'pg-back')}
-      ${PAGER.b('go', a.prev? a.prev.label : 'Previous', ic('prev',16), a.prev? `data-v="${esc(a.prev.id)}" title="Previous page: ${esc(a.prev.label)}"`:'', !a.prev, 'pg-prev')}
+      ${PAGER.b('nav-back','Back',ic('back',16),'title="'+esc(nm(bk)?('Back to '+nm(bk)):'Back')+'"',!NAVH.canBack(),'pg-back','No earlier page in this session')}
+      ${PAGER.b('go', a.prev? a.prev.label : 'Previous', ic('prev',16), a.prev? `data-v="${esc(a.prev.id)}" title="Previous page: ${esc(a.prev.label)}"`:'', !a.prev, 'pg-prev','This is the first page of your console')}
       <span class="pg-pos">${a.i>=0? `Page ${a.i+1} of ${a.total}` : 'Record'}</span>
-      ${PAGER.b('go', a.next? a.next.label : 'Next', ic('next',16), a.next? `data-v="${esc(a.next.id)}" title="Next page: ${esc(a.next.label)}"`:'', !a.next, 'pg-next pg-r')}
-      ${PAGER.b('nav-forward','Forward',ic('forward',16),'title="'+esc(nm(fw)?('Forward to '+nm(fw)):'Forward')+'"',!NAVH.canForward(),'pg-fwd pg-r')}
+      ${PAGER.b('go', a.next? a.next.label : 'Next', ic('next',16), a.next? `data-v="${esc(a.next.id)}" title="Next page: ${esc(a.next.label)}"`:'', !a.next, 'pg-next pg-r','This is the last page of your console')}
+      ${PAGER.b('nav-forward','Forward',ic('forward',16),'title="'+esc(nm(fw)?('Forward to '+nm(fw)):'Forward')+'"',!NAVH.canForward(),'pg-fwd pg-r','No later page to return to')}
     </nav>`;
   },
 
@@ -97,7 +111,7 @@ const PAGER = {
     if(i<0 || items.length<2) return '';
     const mk = (it, dir) => it
       ? `<button class="btn btn-xs btn-ghost pg-rec" data-act="go" data-v="${esc(view)}" data-${key}="${esc(it.id)}" ${extra||''} title="${dir==='prev'?'Previous':'Next'} ${esc(noun)}: ${esc(it.label)}">${dir==='prev'?ic('prev',12):''} ${dir==='prev'?'Previous':'Next'} ${dir==='next'?ic('next',12):''}</button>`
-      : `<button class="btn btn-xs btn-ghost pg-rec" disabled aria-disabled="true">${dir==='prev'?ic('prev',12)+' Previous':'Next '+ic('next',12)}</button>`;
+      : `<button class="btn btn-xs btn-ghost pg-rec" disabled aria-disabled="true" title="${dir==='prev'?'This is the first'+' '+esc(noun):'This is the last'+' '+esc(noun)}">${dir==='prev'?ic('prev',12)+' Previous':'Next '+ic('next',12)}</button>`;
     return `<span class="pg-recwrap" aria-label="${esc(noun)} ${i+1} of ${items.length}">${mk(items[i-1],'prev')}<span class="xs muted">${noun} ${i+1} of ${items.length}</span>${mk(items[i+1],'next')}</span>`;
   },
 
@@ -108,7 +122,7 @@ const PAGER = {
     if(i<0 || tabs.length<2) return '';
     const mk = (t, dir) => t
       ? `<button class="btn btn-sm btn-ghost" data-act="${act}" ${attrs} data-${key}="${esc(t[0])}">${dir==='prev'?ic('prev',14)+' ':''}${dir==='prev'?'Previous: ':'Next: '}${esc(t[1])}${dir==='next'?' '+ic('next',14):''}</button>`
-      : `<button class="btn btn-sm btn-ghost" disabled aria-disabled="true">${dir==='prev'?ic('prev',14)+' Previous':'Next '+ic('next',14)}</button>`;
+      : `<button class="btn btn-sm btn-ghost" disabled aria-disabled="true" title="${dir==='prev'?'This is the first section':'This is the last section'}">${dir==='prev'?ic('prev',14)+' Previous':'Next '+ic('next',14)}</button>`;
     return `<div class="pg-tabs spread" style="margin-top:14px">${mk(tabs[i-1],'prev')}<span class="xs muted">Section ${i+1} of ${tabs.length}</span>${mk(tabs[i+1],'next')}</div>`;
   },
 

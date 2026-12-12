@@ -1,5 +1,5 @@
 /* ============================================================
-   forms.js - The six LOMAMO paper forms, digitised field for field.
+   forms.js - The six LOMAMO paper-form mappings and trial-report amendments.
 
    The paper form remains the primary field record. This module lets a
    caregiver or an administrative assistant enter the same fields, keeps a
@@ -90,7 +90,7 @@ const FORM_SPECS = {
       F('age','Age (years)','number',{min:0,max:120,half:true}),
       F('weightKg','Weight (kg)','number',{min:0.5,max:250,step:'0.1',half:true}),
       F('heightCm','Height (cm)','number',{min:30,max:250,step:'0.1',half:true}),
-      F('bmi','BMI (calculated)','computed',{half:true}),
+      F('bmi','Recorded BMI (provenance unverified)','number',{min:0.1,step:'0.1',half:true,hint:'Enter only if recorded on the source; older values may have been calculated automatically. Verify with a clinician.'}),
       F('education','Education history','text',{full:true}),
       F('phones','Phone numbers','text',{half:true}),
       F('idNumber','ID number','text',{half:true}),
@@ -321,10 +321,10 @@ const FORM_SPECS = {
       F('caregiver2Name','Visiting Caregiver 2 (co-visiting partner) name','text',{half:true,hint:'Trial Report rule: record both visiting caregivers in the pair'}),
       F('caregiver2Signature','Visiting Caregiver 2 signature','text',{half:true}),
       F('atHome','1. Patient at home','select',{o:YESNO,req:true,half:true}),
-      F('weightVisitCycle','3-Visit Weight Check Rule','select',{o:['Scheduled 3rd-visit weigh-in','Clinical concern weigh-in','Not a 3rd-visit weigh-in day'],half:true,hint:'Trial Report rule: weigh patient every 3rd home visit or when clinically indicated'}),
+      F('weightVisitCycle','Recorded weight-check context','select',{o:['Scheduled 3rd-visit weigh-in','Clinical concern weigh-in','Not a 3rd-visit weigh-in day'],half:true,hint:'Legacy schedule terminology requires qualified clinical review; do not infer a due date from this form.'}),
       F('weightKg','Weight today (kg)','number',{min:0.5,max:250,step:'0.1',half:true}),
-      F('heightCm','Baseline height (cm, for live BMI)','number',{min:30,max:250,step:'0.1',half:true}),
-      F('bmi','BMI (calculated)','computed',{half:true}),
+      F('heightCm','Height recorded on source (cm)','number',{min:30,max:250,step:'0.1',half:true}),
+      F('bmi','Recorded BMI (provenance unverified)','number',{min:0.1,step:'0.1',half:true,hint:'Enter only if recorded on the source; older values may have been calculated automatically. Verify with a clinician.'}),
       F('conditionToday','2. Describe the patient\'s condition today and comments shared by the patient','textarea',{req:true,full:true}),
       F('healthRisks','3. Any health risks such as communicable or highly infectious disease to the patient','select',{o:YESNO}),
       F('riskExplain','If yes, explain','textarea',{full:true,showWhen:'healthRisks=Yes'}),
@@ -351,7 +351,7 @@ const FORM_SPECS = {
       F('woundPhotoTaken','Current picture of wound taken','select',{o:YESNO,half:true,showWhen:'woundCareNeeded=Yes'}),
       F('photoSent','Sent to office','select',{o:YESNO,half:true,showWhen:'woundCareNeeded=Yes'})
     ]},
-    { page:2, section:'Food Bag Rules (Bag 1 / Bag 2 / Couple / Family / Special) & 7-Day Multivitamin Logic', fields:[
+    { page:2, section:'Food Bag and Multivitamin Record', fields:[
       F('foodBagDelivered','10. Food bag delivered','select',{o:['Normal bag','Couple bag','Family bag','Special bag','None'],half:true,hint:'Normal/Couple -> Bag 1 (BG1); Family -> Bag 2 (BG2); Clinical diet -> Special bag (SPB)'}),
       F('foodBagCode','Food bag type (master register code)','select',{o:['BG1','BG2','SPB','None'],half:true,
         hint:'BG1 = Bag 1 (normal/couple), BG2 = Bag 2 (family), SPB = Special dietary bag.'}),
@@ -359,10 +359,13 @@ const FORM_SPECS = {
       F('foodBagExtra','Extra','text',{half:true}),
       F('personsSharing','Current number of persons living in the home sharing food bag contents','number',{min:0,half:true}),
       F('changeFromLastVisit','Is this a change from the last visit','select',{o:YESNO,half:true}),
-      F('multivitaminsGiven','11. Multivitamins given (7-day / cycle rule)','select',{o:YESNO,half:true,hint:'Trial Report rule: verify >=7 days since prior course before re-issuing'}),
-      F('multivitaminDate','Date given','date',{half:true,showWhen:'multivitaminsGiven=Yes'}),
-      F('multivitaminDays','Course duration (days)','select',{o:['7 days (Trial standard)','14 days','30 days'],half:true,showWhen:'multivitaminsGiven=Yes'}),
+      F('multivitaminsGiven','11. Multivitamins given','select',{o:YESNO,half:true,hint:'Record the source information; issuing does not establish adherence. Follow the clinically approved plan.'}),
+      F('multivitaminDate','Date last multivitamins were given','date',{half:true}),
+      F('multivitaminDays','Course duration (days)','select',{o:['7 days (Trial standard)','14 days','30 days'],hint:'Legacy options are not validated treatment guidance; verify the prescribed course.',half:true,showWhen:'multivitaminsGiven=Yes'}),
       F('takingMultivitamins','Taking the multivitamins','select',{o:YNN,half:true}),
+      F('multivitaminAdherence','Taking multivitamins consistently and as intended','select',{o:YNN,half:true}),
+      F('multivitaminsRemaining','Multivitamins still remaining from previous issue','select',{o:YNN,half:true}),
+      F('multivitaminExpectedUntil','Recorded course end (provenance unverified)','date',{half:true,hint:'Older dates may have been calculated automatically; verify against the source and clinical plan.'}),
       F('frequencyStatus','12. Home visit frequency','select',{o:['Same','Change frequency'],half:true}),
       F('frequencyChoice','Frequency chosen','select',{o:FREQ,half:true})
     ]},
@@ -497,8 +500,78 @@ const FORM_SPECS = {
   ]
 };
 
+/* Trial-report amendments to the scanned home sheet. These are explicit
+   changes, not a claim that a reconstructed screen is a facsimile. */
+const TRIAL_ARVS=['Abacavir (ABC)','Lamivudine (3TC)','Dolutegravir (DTG)','Tenofovir Disoproxil Fumarate (TDF)','Tenofovir Alafenamide (TAF)','Zidovudine (AZT / ZDV)','Emtricitabine (FTC)','Nevirapine (NVP)','Other'];
+const homeFields=FORM_SPECS.home_visit.flatMap(s=>s.fields);
+const hf=key=>homeFields.find(f=>f.k===key);
+Object.assign(hf('arvList'),{t:'checks',o:TRIAL_ARVS,showWhen:'arvsAsPrescribed=Yes'});
+Object.assign(hf('medsCounted'),{showWhen:undefined,o:YNN});
+Object.assign(hf('medicationDefault'),{o:YNN});
+Object.assign(hf('foodBagDelivered'),{hint:'Record the household bag type separately from Bag 1 or Bag 2. Special bags support dependants of an admitted patient.'});
+Object.assign(hf('foodBagCode'),{o:['BG1','BG2','None'],hint:'Every household bag type, including family, couple and special, must specify Bag 1 or Bag 2.'});
+Object.assign(hf('changeFromLastVisit'),{t:'computed',hint:'Calculated against the preceding submitted or verified form for this patient.'});
+Object.assign(hf('multivitaminsGiven'),{o:YNN});
+Object.assign(hf('frequencyChoice'),{showWhen:'frequencyStatus=Change frequency'});
+Object.assign(hf('waterGuardQty'),{showWhen:'extraWaterGuard=Yes'});
+Object.assign(hf('waterGuardDate'),{showWhen:'extraWaterGuard=Yes'});
+const first=FORM_SPECS.home_visit[0].fields;
+first.splice(first.findIndex(f=>f.k==='atHome')+1,0,
+  F('absenceReason','Reason patient was not at home','select',{o:['Hospital visit or admission','Unknown','At school','Elsewhere','Hospitalised','Other'],showWhen:'atHome=No',req:true}),
+  F('absenceOther','Other reason for absence','textarea',{showWhen:'atHome=No&absenceReason=Other',req:true}));
+const meds=FORM_SPECS.home_visit[1].fields;
+meds.splice(meds.findIndex(f=>f.k==='arvList')+1,0,F('arvOther','Other ARV medication','text',{showWhen:'arvsAsPrescribed=Yes&arvList=Other',req:true}));
+meds.splice(meds.findIndex(f=>f.k==='medicationDefault'),0,meds.splice(meds.findIndex(f=>f.k==='medsCounted'),1)[0]);
+meds.splice(meds.findIndex(f=>f.k==='tbMeds')+1,0,F('tbRegimen','TB medication / TPT','checks',{o:['Rifampicin','Isoniazid','Pyrazinamide','Ethambutol','Pyridoxine','TPT'],showWhen:'tbMeds=Yes'}));
+meds.splice(meds.findIndex(f=>f.k==='woundCareNeeded'),0,F('hasWound','Does the patient have a wound?','select',{o:YESNO}));
+const food=FORM_SPECS.home_visit[2].fields;
+food.unshift(F('foodBagLeft','Food bag outcome','select',{o:['Food bag left','No food bag left'],req:true}));
+food.splice(3,0,F('bagRecipient','Food bag recipient','text',{showWhen:'foodBagLeft=Food bag left',req:true}),F('recipientRelationship','Relationship to patient','text',{showWhen:'foodBagLeft=Food bag left',req:true}),F('recipientPhone','Recipient telephone (if available)','text',{showWhen:'foodBagLeft=Food bag left'}),F('recipientNoPhone','Recipient has no telephone','select',{o:YESNO,showWhen:'foodBagLeft=Food bag left'}),F('spouseName','Enrolled spouse name / identifier','text',{showWhen:'foodBagLeft=Food bag left&foodBagDelivered=Couple bag',req:true}),F('spouseAtHome','Was the spouse at home?','select',{o:YESNO,showWhen:'foodBagLeft=Food bag left&foodBagDelivered=Couple bag',req:true}));
+const clinicalKeys=['weightVisitCycle','weightKg','heightCm','bmi','conditionToday','healthRisks','riskExplain','referred','whereReferred','referralReasons','coveredByLomamo','otherDrugs','otherDrugsExplain','arvsAsPrescribed','arvList','arvOther','tbMeds','tbRegimen','medicationDefault','medsCounted','daysInDefault','defaultNumber','hasWound','woundCareNeeded','materialsLeft','dressingsLeft','salineLeft','salineQty','woundPhotoTaken','photoSent'];
+for(const f of FORM_SPECS.home_visit.flatMap(s=>s.fields)){
+  if(['woundCareNeeded','materialsLeft','dressingsLeft','salineLeft','salineQty','woundPhotoTaken','photoSent'].includes(f.k))f.showWhen='hasWound=Yes'+(f.showWhen?'&'+f.showWhen:'');
+  if(clinicalKeys.includes(f.k))f.showWhen='atHome=Yes'+(f.showWhen?'&'+f.showWhen:'');
+  if(['foodBagDelivered','foodBagCode','specialBagDetail','foodBagExtra'].includes(f.k))f.showWhen='foodBagLeft=Food bag left'+(f.showWhen?'&'+f.showWhen:'');
+}
+function homeHouseholdChange(patientId,visitDate,count){
+  if(count===''||count==null)return '';
+  const previous=(DB.db.formRecords||[]).filter(r=>r.kind==='home_visit'&&['submitted','verified'].includes(r.status)&&r.patientId===patientId&&r.visitDate<visitDate&&r.data?.personsSharing!==''&&r.data?.personsSharing!=null).sort((a,b)=>b.visitDate.localeCompare(a.visitDate))[0];
+  return previous?Number(previous.data.personsSharing)===Number(count)?'No':'Yes':'No previous record';
+}
+function formFieldVisible(expression,data){
+  if(!expression)return true;
+  return expression.split('&').every(part=>{const i=part.indexOf('=');return i<0||(Array.isArray(data[part.slice(0,i)])?data[part.slice(0,i)]:[String(data[part.slice(0,i)]??'').trim()]).some(v=>part.slice(i+1).split('|').includes(v));});
+}
+
 /* ---------------- helpers ---------------- */
 function formSpec(kind){ return FORM_SPECS[kind]||null; }
+/* Volunteer authority is a registration record, not a role label. The server
+   enforces the same rule (api/index.js volunteerFormRefusal); this side only
+   stops the console from offering a task the server would refuse. A CHW
+   account without a dated registration naming the registrar and the covered
+   areas may enter nothing, and even a registered one may enter home visits
+   only - every other paper form is a facility or intake record. */
+const VOLUNTEER_ROLE = 'chw';
+const VOLUNTEER_KINDS = ['chv', 'chw', 'chp'];
+const VOLUNTEER_FORM_KINDS = ['home_visit'];
+
+function volunteerRegistration(user){
+  if(!user || user.roleId!==VOLUNTEER_ROLE) return {restricted:false};
+  const reg = user.volunteer;
+  const invalid = msg => ({restricted:true, registered:false, msg, kinds:[], areas:[]});
+  if(!reg || typeof reg!=='object' || Array.isArray(reg))
+    return invalid('This CHW account has no volunteer registration. A coordinator must record who registered this volunteer, when, and which areas they cover before any form can be entered.');
+  const kind = String(reg.kind||'').toLowerCase();
+  const areas = Array.isArray(reg.areas)? reg.areas.map(String):[];
+  const registeredBy = String(reg.registeredBy||'').trim();
+  const registeredAt = String(reg.registeredAt||'').trim();
+  if(!VOLUNTEER_KINDS.includes(kind) || kind!==VOLUNTEER_ROLE || !registeredBy || !/^\d{4}-\d{2}-\d{2}/.test(registeredAt) || !areas.length)
+    return invalid('This volunteer registration is incomplete (cadre, registrar, registration date and at least one area are required). A coordinator must complete it.');
+  if(reg.status!=null && String(reg.status)!=='active')
+    return invalid('This volunteer registration is not active. A coordinator must reactivate it.');
+  return {restricted:true, registered:true, msg:'', kinds:VOLUNTEER_FORM_KINDS.slice(), areas};
+}
+
 function formFields(kind){
   return (FORM_SPECS[kind]||[]).flatMap(s=>s.fields);
 }
@@ -508,6 +581,29 @@ function formFieldMap(kind){
 
 const FORMSX = {
   kinds(){ return Object.values(FORM_KINDS); },
+  /* '' when this user may enter this form, otherwise the reason. Mirrors the
+     server gate so the console never promises a write the server refuses. */
+  volunteerBlocker(user, kind, patient){
+    const reg = volunteerRegistration(user);
+    if(!reg.restricted) return '';
+    if(!reg.registered) return reg.msg;
+    if(!reg.kinds.includes(kind)) return 'A registered CHW enters home-visit forms only. Hospital, assessment and discharge forms are entered by facility staff.';
+    if(!patient || !reg.areas.includes(String(patient.areaId||''))) return 'This patient is outside the areas this volunteer registration covers.';
+    if(patient.countyId && user.countyId && patient.countyId!==user.countyId) return 'This patient is outside the county this volunteer registration covers.';
+    return '';
+  },
+  volunteerRegistration,
+  /* The inpatient sheet is an inpatient-only record. The server refuses to
+     attest one without an admission episode (api/index.js
+     inpatientEpisodeRefusal); this answers the same question locally so the
+     console refuses before writing. Entry as a draft stays possible. */
+  inpatientEpisodeBlocker(kind, patientId){
+    if(kind!=='hospital_inpatient') return '';
+    if(typeof EPISODES==='undefined') return '';
+    const g = EPISODES.inpatientOnly(DB.db, patientId);
+    if(g.allowed) return '';
+    return `${g.reason} Record the hospital admission episode for this patient first — facility, ward, admission date and the officer who saw the patient — then submit the inpatient sheet.`;
+  },
   meta(kind){ return FORM_KINDS[kind]||null; },
   fields:formFields,
 
@@ -531,6 +627,26 @@ const FORMSX = {
     return RBAC.patientVisible(user, p);
   },
 
+  /* Printing is a read, and must be authorised like one. The record *page*
+     already refuses an out-of-scope record (renderFormRecord), but the
+     `print-form` action used to look the record up by id and print it with no
+     check at all: an id from a link, a stale tab or a hand-edited call was
+     enough to render another patient's form into a printable document. These
+     two functions are the only sanctioned route to a printable form, so the
+     check cannot be forgotten by a future caller.
+     Returns the reason rather than a bare false, so the refusal can be shown
+     instead of silently doing nothing. */
+  printReason(user, rec){
+    if(!rec) return 'That form does not exist.';
+    if(!this.canSee(user, rec)) return 'This form belongs to a patient outside your scope, or your role does not hold access to clinical forms.';
+    return '';
+  },
+  printable(user, rec){
+    const reason = this.printReason(user, rec);
+    return reason ? { ok: false, rec: null, reason }
+      : { ok: true, rec, reason: '' };
+  },
+
   /* One record per form, patient and visit date. Submitting the same home
      visit twice on the same day for the same child is refused, not merged. */
   duplicate(kind, patientId, date, exceptId){
@@ -542,18 +658,22 @@ const FORMSX = {
 
   validate(kind, data){
     const errors=[]; const f = formFieldMap(kind);
+    data={...data};
+    const captured={...data};for(const field of formFields(kind))if(!formFieldVisible(field.showWhen,captured))delete data[field.k];
     const val = k => (data[k]===undefined||data[k]===null)?'':String(data[k]).trim();
     const num = k => { const v=val(k); return v===''?null:Number(v); };
     formFields(kind).forEach(x=>{
-      if(x.req && !val(x.k)) errors.push(`${x.l} is required.`);
+      if(x.req && formFieldVisible(x.showWhen,data) && !val(x.k)) errors.push(`${x.l} is required.`);
     });
+    if(kind==='home_visit'&&val('foodBagLeft')==='Food bag left'&&!['BG1','BG2'].includes(val('foodBagCode')))errors.push('Specify Bag 1 or Bag 2 for the issued bag.');
     if(val('age')!==''){
       const a=num('age');
-      if(isNaN(a)||a<0||a>120) errors.push('Age must be between 0 and 120.');
+      if(!Number.isFinite(a)||a<0||a>120) errors.push('Age must be between 0 and 120.');
       if(kind==='minor_assessment' && a>17) errors.push('The minor assessment form is for a child under 18. Use the patient assessment form for an adult.');
     }
-    if(val('weightKg')!=='' && (isNaN(num('weightKg'))||num('weightKg')<=0)) errors.push('Weight must be a positive number.');
-    if(val('heightCm')!=='' && (isNaN(num('heightCm'))||num('heightCm')<=0)) errors.push('Height must be a positive number.');
+    if(val('weightKg')!=='' && (!Number.isFinite(num('weightKg'))||num('weightKg')<=0)) errors.push('Weight must be a positive number.');
+    if(val('heightCm')!=='' && (!Number.isFinite(num('heightCm'))||num('heightCm')<=0)) errors.push('Height must be a positive number.');
+    if(val('bmi')!=='' && (!Number.isFinite(num('bmi'))||num('bmi')<=0)) errors.push('BMI recorded on the source must be a positive number.');
     if(val('healthRisks')==='Yes' && !val('riskExplain')) errors.push('Question 3 asks for an explanation when a health risk is recorded.');
     if(val('referred')==='Yes' && (!val('whereReferred')||!val('referralReasons'))) errors.push('Question 4 needs the place and the reason for the referral.');
     if(val('medicationAllergies')==='Yes' && !val('allergyList')) errors.push('List the medication allergies.');
@@ -566,12 +686,6 @@ const FORMSX = {
     return {ok:errors.length===0, errors};
   },
 
-  bmi(data){
-    const w=Number(data?.weightKg), h=Number(data?.heightCm);
-    if(!w||!h) return '';
-    return (w/Math.pow(h/100,2)).toFixed(1);
-  },
-
   /* Save a draft. A draft is local to the device and clearly labelled. */
   saveDraft(user, {kind, id, patientId, data}){
     const meta = this.meta(kind);
@@ -580,6 +694,8 @@ const FORMSX = {
     if(patientId && !p) return {ok:false,msg:'Patient outside your scope.'};
     if(!RBAC.assert(user,'form.create', p?{countyId:p.countyId,areaId:p.areaId}:{},false))
       return {ok:false,msg:'Your role may not enter this form.'};
+    const vblock = this.volunteerBlocker(user, kind, p);
+    if(vblock) return {ok:false,msg:vblock};
     let rec = id? (DB.db.formRecords||[]).find(r=>r.id===id) : null;
     if(id && (!rec || rec.patientId!==(patientId||null) || rec.kind!==kind))
       return {ok:false,msg:'Open the original form for the same patient and form type. A draft cannot relink an existing source record.'};
@@ -607,6 +723,10 @@ const FORMSX = {
     if(!meta) return {ok:false,msg:'Unknown form.'};
     if(!RBAC.assert(user,'form.create', pctx(patientId), false))
       return {ok:false,msg:'Your role may not submit this form.'};
+    const vblock = this.volunteerBlocker(user, kind, patientId? repo.patient(user, patientId):null);
+    if(vblock) return {ok:false,msg:vblock};
+    const iblock = this.inpatientEpisodeBlocker(kind, patientId);
+    if(iblock) return {ok:false,code:'inpatient_episode_required',msg:iblock};
     const v = this.validate(kind, data);
     if(!v.ok) return {ok:false,msg:v.errors[0], errors:v.errors};
     const p = patientId? repo.patient(user, patientId):null;
@@ -644,6 +764,11 @@ const FORMSX = {
     if(!RBAC.assert(user,'form.verify', pctx(rec.patientId), false))
       return {ok:false,msg:'Your role may not verify this form.'};
     if(rec.status!=='submitted') return {ok:false,msg:'Only a submitted form can be verified.'};
+    /* Verifying an inpatient sheet is the second attestation of an inpatient
+       record, so it needs the same episode the submission needed - including
+       for a submitted sheet entered before this gate existed. */
+    const iblock=this.inpatientEpisodeBlocker(rec.kind, rec.patientId);
+    if(iblock) return {ok:false,code:'inpatient_episode_required',msg:iblock};
     if(rec.enteredBy===user.id && !RBAC.has(user,'system.config'))
       return {ok:false,msg:'The person who entered a form cannot also verify it. A second officer must check it against the paper copy.'};
     rec.status='verified'; rec.verifiedBy=user.id; rec.verifiedAt=new Date().toISOString(); rec.verifyNote=(note||'').slice(0,500);
@@ -654,14 +779,9 @@ const FORMSX = {
     // It must never replace a returning patient's new-cycle clinical values.
     if(p && rec.data && CARE_RULES.recordCycle(rec,p,DB.db)===CARE_RULES.cycleId(p)){
       const d = rec.data;
-      if(Number(d.weightKg)>0){
-        p.clinical = p.clinical || {};
-        if(!p.baselineWeightKg) p.baselineWeightKg = Number(p.clinical.weightKg || d.weightKg);
-        p.clinical.weightKg = Number(d.weightKg);
-        if(Number(d.heightCm)>0) p.clinical.heightCm = Number(d.heightCm);
-        const hCm = Number(d.heightCm || p.clinical.heightCm || 0);
-        if(hCm>0) p.clinical.bmi = +(Number(d.weightKg)/Math.pow(hCm/100,2)).toFixed(1);
-      }
+      // The form remains the source of its measurements. Verification alone
+      // does not establish a baseline, current status or a same-date BMI, and
+      // a late form must not overwrite newer patient measurements.
       if(rec.kind==='discharge'){
         p.dischargeProtocol = Object.assign({}, p.dischargeProtocol||{}, {
           shaActive: d.nhif || '',
@@ -766,23 +886,13 @@ function formEditor(kind, patientId, recordId){
   const me=AUTH.user? AUTH.user.name.replace(/^Demo - /,''):'';
   const priorVisits = p ? (DB.db.visits||[]).filter(v=>v.patientId===p.id&&CARE_RULES.recordCycle(v,p,DB.db)===CARE_RULES.cycleId(p)).length : 0;
   const nextVisitNo = priorVisits + 1;
-  const weightDue = kind==='home_visit' && (nextVisitNo===1 || nextVisitNo%3===0);
   const data = rec? {...rec.data} : {assessmentDate:todayISO(), visitDate:todayISO(), dischargeDate:todayISO(), admissionDate:todayISO(),
     name:p?.name||'', areaLocation: p? areaName(p.areaId):'',
-    heightCm: p?.heightCm||'', visitCycleCount: kind==='home_visit' ? nextVisitNo : '',
+    visitCycleCount: kind==='home_visit' ? nextVisitNo : '',
     caregiverName:me, dataEnteredBy:me, enteredBy:me, providerName:me};
-  const evalShowWhen = expr => {
-    if(!expr) return true;
-    const eq = expr.indexOf('=');
-    if(eq<0) return true;
-    const key = expr.slice(0,eq), allowed = expr.slice(eq+1).split('|');
-    const cur = String(data[key]??'').trim();
-    if(!cur) return false;
-    return allowed.includes(cur);
-  };
-  const initBmi = (data.weightKg && data.heightCm && Number(data.heightCm)>0)
-    ? Math.round((Number(data.weightKg)/Math.pow(Number(data.heightCm)/100,2))*10)/10 : (data.bmi||'');
-  if(initBmi && !data.bmi) data.bmi = initBmi;
+  const evalShowWhen = expr => formFieldVisible(expr,data);
+  if(kind==='home_visit')data.changeFromLastVisit=homeHouseholdChange(patientId,data.visitDate,data.personsSharing);
+  const recordedBmi = data.bmi ?? '';
   let page = 0;
   const body = spec.map(sec=>{
     const pageHead = sec.page!==page? `<div class="form-page-mark">Page ${sec.page} of ${meta.pages}${meta.partial&&sec.page===1?' (page 2 not supplied)':''}</div>`:'';
@@ -790,15 +900,15 @@ function formEditor(kind, patientId, recordId){
     return `${pageHead}<div class="form-section"><h4>${esc(sec.section)}</h4>
       <div class="formgrid">${sec.fields.map(f=>{
         const shown = evalShowWhen(f.showWhen);
-        const bmiExtra = f.k==='bmi' ? `<div id="ff_bmi_badge" style="margin-top:4px">${(typeof BMI_CLINICAL!=='undefined' && initBmi)? BMI_CLINICAL.badgeHTML(Number(initBmi)) : '<span class="xs muted">Auto-calculates from weight (kg) and height (cm)</span>'}</div>` : '';
-        return `<div class="field ${f.full?'full':f.half?'half':''}" ${f.showWhen?`data-show-when="${esc(f.showWhen)}"`:''} style="${shown?'':'display:none'}">
+        const bmiExtra = f.k==='bmi' ? `<div id="ff_bmi_badge" style="margin-top:4px">${(typeof BMI_CLINICAL!=='undefined' && recordedBmi)? BMI_CLINICAL.badgeHTML(Number(recordedBmi)) : '<span class="xs muted">No automatic calculation or classification. Check source and measurement dates.</span>'}</div>` : '';
+        return `<div data-form-required="${f.req?1:0}" class="field ${f.full?'full':f.half?'half':''}" ${f.showWhen?`data-show-when="${esc(f.showWhen)}"`:''} style="${shown?'':'display:none'}">
           <label for="ff_${f.k}">${esc(f.l)}${f.req?' <span style="color:var(--crit)">*</span>':''}</label>
-          ${formControl(f,data)}${bmiExtra}${f.hint?`<div class="hint">${esc(f.hint)}</div>`:''}</div>`;
+          ${formControl({...f,req:f.req&&shown},data)}${bmiExtra}${f.hint?`<div class="hint">${esc(f.hint)}</div>`:''}</div>`;
       }).join('')}</div></div>`;
   }).join('');
-  const trialBanner = kind==='home_visit' ? `<div class="alert ${weightDue?'warn':'info'} no-print" style="margin-bottom:10px">${ic('activity',16)}<div>
+  const trialBanner = kind==='home_visit' ? `<div class="alert warn no-print" style="margin-bottom:10px">${ic('activity',16)}<div>
     <b>CareLink Trial Report Alignment · Home Visit #${nextVisitNo}</b>
-    <span class="small">${weightDue?'Weight check is DUE on this visit (mandatory every 3rd home visit: Visits 1, 3, 6, 9...).':'Routine interim home visit (weight check due every 3rd visit; record immediately if wasting is suspected).'} Multivitamins follow a 7-day cycle; record both Visiting Caregiver and Supporting Caregiver signatures.</span>
+    <span class="small">This number counts available linked visit records; it does not establish a clinical schedule. Record only measurements and information from the source and follow the current clinically approved plan.</span>
   </div></div>` : '';
   return `<form data-form="form-save" id="formDoc">
     <input type="hidden" name="kind" value="${esc(kind)}">
@@ -810,32 +920,27 @@ function formEditor(kind, patientId, recordId){
     ${body}
   </form>`;
 }
+/* Recompute dependent visibility separately so a device-draft restoration can
+   reveal the right controls without firing submissions or overwriting values. */
+function refreshFormVisibility(form){
+  form.querySelectorAll('[data-show-when]').forEach(wrap=>{
+    const expr = wrap.getAttribute('data-show-when')||'';
+    const values={},fd=new FormData(form);for(const field of formFields(form.elements.kind.value))values[field.k]=field.t==='checks'?fd.getAll(field.k):String(fd.get(field.k)||'');
+    const shown=formFieldVisible(expr,values);
+    wrap.style.display=shown?'':'none';
+    wrap.querySelectorAll('input,select,textarea').forEach(ctrl=>{ctrl.required=shown&&wrap.getAttribute('data-form-required')==='1';});
+  });
+}
 if(typeof document!=='undefined' && !window.__formLiveWired){
   window.__formLiveWired = true;
   const syncFormDoc = e => {
     const form = e.target && e.target.closest && e.target.closest('#formDoc');
     if(!form) return;
-    form.querySelectorAll('[data-show-when]').forEach(wrap=>{
-      const expr = wrap.getAttribute('data-show-when')||'';
-      const eq = expr.indexOf('=');
-      if(eq<0) return;
-      const key = expr.slice(0,eq), allowed = expr.slice(eq+1).split('|');
-      const ctrl = form.elements[key];
-      const val = ctrl ? String(ctrl.value||'').trim() : '';
-      wrap.style.display = (val && allowed.includes(val)) ? '' : 'none';
-    });
-    const wEl = form.elements['weightKg'], hEl = form.elements['heightCm'], bEl = form.elements['bmi'];
-    if(wEl && hEl && bEl){
-      const w = parseFloat(wEl.value), h = parseFloat(hEl.value);
-      const badgeHost = form.querySelector('#ff_bmi_badge');
-      if(w>0 && h>0){
-        const bmi = Math.round((w/Math.pow(h/100,2))*10)/10;
-        bEl.value = bmi;
-        if(badgeHost && typeof BMI_CLINICAL!=='undefined') badgeHost.innerHTML = BMI_CLINICAL.badgeHTML(bmi);
-      } else {
-        bEl.value = '';
-      }
-    }
+    refreshFormVisibility(form);
+    const change=form.elements['changeFromLastVisit'];if(change)change.value=homeHouseholdChange(form.elements.patientId.value,form.elements.visitDate.value,form.elements.personsSharing.value);
+    const bEl = form.elements['bmi'], badgeHost = form.querySelector('#ff_bmi_badge');
+    if(bEl && badgeHost && typeof BMI_CLINICAL!=='undefined')
+      badgeHost.innerHTML = BMI_CLINICAL.badgeHTML(bEl.value);
   };
   document.addEventListener('input', syncFormDoc);
   document.addEventListener('change', syncFormDoc);
@@ -844,17 +949,21 @@ if(typeof document!=='undefined' && !window.__formLiveWired){
 /* ---------------- printable document ---------------- */
 function formDoc(rec){
   const meta = FORMSX.meta(rec.kind), spec=FORM_SPECS[rec.kind]||[];
-  const data = rec.data||{};
-  const p = DB.db.patients.find(x=>x.id===rec.patientId);
-  let page=0;
-  const rows = spec.map(sec=>{
-    const brk = sec.page!==page;
+  const template = rec.status==='template';
+  const data = template ? {} : (rec.data||{});
+  const p = template || rec.patientId==null ? null : (DB.db.patients||[]).find(x=>x.id===rec.patientId);
+  let page=null;
+  const rows = spec.map((sec, index)=>{
+    // The first section follows the header; breaking before it prints a
+    // header-only sheet. Only later transitions need a page break.
+    const brk = page!==null && sec.page!==page;
+    const lastOnPage = !spec[index+1] || spec[index+1].page!==sec.page;
     page=sec.page;
     return `${brk?'<div class="doc-page-break"></div>':''}
       <div class="doc-section"><h4>${esc(sec.section)}</h4>
       ${sec.fields.map(f=>`<div class="doc-row"><span class="dl">${esc(f.l)}</span><span class="dv">${
         f.t==='checks' ? esc(Array.isArray(data[f.k])? data[f.k].join(', ') : data[f.k]||'') : esc(data[f.k]??'')}</span></div>`).join('')}
-      <div class="doc-foot">Page ${sec.page} of ${meta.pages}${rec.kind==='minor_assessment'&&sec.page===4?' (printed on the paper form as Page 4 of 3)':''}</div></div>`;
+      ${lastOnPage?`<div class="doc-foot">Page ${sec.page} of ${meta.pages}${rec.kind==='minor_assessment'&&sec.page===4?' (printed on the paper form as Page 4 of 3)':''}</div>`:''}</div>`;
   }).join('');
   return `<div class="form-doc">
     <div class="doc-head">
@@ -865,24 +974,25 @@ function formDoc(rec){
       <div class="doc-code">${esc(meta.formNo||'')}</div>
     </div>
     <div class="doc-meta">
-      <span><b>Patient</b> ${esc(rec.patientName||p?.name||'')}</span>
+      <span><b>Patient</b> ${template?'':esc(rec.patientName||p?.name||'')}</span>
       <span><b>Code</b> ${esc(p?.code||'')}</span>
-      <span><b>Record</b> ${esc(rec.id)}</span>
-      <span><b>Status</b> ${esc(titleCase(rec.status))}</span>
+      <span><b>${template?'Document':'Record'}</b> ${template?'Blank template':esc(rec.id)}</span>
+      <span><b>Status</b> ${template?'Not a patient record':esc(titleCase(rec.status))}</span>
     </div>
     ${rows}
-    ${meta.partial?`<div class="doc-note"><b>Reproduction note.</b> Only page 1 of the two-page discharge form was supplied. Page 2 has not been invented. This record is a partial electronic reproduction.</div>`:''}
-    <div class="doc-note"><b>Provenance.</b> ${esc(meta.source)}. Entered by ${esc(userName(rec.enteredBy))} on ${esc((rec.enteredAt||rec.createdAt||'').slice(0,10))}${rec.verifiedBy?`; verified by ${esc(userName(rec.verifiedBy))} on ${esc((rec.verifiedAt||'').slice(0,10))}`:''}.</div>
+    ${meta.partial?`<div class="doc-note"><b>Reproduction note.</b> Only page 1 of the two-page discharge form was supplied. Page 2 has not been invented. This ${template?'template':'record'} is a partial electronic reproduction.</div>`:''}
+    <div class="doc-note"><b>Provenance.</b> ${esc(meta.source)}.${template?' Blank template; no patient entry or verification is asserted.':` Entered by ${esc(userName(rec.enteredBy))} on ${esc((rec.enteredAt||rec.createdAt||'').slice(0,10))}${rec.verifiedBy?`; verified by ${esc(userName(rec.verifiedBy))} on ${esc((rec.verifiedAt||'').slice(0,10))}`:''}.`}</div>
   </div>`;
 }
 
 function printDoc(title, html){
+  html=reportProvenanceHTML()+html;
   /* The document is written once, into a body-level container that only
      printing reveals. The modal shows the same markup for reading. */
   let host=document.getElementById('printRoot');
   if(!host){ host=document.createElement('div'); host.id='printRoot'; host.className='print-root'; document.body.appendChild(host); }
   host.innerHTML=html;
-  openModal({title, sub:'Printable document. Print or save as PDF; the console and its controls are excluded from the page.', wide:true,
+  openModal({title, sub:'Printable document. Print or save as PDF; the console and its controls are excluded from the page.', wide:true, documentPreview:true,
     body:`<div class="print-area" id="printArea">${html}</div>`,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>
       <button class="btn btn-primary" data-act="do-print">${ic('download',15)} Print or save as PDF</button>`});
@@ -899,10 +1009,21 @@ function renderForms(user, params={}){
   });
   const activeKind = params.kind && FORM_KINDS[params.kind] ? params.kind : '';
   const activeMeta = activeKind ? FORM_KINDS[activeKind] : null;
-  const kinds = Object.values(FORM_KINDS);
+  const volunteer = FORMSX.volunteerRegistration(user);
+  const kinds = Object.values(FORM_KINDS).filter(k=>!volunteer.restricted || volunteer.kinds.includes(k.id));
+  const volunteerNotice = volunteer.restricted
+    ? `<div class="card" style="margin-bottom:16px"><div class="card-b spread" style="gap:12px;flex-wrap:wrap">
+        <div><b>${volunteer.registered?'Volunteer registration on file':'No volunteer registration on file'}</b>
+        <div class="xs muted" style="margin-top:2px">${esc(volunteer.registered
+          ? `Home visits only, in ${volunteer.areas.join(', ')}. Hospital, assessment and discharge forms remain staff tasks.`
+          : volunteer.msg)}</div></div>
+        <span class="badge ${volunteer.registered?'b-ok':'b-warn'}">${volunteer.registered?'Home visits only':'Entering forms blocked'}</span>
+      </div></div>`
+    : '';
   return pageHead('Paper forms','The six LOMAMO physical forms, digitised field for field with Trial Report skip logic, dual caregiver signatures, 3-visit weight/BMI tracking, offline proofreading, and County Admin verification -> publish workflow.',
     `${RBAC.has(user,'hardcopy.intake')?`<button class="btn btn-sm btn-ghost" data-act="go" data-v="hardcopy">${ic('upload',15)} Hard-Copy Intake & Scans</button>`:''}
      <button class="btn btn-sm btn-ghost" data-act="download-forms-csv">${ic('download',15)} Export list</button>`)
+  + volunteerNotice
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Records in scope', num(rows.length), activeMeta ? `Filtered: ${activeMeta.short}` : 'All 6 LOMAMO forms','','clipboard')}
       ${kpi('Awaiting verification', num(byStatus.submitted||0),'Submitted, awaiting Admin check','warn','check')}
@@ -918,6 +1039,7 @@ function renderForms(user, params={}){
           </div>
           <div class="card-b">
             <div class="xs muted">${esc(k.formNo||'Official physical form')} · ${k.partial? 'page 1 of '+k.pages+' supplied' : k.pages+' printed page'+(k.pages===1?'':'s')}</div>
+            ${k.id==='hospital_inpatient'?'<div class="xs" style="margin-top:8px;color:var(--warn,#B45309)">An inpatient sheet can be drafted, but it cannot be submitted or verified until this patient has an open hospital admission episode recorded.</div>':''}
             <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
               <button class="btn btn-xs btn-primary" data-act="new-form" data-kind="${k.id}">${ic('plus',13)} New</button>
               <button class="btn btn-xs ${isSel?'btn-primary':'btn-ghost'}" data-act="open-forms" data-kind="${k.id}">${ic('book',13)} Open (${num(byKind[k.id]||0)})</button>
@@ -1002,6 +1124,6 @@ function formDataFrom(d){
       out[f.k]=String(d.get(f.k)??'').trim();
     }
   });
-  out.bmi = FORMSX.bmi(out);
+  const captured={...out};for(const field of formFields(kind))if(!formFieldVisible(field.showWhen,captured))delete out[field.k];
   return out;
 }

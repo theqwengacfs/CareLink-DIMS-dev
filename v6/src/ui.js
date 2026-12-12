@@ -11,6 +11,7 @@ const ICONS = {
   route:'M6 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0h-6a4 4 0 0 0-4 4v2',
   receipt:'M6 2h12a1 1 0 0 1 1 1v18l-3-2-2 2-2-2-2 2-2-2-3 2V3a1 1 0 0 1 1-1Zm3 6h6M9 12h6m-6 4h3',
   file:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm0 0v6h6M9 13h6m-6 4h4',
+  folder:'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
   link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1',
   archive:'M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M2 3h20v5H2zM10 12h4',
   target:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0-4a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z',
@@ -56,7 +57,65 @@ const ICONS = {
   sun:'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0-15v2m0 18v-2M4.2 4.2l1.4 1.4m12.8 12.8 1.4 1.4M2 12h2m18 0h-2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
   phone:'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.2a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2Z',
   video:'M23 7l-7 5 7 5V7ZM14 5H3a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Z',
-  mic:'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3ZM19 11v1a7 7 0 0 1-14 0v-1M12 19v3'
+  mic:'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3ZM19 11v1a7 7 0 0 1-14 0v-1M12 19v3',
+
+  /* --- The console head, the theme shelf and the workspace cards ---------
+     Drawn on the same 24x24 grid, 1.9 stroke, currentColor, so they take the
+     ink of whatever they sit in and stay legible in every theme. */
+  compass:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM15.5 8.5l-2 5-5 2 2-5 5-2Z',
+  sunrise:'M12 3v3m0 12v3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1M3 12h3m12 0h3M5.6 18.4l2.1-2.1m8.6-8.6 2.1-2.1M7 17a5 5 0 0 1 10 0M4 21h16',
+  moonstar:'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5ZM17 4l.7 1.8 1.8.7-1.8.7L17 9l-.7-1.8-1.8-.7 1.8-.7L17 4Z',
+  leaf:'M4 20c0-8 6-14 16-15 0 10-6 15-13 15H4Zm3-3c2-4 5-6 8-7',
+  waves:'M2 8c2.5 0 2.5 2 5 2s2.5-2 5-2 2.5 2 5 2 2.5-2 5-2M2 14c2.5 0 2.5 2 5 2s2.5-2 5-2 2.5 2 5 2 2.5-2 5-2',
+  mountain:'M2 20h20M4 20l6-11 4 7 2.5-4L20 20',
+  droplet:'M12 3s6 6.5 6 10.5a6 6 0 0 1-12 0C6 9.5 12 3 12 3Z',
+  flame:'M12 22a6 6 0 0 0 6-6c0-4-3-6-3-9-3 1.5-4 4-4 6-1-.5-1.5-1.5-2-3-1.5 2-3 4-3 6a6 6 0 0 0 6 6Z',
+  seed:'M12 21V11m0 0c0-4 3-7 8-7 0 5-3 8-8 8Zm0 0c0-3-2.5-5-6-5 0 4 2.5 6 6 6',
+  anchor:'M12 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm0 0v13m-8-6a8 8 0 0 0 16 0M2 15h4m12 0h4',
+  scale:'M12 4v16M6 20h12M4 8h16M7 8l-3 6h6L7 8Zm10 0-3 6h6l-3-6Z',
+  handshake:'M4 12l3-3 5 5-2 2-2-2m12-4-3-3-4 4m-2 6 3 3 6-6M2 10l4-4 6 6',
+  badge:'M12 3l2.4 1.6 2.8-.3 1 2.6 2.4 1.5-.8 2.7.8 2.7-2.4 1.5-1 2.6-2.8-.3L12 21l-2.4-1.6-2.8.3-1-2.6L3.4 15l.8-2.7-.8-2.7 2.4-1.5 1-2.6 2.8.3L12 3Zm-2.5 9 2 2 4-4',
+  stethoscope:'M6 3v6a4 4 0 0 0 8 0V3M4 3h4M12 3h4M10 17v1a4 4 0 0 0 8 0v-2M18 12a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z',
+  pill:'M10.5 3.5a5 5 0 0 1 7 7l-7 7a5 5 0 0 1-7-7l7-7ZM7 7l7 7',
+  syringe:'M14 4l6 6M17 7l-9 9-4 1 1-4 9-9M11 13l3 3M4 21l3-3',
+  dumbbell:'M3 9v6M6 7v10M18 7v10M21 9v6M6 12h12',
+  apple:'M12 8c2-3 6-3 7 1 1 4-2 11-7 11S5 13 6 9c1-4 4-4 6-1Zm0 0V6c0-1.5 1-2.5 2.5-2.5',
+  bedpan:'M4 12h16v3a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-3Zm3 0V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v5',
+  ambulance:'M3 17V8a1 1 0 0 1 1-1h9v10M13 10h4l4 4v3h-2M3 17h2m4 0h4m0 0h4m-1 0h1M7 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0Zm9 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM7 11h4m-2-2v4',
+  siren:'M6 18v-5a6 6 0 0 1 12 0v5M4 18h16M4 21h16M12 4V2M5 6 3.5 4.5M19 6l1.5-1.5',
+  chartBar:'M4 20V10m5 10V4m5 16v-7m5 7V7',
+  chartPie:'M12 12V3a9 9 0 1 0 9 9h-9Z',
+  trend:'M3 17l6-6 4 4 8-8M15 7h6v6',
+  calendar:'M7 3v4m10-4v4M3 9h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 8h2m4 0h2m-8 4h2m4 0h2',
+  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v5l3 2',
+  pin:'M12 21s7-6.5 7-11a7 7 0 1 0-14 0c0 4.5 7 11 7 11Zm0-8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
+  grid:'M4 4h6v6H4V4Zm10 0h6v6h-6V4ZM4 14h6v6H4v-6Zm10 0h6v6h-6v-6Z',
+  list:'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+  filter2:'M3 5h18l-7 8v6l-4 2v-8L3 5Z',
+  bell2:'M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6M10.5 20a2 2 0 0 0 3 0',
+  quote:'M9 7H5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3v1a3 3 0 0 1-3 3M20 7h-4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3v1a3 3 0 0 1-3 3',
+  star:'M12 3.5l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.2 5.9-.8L12 3.5Z',
+  spark2:'M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M18 6l-2.5 2.5m-7 7L6 18',
+  tree:'M12 3l5 7h-3l4 6H6l4-6H7l5-7Zm0 16v3',
+  shield2:'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3Zm-3 9 2.2 2.2L15.5 10',
+  book2:'M4 4h6a3 3 0 0 1 3 3v13a3 3 0 0 0-3-3H4V4Zm16 0h-6a3 3 0 0 0-3 3v13a3 3 0 0 1 3-3h6V4Z',
+  link2:'M9 15l6-6M8 12l-2 2a3.5 3.5 0 0 0 5 5l2-2M16 12l2-2a3.5 3.5 0 0 0-5-5l-2 2',
+  msg2:'M4 5h16v11H9l-5 4V5Z',
+  wifi2:'M4 9a12 12 0 0 1 16 0M7 12.5a8 8 0 0 1 10 0M10 16a4 4 0 0 1 4 0M12 20h.01',
+  sync2:'M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5M6 3v3h3M18 21v-3h-3',
+  target2:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM12 12h.01',
+  /* Named by screens before the glyph existed. An unknown name silently draws
+     the 'info' dot, so a missing entry is a wrong picture rather than an error.
+     'arrow-right' and 'arrowright' are both spelled in the source; the second
+     keeps its own key so neither call site has to change to keep the same
+     picture. Names are matched case-sensitively, as ICONS lookup is. */
+  'arrow-right':'M5 12h14M13 6l6 6-6 6',
+  arrowright:'M5 12h14M13 6l6 6-6 6',
+  edit:'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
+  globe:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18',
+  laptop:'M4 5h16v11H4zM2 19h20l-1.5-3H3.5Z',
+  play:'M7 4l13 8-13 8Z',
+  printer:'M6 9V3h12v6M6 18H4v-7h16v7h-2M6 14h12v7H6z'
 };
 function ic(name, size=18, cls=''){
   const p = ICONS[name]||ICONS.info;
@@ -87,6 +146,7 @@ function navModel(user){
       { id:'attention', label:'Requiring attention', icon:'alert', show:isFieldOrClinical && user.roleId!=='me' && user.roleId!=='chief', count:s.openConcerns, tone:'crit' },
       { id:'dualcheck', label:'Admin / Intl Co-Work Lock', icon:'shield', show:showDualCheck },
       { id:'messages', label:'Messages & chat', icon:'send', show:canMsg },
+      { id:'mail', label:'Inbox & mail', icon:'send', show:canMsg },
       { id:'drafts', label:'Workspace drafts', icon:'file', show:!((role.scope||{}).readOnly), count:typeof WORKSPACE_DRAFTS!=='undefined'?WORKSPACE_DRAFTS.countFor(user):0 },
       { id:'calendar', label:'Calendar', icon:'calendar', show:true },
       { id:'leave', label:'Leave & off-days', icon:'calendar', show:!isStaffOps && !isExternal },
@@ -110,6 +170,7 @@ function navModel(user){
       { id:'programdays', label:'Programme days', icon:'clock', show:isFieldOrClinical }
     ]},
     { label:'Partner & referral', show:has('ccc.desk')||has('gov.oversight')||(isExternal&&has('pmi.check')), items:[
+      { id:'masterreferrals', label:'Master Referral reports', icon:'file', show:has('ccc.desk')&&['mcm','assistant','countyadmin','liaison','nurse','ccc.clinician'].includes(user.roleId) },
       { id:'cccdesk', label:'CCC / PSC referral desk', icon:'hospital', show:has('ccc.desk') },
       { id:'repeat', label:'Returning patient check', icon:'search', show:user.roleId==='ccc.clinician' && has('pmi.check') },
       { id:'govdashboard', label:'Government partnership', icon:'building2', show:has('gov.oversight') }
@@ -122,11 +183,13 @@ function navModel(user){
       { id:'intlmedical', label:'120+ day PDCA & intl review', icon:'pulse', show:has('intl.medical') },
       { id:'pharmacy', label:'Pharmacy', icon:'package', show:has('pharmacy.view') },
       { id:'tbcare', label:'TB dispensing control', icon:'shieldcheck', show:has('tb.view') },
-      { id:'careplans', label:'Care plans', icon:'clipboard', show:has('careplan.view') }
+      { id:'careplans', label:'Care plans', icon:'clipboard', show:has('careplan.view') },
+      { id:'reviewqueue', label:'Clinical review queue', icon:'clipboard', show:has('pdca.review')||has('clinical.mcm')||has('intl.medical')||has('pdca.create') }
     ]},
     { label:'Hospital operations', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review'), items:[
       { id:'requests', label:'Hospital requests', icon:'hospital' },
       { id:'liaison', label:'Focal person assignments', icon:'route', show:has('hosp.visit.record') },
+      { id:'appointments', label:'Clinic appointments (TCA)', icon:'calendar', show:has('hosp.request.create')||has('hosp.request.review')||has('hosp.visit.record')||has('hosp.request.assign')||has('patient.list') },
       { id:'recon', label:'Receipt reconciliation', icon:'receipt', show:has('hosp.receipt.review') },
       { id:'urgent', label:'Urgent cases vs budget', icon:'alert', show:has('urgent.view')&&(has('hosp.request.create')||has('hosp.request.review')||has('hosp.request.assign')||has('hosp.visit.record')||has('hosp.receipt.review')||has('finance.view')||has('procurement.view')||has('audit.view')) }
     ]},
@@ -142,7 +205,8 @@ function navModel(user){
         show:has('report.targets.view')||has('report.targets.manage')||(typeof ACCESS!=='undefined' && ACCESS.targetLevels(user).length>0) },
       { id:'conditions', label:'Condition register', icon:'clipboard', show:has('condition.aggregate')||has('condition.sensitive') },
       { id:'donor', label:'Donor summary', icon:'heart', show:has('report.executive')||has('report.patient_figures')||has('media.publish') },
-      { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') }
+      { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') },
+      { id:'performance', label:'Performance index: where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
     ]},
     { label:'Finance & procurement', show:has('finance.view')||has('procurement.view')||has('admin.ops'), items:[
       { id:'adminops', label:'Admin ops & 9th statutory', icon:'calendar', show:has('admin.ops')||has('finance.view') },
@@ -150,7 +214,8 @@ function navModel(user){
       { id:'costing', label:'Cost per patient', icon:'receipt', show:has('cost.view') },
       { id:'budget', label:'Budget lines', icon:'layers', show:has('finance.budget.manage') },
       { id:'procurement', label:'Procurement', icon:'package', show:has('procurement.view') },
-      { id:'foodbudget', label:'Projected food & hygiene budget', icon:'clipboard', show:has('procurement.view')||has('finance.view') }
+      { id:'foodbudget', label:'Projected food & hygiene budget', icon:'clipboard', show:has('procurement.view')||has('finance.view') },
+      { id:'foodprotocol', label:'Monday Procurement Protocol', icon:'package', show:has('procurement.view')||has('finance.view') }
     ]},
     { label:'Media & governance', show:has('media.view')||has('pr.view'), items:[
       { id:'media', label:'Media library', icon:'image', show:has('media.view') },
@@ -205,9 +270,11 @@ function navModel(user){
     { label:'Leadership', show:has('report.executive')||has('exec.agenda'), items:[
       { id:'executive', label:'Executive summary', icon:'chart', show:has('report.executive') },
       { id:'compare', label:'County comparison', icon:'columns', show:has('report.executive') },
+      { id:'boardworkspace', label:'Board & International Oversight', icon:'users', show:typeof BOARD_ROLE_IDS!=='undefined'&&BOARD_ROLE_IDS.includes(user.roleId) },
       { id:'execconsole', label:'Executive console', icon:'archive', show:has('exec.agenda') }
     ]},
-    { label:'Department life', show:has('library.read')||has('credit.view')||has('inventory.view')||has('intern.view')||has('ohs.view')||has('presence.view')||has('weather.view'), items:[
+    { label:'Department life', show:has('library.read')||has('credit.view')||has('inventory.view')||has('intern.view')||has('ohs.view')||has('presence.view')||has('weather.view')||(typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(user)), items:[
+      { id:'equipmentloans', label:'Office equipment loans', icon:'package', show:typeof EQUIPMENT_LOANS_UI!=='undefined' && EQUIPMENT_LOANS_UI.eligible(user) },
       { id:'library', label:'Department library', icon:'book', show:has('library.read') },
       { id:'recognition', label:'C-DIMS coins', icon:'sparkles', show:has('credit.view') },
       { id:'evaluation', label:'Staff evaluation', icon:'target', show:has('credit.manage')||has('hr.view')||has('report.executive') },
@@ -236,13 +303,13 @@ function navModel(user){
     visitplan:['visit.create','pdca.create'], forms:['form.view'], pdca:['pdca.create','pdca.review'],
     households:['household.view'], repeat:['pmi.check'], cccdesk:['ccc.desk'], govdashboard:['gov.oversight'],
     teams:['team.view'], clinicalmcm:['clinical.mcm'], intlmedical:['intl.medical'], pharmacy:['pharmacy.view'],
-    tbcare:['tb.view'], careplans:['careplan.view'], requests:['hosp.request.create','hosp.request.review'],
-    liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], urgent:['urgent.view'], care:['care.view'],
+    tbcare:['tb.view'], careplans:['careplan.view'], reviewqueue:['pdca.review','clinical.mcm','pdca.create'], mail:['message.use'], performance:['report.executive','report.departmental','clinical.mcm','cost.view'], requests:['hosp.request.create','hosp.request.review'],
+    liaison:['hosp.visit.record'], recon:['hosp.receipt.review'], appointments:['hosp.request.create','hosp.request.review','hosp.visit.record','patient.list'], urgent:['urgent.view'], care:['care.view'],
     'care-incidents':['care.incident'], reports:['report.patient_days','report.patient_figures','report.expenditure','report.executive','report.departmental'],
     referral:['report.referral'], archive:['report.executive','report.patient_figures'], targets:['report.targets.view','report.targets.manage'],
     conditions:['condition.aggregate','condition.sensitive'], donor:['report.executive','media.publish'], analytics:['report.patient_figures','report.executive'],
     adminops:['admin.ops','finance.view'], finance:['finance.view'], costing:['cost.view'], budget:['finance.budget.manage'],
-    procurement:['procurement.view'], foodbudget:['procurement.view','finance.view'], media:['media.view'], studio:['media.view'],
+    procurement:['procurement.view'], foodbudget:['procurement.view','finance.view'], foodprotocol:['procurement.view','finance.view'], media:['media.view'], studio:['media.view'],
     consent:['media.consent.manage'], publish:['media.publish'], policy:['media.view'], pr:['pr.view'],
     staff:['hr.view'], welfare:['welfare.view'], delegation:['delegation.manage'], vehicles:['vehicle.view'], trips:['vehicle.view'],
     audit:['audit.view'], history:['system.audit'], security:['audit.view','system.audit'], accessaudit:['audit.view','role.manage'],
@@ -257,16 +324,19 @@ function navModel(user){
     president:  new Set(['attention','hardcopy','waiting','visits','schedule','visitplan','forms','households','repeat','cccdesk','teams','clinicalmcm','pharmacy','tbcare','careplans','care','security','mergejournal','masteranalysis']),
     'program.admin': new Set(['hardcopy','waiting','schedule','visitplan','forms','households','repeat','cccdesk','pharmacy','tbcare','careplans','security','mergejournal']),
     'program.assistant': new Set(['pharmacy','tbcare','clinicalmcm','cccdesk','security','mergejournal']),
-    chief:      new Set(['hardcopy','waiting','forms','households','repeat','programdays','cccdesk','govdashboard','teams','intlmedical','pharmacy','tbcare','careplans','costing','donor','targets','executive','compare','evaluation']),
-    caregiver:  new Set(['cccdesk','tbcare','urgent','costing','analytics','waiting']),
-    chw:        new Set(['cccdesk','tbcare','urgent','costing','analytics','waiting','pharmacy']),
-    coordinator:new Set(['cccdesk','tbcare','costing','pharmacy']),
+    /* The Chief administers the platform, not the clinical, programme,
+       finance or HR desks. Keep system configuration, import, assurance and
+       personal collaboration visible; exceptional explicit grants still work. */
+    chief:      new Set(['patients','pipeline','attention','hardcopy','waiting','visits','bmiboard','schedule','visitplan','forms','pdca','households','repeat','programdays','cccdesk','govdashboard','teams','clinicalmcm','intlmedical','pharmacy','tbcare','careplans','requests','liaison','recon','urgent','care','care-incidents','reports','referral','archive','targets','conditions','donor','analytics','adminops','finance','costing','budget','procurement','foodbudget','foodprotocol','staff','welfare','delegation','vehicles','trips','executive','compare','execconsole','evaluation','inventory','interns','ohs']),
+    caregiver:  new Set(['tbcare','urgent','costing','analytics','waiting']),
+    chw:        new Set(['tbcare','urgent','costing','analytics','waiting','pharmacy']),
+    coordinator:new Set(['tbcare','costing','pharmacy']),
     mcm:        new Set(['hardcopy','users','registry','costing']),
     depthead:   new Set(['hardcopy','users','registry','costing','cccdesk']),
     nurse:      new Set(['hardcopy','cccdesk','costing','analytics']),
     liaison:    new Set(['tbcare','costing','analytics','cccdesk','hardcopy','forms']),
     assistant:  new Set(['tbcare','pharmacy','clinicalmcm','teams','costing','cccdesk']),
-    countyadmin:new Set(['pharmacy','tbcare','careplans','cccdesk','mergejournal','security']),
+    countyadmin:new Set(['pharmacy','tbcare','careplans','mergejournal','security']),
     finance:    new Set(['tbcare','teams']),
     procurement:new Set(['tbcare','teams','costing']),
     hr:         new Set(['teams','care']),
@@ -283,9 +353,16 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
+    /* Board roles are limited to oversight surfaces: their landing page and the
+       oversight workspace. Nothing else. Pages that RBAC would let these
+       accounts open - the Calendar and the Smart-workflow review among them -
+       are deliberately not offered, so they must not be listed here to satisfy
+       a check. The suite exempts board roles from every "every role gets X"
+       rule rather than the rule being widened to cover them. */
+    if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];
-    return unlockCaps.some(c => explicitCaps.has(c));
+    return unlockCaps.some(c => explicitCaps.has(c) && has(c));
   };
   return groups
     .map(g=>({
@@ -401,25 +478,118 @@ function alertBox(kind, title, body){
 
 /* ---------------- Modal & toast ---------------- */
 let modalStack=[];
-function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount}){
+/* Async submissions may finish after another sheet was stacked, the original
+   fields were edited, or the session/scope changed. Capture only in memory;
+   never close or redraw a different/currently edited form on an old reply. */
+function captureSubmittedForm(form){
+  let context=null;
+  try{
+    context=typeof SYNC!=='undefined' && SYNC.readContext ? SYNC.readContext() : null;
+    const sheet=form?.closest?.('.modal-back'),surface=sheet||form;
+    const fields=Array.from(form?.elements||[]).filter(el=>/^(INPUT|SELECT|TEXTAREA)$/i.test(String(el.tagName||'')));
+    const values=fields.map(el=>JSON.stringify([el.name,el.type,el.value,Boolean(el.checked),Boolean(el.disabled),
+      el.options?Array.from(el.options,o=>Boolean(o.selected)):null,
+      el.files?Array.from(el.files,f=>[f.name,f.size,f.type,f.lastModified]):null]));
+    const files=fields.map(el=>el.files?Array.from(el.files):null);
+    // Acknowledging the submitted fields must not close a sheet containing a
+    // newer contenteditable edit, widget, canvas or live signature stroke.
+    const markup=surface && typeof surface.outerHTML==='string' ? surface.outerHTML : null;
+    const canvases=surface?.querySelectorAll?Array.from(surface.querySelectorAll('canvas')):[];
+    const pixels=canvases.map(el=>{if(typeof el.toDataURL!=='function')throw Error('Canvas cannot be checked');return el.toDataURL();});
+    const inkNodes=surface?.querySelectorAll?Array.from(surface.querySelectorAll('[data-ink-id],[data-ink-record]')):[];
+    const inkIds=Array.from(new Set(inkNodes.map(el=>el.getAttribute('data-ink-id')||el.getAttribute('data-ink-record')).filter(Boolean)));
+    const inkVersions=inkIds.map(id=>{
+      if(typeof INK_PAD==='undefined' || typeof INK_PAD.version!=='function')throw Error('Signature cannot be checked');
+      const v=INK_PAD.version(id);if(!Number.isSafeInteger(v))throw Error('Signature belongs to another session');return v;
+    });
+    return {form,sheet,context,fields,values,files,markup,canvases,pixels,inkIds,inkVersions};
+  }catch(_e){return {form,context,captureFailed:true};}
+}
+function submittedFormSameSession(c){
+  return Boolean(c && c.context && typeof SYNC!=='undefined' && SYNC.sameReadContext(c.context));
+}
+function submittedFormUnchanged(c){
+  if(!submittedFormSameSession(c) || c.captureFailed || !c.form || c.form.isConnected===false) return false;
+  if(c.sheet){
+    if(c.sheet.isConnected===false || modalStack[modalStack.length-1]!==c.sheet ||
+       !modalStack.includes(c.sheet) || c.form.closest?.('.modal-back')!==c.sheet)return false;
+  }else if(c.form.closest?.('.modal-back') || modalStack.length)return false;
+  try{
+    const now=captureSubmittedForm(c.form);
+    if(!now || now.fields.length!==c.fields.length || now.markup!==c.markup ||
+       now.canvases.length!==c.canvases.length || now.inkIds.length!==c.inkIds.length ||
+       !now.canvases.every((el,i)=>el===c.canvases[i] && now.pixels[i]===c.pixels[i]) ||
+       !now.inkIds.every((id,i)=>id===c.inkIds[i] && now.inkVersions[i]===c.inkVersions[i])) return false;
+    return now.fields.every((el,i)=>el===c.fields[i] && now.values[i]===c.values[i] &&
+      (now.files[i]===null && c.files[i]===null || now.files[i] && c.files[i] &&
+        now.files[i].length===c.files[i].length && now.files[i].every((f,n)=>f===c.files[i][n])));
+  }catch(_e){return false;}
+}
+/* A saved action can leave its original form visible when newer edits or a
+   stacked sheet need protection. Do not turn another click into a fresh action
+   after a receipt is evicted or the server is restored. Keep the newer entries
+   available to copy/review instead. This marker is page-only, not recovery. */
+function canSubmitUnconfirmedForm(form){
+  if(form?.dataset?.actionConfirmed==='true'){
+    toast('Earlier action already confirmed','The entries were kept for review. Do not submit this form again; copy or review any newer work before opening a fresh form.','warn');
+    return false;
+  }
+  return true;
+}
+function markRequestFormsConfirmed(requestId){
+  if(!requestId)return;
+  try{for(const form of document.querySelectorAll('form')){
+    const fields=form.elements?Array.from(form.elements):[];
+    if(fields.some(el=>el.name==='requestId' && el.value===requestId) && form.dataset)form.dataset.actionConfirmed='true';
+  }}catch(_e){}
+}
+function completeSubmittedForm(c){
+  if(!submittedFormSameSession(c))return false;
+  // An unrelated dirty form must not be lost by a follow-up render either.
+  if(!submittedFormUnchanged(c) || unsubmittedFormPending(c.form)){
+    if(c.form?.dataset)c.form.dataset.actionConfirmed='true';
+    if(typeof SYNC!=='undefined')SYNC.pendingRemote=true;
+    toast('Earlier action confirmed','The submitted action was saved, but newer or other entries were kept. Do not submit this form again; review the entries before opening a fresh form.','warn');
+    return false;
+  }
+  if(c.sheet)closeModal(true);
+  return true;
+}
+function openModal({title, sub='', body, footer='', wide=false, narrow=false, stack=false, onMount, allowDraft=true, documentPreview=false}){
+  /* A new informational sheet is not permission to discard an unfinished
+     form underneath it. Keep that form in the stack even when the caller did
+     not explicitly request a stacked sheet. */
+  if(!stack && modalStack.some(hasDirtyModalForm)) stack=true;
+  /* Remove closing frames only when replacing, never while stacking over a
+     live form. */
+  if(!stack || !modalStack.length) $$('.modal-back').forEach(el=>{ try{ el.remove(); }catch(e){} });
   if(!stack && modalStack.length) closeAllModals();
   const back = document.createElement('div');
   back.className='modal-back';
   back.__initial = '';
+  back.__allowDraft = allowDraft;
   const formMatch = String(body||'').match(/data-form="([^"]+)"/);
-  const autoFormId = formMatch ? formMatch[1] : '';
+  let draftForm=null;
+  if(allowDraft && typeof loadDraft==='function'){
+    try{ const probe=document.createElement('div'); probe.innerHTML=String(body||''); draftForm=probe.querySelector('form[data-form]')||probe.querySelector('form[id]'); }catch(_e){}
+  }
+  const autoFormId=(draftForm && (draftForm.dataset?.form||draftForm.id)) || (formMatch ? formMatch[1] : '');
   let resolvedFooter = footer || '';
-  if(autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
+  if(allowDraft && autoFormId && resolvedFooter && !/save-form-draft|draft-save-close|submit-publication/.test(resolvedFooter)){
     resolvedFooter = resolvedFooter.replace(
       /(<button[^>]*data-act="(?:close-modal|modal-close)"[^>]*>[\s\S]*?<\/button>)/,
       `$1<button type="button" class="btn btn-ghost" data-act="draft-save-close" data-draftid="${esc(autoFormId)}">Save draft</button>`
     );
   }
-  const hasSavedDraft = autoFormId && typeof loadDraft === 'function' && loadDraft(autoFormId);
+  const openedDraft=draftForm && typeof readDeviceDraft==='function' ? readDeviceDraft(autoFormId,draftForm) : null;
+  const hasSavedDraft = draftForm && loadDraft(autoFormId,draftForm);
+  if(openedDraft) back.__draftBaseline=openedDraft.ok ? {key:openedDraft.key,raw:openedDraft.raw} : {key:null,raw:null};
   const restoredNote = hasSavedDraft
-    ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b>Saved draft restored</b><span class="small"> Automatically restored from this device. Review fields before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
-    : '';
-  back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    ? `<div class="alert warn" style="margin-bottom:12px">${ic('save',16)}<div style="flex:1"><b data-draft-title>Device draft restored</b><span class="small" data-draft-note> It may be out of date or already submitted. Review every field before submitting, or discard below.</span></div><button type="button" class="btn btn-xs btn-ghost" data-act="discard-draft" data-draftid="${esc(autoFormId)}">Discard draft</button></div>`
+    : openedDraft?.legacyHeld
+      ? `<div class="alert warn" style="margin-bottom:12px"><div><b>Older device draft retained</b><span class="small">Its account ownership cannot be verified from the old copy. It was not opened, replaced or discarded. Preserve browser data and arrange authorised review.</span></div></div>`
+      : '';
+  back.innerHTML = `<div class="modal ${wide?'wide':''} ${narrow?'narrow':''} ${documentPreview?'document-preview':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="modal-h"><div><h3>${esc(title)}</h3>${sub?`<div class="sub">${sub}</div>`:''}</div>
     <button type="button" class="x" data-act="close-modal" aria-label="Close">${ic('x',18)}</button></div>
     <div class="modal-b">${restoredNote}${body}</div>
@@ -427,29 +597,100 @@ function openModal({title, sub='', body, footer='', wide=false, narrow=false, st
   document.body.appendChild(back);
   modalStack.push(back);
   if(hasSavedDraft && typeof applyDraft === 'function'){
-    try{ applyDraft(autoFormId, back); }catch(e){}
+    let restored=false;
+    try{ restored=applyDraft(autoFormId, back)===true; }catch(_e){}
+    if(!restored){
+      back.__draftRestorationIncomplete=true;
+      const title=back.querySelector('[data-draft-title]'), note=back.querySelector('[data-draft-note]');
+      if(title) title.textContent='Device draft could not be restored';
+      if(note) note.textContent=' The form or its choices changed, or this is an older incomplete draft. The retained copy was not replaced. Review the original record and discard the device copy only if appropriate.';
+    }
   }
   back.addEventListener('mousedown', e=>{ if(e.target===back) closeModal(); });
+  back.addEventListener('input',e=>{if(e.target?.isContentEditable)back.__nonFieldDirty=true;});
   if(onMount) setTimeout(()=>onMount(back),0);
   const f = back.querySelector('input,select,textarea,button'); if(f) f.focus();
   setTimeout(()=>{ const b=back.querySelector('.modal-b'); back.__initial = b? b.innerHTML : ''; },0);
   return back;
 }
+// An arbitrary canvas cannot be serialized as a form draft; an in-progress
+// signature must count as work even before its hidden control is updated.
+function dirtyFormCanvases(root){
+  try{
+    for(const canvas of Array.from(root?.querySelectorAll?.('canvas')||[])){
+      const id=canvas.getAttribute('data-ink-id');
+      if(!id || typeof INK_PAD==='undefined' || INK_PAD.error(id) || !INK_PAD.isEmpty(id))return true;
+    }
+    return false;
+  }catch(_e){return true;}
+}
 /* True when the open form differs from the state it was opened in. */
-function modalDirty(){
-  const back = modalStack[modalStack.length-1];
+function modalDirty(back=modalStack[modalStack.length-1]){
   if(!back) return false;
   const b = back.querySelector('.modal-b') || back;
   if(!b) return false;
+  if(back.__nonFieldDirty || dirtyFormCanvases(b))return true;
   if(back.__initial && b.innerHTML !== back.__initial) return true;
   const fields = [...b.querySelectorAll('input,select,textarea')];
-  return fields.some(el=>{
-    if(el.type==='checkbox'||el.type==='radio') return el.checked !== el.defaultChecked;
-    return el.value !== el.defaultValue;
-  });
+  /* A control can be associated using form="..." even when it is outside
+     the form or dialog. Treat its entries as unfinished work as well. */
+  for(const form of b.querySelectorAll('form')) if(form.elements) fields.push(...Array.from(form.elements));
+  return fields.some(formFieldDirty);
+}
+function hasDirtyModalForm(back){
+  return Boolean(back && back.querySelector && back.querySelector('form') && modalDirty(back));
+}
+function formControlDisabled(el){
+  try{ return Boolean(el.disabled || (el.matches && el.matches(':disabled'))); }catch(_e){ return Boolean(el.disabled); }
+}
+function formFieldDirty(el){
+  const type=String(el.type||'').toLowerCase();
+  /* A person can enter data before a script disables the control (including a
+     disabled fieldset). Disabling it does not make those entries disappear. */
+  if(['button','submit','reset','image'].includes(type)) return false;
+  if(type==='hidden') return Boolean(el.hasAttribute && el.hasAttribute('data-ink-record') && el.value!==el.defaultValue);
+  if(type==='checkbox'||type==='radio') return el.checked!==el.defaultChecked;
+  if(type==='file') return Boolean(el.files && el.files.length);
+  if(String(el.tagName||'').toUpperCase()==='SELECT' && el.options){
+    const options=Array.from(el.options), defaults=options.map((o,i)=>o.defaultSelected?i:-1).filter(i=>i>=0);
+    if(el.multiple) return options.some(o=>o.selected!==o.defaultSelected);
+    return el.selectedIndex!==(defaults.length?defaults[defaults.length-1]:(options.length?0:-1));
+  }
+  return typeof el.defaultValue==='string' && el.value!==el.defaultValue;
+}
+/* An unsent form is not a DB patch. Do not call a session saved, discard a
+   sheet on sign-out, or permit an unguarded reload just because SYNC is clean.
+   Search/filter and credential-only forms do not constitute submitted work. */
+function unsubmittedFormPending(exceptForm=null){
+  const ignored=name=>/^(?:login6|mustchange6|live-switch-account|sync-auth)$/.test(name)||/(?:^|[-_])(search|filter)$/.test(name);
+  for(const back of modalStack){
+    const forms=back && back.querySelectorAll ? Array.from(back.querySelectorAll('form')) : [];
+    if(forms.some(form=>form!==exceptForm && !ignored(String(form.dataset && form.dataset.form || form.id || ''))) && modalDirty(back)) return true;
+  }
+  try{
+    // Dynamically inserted forms may not have a routing id. Unidentified work
+    // is not evidence of an empty form; protect it as conservatively as any
+    // other non-search form.
+    for(const form of document.querySelectorAll('form')){
+      if(form===exceptForm || form.closest && form.closest('.modal-back')) continue;
+      const name=String(form.dataset && form.dataset.form || form.id || '');
+      const fields=form.elements ? Array.from(form.elements) : Array.from(form.querySelectorAll('input,select,textarea'));
+      // Inline rich-text controls have no reliable default value to compare;
+      // keep them until deliberately finished rather than guessing they are empty.
+      if(!ignored(name) && (fields.some(formFieldDirty) || dirtyFormCanvases(form) ||
+        form.querySelector?.('[contenteditable]:not([contenteditable="false"])'))) return true;
+    }
+  }catch(_e){}
+  return false;
 }
 function closeModal(force){
   const back = modalStack[modalStack.length-1];
+  if(back && !force && back.__allowDraft===false && modalDirty()){
+    if(typeof window.confirm!=='function' || !window.confirm('Close this form without submitting? Your unsent entries will be lost.')) return;
+    if(modalStack[modalStack.length-1]===back){ modalStack.pop(); dismissSheet(back); }
+    return;
+  }
+  let shouldClose=true;
   try{
     if(back && !force && modalDirty()){
       const uidPref = (DB.db && DB.db.personalPrefs && AUTH.user && DB.db.personalPrefs[AUTH.user.id]) || {};
@@ -458,22 +699,65 @@ function closeModal(force){
       const htmlMatch = String(back.innerHTML || back._html || '').match(/data-form="([^"]+)"/);
       const fid = (formEl && formEl.dataset && (formEl.dataset.form || formEl.id)) || (htmlMatch ? htmlMatch[1] : '');
       if(mode === 'autodiscard'){
-        if(fid && typeof clearDraft === 'function') clearDraft(fid);
-        toast('Entry discarded', 'Cancelled and returned to your workspace.', 'info');
+        if(fid && typeof clearDraft === 'function' && !clearDraft(fid,formEl)){
+          toast('Draft not discarded','The existing device copy could not be checked or removed. The form remains open.','warn');
+          shouldClose=false;
+        }else toast('Entry discarded', 'Cancelled and returned to your workspace.', 'info');
       } else if(fid && typeof saveDraft === 'function'){
         const saved = saveDraft(fid, formEl || back);
-        if(saved) toast('Saved as draft', 'Stored on this device and returned to your workspace.', 'ok');
+        if(saved) toast('Saved as draft', 'An unencrypted device copy was read back. Storage is not guaranteed; passwords, files and drawn marks are excluded.', 'ok');
+        else {
+          toast('Draft not retained', 'Some entries cannot be restored, an existing draft changed, or device storage could not be confirmed. The form is still open.', 'warn');
+          shouldClose=typeof window.confirm==='function' && window.confirm('This draft could not be safely retained. Close and discard the unsent entries anyway?');
+        }
+      }else{
+        toast('Draft not retained','This form cannot be reopened as a draft. The entries remain open.','warn');
+        shouldClose=typeof window.confirm==='function' && window.confirm('This form cannot be saved as a device draft. Close and discard the unsent entries anyway?');
       }
     }
   }catch(e){
-    /* Never trap the user inside an open sheet if draft serialization fails */
+    toast('Draft not retained', 'The form could not be saved as a draft and remains open.', 'warn');
+    shouldClose=typeof window.confirm==='function' && window.confirm('The draft could not be retained. Close and discard the unsent entries anyway?');
   }finally{
-    closeAllModals();
+    /* A stacked confirmation/print/call sheet is not permission to discard a
+       dirty form underneath it. Close only the sheet the person dismissed. */
+    if(shouldClose && modalStack[modalStack.length-1]===back){ modalStack.pop(); dismissSheet(back); }
   }
 }
-function closeAllModals(){
-  while(modalStack.length){ const b=modalStack.pop(); if(b) try{ b.remove(); }catch(e){} }
-  $$('.modal-back').forEach(b=>{ try{ b.remove(); }catch(e){} });
+/* A dismissed sheet plays its closing frame before it is removed. The class is
+   the stylesheet's, the timing is this function's, and removal still happens
+   even if the browser never fires a transition (a hidden tab, or a reader who
+   asked for reduced motion): nothing may keep a dialog on screen, and nothing
+   waits on an animation to finish before the workspace is usable again. */
+const SHEET_CLOSE_MS = 120;
+function dismissSheet(back){
+  if(!back) return;
+  const finish = ()=>{ try{ back.remove(); }catch(e){} };
+  let done = false;
+  const once = ()=>{ if(done) return; done = true; finish(); };
+  try{
+    const calm = typeof document!=='undefined' && document.documentElement &&
+      document.documentElement.getAttribute && document.documentElement.getAttribute('data-calm')==='on';
+    if(calm || !back.classList || typeof back.classList.add!=='function'){ once(); return; }
+    back.classList.add('is-closing');
+    back.addEventListener('animationend', once, { once:true });
+    setTimeout(once, SHEET_CLOSE_MS + 60);
+  }catch(e){ once(); }
+}
+/* Close a specific incidental sheet without touching another sheet's work. */
+function dismissModal(back){
+  const index=modalStack.indexOf(back);
+  if(index<0) return false;
+  modalStack.splice(index,1); dismissSheet(back); return true;
+}
+function closeAllModals(force=false){
+  if(!force && modalStack.some(hasDirtyModalForm)){
+    toast('Finish the open form','Submit it or deliberately close it before leaving the form.','warn');
+    return false;
+  }
+  while(modalStack.length){ dismissSheet(modalStack.pop()); }
+  $$('.modal-back').forEach(dismissSheet);
+  return true;
 }
 function toast(title, msg='', kind='ok'){
   const normKind = (kind==='err' || kind==='crit' || kind==='error' || kind==='danger') ? 'err' : (kind==='warn' || kind==='warning') ? 'warn' : 'ok';
@@ -490,5 +774,5 @@ function confirmDialog(title, msg, onYes, yesLabel='Confirm', danger=false){
   openModal({ title, narrow:true, stack:true, body:`<p style="color:var(--ink-2);font-size:13.6px">${msg}</p>`,
     footer:`<button type="button" class="btn btn-ghost" data-act="close-modal">Cancel</button>
       <button type="button" class="btn ${danger?'btn-danger':'btn-primary'}" data-act="confirm-yes">${esc(yesLabel)}</button>`});
-  window.__confirmYes = ()=>{ closeAllModals(); onYes&&onYes(); };
+  window.__confirmYes = ()=>{ closeModal(true); onYes&&onYes(); };
 }

@@ -18,7 +18,7 @@ const {makeCtx}=require('./dom');
     const html=nodes[nodes.length-1].innerHTML;
     assert.match(html,/data-theme="clinic"/);
     assert.match(html,/Apply to landing &amp; sign-in/);
-    assert.match(html,/4\.53:1/);
+    assert.ok(html.includes(metrics.find(t=>t.id==='clinic').pairs[0].ratio.toFixed(2)+':1'),'preview reports the measured current action contrast');
     assert.match(html,/ inert>/,'previewed login controls are inert, not a second live login form');
     assert.equal(run('JSON.stringify(DB.db)'),before,'preview never writes system.config or an audit event');
     assert.equal(run('ENTRY_THEME.previewId'),null,'preview scope is cleared even after rendering');
@@ -28,29 +28,49 @@ const {makeCtx}=require('./dom');
   assert.equal(run("DB.db.audit.some(e=>e.action==='system.config_changed')"),true);
   assert.match(run('renderLanding6()'),/data-theme="clinic"/);
   assert.match(run('renderLogin6()'),/class="lg6" data-theme="clinic"/);
+  // Neither trial nor the main site asks for label/type; browser approval remains mandatory.
+  run("APPX.host={trialMode:true,mode:'isolated-synthetic-trial',setup:true,rev:1};LOGIN6.tab='signin'");
+  assert.match(run('renderLogin6()'),/TEAM TRIAL · SYNTHETIC DATA ONLY/);
+  assert.doesNotMatch(run('renderLogin6()'),/name="deviceLabel"|name="deviceType"/);
+  assert.match(run('renderLogin6()'),/Secure access/);
+  assert.doesNotMatch(run('renderLogin6()'),/Reset pre-activation setup/);
+  assert.match(run('renderLanding6()'),/Never enter real patient/);
+  assert.match(run("workspaceHeroBanner('home',AUTH.user)"),/TEAM TRIAL · SYNTHETIC DATA ONLY/);
+  run("APPX.host={setup:true,mode:'online-site-db'}");
+  assert.doesNotMatch(run('renderLogin6()'),/name="deviceLabel"|name="deviceType"/);
+  assert.match(run('renderLogin6()'),/Secure access/);
+  run('APPX.host=null');
   run("AUTH.user=DB.db.users.find(u=>u.roleId==='caregiver')");
   await assert.rejects(run("ENTRY_THEME.apply('heritage')"),/Only the Chief/);
   assert.ok(!run('settingsLanding(AUTH.user,true)').includes('data-act="preview-theme"'),'non-Chief users cannot see apply/preview controls even with org.manage');
-  // Use the actual event router: first icon tap expands without navigation;
-  // unrelated redraw, scroll restoration and group browsing do not collapse it.
+  // A rail destination opens on the first click and expands the desktop pane.
+  // It remains open across redraws until deliberate workspace engagement.
   run(`AUTH.user=DB.db.users.find(u=>u.roleId==='chief');APPX.view='home';
     DB.db.personalPrefs[AUTH.user.id]={navRail:true,navAutoFold:true,navRailExplicit:true};
     window.innerWidth=1366;NAVP._tempOpen=false;NAVP._workspaceEngaged=false;
     render=()=>{};
-    globalThis.__navButton={dataset:{act:'go',v:'reports'},closest(selector){return selector==='#npane'?{}:null}};
+    globalThis.__navButton={dataset:{act:'go',v:'devconsole'},closest(selector){return selector==='#npane'?{}:null}};
     globalThis.__navEvent={target:{closest(selector){return selector==='[data-act]'?__navButton:null}},preventDefault(){}};
     onClick(__navEvent);`);
+  assert.equal(run('APPX.view'),'devconsole','first rail click navigates');
   assert.equal(run('NAVP._tempOpen'),true);
-  assert.equal(run('APPX.view'),'home','first tap must not click through to the hidden navigation destination');
-  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'temporary expansion takes priority over a stored folded-rail preference');
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false);
   run("NAVP.foldForWorkspace('scroll');NAVP.toggleGroup(AUTH.user,'System',0);render();");
   assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'expansion holds across programmatic scroll restoration and group redraw');
   run('onClick(__navEvent)');
-  assert.equal(run('APPX.view'),'reports');
-  assert.equal(run('NAVP._tempOpen'),false);
-  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),true,'actual navigation collapses the rail');
-  run("NAVP.expandTemporarily();NAVP._hoveringPane=false;NAVP.foldForWorkspace('workspace-pointerdown');");
-  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),true,'deliberate engagement with the right workspace collapses it');
+  assert.equal(run('APPX.view'),'devconsole');
+  assert.equal(run('NAVP._tempOpen'),true);
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'pane navigation retains expansion');
+  run("NAVP._hoveringPane=false;NAVP.foldForWorkspace('workspace-pointerdown');");
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'workspace interaction alone does not collapse it');
+  run("NAVP.foldForWorkspace('wheel')");
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),true,'a deliberate workspace scroll collapses it');
+  // A click into the workspace is not a scroll gesture. It must leave a held
+  // expansion alone, exactly as the navigation browser suite requires.
+  run("NAVP.expandTemporarily();NAVP._hoveringPane=false;NAVP.foldForWorkspace('content-click');");
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'clicking the workspace does not fold a held expansion');
+  run("DB.db.personalPrefs[AUTH.user.id]={navAutoFold:false};NAVP.expandTemporarily();NAVP.foldForWorkspace('wheel');");
+  assert.equal(run('NAVP.effectiveRail(AUTH.user,APPX.view)'),false,'disabled auto-fold keeps the pane open even for older preferences without navRailExplicit');
   // No local commissioning or data entry is allowed on the retired host.
   run(`location.hostname='theqwengacfs.github.io';location.replace=url=>{globalThis.__redirect=url};`);
   assert.equal(run('CANONICAL_HOST.enforce()'),true);
