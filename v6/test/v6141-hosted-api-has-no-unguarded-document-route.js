@@ -39,9 +39,11 @@
 const fs = require('fs');
 const path = require('path');
 
-let passed = 0;
+let passed = 0, failed = 0, ran = 0;
 const ok = (name, cond, detail) => {
-  if (!cond) { console.error(`  FAIL  ${name}${detail ? ' — ' + detail : ''}`); process.exitCode = 1; }
+  ran += 1;
+  if (!cond) { failed += 1; process.exitCode = 1;
+    console.error(`  FAIL  ${name}${detail ? ' — ' + detail : ''}`); }
   else { passed += 1; console.log(`  ok  ${name}`); }
 };
 
@@ -229,5 +231,12 @@ const drive = async () => {
     !/(require\(|import).*server\.py|child_process[\s\S]{0,80}server\.py/.test(src),
     'the hosted handler reaches the legacy server');
 
-  console.log(`\nv6141: ${passed} checks passed\n`);
+  /* Report the failure count, not just the passes. This line used to print
+     "N checks passed" while checks were failing, because `passed` only counted
+     successes and the run continued; a reader (me, once) took "21 checks passed"
+     for "21 checks ran". A summary that cannot say how many failed is a gate
+     nobody reads correctly. */
+  console.log(failed
+    ? `\nv6141: ${passed} passed, ${failed} FAILED of ${ran}\n`
+    : `\nv6141: ${passed} checks passed\n`);
 })();
