@@ -311,11 +311,34 @@ const PDCAX = {
   /* Completing a review preserves the due date and records the actual date. */
   complete(){return {ok:false,msg:'A note alone does not complete a PDCA. Use the editable template and county MCM review workflow.'};},
 
+  /* The requirement is cleared by a review the MCM actually authorized.
+
+     It used to be cleared by any record whose status string was one of
+     reviewed, scheduled, authorized, shared or archived. Status is data: the
+     workflow refuses to set 'authorized' without an MCM, but this check reads the
+     stored field rather than the decision behind it, so a review written into the
+     register by anyone - including the caregiver whose own continuation is in
+     question - cleared a clinical gate with no MCM anywhere in the chain. That is
+     the difference between enforcing an authority and recording one.
+
+     A record now counts only when it names the authorizing MCM and the moment,
+     and that person still holds the MCM role. Anything less leaves the
+     requirement standing, which is the fail-closed direction: the case stays on
+     the extension list until a person with the authority signs it. */
   extensionRequired(p){
     if(!p||p.status==='discharged')return false;
     const max=DB.db?.settings?.programme?.maxDays||180;
-    return this.daysInProgramme(p)>max && !(DB.db.careReviews||[]).some(r=>r.patientId===p.id&&r.cycleId===CARE_RULES.cycleId(p)&&
-      ['reviewed','scheduled','authorized','shared','archived'].includes(r.status)&&Date.parse(r.evaluatedAt)>Date.now()-90*86400000);
+    const cycle=CARE_RULES.cycleId(p);
+    const cleared=(DB.db.careReviews||[]).some(r=>{
+      if(!r||r.patientId!==p.id||r.cycleId!==cycle) return false;
+      if(!['authorized','shared','archived'].includes(r.status)) return false;
+      /* 'reviewed' and 'scheduled' are not authorization: they are earlier steps. */
+      const by=r.authorizedBy&&userById(r.authorizedBy);
+      if(!by||by.roleId!=='mcm') return false;
+      const at=Date.parse(r.authorizedAt||r.evaluatedAt);
+      return Number.isFinite(at)&&at>Date.now()-90*86400000;
+    });
+    return this.daysInProgramme(p)>max && !cleared;
   },
   recordExtension(){return {ok:false,msg:'Record the continued-care justification in a full on-demand PDCA and submit it for MCM review.'};},
 

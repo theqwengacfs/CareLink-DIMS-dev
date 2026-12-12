@@ -79,12 +79,24 @@ The latest verbatim request is preserved in [audit/PROMPT-SOURCE-002.md](audit/P
 
 Numbers follow the draft PR audit, not an assertion that the original prompts have been recovered.
 
-1. **Quality and evidence — partial.** Design private, per-record authorized evidence attachments, validation, malware scanning, retention, redaction, access audit and deletion. Complete global quality/export certification rules. Review and replace legacy free-text waivers with scoped, versioned, server-owned decisions; review other free-text and historical audit records. In draft PR #75 shared legacy waivers are deliberately withheld, not migrated or deleted.
+1. **Quality and evidence — partial; export certification implemented.** A report could be generated and exported while a **blocking** data-quality finding stood against records inside its own scope, and nothing on the document said so. The system had already decided blocks are not advisory — `DQ6.waive()` refuses them with *"Blocking findings are corrected in the record, not waived"* — but that rule never reached the export.
+
+    Every report now carries a certification computed from the **same scanner the quality page uses**, restricted to the report's own county and frozen with the version it describes: status, blocking count, rule names, and the moment it was checked. An uncertified report prints the position on the document itself, names the rule so a reader can go and fix it, and distinguishes *not certified* from *no data* — the figures are real, the document is not signed.
+
+    County containment was verified: a block in Homa Bay leaves a Kisumu report certified, and uncertifies the whole-country report. What is deliberately **not** decided here is whether a given report type may be issued at all while a block stands, and who may certify an exception — those are policy questions of the same kind as item 17's approved role list.
+
+    `v6/test/report-certification.mjs` — 20 checks. Ignoring blocks fails 4; dropping county scoping gives 19/20; not printing the banner fails 4.
+
+    **Still open:** per-record authorized evidence attachments, validation, malware scanning, retention, redaction, deletion, and replacement of the remaining legacy free-text waivers with scoped, versioned, server-owned decisions. The waiver path as it stands is fail-closed and is pinned by the same suite: hosted refuses outright, `dq.manage` is required, blocks cannot be waived, a reason of at least twelve characters is demanded, waivers expire, and every one is audited. Review and replace legacy free-text waivers with scoped, versioned, server-owned decisions; review other free-text and historical audit records. In draft PR #75 shared legacy waivers are deliberately withheld, not migrated or deleted.
 2. **Monday decisions — open.** Record acceptance/on hold/not accepted, MCM-confirmed individual period and decision date, assignment and conditional progression; enforce existing enrollment authority, versioning, history, notifications and scope.
 3. **Caregiver plan — open.** Add structured plan items, item details, assignment, escalation and MCM-confirmed duration. Fixed reflection prompts in the draft are not trained clinical AI. A model trained on clinical records needs approved sources, lawful processing and independent clinical/privacy/security review.
 4. **Month boundaries — partial in draft.** Confirm rules and implement properly authorized monthly commitments and forecasts; current guidance/segmentation is not a purchase or automatic allocation.
 5. **Handwriting — open.** Design stylus input, approved recognition, proofing and original-stroke provenance; do not represent typing or pasted images as verified signatures.
-6. **Performance — open.** Define metrics and benchmark representative authorized workloads on target devices without weakening permissions or durability.
+6. **Performance — measured here, device acceptance still open.** Defined metrics and benchmarked nine authorised workloads against stated ceilings, and the benchmark found three quadratic scans. `SCHED.lastContact` filtered all 48,785 visits for every patient it was asked about; `PLAN6.fieldDays` ran an `Array.find` over 4,000 patients for every visit; `PLAN6.week` recomputed every due date once per day of the week. The visit planner drew in 2,627 ms. With the scans indexed and `due()` hoisted out of the loop it drew in 592 ms, and `lastContact` was verified to return an identical answer for 400 patients, so the change is cost and not behaviour.
+
+    `v6/test/performance-budgets.mjs` — 21 checks: nine workload ceilings, a first-paint bound, a linear-scaling probe, and a **deterministic work counter** that reads how many patient records a planner draw touches. The counter is what makes the quadratic fault catchable: on a quiet machine the buggy version still finished inside a 1.5 s budget, but it read 2,217,386 patient records to plan 1,526 stops where the correct version reads 4,000. Restoring the per-visit `find` fails that check; restoring the per-patient scan fails the planner budget at 2,399 ms.
+
+    **Still open:** target-device acceptance. A ceiling measured on this machine is not a claim about a Samsung Tab A11+, and the tracker does not make that claim.
 7. **Announcements — open.** Define authorized recipients, privacy, delivery/read states, quiet hours, accessible opt-in sound/highlighting and offline behavior.
 8. **Icons — partial.** Seven names were drawn by screens but never defined, so `ic()` fell back to the "info" dot: the arrow on "View record", the pencil on "Message Drafts", the globe on "Open Partnership Analytics", the play glyph on "Run test", the printer in the print guidance, the laptop on the sign-in panel, and the second spelling "arrowright" in the statutory register. All seven are defined and `v6/test/icon-registry.mjs` now fails on any requested-but-undefined name, naming the call site. **Still open:** the visual audit of context and consistency across authorized roles, views and supported devices — the automated check proves the glyph exists, not that it is the right picture in that place.
 
@@ -93,8 +105,24 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
     An unreachable upload modal in `app.js` was removed: `openUploadModal` had no caller anywhere, and its only button had no handler. `FORMS.upload` remains implemented and guarded but is not reachable, which matches the decision to keep file transfer closed — `FILEVAULT.available()` returns `false` while the legacy `/api/files` service remains unapproved (see #173).
 
     **Deliberately untouched:** the pre-v6 `v6/src/sync.js` is outside the build order and is excluded from the bundle by an assertion in `bundle-boot.js`. Its conflict dialogue offers three choices (`sync-adopt`, `sync-keep`, `sync-both`) with no handlers, but that code cannot reach a person through the hosted app or the standalone `server.py` page. It is left as found because editing superseded source for a file that never ships would create the impression it is maintained. The new suite asserts it stays out of the build, so it cannot quietly become live.
-9. **Care-cycle drawer/archive — partial in draft.** Replace the live scoped source-count manifest with a complete, immutable, correctly attributed cycle file and append-only access audit; design scoped notifications without expanding clinical access.
-10. **International medical workspace — partial.** Existing authorized PDCA sharing and line discussions do not constitute the complete workspace. Define and enforce its approved scope.
+9. **Care-cycle drawer/archive — the access audit now covers the archive.** The manifest half was already done and tested: a version per patient, a digest over the content, a named issuer, and a hash-chained access entry every time a file is opened (`cycle-file-api.mjs`). What was missing is the archive itself. Archiving a care review is the moment a cycle is closed and read in full — the review, its revisions, the evidence behind it — and it wrote **nothing** to the access trail. The decision was recorded in the general audit; the access was not. The one read nobody would go back and add was the one that left no trace on the file.
+
+    The archive now appends to the **same** chain, with the same hashing, so the two paths cannot disagree about what happened: patient, review, cycle, file version, actor, device and moment, chained to the entry before it. A chain that does not verify is not continued — the archive reports `auditRecorded:false` and tells the person to report it, rather than laundering an altered trail into a fresh-looking one.
+
+    `v6/test/cycle-file-archive-audit.mjs` — 15 checks. Not appending gives 7/15; silently continuing a broken chain gives 14/15.
+
+    **Still open:** the complete cycle file itself (linked sources, attribution, redaction, provenance), and scoped notifications that do not expand clinical access.
+10. **International medical workspace — scope enforced; the workspace design is still the Foundation's.** The enforce half is now done, and it exposed the widest grant in the system. The seat is declared `external:true` with a written remit of reviewing 120+ day PDCA overstays, and was given `records:'global'` with `patient.view.clinical`: measured against the synthetic estate that put **all 4,000 patients, and the clinical detail of each, in front of an outside party**, while **zero** dossiers had been shared with it. The workflow layer had already enforced the narrower rule — every international command resolves through *"only the international medical team may review an MCM-authorized, shared revision"* — so the role catalogue was the half that disagreed with the system's own rule, and the register page follows the catalogue.
+
+    A `shared` record scope now means what it says: a record is visible when a dossier naming it has actually been shared **with an authorized revision behind it**. Five states were driven — shared with no authorization, a share pointing at a missing revision, a revision that is not an `authorized` event, an authorization naming a different patient, and a genuine MCM authorization — giving 0, 0, 0, 0 and 1 visible patient respectively.
+
+    Found while proving that: **`clinicalView()` asked only whether the role held `patient.view.clinical`, never whether the record was in that person's scope**, so clinical detail stayed readable by direct call after the register was narrowed. A capability says what kind of thing you may read; scope says whose. Fixed, and the MCM and a field caregiver were re-checked to confirm legitimate clinical access still works.
+
+    The team keeps every page, console, message and review capability it was reviewed with: the navigation and capability baselines are unchanged at 111/111 each. Narrowing reach is a privacy decision; removing a workspace somebody needs is a different decision nobody has made.
+
+    `v6/test/intl-workspace-scope.mjs` — 21 checks. Reverting the scope to `global` gives 9/21; removing the `shared` rule from `patientVisible` gives 11/21; removing the `clinicalView` record check gives 20/21.
+
+    **Still open:** the workspace itself — what an external reviewer should be offered in place of a register they no longer see, and whether an external seat should hold `clinical.mcm` at all. Both are the approved-scope question, which is a Foundation document.
 11. **Referral and Care Cycle File — open.** Gather linked sources with correct attribution; define audience, consent, purpose, redaction, provenance and legally reviewed, scoped audited export. Do not default patient data to public.
 
     **The public half of "do not default to public" is now measured.** The unauthenticated portal is built from the same database the clinical registers read, and it states in its own banner that "zero patient names, National IDs, CCC numbers or individual disease profiles are ever exposed". `v6/test/public-portal-disclosure.mjs` holds that sentence to the behaviour: with nobody signed in, no patient name, patient code, household GPS coordinate or Kenyan mobile number survives once the published staff listing is excluded, and no control on the portal resolves to a clinical action. Injecting one patient name and code fails two checks.
@@ -102,7 +130,13 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
     Measuring it correctly took three attempts, and the mistakes are recorded in the suite because they are the kind that ship as green. The first count "found" fourteen leaked patient names; all fourteen were fifteen **staff** cards — "Daniel Naphtaly Ombija · Head of Media" contains the patient "Naphtaly Ombija" as a substring, because common Kenyan name pairs collide. Word-boundary matching did not help: a space is a boundary. The check was only settled by removing the staff listing and re-testing, and the suite now says so.
 
     **Still open:** the care-cycle file and referral pack themselves — linked sources, attribution, consent, purpose, redaction, provenance and a legally reviewed scoped export — and whether anything is released publicly at all is the Foundation's decision, not the code's.
-12. **PDCA formats and individual period — partial in draft.** Review normal/extended formatting and transitions; implement the MCM-confirmed individual period without bypassing the existing clinical authorization chain.
+12. **PDCA formats and individual period — the normal→extended transition now requires an MCM.** The formatting and the extended-field policy were already right: `PDCAX.validateFields` defaults to the stricter extended field set over `policyDays=120`. The transition was not. `extensionRequired()` decided whether an overstay had been reviewed by reading the **status string** on a care review. The workflow refuses to set `authorized` without an MCM, but this check never consulted the workflow — it trusted the stored field. A record written into the register by anyone, *including the caregiver whose own continuation was the question*, cleared a clinical gate with no MCM anywhere in the chain.
+
+    That is the difference between enforcing an authority and recording one. A record now counts only when it names the authorizing MCM and the moment, that person still holds the MCM role, and the authorization is inside the ninety-day window. Everything else leaves the requirement standing, which is the fail-closed direction: the case stays on the extension list until a person with the authority signs it.
+
+    `v6/test/pdca-extension-signoff.mjs` — 10 checks. Restoring status-only trust gives **4/10**, reproducing the original defect exactly. The suite also pins the neighbouring states that must not clear the requirement: `reviewed` alone, another cycle's authorization, an authorization older than ninety days, one with no recorded moment, and one signed by somebody who has since lost the MCM role.
+
+    **Still open:** the MCM-confirmed *individual period* as a distinct decision with its own record. The transition now requires the authority; the period itself is not yet a field somebody sets.
 13. **Search and AI — partial.** Specify coverage, per-record permission checks, freshness, audit, evaluation and approved processing. Do not expose unshared records or make unverified medical claims.
 
     **What is now pinned.** `v6/test/search-and-read-audit.mjs` renders the destinations a field caregiver can reach and fails if any of them returns a record outside that person's scope — including when the search box is given another person's exact CareLink code, and when the county, area or status parameter in the address bar is forged. It also pins that opening a patient record writes a `patient.view` audit entry naming the reader, the record, the time and the hash. **That entry did not exist:** the denial path had always recorded `access.denied`, so the trail could show every person turned away and nobody who was let in. "Who opened this record, and when" could not be answered from the audit at all. `open-patient` is the funnel every route into a record passes through, so a newly added view cannot introduce an unrecorded read.
@@ -117,7 +151,11 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
 14. **Device layouts — partial.** Shared chart/cost-card layout improvements and sampled synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md); other draft workspace layout changes are not included. Complete role-by-role PC, tablet, phone, zoom, keyboard and assistive-technology acceptance; sampled browser coverage is not universal device acceptance.
 15. **PWA and sync — open.** Select managed-device proof and trusted 24-hour expiry; implement an encrypted scoped vault, safe command policy, isolated durable queues, idempotent receipts, atomic acknowledgements, conflict recovery, integrity-protected audit, revocation and real-device tests. Draft PR #75 has partial fail-closed handling, not complete sync recovery. See [offline security requirements](OFFLINE_SECURITY_REQUIREMENTS.md).
 16. **Pane behavior — partial in draft.** Verify touch, keyboard and browser behavior, preferences and navigation on supported devices.
-17. **Pane role audit — partial.** The direction that was unguarded is now covered: `v6/test/nav-baseline.js` pins every role's offered destinations (36 roles, 987) and fails when a role silently gains or loses one, and `v6/test/nav-reachability.js` asserts that each offered destination actually opens for that role (965 destination/role pairs). Authority is pinned separately: `v6/test/capability-baseline.js` covers 36 roles and 887 granted capabilities, including the roles holding an escalation primitive and any role the permission builder special-cases without the catalogue defining it. **Still open:** the approved account/role list is an organizational document, not something the code can supply, and "an authorized alternative exists before hiding any destination" remains a policy judgement recorded in the baseline rather than proven by it.
+17. **Pane role audit — the withhold rule is now written down as one.** The direction that was unguarded is now covered: `v6/test/nav-baseline.js` pins every role's offered destinations (36 roles, 987) and fails when a role silently gains or loses one, and `v6/test/nav-reachability.js` asserts that each offered destination actually opens for that role (965 destination/role pairs). Authority is pinned separately: `v6/test/capability-baseline.js` covers 36 roles and 887 granted capabilities, including the roles holding an escalation primitive and any role the permission builder special-cases without the catalogue defining it. The second half — "an authorized alternative exists before hiding any destination" — is a judgement, so it is written as one. `v6/test/authorised-alternative.mjs` records every deliberate hide with the alternative used instead and the reason, and fails in three directions: a destination hidden with no recorded reason, a recorded hide that is stale because the role still receives it, and a replacement that is itself missing for that role.
+
+    It found a real second case. **`depthead` holds `user.view` and `user.create` but has never been offered the Users page** — the reviewed navigation baseline confirms this predates the change. It is now recorded rather than guessed at: the Department Head uses the staff register, which is where a department looks up its own people, and whether a clinical department head should hold `user.create` at all belongs to the approved role list.
+
+    **Still open:** that approved account/role list, which is an organizational document the code cannot supply.
 18. **Policy-card overlap — partial.** The policy-card metadata wrapping fix and synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md). Complete global rendered visual audit and physical-device acceptance, beyond the tested template.
 
 ## Civil dates — a defect class, not three accidents
@@ -249,7 +287,11 @@ Settings → role preferences offered eighteen toggles across seven role groups,
 
 Wiring eighteen behaviours is eighteen design decisions, and several would change clinical or financial behaviour that is deliberately paused. Saying a safeguard is active is not a design decision. Every row now reads **not yet applied** with "This setting is recorded but does not yet change what the system does", and each card carries a banner that also states what remains true: *the clinical, finance and consent rules that do run are enforced regardless of these switches*. Stored preferences are preserved, so wiring a key later honours the choices people have already made, and `ROLE_PREF_WIRED` is the one place a key is declared connected.
 
-`v6/test/role-preference-honesty.mjs` renders every role's card and fails if any switch is presented as an active safeguard while nothing consults it. Pretending the switches are wired fails 8 checks.
+**Two are now genuinely connected.** `focusDigest` — "Show Daily Priority Summary Strip" — is `heroQuickTabs()`, the strip itself, so the switch removes it and restores it. `critBannerFirst` — "Pin Critical Clinical Concerns & Escalations First" — reorders the attention page: with the switch off the clinical block is drawn below the administrative one and the page says the position is a preference, not a judgement about urgency.
+
+`ROLE_PREF_WIRED` is the single declaration of which keys are connected. `v6/test/role-preference-honesty.mjs` (48 checks) holds three things together: a switch is rendered as an active control if and only if it is declared; each declared switch is driven through both positions on the real render path; and a switch the code demonstrably honours may not be flagged. The first version of these checks read each row up to the *next* key and so swallowed the following row's badge, and deleting a declaration while the code still honoured the preference passed every check — both are now pinned, and each of the four mutations fails.
+
+**The remaining sixteen stay flagged**, because wiring each one is a decision about clinical or financial behaviour that has been deliberately paused — starting with `strictConsentGate` (block publication without signed consent) and `receiptEnforce` (flag disbursements lacking a voucher), which are the two with real safety consequences.
 
 ## Announcement reach — the rule was right, the silence was not
 
@@ -260,6 +302,20 @@ The exclusion is correct. The silence around it was not: the author saw a count 
 `addressed()` now returns what the rule selects before the eligibility gate, with the reason for each exclusion. `publish()` records `namedCount`, `excludedCount`, `excludedWhy` and an `exclusionNote` — *"2 of the 4 accounts this audience names can be reached. 2 cannot sign in yet (2 not yet confirmed) and will not see it."* — the audit entry records reached-of-named, and the confirmation says so in the error tone rather than the warning tone. An audience whose holders all exist but none can sign in is no longer refused as "includes nobody". Reach itself is unchanged: an unconfirmed seat is still never counted, which the suite enforces.
 
 `v6/test/announcement-reach.mjs` — 24 checks. Muting the note fails 3; disabling the exclusion rule fails 7.
+
+## What cannot be closed from this repository
+
+A request to "solve all of them" needs this stated plainly, because most of the open items are not code.
+
+| Cannot be closed by code | Count | Why |
+|---|---:|---|
+| Foundation decisions | 3 | Calendar boundary rule, the 4,444-patient reconciliation, the 16 → 11 department mapping. Each is an organisational decision, not a defect. |
+| Physical / account acceptance | 5 | Tablet and desktop sign-in, two-browser refusal, a real printer, stylus ink, offline sign-in. Needs a person and a device. |
+| Licences and third parties | 4 | Bible translation licence, private storage and malware scanning supplier, clinical/privacy review, lawful source for any real engine. |
+| Private-process verification | 2 | Real-patient completeness and independent review of the Capacitor build. Must run outside this repository. |
+| Design decisions with no approved requirement | ~20 | Care Cycle File audiences and consent, PWA/sync vault, internal workspace scope, native Android parity, immutable report snapshots. Writing code before the requirement is approved would produce a system nobody specified. |
+
+**Nothing in the table above can be discharged by editing source.** What can be done, and has been done in each batch, is to make the residual risk explicit and measured rather than assumed: a fault that is written down with a suite that fails when it returns is a different object from one that is merely listed.
 
 ## Record integrity — measured once, as a regression guard
 
@@ -283,6 +339,68 @@ same forgery.
 Live integrity needs the approved private process (row 13). Deletion paths that
 could create orphans are the place this would break first, and are not exercised
 here.
+
+## Part B — the twelve items that could be closed here
+
+Part A (35 items) needs a person: Foundation decisions, devices, licences and
+private processes. Part B (12 items) was the remainder that source code could
+actually settle. Six were closed by measuring them and finding real faults; six
+were confirmed as genuinely blocked and are stated as such rather than claimed.
+
+Every closure below is a suite that fails when the fault returns, and each was
+mutation-tested in both directions — breaking the fix must break the suite.
+
+### Closed: five real defects, found by measuring
+
+| Item | What was wrong | Suite | Mutation proof |
+|---|---|---|---|
+| 6. Performance | `SCHED.lastContact` filtered all 48,785 visits per patient; `PLAN6.fieldDays` did an `Array.find` over 4,000 patients per visit; `PLAN6.week` called `due()` inside a seven-day loop. The visit planner took **2,627 ms** to draw. | `performance-budgets.mjs` (21 checks) | Restoring the quadratic `lastContact` fails the planner budget (2,399 ms). Restoring the per-visit `find` fails the read counter: **4,000 → 2,217,386** patient reads. |
+| 10. International workspace | The seat was `external:true` yet granted `records:'global'` + `patient.view.clinical` — **all 4,000 patients**, while zero dossiers were shared with it. `clinicalView()` also checked only the capability, never the record scope. | `intl-workspace-scope.mjs` (21 checks) | Reverting the scope to `global` → 9/21. Removing the `shared` rule from `patientVisible` → 11/21. Removing the `clinicalView` record check → 20/21. |
+| 9. Care-cycle archive audit | The sealed manifest had a hash-chained access trail; **archiving wrote nothing to it**. Archiving is the moment a cycle is closed and read in full. | `cycle-file-archive-audit.mjs` (15 checks) | Not appending → 7/15. Silently continuing a broken chain → 14/15. |
+| 1. Certification rules | A report generated and exported while a **blocking** data-quality finding stood in its own county. Blocks could not be waived but never reached the export. | `report-certification.mjs` (20 checks) | Ignoring blocks → 4 fail. Dropping county scoping → 19/20. Not printing the banner → 4 fail. |
+| 12. PDCA extension sign-off | `extensionRequired()` read the review's **status string**. A caregiver-authored record with status `authorized` cleared the extension gate with no MCM anywhere in the chain. | `pdca-extension-signoff.mjs` (10 checks) | Restoring status-only trust → **4/10**, reproducing the original defect exactly. |
+
+**Performance, before and after** (synthetic 4,000-patient estate, 48,785 visits):
+
+| Screen | Before | After |
+|---|---:|---:|
+| Visit planner | 2,627 ms | 592 ms |
+| `PLAN6.due()` | 4,131 ms | 774 ms |
+| Patient reads per planner draw | 2,217,386 (mutated) | 4,000 |
+
+`lastContact` was verified to return an identical answer for 400 patients
+(0 mismatches) after the rewrite: the change is cost, not behaviour.
+
+### Closed: item 17's second half
+
+"An authorised alternative exists before hiding any destination" is a policy
+judgement, so it is written as one. `authorised-alternative.mjs` (15 checks)
+records every deliberate hide with the alternative and the reason, and fails in
+three directions: an unrecorded hide, a stale hide, and a missing alternative.
+
+It found a real second case. **`depthead` holds `user.view` and `user.create` but
+is never offered the Users page**, and has not been since the navigation baseline
+was first written. That inconsistency is now recorded rather than guessed at:
+whether a clinical department head should hold `user.create` at all is part of the
+approved role list, which is a Foundation document.
+
+The international seat's remit keeps every page it was reviewed with. Narrowing
+reach is a privacy decision; removing a workspace somebody needs is a different
+decision nobody has made. A brief attempt to mark it `readOnly` silently removed
+Messages, Inbox and Drafts — that is what `readOnly` gates — and was taken back out.
+
+### Still genuinely blocked (stated, not claimed)
+
+| Item | Why it cannot close here |
+|---|---|
+| 3. Caregiver plan duration | Needs an offline transport design before a plan duration can be confirmed without a server. |
+| 8. Icon visual audit | No browser binary, no Playwright, no egress to `cdn.playwright.dev` in this environment. The registry check proves a glyph exists, never that it is the right picture in that place. |
+| 13. Search/AI evaluation | Needs real query logs and approved processing. What *is* measured — scope containment, read-audit, answer freshness — is already pinned by `search-and-read-audit.mjs` and `assistant-freshness.mjs`. |
+| 14, 16, 18. Device/layout/overlap | Same as 8: rendered visual audit needs a browser and a real device. Structural layout checks are not device acceptance and are not presented as such. |
+
+**No visual audit was performed in this work.** Where a check is structural or
+timing-based, the suite says so in its own header, so a later reader cannot
+mistake it for rendered acceptance.
 
 ## Completion evidence for each item
 

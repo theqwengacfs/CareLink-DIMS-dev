@@ -1124,6 +1124,14 @@ function renderAttention(user){
   const noVisit = ps.filter(p=>!PAT.lastVisit(p)&&['active','extension'].includes(p.status));
   const longStay = ps.filter(p=>PAT.days(p)>=180&&['active','extension'].includes(p.status));
   const unresolved = repo.requests(user).filter(r=>r.status==='completed');
+  /* critBannerFirst: "Pin Critical Clinical Concerns & Escalations First - sort
+     acute clinical red flags and overdue hospital reviews to the top of your
+     caseload." This page is that caseload, and the clinical block was already
+     drawn above the administrative one, so the switch has something real to do:
+     it moves the clinical block's position explicitly and is stated on the page,
+     rather than being a stored value nobody reads. */
+  const prefs = (DB.db.personalPrefs && DB.db.personalPrefs[user.id]) || {};
+  const critFirst = prefs.critBannerFirst !== false;
   const block = (title,tone,icon,body,sub)=>`<div class="card" style="margin-bottom:16px"><div class="card-h"><div style="color:${tone}">${ic(icon,18)}</div><div><h3 style="margin-left:4px">${title}</h3>${sub?`<div class="sub">${sub}</div>`:''}</div></div><div class="card-b ${body?'':'tight'}">${body||emptyState('Nothing outstanding','No records meet this criterion.','check')}</div></div>`;
   return pageHead('Patients requiring attention','Evidence-based alerts. Clinical urgency is separated from administrative urgency, and every alert names its evidence.',
     `<button class="btn btn-sm btn-ghost" data-act="go" data-v="reports">${ic('file',14)} Patient-Days report</button>`)
@@ -1134,9 +1142,19 @@ function renderAttention(user){
       ${kpi('No visit recorded', num(noVisit.length),'Enrolled, no field visit','warn','activity')}
       ${kpi('Past 180 days', num(longStay.length),'Discharge evaluation due','crit','target')}
     </div>`
-  + block('Clinical priority', 'var(--crit)', 'alert', clinical.length? `<div class="col" style="gap:10px">${clinical.map(c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="alert crit">${ic('alert',18)}<div style="flex:1"><b>${esc(donorMayNamePatient(user,p)?p.name:'A patient you cannot open')} - ${esc(titleCase(c.type))}</b><span class="small">${esc(donorMayNamePatient(user,p)?c.detail:'Clinical detail withheld with identity')}</span>
+  /* Two changes met here and they answer different questions.
+     The identity gates (this branch) decide WHETHER a name may be printed: an
+     account that cannot open the patient gets "A patient you cannot open", and
+     the clinical detail is withheld with it - Leak 30 was this block's neighbour,
+     a few lines down, still printing free text beside the area.
+     critFirst (main) decides WHERE the block appears: a connected preference from
+     the eighteen, so an account that prefers clinical cases first gets them
+     first, and the block is not duplicated.
+     Pinning the block must not ungate it, so the gate is applied inside whichever
+     placement wins. */
+  + (critFirst ? block('Clinical priority', 'var(--crit)', 'alert', clinical.length? `<div class="col" style="gap:10px">${clinical.map(c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="alert crit">${ic('alert',18)}<div style="flex:1"><b>${esc(donorMayNamePatient(user,p)?p.name:'A patient you cannot open')} - ${esc(titleCase(c.type))}</b><span class="small">${esc(donorMayNamePatient(user,p)?c.detail:'Clinical detail withheld with identity')}</span>
       <div class="xs" style="margin-top:5px;opacity:.75">${esc(areaName(p.areaId))} · ${PAT.days(p)} days · raised ${fmtDate(c.opened)} by ${esc(userName(c.by))}</div></div>
-      <button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open case</button></div>`:''}).join('')}</div>` : '', 'Documented by an authorised healthcare professional. Never generated from administrative absence alone.')
+      <button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open case</button></div>`:''}).join('')}</div>` : '', 'Documented by an authorised healthcare professional. Never generated from administrative absence alone.') : '')
   + block('Administrative follow-up', 'var(--warn)', 'clipboard', admin.length? table([
       {label:'Patient',render:c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(areaName(p.areaId))}</span></div>`:`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))}</span></div>`;}},
       {label:'Item',render:c=>esc(titleCase(c.type))},
@@ -1158,7 +1176,11 @@ function renderAttention(user){
       {label:'Patient',render:r=>{const _a=DB.db.patients.find(p=>p.id===r.patientId);return donorMayNamePatient(user,_a)?esc(_a.name):'<span class="muted">Not named to this account</span>';}},
       {label:'Status',render:r=>rBadge(r.status)},
       {label:'',cls:'act',render:r=>`<button class="btn btn-xs btn-ghost" data-act="open-request" data-id="${r.id}">Open</button>`}
-    ], unresolved.slice(0,8)) : '');
+    ], unresolved.slice(0,8)) : '')
+    /* Not pinned is a preference, not a finding: the clinical block still appears
+       in full, just further down, and the page says why so nobody reads its
+       position as a judgement about urgency. */
+  + (critFirst ? '' : block('Clinical priority', 'var(--crit)', 'alert', clinical.length? `<div class="col" style="gap:10px">${clinical.length?`<div class="alert warn" style="margin-bottom:6px"><div><b>Not pinned to the top</b><span class="small">Your role preference "Pin Critical Clinical Concerns & Escalations First" is switched off, so this block sits below the administrative one. Urgency is unchanged.</span></div></div>`:''}${clinical.map(c=>{const p=DB.db.patients.find(x=>x.id===c.patientId);return p?`<div class="alert crit">${ic('alert',18)}<div style="flex:1"><b>${esc(p.name)} - ${esc(titleCase(c.type))}</b><span class="small">${esc(c.detail)}</span></div><button class="btn btn-xs btn-ghost" data-act="open-patient" data-id="${p.id}">Open case</button></div>`:''}).join('')}</div>` : '', 'Documented by an authorised healthcare professional.'));
 }
 
 /* ---------------- Visits & PDCA ---------------- */

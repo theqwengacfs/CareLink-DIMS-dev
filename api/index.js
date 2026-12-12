@@ -6948,6 +6948,38 @@ async function handleRequest(req, res) {
     if(state.deltas.length>60)state.deltas.splice(0,state.deltas.length-60);
     appendServerAudit(state,scope.userId,result.event,'clinical_workflow',payload.patientId||payload.id,
       'Server-validated clinical decision; clinical content retained only in scoped record revisions.');
+    /* Archiving a care cycle is a read of the whole file, so it belongs in the
+       append-only access trail as well as in the decision log.
+
+       Item 9 asks for "a complete, immutable, correctly attributed cycle file and
+       append-only access audit". The sealed manifest had one - the cycle-file
+       endpoint appends a hash-chained entry every time a patient's file is
+       opened. The archive command did not, and archiving is the moment the cycle
+       is closed and read in full: the one access nobody would go back and add.
+
+       The entry goes into the same chain, with the same hashing, so the two
+       paths cannot disagree about what happened. A chain that does not verify
+       refuses the entry rather than starting a new one, and the refusal is
+       reported - an archive that cannot be recorded is not quietly completed. */
+    if(command==='archive_review' && result.rec && result.rec.patientId){
+      const patientId=String(result.rec.patientId);
+      const previous=(state.cycleFiles||[]).filter(f=>f && f.patientId===patientId);
+      const last=previous.length?previous[previous.length-1]:null;
+      if(state.cycleFileAccess===undefined || Array.isArray(state.cycleFileAccess)){
+        state.cycleFileAccess=state.cycleFileAccess||[];
+        const chain=verifyCycleAccessChain(state.cycleFileAccess);
+        if(!chain.ok){
+          await saveCloudState(state);
+          return sendJson(res,200,{ok:true,requestId,rec:result.rec,rev:state.rev,saved:state.saved,
+            auditRecorded:false,
+            warning:'The care cycle was archived, but the access history did not verify, so this read was not recorded. Report it to the Chief Administrator.',
+            patches:scopedPatchesForSession(result.patches,state,sess)});
+        }
+        appendCycleAccess(state,{patientId,manifestId:last?last.id:'',outcome:'archived',
+          actorId:scope.userId,username:scope.username||'',roleId:scope.roleId,deviceId:scope.deviceId||'',
+          at:nowISO(),reviewId:result.rec.id||'',cycleId:result.rec.cycleId||'',fileVersion:last?last.version:null});
+      }
+    }
     await saveCloudState(state);
     return sendJson(res,200,{ok:true,requestId,rec:result.rec,rev:state.rev,saved:state.saved,
       patches:scopedPatchesForSession(result.patches,state,sess)});

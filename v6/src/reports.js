@@ -651,11 +651,69 @@ const REPORTS = {
     }catch(e){
       rec.snapshotUnavailable = 'The report document could not be built at generation time, so no snapshot was stored.';
     }
+    /* ---- certification: what stood when this document was issued ----
+
+       Tracker item 1 asks to "complete global quality/export certification
+       rules". What was missing was not a rule but the certification itself: a
+       report could be generated and exported while a BLOCKING data-quality
+       finding stood against records inside its own scope, and nothing on the
+       document said so. Blocking findings already refused to be waived
+       ("Blocking findings are corrected in the record, not waived"), so the
+       repository had already decided they are not advisory; they simply never
+       reached the export.
+
+       This records the position rather than inventing a gate. The finding set is
+       computed from the same scan the data-quality page shows, restricted to the
+       report's own county, and frozen onto the report with the version it
+       describes. A report carrying blocks is marked uncertified and says why, in
+       the document and on the record.
+
+       What is NOT decided here, because only the Foundation can decide it: whether
+       any particular report type may be issued at all while a block stands, and
+       which authority may certify an exception. Those are policy questions of the
+       same kind as item 17's approved role list. Until they are answered, the
+       document states its own status honestly and no report is silently
+       presented as certified. */
+    rec.certification = this.certification(user, rec);
     DB.db.reports.unshift(rec);
     if(!params.scheduled) AUDIT.append({actor:user.id,action:'report.generated',entity:'report',entityId:rec.id,
-      detail:`${rec.title} · ${rec.periodKey} · v${version}`});
+      detail:`${rec.title} · ${rec.periodKey} · v${version} · ${rec.certification.status}`});
     DB.save();
     return rec;
+  },
+  /* The quality position of a report's own scope, at the moment it is issued.
+
+     Same scanner as the data-quality page (DQ6), so a finding cannot be blocking
+     there and invisible here. Returns a plain record with no clinical text: the
+     rule names and counts are enough to say what stood, and a report is not the
+     place to copy patient findings into. */
+  certification(user, rec){
+    const scope = { countyId: rec.countyId && rec.countyId !== 'all' ? rec.countyId : null };
+    let findings = [];
+    try {
+      findings = (typeof DQ6 !== 'undefined' && DQ6.scan) ? DQ6.scan(user) : [];
+    } catch(_e) {
+      return { status:'uncertified', checkedAt: todayISO(), reason:'The quality scan could not be run, so this report is not certified.',
+        blocking:0, rules:[], countyId: rec.countyId };
+    }
+    const inScope = scope.countyId
+      ? findings.filter(f => {
+          const p = (DB.db.patients||[]).find(x => x && x.id === f.entityId);
+          return !p || p.countyId === scope.countyId;
+        })
+      : findings;
+    const blocks = inScope.filter(f => f && f.level === 'block');
+    const rules = [...new Set(blocks.map(f => f.rule))].sort();
+    return {
+      status: blocks.length ? 'uncertified' : 'certified',
+      checkedAt: todayISO(),
+      countyId: rec.countyId,
+      blocking: blocks.length,
+      rules,
+      reason: blocks.length
+        ? `${blocks.length} blocking data-quality finding${blocks.length===1?'':'s'} stood in this report's scope when it was issued (${rules.join(', ')}). Blocking findings are corrected in the record, not certified around.`
+        : 'No blocking data-quality finding stood in this report\u2019s scope when it was issued.',
+    };
   },
   /* The preserved copy, only if it still matches the hash recorded with it. */
   preserved(rec){

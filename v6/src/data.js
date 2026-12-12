@@ -230,7 +230,10 @@ const ORG_NOTES = [
 
 /* ---------- 3. ROLE TEMPLATES ----------
    scope.geo: 'global' | 'county' | 'areas'
-   scope.records: 'global' | 'county' | 'areas' | 'department' | 'assigned' | 'own'
+   scope.records: 'global' | 'county' | 'areas' | 'department' | 'assigned' | 'own' | 'shared'
+   'shared' means: only records an authorized party has explicitly shared with this
+   role. It is the right scope for an external seat and is fail-closed - see
+   RBAC.patientVisible.
    Every permission here is a template; Chief Admin may clone & edit. */
 const ROLES = [
   { id:'chief', name:'Chief System Administrator', dept:'admin', accent:'#C8102E', consoleTitle:'System Administration',
@@ -343,11 +346,39 @@ const ROLES = [
     scope:{ geo:'global', records:'own', crossCounty:true, readOnly:true },
     perms:['gov.oversight','condition.aggregate','message.use'] },
 
+  /* External clinicians, so their reach is the dossiers that were explicitly
+     shared with them and nothing else.
+
+     This seat was declared external:true and then given records:'global' with
+     patient.view.clinical, which is the widest clinical grant in the catalogue:
+     measured on the synthetic estate it put all 4,000 patients, and the clinical
+     detail of each, in front of an outside party whose written remit is the
+     120+ day PDCA review. The workflow layer already knew better - every
+     international command resolves through 'only the international medical team
+     may review an MCM-authorized, shared revision' - so the catalogue was the
+     half that disagreed with the system's own rule, and the register page
+     follows the catalogue.
+
+     A 'shared' scope is the narrowest honest description: a record is visible
+     when an MCM-authorized dossier naming it has actually been shared. Until one
+     is, the international team sees an empty register rather than a full one.
+     What the panel should show in place of the register is the Foundation's
+     decision (tracker item 10), and this does not decide it.
+
+     Only the record scope changed. The team keeps every page, console, message
+     and review capability it was reviewed with: narrowing reach is a privacy
+     decision, while removing a workspace somebody needs is a different decision
+     that nobody has made. readOnly was briefly added here and taken back out -
+     it silently removed Messages, Inbox and Drafts, because those are exactly
+     what it gates. Whether an external seat should hold clinical.mcm at all is
+     part of the approved-scope question in item 10, not something to settle
+     inside a scope fix. */
   { id:'intl.medical', name:'International Medical Team', dept:'medical', accent:'#7C3AED', consoleTitle:'International Medical & PDCA Console',
     external:true,
-    scope:{ geo:'global', records:'global', crossCounty:true },
-    perms:['intl.medical','clinical.mcm','pmi.check','patient.list','patient.view.basic','patient.view.clinical',
-      'pdca.review','condition.view','condition.aggregate','careplan.view','report.patient_days','report.departmental','message.use','ai.use'] }
+    scope:{ geo:'global', records:'shared', crossCounty:true },
+    perms:['intl.medical','clinical.mcm','pmi.check','patient.list','patient.view.basic',
+      'patient.view.clinical','pdca.review','condition.view','condition.aggregate','careplan.view',
+      'report.patient_days','report.departmental','message.use','ai.use'] }
 ];
 /* The capabilities added for prescribing, pharmacy stock, care plans and the
    digitised paper forms are granted here, in one place, so the matrix can be

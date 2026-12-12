@@ -1157,8 +1157,20 @@ function buildReportDoc(type, params, user){
   let countyId = 'all';
   try{ countyId = reportCountyForUser(user, params && params.countyId); }catch(_e){}
   const blank = (()=>{ try{ return REPORTS.blankSource(user, countyId); }catch(_e){ return false; } })();
-  const marked = html.replace('<div class="report-doc" id="reportDoc">',
-    `<div class="report-doc" id="reportDoc" data-report-blank="${blank?'true':'false'}">`);
+  /* The certification banner is printed on the document, not only stored beside
+     it. A reader holding the page has no access to the record fields, and
+     "certified" is exactly the claim a printed report makes by existing. */
+  let cert = null;
+  try{ cert = (typeof REPORTS!=='undefined' && REPORTS.certification)
+    ? REPORTS.certification(user, { countyId }) : null; }catch(_e){ cert = null; }
+  const certBanner = cert && cert.status !== 'certified'
+    ? `<div class="alert crit" data-report-certification="uncertified" style="margin:10px 0">
+        <b>Not certified — ${esc(String(cert.blocking))} blocking data-quality finding${cert.blocking===1?'':'s'} in this scope.</b>
+        <span class="small">${esc(cert.reason)} The figures below are real, but this document is not certified until those records are corrected.</span></div>`
+    : '';
+  let marked = html.replace('<div class="report-doc" id="reportDoc">',
+    `<div class="report-doc" id="reportDoc" data-report-blank="${blank?'true':'false'}" data-report-certification="${cert?esc(cert.status):'unchecked'}">`);
+  if(certBanner) marked = marked.replace('<div class="rpt-body-flow">', certBanner + '<div class="rpt-body-flow">');
   if(!blank) return marked;
   return marked.replace('<div class="rpt-body-flow">',
     `<div class="alert warn" data-blank-form="true" style="margin:10px 0"><b>Blank form — no records in this period.</b>
