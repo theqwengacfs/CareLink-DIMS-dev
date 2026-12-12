@@ -959,10 +959,12 @@ function buildReportDocInner(type, params, user){
         const totalRow = reach.totalPublishable
           ? `<tr><td><b>Patients in the programme</b></td><td class="tnum"><b>${esc(String(reach.total))}</b></td><td>Verified register at cut-off</td></tr>`
           : `<tr><td><b>Patients in the programme</b></td><td class="tnum"><span class="muted">— ${esc(reach.totalReason)}</span></td><td>Verified register at cut-off</td></tr>`;
+        /* The register total travels with each standalone measure: a count that
+           happens to equal it is that total, and this document withholds it. */
         const extras = [
-          donorStandalone('Home visits recorded', f.visits.length),
-          donorStandalone('Care plans on file', f.withPlan),
-          donorStandalone('Referrals closed with a clinical report', f.closed.length),
+          donorStandalone('Home visits recorded', f.visits.length, DONOR_FLOOR, reach.total),
+          donorStandalone('Care plans on file', f.withPlan, DONOR_FLOOR, reach.total),
+          donorStandalone('Referrals closed with a clinical report', f.closed.length, DONOR_FLOOR, reach.total),
         ];
         const extraRows = extras.map((c, k) => cellRow(c.label, ['All visits in the register','Initial plan recorded at enrolment','Status closed with evidence'][k], c)).join('');
         return `<table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>

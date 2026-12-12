@@ -145,8 +145,20 @@ function donorReach({ total, active, discharged, withdrawn }, requestedFloor = D
 
 /* Extra counts that stand alone (they are not implied by the reach figures).
    Each is suppressed independently; a suppressed one is shown as withheld. */
-function donorStandalone(label, n, requestedFloor = DONOR_FLOOR){
-  return { label, ...donorSuppress(Number(n), requestedFloor) };
+function donorStandalone(label, n, requestedFloor = DONOR_FLOOR, registerTotal = null){
+  const floor = donorFloor(requestedFloor);
+  const s = donorSuppress(Number(n), floor);
+  /* A standalone figure that happens to equal the register total is the register
+     total, whichever measure it is drawn from. "Care plans on file 42" beside a
+     withheld programme total hands the reader the number the report just
+     declined to publish - and the area breakdown beside it is then recoverable
+     by subtraction. Leak 42, open until v6.11.50 and caught by v6126, which had
+     been red since before the A4 work began. */
+  if(registerTotal !== null && Number(n) === Number(registerTotal) && Number(registerTotal) > 0){
+    return { label, suppressed:true, value:null,
+      reason:`Withheld: it equals the register total, which this report does not publish beside its area breakdown.` };
+  }
+  return { label, ...s };
 }
 
 /* Support quantities are aggregates of items, not counts of people, so they do

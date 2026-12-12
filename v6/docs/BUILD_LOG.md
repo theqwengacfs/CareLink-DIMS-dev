@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.49 |
+| Application | CareLink DIMS v6.11.50 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-09 |
+| Build date | 2027-01-10 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,52 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.50 — a red gate that had been red for a year
+
+The full suite came back with **one** failure, and it was not from this work:
+`v6126-donor-page-level-differencing` had been failing since before the A4 audit
+began. Chasing it produced three findings, none of them the expected one.
+
+### 1. The red was not the register total — it was a shilling figure
+
+The assertion looked for a bare `\b42\b`. The failure it was firing on was:
+
+```
+Paid and reconciled KES 42,186
+```
+
+A word boundary matches the leading digits of a money amount. The test had been
+failing on a **cost**, which is the same class of defect as banding a cost — in
+the opposite direction. It now strips currency and thousands separators before
+reading a number as a count of people.
+
+### 2. The assertion named one row
+
+`Care plans on file 42` was the row that happened to equal the register total.
+A standalone measure equal to the total hands that total back beside the
+**withheld** programme total — exactly the differencing the document exists to
+prevent. Now:
+
+- every standalone measure passes the register total to `donorStandalone()`;
+- a figure equal to it is withheld **with its reason**;
+- the assertion asks the question of **every row**, not the row somebody noticed.
+
+### 3. A constant that outlived its fixture
+
+The check was written when the register held 42 patients, and the number stayed
+in the assertion after the fixture changed — so it meant something different the
+moment any unrelated 42 appeared anywhere in the document.
+
+### Fault injection
+
+```
+guard removed   FAIL  the register total (42) appears as a count in the printable donor report
+                FAIL  measure(s) printing the total: All visits in the register Care plans on file 42
+guard present   ok    22 checks passed
+```
+
+`v6121` 39 · `v6122` 17 · `v6139` 44 · `v6133` 59 · `views` render · `lint` 21/21.
 
 ## v6.11.49 — the assistant is a surface
 
