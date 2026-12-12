@@ -14,6 +14,57 @@
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
 
+## v6.11.53+ — the address bar kept a version nobody was reading
+
+Reported as a screenshot: the console header said **v6.11.53** while the address
+bar said `?v=6.11.22`. The obvious reading is a bad deployment. It was not. The
+deployment was correct; the link was stale, and nothing in the application had
+ever read `?v=` or written it, so a bookmarked or forwarded link kept the
+version it was captured with forever, across every redeploy.
+
+Two sources of truth, one of them frozen. The redirect stubs
+(`public/index.html`, `index.html`, `vite.config.ts`) were already on the current
+version and `APP.version` was the single source of truth, which is exactly why
+nothing looked broken from the inside.
+
+`alignVersionParam()` now runs as the **first statement of `boot()`**, before
+`CANONICAL_HOST.enforce()` and before any data is loaded:
+
+```
+? v=6.11.22                     -> ?v=6.11.53
+? v=6.11.22&tab=patients        -> ?v=6.11.53&tab=patients
+? tab=x&v=6.9.4                 -> ?tab=x&v=6.11.53
+? v=0.0.1#/home                  -> ?v=6.11.53#/home
+? v=6.11.53  /  ?tab=patients   -- untouched
+file://                          -- untouched
+```
+
+It uses `history.replaceState`, so the repair does not add a history entry and
+Back still goes where the person expects. Position is preserved by splitting the
+query by hand rather than through `URLSearchParams`; argument order is part of a
+link's shape and rebuilding it is not free.
+
+### Two traps this cost, both worth recording
+
+**`URLSearchParams` does not exist in the `v6/test/dom.js` sandbox.** The first
+implementation used it inside a `try/catch`, which turned a missing global into a
+silent no-op that looked exactly like a passing version check. A `try/catch`
+around a missing global cannot be distinguished from correctness by its result.
+
+**A suite that calls a function directly does not prove it is wired in.**
+Deleting `alignVersionParam()` from `boot()` left the suite at 22/22 green.
+The suite now asserts the call site from source *and* drives `boot()` end to end.
+
+### Fault injection
+
+```
+URLSearchParams reintroduced     FAIL  7 checks
+call removed from boot()         FAIL  2 checks
+restored                         ok    24 checks passed
+```
+
+`v6/test/address-bar-version.mjs` is registered in `test:all`.
+
 ## v6.11.55 — the panel a tester actually reads
 
 A document in `docs/` can go stale quietly. The **Open Work tab inside the

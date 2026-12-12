@@ -4655,10 +4655,34 @@ async function handleRequest(req, res) {
   let route = rewritten
     ? rewritten.replace(/^\/+|\/+$/g, '')
     : urlObj.pathname.replace(/^\/?api\/?/, '').replace(/\/+$/, '');
+  if (req.headers.origin) {
+    const originUrl = req.headers.origin;
+    const originHost = (() => { try { return new URL(originUrl).host; } catch { return ''; } })();
+    const isAllowedOrigin = originHost === req.headers.host ||
+      ['localhost', '127.0.0.1'].includes(originHost) ||
+      originUrl.startsWith('capacitor://') ||
+      originUrl.startsWith('file://');
+
+    if (isAllowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CareLink-Session, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+    if (method === 'OPTIONS') {
+      res.statusCode = 204;
+      return res.end();
+    }
+  }
+
   const method = (req.method || 'GET').toUpperCase();
   if (!['GET','HEAD','OPTIONS'].includes(method) && req.headers.origin) {
     let sameOrigin = false;
-    try { sameOrigin = new URL(req.headers.origin).host === req.headers.host; } catch { /* fail closed */ }
+    try {
+      const origHost = new URL(req.headers.origin).host;
+      const isLocalhostApp = ['localhost', '127.0.0.1'].includes(origHost) || req.headers.origin.startsWith('capacitor://') || req.headers.origin.startsWith('file://');
+      sameOrigin = origHost === req.headers.host || isLocalhostApp;
+    } catch { /* fail closed */ }
     if (!sameOrigin) return sendJson(res, 403, {ok:false,code:'origin_denied',error:'Use this installation’s own origin for account and data changes.'});
   }
   if ((route === '' || route === 'index') && method === 'GET') route = 'health';

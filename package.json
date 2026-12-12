@@ -97,9 +97,23 @@
     "test:integrity": "node v6/test/record-integrity.mjs"
   },
   "dependencies": {
+    "@aparajita/capacitor-biometric-auth": "^8.0.2",
     "@capacitor/android": "^8.6.3",
+    "@capacitor/camera": "^8.2.8",
     "@capacitor/cli": "^8.6.3",
+    "@capacitor/clipboard": "^8.0.1",
     "@capacitor/core": "^8.6.3",
+    "@capacitor/device": "^8.0.3",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/geolocation": "^8.2.6",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/local-notifications": "^8.3.1",
+    "@capacitor/network": "^8.0.1",
+    "@capacitor/preferences": "^8.0.1",
+    "@capacitor/push-notifications": "^8.1.3",
+    "@capacitor/share": "^8.0.3",
+    "@capacitor/status-bar": "^8.0.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

@@ -80,7 +80,9 @@ function hostedEntryPending(){
   const isNative = typeof location !== 'undefined' && (
     location.protocol === 'capacitor:' ||
     location.protocol === 'file:' ||
-    (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform))
+    (location.hostname === 'localhost' && (!location.port || location.port === '' || location.port === '80' || location.port === '443')) ||
+    (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform)) ||
+    (typeof navigator !== 'undefined' && /Capacitor|AndroidContainer/i.test(navigator.userAgent))
   );
   if(isNative) return false;
   return typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() &&
