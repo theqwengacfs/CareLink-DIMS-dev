@@ -113,14 +113,42 @@ const TBCARE = {
     const today = new Date(dateOnly(todayISO())+'T00:00:00Z');
     const daysToWindow = Math.round((windowStart-today)/86400000);
     const daysToExhaust = Math.round((exhaust-today)/86400000);
-    const status = today>windowEnd ? (daysToExhaust < -TB_PROTOCOL.graceDays ? 'missed' : 'overdue')
-      : (today>=windowStart ? 'due-now' : 'covered');
+    /* What the status means, in the order the meanings matter to the person
+       holding the tablets:
+
+         covered    the window has not opened yet - nothing to do
+         due-now    dispense now: the window is open, or has only just closed,
+                    and the patient still has cover for today
+         overdue    the cover has run out - this patient has no dose left
+         missed     the cover ran out more than the grace days ago
+
+       The status is anchored on the cover, not on the window, because
+       'overdue' makes a claim about tablets: that the patient has none. The
+       window only decides what the copy should say.
+
+       It used to be anchored on the window alone, which was wrong in the
+       middle. A ten-day course given nine days ago still had a dose left -
+       daysToExhaust was 0 - but read as 'overdue', with copy saying "the cover
+       ran out on <a date still to come>". daysToExhaust is not shown anywhere,
+       so that word was the only signal a person had. Keeping an accurate stock
+       count meant a patient reading as needing tablets they still held, and the
+       patient who had genuinely run out read exactly the same. On a course that
+       must not be interrupted that is the worse way round to be wrong: the
+       board becomes noise and the row that matters stops standing out. */
+    const ranOut = daysToExhaust < 0;
+    const windowClosed = today > windowEnd;
+    const status = ranOut
+        ? (daysToExhaust < -TB_PROTOCOL.graceDays ? 'missed' : 'overdue')
+      : (today >= windowStart ? 'due-now' : 'covered');
     return {
       due: windowStart.toISOString().slice(0,10), dueEnd: windowEnd.toISOString().slice(0,10),
       exhaust: exhaust.toISOString().slice(0,10), status, daysLeft:daysToWindow, daysToExhaust,
       window:[TB_PROTOCOL.refillWindow[0], TB_PROTOCOL.refillWindow[1]], supply, last,
       reason: status==='covered' ? `Covered to ${exhaust.toISOString().slice(0,10)}; give the next course on day ${TB_PROTOCOL.refillWindow[0]} or ${TB_PROTOCOL.refillWindow[1]}.`
-        : status==='due-now' ? 'Inside the day 9 to day 10 refill window - dispense now so no dose is missed.'
+        /* Only claim the cover ran out when it has. */
+        : status==='due-now' ? (windowClosed
+            ? `The day ${TB_PROTOCOL.refillWindow[1]} refill window closed on ${windowEnd.toISOString().slice(0,10)} and the cover lasts only to ${exhaust.toISOString().slice(0,10)} - dispense today so no dose is missed.`
+            : `Inside the day ${TB_PROTOCOL.refillWindow[0]} to day ${TB_PROTOCOL.refillWindow[1]} refill window, with cover until ${exhaust.toISOString().slice(0,10)} - dispense now so no dose is missed.`)
         : status==='overdue' ? `The cover ran out on ${exhaust.toISOString().slice(0,10)}. Dispense today and record why the window was missed.`
         : `Possible missed dose: the cover ended ${exhaust.toISOString().slice(0,10)} and more than ${TB_PROTOCOL.graceDays} grace days have passed.`
     };
