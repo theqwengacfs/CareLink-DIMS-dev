@@ -141,6 +141,11 @@ Honestly:
   fail when the band is switched off.
 - **Cross-release differencing** is asserted for the condition register and the
   donor reports (`v6125`, `v6126`), not for every document.
+- ~~**The reader is not told what a band cannot do.**~~ **Closed in v6.11.52.**
+  Every document that withholds something now states *in the document* that a
+  withheld cell is not zero and that two releases can still be differenced. The
+  note is added at the banding layer, appears only where a band actually exists,
+  and `v6139` fails if it is missing from any document that withheld anything.
 - **Suppression is not confidentiality.** As `care.js` says: comparing
   overlapping groups or releases can still reveal small counts. This work closes
   the surfaces the software controls, not the arithmetic an informed reader can
