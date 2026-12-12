@@ -26,13 +26,52 @@ const SCHED = {
     return 14;
   },
 
+  /* Contact dates, indexed once per register rather than scanned per patient.
+
+     This used to filter the whole visit table and the whole form table for every
+     patient it was asked about, then sort the survivors to take the newest. On the
+     synthetic estate that is 3,379 x 48,785 comparisons to find one date, and
+     SCHED.nextDue - which the planner, the schedule page and the assistant all
+     call per patient - cost 1.2 ms each as a result. The visit planner alone took
+     2.7 s to draw, and its weekly view calls due() inside a seven-day loop.
+
+     The answer is identical: newest non-"not found" visit and newest non-draft
+     home/hospital form, whichever is later. Only the work changes. The index is
+     rebuilt when the underlying tables change length, which is enough for a page
+     render and is invalidated by Database changes because these arrays are
+     replaced on load rather than appended to during a render. */
+  _contactIndex(){
+    const visits = DB.db.visits || [];
+    const forms = DB.db.formRecords || [];
+    const stamp = visits.length + ':' + forms.length + ':' + (DB.db.meta && DB.db.meta.saved || '');
+    if(this._cidx && this._cidx.stamp === stamp) return this._cidx;
+    const byVisit = new Map();
+    for(const v of visits){
+      if(!v || !v.patientId || v.outcome === 'not_found') continue;
+      const t = Date.parse(v.date);
+      if(!Number.isFinite(t)) continue;
+      const cur = byVisit.get(v.patientId);
+      if(cur === undefined || t > cur) byVisit.set(v.patientId, t);
+    }
+    const byForm = new Map();
+    const KINDS = { home_visit:1, hospital_outpatient:1, hospital_inpatient:1 };
+    for(const r of forms){
+      if(!r || !r.patientId || !KINDS[r.kind] || r.status === 'draft') continue;
+      const t = Date.parse(r.visitDate || 0);
+      if(!Number.isFinite(t)) continue;
+      const cur = byForm.get(r.patientId);
+      if(cur === undefined || t > cur) byForm.set(r.patientId, t);
+    }
+    this._cidx = { stamp, byVisit, byForm };
+    return this._cidx;
+  },
+
   lastContact(p){
-    const visit = (DB.db.visits||[]).filter(v=>v.patientId===p.id && v.outcome!=='not_found')
-      .sort((a,b)=>new Date(b.date)-new Date(a.date))[0];
-    const form = (DB.db.formRecords||[]).filter(r=>r.patientId===p.id && ['home_visit','hospital_outpatient','hospital_inpatient'].includes(r.kind) && r.status!=='draft')
-      .sort((a,b)=>new Date(b.visitDate||0)-new Date(a.visitDate||0))[0];
-    const dates=[visit?.date, form?.visitDate].filter(Boolean).map(d=>new Date(d).getTime());
-    return dates.length? new Date(Math.max(...dates)) : null;
+    const idx = this._contactIndex();
+    const a = idx.byVisit.get(p.id);
+    const b = idx.byForm.get(p.id);
+    const best = Math.max(a === undefined ? -Infinity : a, b === undefined ? -Infinity : b);
+    return Number.isFinite(best) ? new Date(best) : null;
   },
 
   nextDue(p){

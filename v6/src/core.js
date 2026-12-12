@@ -865,6 +865,29 @@ const RBAC = {
     if(scope.records==='assigned'){
       return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id) || delegated();
     }
+    /* An external seat sees only what was explicitly shared with it.
+
+       This test comes before the geo/crossCounty branch because it is a record
+       rule, and a record rule must win: an international role is legitimately
+       geo:'global' (nobody is going to narrow its geography) while having no
+       claim to the register at all. Checking geography first is exactly how the
+       international team ended up able to read every patient.
+
+       The share is read from the same dossier the workflow authorizes against:
+       it must exist, name this patient, carry a sharedAt moment, and hold an
+       authorized revision naming this role's own parties. Anything else, including
+       a dossier with no authorization, grants nothing. */
+    if(scope.records==='shared'){
+      if(typeof patient.id!=='string'||!patient.id) return false;
+      const dossiers=(DB.db.intlPdcaDossiers||[]).filter(d=>
+        d&&d.patientId===patient.id&&d.sharedAt&&d.authorizedRevisionId);
+      if(!dossiers.length) return false;
+      const revisions=DB.db.careReviewRevisions||[];
+      return dossiers.some(d=>{
+        const rev=revisions.find(r=>r&&r.id===d.authorizedRevisionId);
+        return !!rev&&rev.event==='authorized'&&rev.patientId===patient.id&&rev.reviewId===d.reviewId;
+      });
+    }
     if(scope.geo==='global'||scope.crossCounty) return true;
     if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId) || delegated();
     if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId) || delegated();
@@ -895,6 +918,18 @@ const repo = {
     return p;
   },
   clinicalView(user,p){
+    /* The record rule comes before the capability rule.
+
+       This asked only whether the role holds patient.view.clinical, never whether
+       the record was in that person's scope - so a role holding the capability
+       could read the clinical detail of a patient it could not open. It was found
+       through the international seat, which after its scope was narrowed to shared
+       dossiers still returned the clinical record of any patient in the register.
+       A capability says what kind of thing you may read; scope says whose. */
+    if(!RBAC.patientVisible(user,p)){
+      AUDIT.deny(user,'patient.view.clinical',{patientId:p?.id},'patient outside scope');
+      return null;
+    }
     if(!RBAC.can(user,'patient.view.clinical',{countyId:p.countyId,areaId:p.areaId}).ok){ AUDIT.deny(user,'patient.view.clinical',{patientId:p.id},'clinical scope'); return null; }
     return p.clinical;
   },

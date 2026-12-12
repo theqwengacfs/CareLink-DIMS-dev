@@ -928,6 +928,18 @@ const DEMO_SWITCH = {
    5. ROLE_CTX - Role-Contextual Navigation Labels, Hero Right
       Quick Tabs, Contextual Subpage Headers & Role Settings
    ------------------------------------------------------------ */
+/* The one place a role-preference key is declared as connected.
+
+   Everything not listed here is stored and shown, but is marked "not yet
+   applied" on the settings card, because no code consults it. Move a key into
+   this object only when the code that draws the promised thing has been changed
+   to read the person's stored value - and a suite that renders each role's card
+   will fail if the two ever disagree. */
+const ROLE_PREF_WIRED = {
+  focusDigest: true,
+  critBannerFirst: true,
+};
+
 const ROLE_CTX = {
   groupLabel(user, groupLabel){
     if(!user) return groupLabel;
@@ -1445,7 +1457,18 @@ const ROLE_CTX = {
     return fallback;
   },
 
+  /* Which preferences are actually consulted.
+
+     A key appears here only when the code that draws the thing the switch
+     promises reads the person's stored value. Everything else is still recorded
+     and still shown, but the row says "not yet applied" rather than pretending. */
   heroQuickTabs(user){
+    /* focusDigest: "Show Daily Priority Summary Strip - display live counts for
+       your department right inside your greeting banner". This function is that
+       strip, so the switch can honour it exactly: off means no strip, and the
+       person is told so rather than being left wondering where it went. */
+    const pref = (DB.db.personalPrefs && DB.db.personalPrefs[user.id]) || {};
+    if (pref.focusDigest === false) return [];
     const ps = repo.patientList(user);
     const openConcerns = (DB.db.concerns||[]).filter(c=>c.status==='open' && ps.some(p=>p.id===c.patientId)).length;
     const activeReqs = repo.requests(user).filter(r=>!['closed','rejected','declined'].includes(r.status)).length;
