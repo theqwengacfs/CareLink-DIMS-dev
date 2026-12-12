@@ -75,7 +75,7 @@ ok('positive control: and offers the action to open them',
 
 console.log('\nEvery surface, every role: names shown == records openable\n');
 
-const seenRoles = new Set();
+const seenRoles = new Set();   /* actually authorities, not roles */
 let rendered = 0;
 const leaks = [];
 const overSuppressed = [];
@@ -87,9 +87,18 @@ const requestsMismatch = [];
 for (const u of users) {
   run("AUTH.logout(); AUTH.login(" + JSON.stringify(u) + ",'LOMAMO2026');");
   if (!run('!!AUTH.user')) { console.error('  login failed for ' + u); process.exitCode = 1; continue; }
-  const role = run('AUTH.user.roleId');
-  if (seenRoles.has(role)) continue;   /* one account per role: same authority */
-  seenRoles.add(role);
+  /* One account per ROLE was the dedupe, and a role is not an authority: there
+     are 93 usernames, 36 role ids and 65 distinct authorities. The seven area
+     coordinators share roleId `coordinator` and see different villages, so the
+     first one rendered and the other six were skipped - the render sweep tested
+     36 of 65 authorities and reported on its sample, which is the very mistake
+     this suite was written to stop making about views. The key is now the
+     authority itself: the cells the account is scoped to plus the records it can
+     actually open. Accounts that differ only by name collapse; accounts that
+     differ by area do not. */
+  const authoritySig = run("(function(u){var s=(u.roleId||'')+'|'+((u.areaIds||[]).slice().sort().join(','))+'|'+(u.countyId||'')+'|'+DB.db.patients.filter(function(p){try{return !!repo.patient(u,p.id)}catch(e){return false}}).map(function(p){return p.id}).sort().join(',');return s;})(AUTH.user)");
+  if (seenRoles.has(authoritySig)) continue;
+  seenRoles.add(authoritySig);
 
   const openable = new Set(JSON.parse(run(
     "JSON.stringify(repo.patientList(AUTH.user,{}).filter(p=>!!repo.patient(AUTH.user,p.id)).map(p=>p.name))")));
@@ -132,10 +141,18 @@ for (const u of users) {
 }
 
 /* The floor is a guard against the sweep shrinking, which is exactly how two
-   leaks survived: a narrow view list reported a clean estate. 2,880 renders at
-   the time of writing; the floor sits well below that but far above the 684
-   that the 25-view list produced, so dropping views again fails here. */
-ok('the sweep really rendered the estate', rendered >= 2000, 'renders=' + rendered);
+   leaks survived: a narrow view list reported a clean estate. The coverage has
+   now widened twice: 684 renders (25 hand-chosen views), 2,880 (the full router,
+   80 views, 36 accounts) and 5,751 (the full router, 71 authorities, 93
+   usernames). The floors sit at 5,000 renders and 68 authorities - far enough
+   below the real figures to survive a view added or removed, far enough above
+   the old ones that putting either narrowing back fails here rather than
+   reporting a clean estate again.
+   Injections that must fail both: keying the dedupe on roleId (renders fall to
+   2,880, authorities to 36); truncating VIEWS to the 25-view list (684). */
+ok('the sweep really rendered the estate', rendered >= 5000, 'renders=' + rendered);
+ok('the sweep covers every authority, not one account per role', seenRoles.size >= 68,
+   'authorities=' + seenRoles.size);
 ok('no surface names a patient the account cannot open', leaks.length === 0, leaks.slice(0, 5).join(' | '));
 ok('no register surface withholds names from an account that can open them',
    overSuppressed.length === 0, overSuppressed.slice(0, 5).join(' | '));

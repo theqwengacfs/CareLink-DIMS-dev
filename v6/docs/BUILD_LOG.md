@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.42 |
+| Application | CareLink DIMS v6.11.43 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-02 |
+| Build date | 2027-01-03 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,67 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.43 — an account is not a role
+
+The render detector exists to stop this sequence reporting on a sample of the
+estate. It was still reporting on a sample — of the **people**.
+
+It logged in one account per `roleId` and skipped the rest, on the theory that a
+role is an authority:
+
+| | value |
+|---|---|
+| usernames in the demonstration register | 93 |
+| distinct `roleId`s | 36 |
+| distinct **authorities** (scope + openable records) | **65** |
+
+Seven area coordinators share `roleId: coordinator` and see different villages.
+The first one rendered; the other six, and their villages, were never drawn.
+
+### The key is now the authority
+
+```
+roleId | sorted(areaIds) | countyId | sorted(ids of openable patients)
+```
+
+| | before | after |
+|---|---|---|
+| accounts rendered | 36 | **71** |
+| renders | 2,880 | **5,751** |
+| leaks | 0 | **0** |
+
+The estate is still clean at almost twice the width — which is the only sentence
+worth writing in a release note about a detector.
+
+### Both floors asserted, and both injections fail
+
+`rendered >= 5000` and `seenRoles.size >= 68`. Putting the old per-role key back:
+
+```
+FAIL  the sweep really rendered the estate - renders=2916
+FAIL  the sweep covers every authority, not one account per role - authorities=36
+```
+
+### The action sweep, asked the same question
+
+Driven across every account with a partial authority — 56 of the 65 — all 614
+registered actions were inspected for names, codes and free text the account
+cannot open, through **both** output channels: the modal body *and* the `toast`
+text. Result: **zero**. Recorded as a measured result, not a fix, because a clean
+sweep is only evidence when the sweep is known to be able to fail.
+
+Two probe defects were found and fixed inside that sweep before it could be
+trusted, both of them repeats of mistakes already in this log:
+
+1. Breaking out of the probe loop on the first `toast` — "not found" is the most
+   common reply to a probe aimed at the wrong entity kind, so the patient-keyed
+   actions were never reached. Every probe is now tried and the results unioned.
+2. Not reassigning `AUTH.user` inside the loop, so all 80 "accounts" were one
+   identity tested 80 times. The verdict was identical for every account, which
+   is what a bug looks like when it is reported as a result.
+
+`v6138` 90 checks · `v6137` 73 · `v6133` 59 · `smoke` 26 · `lint` 21/21.
 
 ## v6.11.42 — the audit could not see what it was not asked to open
 
