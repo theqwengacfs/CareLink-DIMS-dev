@@ -23,7 +23,7 @@ order they should be approached. None is closed by v6.11.10.
 | 1 | **Shared synchronization and safety foundations** | Hardened, not finished. Attempts are now bound to the read context that started them, refusals roll back atomically, and receipts are typed and credential-bound. Still open: durable encrypted recovery, an encrypted vault, migration off legacy untyped receipts, and multi-client conflict proof. **Do not rely on it for durable or confidential clinical work.** | 2, 5, 13, 22 |
 | 2 | **Patient and clinical source integrity** | Paused. SOAP entry and the home-visit shortcut remain disabled. Needs an authorised private review of previously generated notes before anything is signed. | 17, 18 |
 | 3 | **Secure document evidence and sharing** | Blocked on item 10 (supplier). Legacy standalone file routes still lack per-document authorization and malware scanning. | — |
-| 4 | **Public health and disease surveillance** | Open. Needs validated Kenya-priority case definitions and statutory reporting; current suppression can be differenced. | 20 |
+| 4 | **Public health and disease surveillance** | Partly closed (v6.11.23–v6.11.24). The suppression can no longer be differenced: the scoped total, the condition summary total and every printed report cell that would have been the subtrahend are withheld together, and the programmes that hold counts below five print a band rather than a number. **Still open:** validated Kenya-priority case definitions and statutory reporting. Nothing in the system is a notification to a public-health authority. | 20 |
 | 5 | **Staff inventory borrowing** | Development-mode ledger only, with in-page retry. Durable recovery, backups and real-account validation open. | — |
 | 6 | **Adult and child nutrition** | Open. Needs qualified Kenyan clinical review of BMI and paediatric thresholds. | — |
 | 7 | **Food procurement, issuance and budget reconciliation** | Monday Procurement Protocol ships with working prices. Waits on items 3b and 3c (basket contents, bag split) before any figure is a commitment. | — |
@@ -87,5 +87,6 @@ The full list with the exact wording stays in
 - **No real patient record** is created or modified in this repository.
 - Do not clear browser storage, reset the installation, or delete held work as a shortcut.
 - Public statistics never show a marketing figure as a counted one, and never expose patient-level data (suppression floor 5 people).
+- A small count is withheld **with its subtrahends**. Withholding a row while printing the total it belongs to publishes the row back; withholding one side of a partition while printing the other does the same. Withheld figures are never rendered as zero, and never summed into a total as if they were zero.
 - A captured stroke is **not** a verified signature and is never presented as one.
 - A green test suite, a green deployment or the platform's "production" label is **not** acceptance.

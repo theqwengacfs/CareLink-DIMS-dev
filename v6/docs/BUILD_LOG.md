@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.22 |
+| Application | CareLink DIMS v6.11.53 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-14 |
+| Build date | 2027-01-13 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -12,7 +12,1506 @@
 | Test suites | 116 test files in `v6/test/`; `npm run test:all` → EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
-| Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+| Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.53 — eleven documents, not two
+
+The last open item of A4 was **cross-release differencing**, and it was open for
+the reason this audit keeps rediscovering: it had been asserted for **two report
+families out of eleven** — the condition register and the donor report — and those
+two were asserted because they were the two somebody had thought about.
+
+The attack needs no bug. Print the same document for the whole register, then for
+a single ministry area:
+
+```
+wide release   area counts withheld, programme total withheld   (correct)
+narrow release the same, for one area                          (correct)
+the pair       narrow − wide = the withheld cell               (disclosed)
+```
+
+`v6139` now **enumerates the report catalogue** instead of naming two types:
+
+| Check | What it asks |
+|---|---|
+| catalogue is enumerable | ≥ 9 report types found, so this is not a sample |
+| issued in both scopes | every type renders wide **and** narrow |
+| no silent narrow release | a type that banded in the wide release must not publish in the narrow one without a word |
+| pair arithmetic | no narrow release publishes counts beside a wide release with no suppression at all |
+
+### Fault injection — both directions
+
+```
+note suppressed      FAIL  the expenditure band carries its reason where it is printed
+                     FAIL  the quality band carries its reason where it is printed
+                     FAIL  the donor band carries its reason where it is printed
+band removed         FAIL  eleven document checks, each naming the figures that escaped
+                     (e.g. "1 in \"Visits recorded\" | 4 in \"Village-based Withheld\"")
+band + note present  ok    89 checks passed
+```
+
+### What this does not do
+
+It catches the pair **the software generates**. It cannot stop a reader holding two
+documents the software never compared. That limitation is stated in the test, in
+`docs/audit/A4-SMALL-COUNT-DISCLOSURE.md`, and — since v6.11.52 — in every
+document that withholds anything. That is disclosure of the risk, not a defence
+against it.
+
+## v6.11.52 — the document tells you what the band cannot do
+
+A band protects the people it describes. **It does not make two releases
+unlinkable.** An earlier or later document — one issued for a narrower period, a
+single ministry area, or a subset of the register — can still recover a withheld
+figure by subtraction.
+
+That was true, it was written in the audit paper, and it was written **nowhere a
+reader would ever see it**. Every document that withholds something now carries
+the statement: a cell reading “Fewer than 5” is *withheld, not zero*, and
+comparing two releases can still recover it. A document that withholds nothing
+carries no note, so the sentence cannot become furniture people learn to skip.
+
+### It took three attempts, and one was the old mistake
+
+```
+attempt 1   note in reportShell()      never fired: the shell is handed an
+                                       UNBANDED body
+attempt 2   trigger on /withheld/i     matched the note's own text, so every
+                                       document qualified - self-triggering
+attempt 3   withDifferencingNote()     added at the same layer as the banding,
+                                       where the band is known to have happened
+```
+
+Attempt 1 is the **third** time in this audit that a rule was placed one layer
+away from the data it was meant to read.
+
+### The suite that noticed
+
+`v6139` failed with:
+
+```
+FAIL  the banding call site is where this suite expects it
+      — views_ops.js has changed shape; update the injection rather than deleting it
+```
+
+That check exists to stop the injection from silently becoming a no-op. The
+anchor was updated rather than deleted, and the injection now **keeps the note
+and removes only the band**, so its failure still means what it says.
+
+```
+64 checks passed
+ok  removing the document banding makes the detector fail
+      (the injected run failed 5 checks, in a captured child process)
+```
+
+`v6125` 22 · `v6126` 22 · `views` render · `lint` 21/21 · `smoke` 25/26.
+
+## v6.11.51 — a trend line is a table with a shape
+
+The last openly unclosed item in the small-count audit.
+
+Grouped bars and their table were banded two releases ago; a **line series** was
+not. A line chart publishes its numbers in **four** places:
+
+| Where | Read by |
+|---|---|
+| the marker tooltip | a mouse |
+| the value label above the marker | everyone |
+| the accessible summary — also the caption when none is given | **a screen reader** |
+| the table beneath the chart | anyone who asks for it |
+
+Banding one and leaving the rest is the same defect this sequence keeps finding:
+gating one of two blocks that draw the same records.
+
+All four are banded for a count below five. The positive control checks that a
+publishable figure in the same series still prints, so the rule cannot degenerate
+into withholding everything, and a formatted money series is untouched.
+
+### Fault injection
+
+```
+band switched off   FAIL  a line chart bands a count below five in its tooltip
+                    FAIL  it bands the value label as well as the tooltip
+                    FAIL  it does not spell the small count out anywhere a reader can find it
+band restored       ok    49 checks passed
+```
+
+### What remains open, honestly
+
+- **Cross-release differencing** is asserted for the condition register and the
+  donor reports (`v6125`, `v6126`), not for every document.
+- **Suppression is not confidentiality.** Two overlapping documents can still
+  reveal a small count to a reader who does the arithmetic. No amount of banding
+  inside one document prevents that, and [the A4 audit](../audit/A4-SMALL-COUNT-DISCLOSURE.md)
+  says so in as many words.
+
+## v6.11.50 — a red gate that had been red for a year
+
+The full suite came back with **one** failure, and it was not from this work:
+`v6126-donor-page-level-differencing` had been failing since before the A4 audit
+began. Chasing it produced three findings, none of them the expected one.
+
+### 1. The red was not the register total — it was a shilling figure
+
+The assertion looked for a bare `\b42\b`. The failure it was firing on was:
+
+```
+Paid and reconciled KES 42,186
+```
+
+A word boundary matches the leading digits of a money amount. The test had been
+failing on a **cost**, which is the same class of defect as banding a cost — in
+the opposite direction. It now strips currency and thousands separators before
+reading a number as a count of people.
+
+### 2. The assertion named one row
+
+`Care plans on file 42` was the row that happened to equal the register total.
+A standalone measure equal to the total hands that total back beside the
+**withheld** programme total — exactly the differencing the document exists to
+prevent. Now:
+
+- every standalone measure passes the register total to `donorStandalone()`;
+- a figure equal to it is withheld **with its reason**;
+- the assertion asks the question of **every row**, not the row somebody noticed.
+
+### 3. A constant that outlived its fixture
+
+The check was written when the register held 42 patients, and the number stayed
+in the assertion after the fixture changed — so it meant something different the
+moment any unrelated 42 appeared anywhere in the document.
+
+### Fault injection
+
+```
+guard removed   FAIL  the register total (42) appears as a count in the printable donor report
+                FAIL  measure(s) printing the total: All visits in the register Care plans on file 42
+guard present   ok    22 checks passed
+```
+
+`v6121` 39 · `v6122` 17 · `v6139` 44 · `v6133` 59 · `views` render · `lint` 21/21.
+
+## v6.11.49 — the assistant is a surface
+
+An account can ask the assistant a question and read the answer, so the assistant
+is a surface like any other — and no sweep in this sequence had asked it anything.
+
+It is asked now: **4 accounts × 7 prompts = 21 answers**, and every answer is
+compared against the set the asker can open.
+
+### The probe that could not run
+
+The first version called **`AIX.answer`** — a function that does not exist. Every
+call threw, nothing was compared, and the result read *clean*.
+
+That is the fourth time in this sequence a detector has been unable to run, or
+unable to fire, and reported exactly what a detector reports when it finds
+nothing. So this one asserts **the number of answers it actually received**
+before it says anything about their contents, and fails if that number collapses.
+
+Fault injection: planting a patient name in every answer fails the check for the
+account that cannot open that patient.
+
+### Also swept, also clean
+
+Two surface classes nobody had touched:
+
+| Class | Driven | Result |
+|---|---|---|
+| export & print actions (45) | `download`, print-window and modal channels captured, 4 accounts | no name or code |
+| notification / mail / message views | 5 accounts that can open no clinical record | no name or code |
+
+### Totals
+
+`v6140` **11** · `v6139` 44 · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21 · `suite-registration` 12/12.
+
+## v6.11.48 — documents were never asked
+
+Every identity sweep in this sequence rendered **views**. Printed documents are
+built by a different function, so nobody had ever asked them which patients they
+name. Two answered badly.
+
+| # | Document | Printed | To whom |
+|---|---|---|---|
+| 41 | `home_visits` — *Visit log (up to 70 records)* | code · **name** · village · weight · free-text notes · who visited | every account holding `visit.view`, including accounts that can open no clinical record — **36 rows, 36 patients** |
+| 41b | `quality` — *Findings* | a CareLink **code on every finding** | the same accounts: one code per patient in the register, a code at a time |
+
+The second is the enumeration list these releases have been closing everywhere
+else, arriving one release later through a function nobody had questioned.
+
+### The fix, and both directions
+
+Both are gated at the source on the same predicate the screens use.
+A withheld row says *Not named to this account*; it does not go blank.
+
+| | `finance.kisumu` | `president` | `kisumu.admin` |
+|---|---|---|---|
+| `home_visits` names shown | 0 (10 withheld) | 0 (12 withheld) | **10 (0 withheld)** |
+
+### The detector is now permanent
+
+`v6139` asks **every one of the 11 printable documents** for **all 93 accounts**
+which patient names and which CareLink codes it prints, and compares them with
+the set the account can actually open.
+
+Fault injection, both for the right accounts:
+
+```
+un-gating the visit log    FAIL  president/home_visits codes=11 names=11 | coord.nyalenda/home_visits ...
+un-gating the quality codes FAIL president/quality codes=13 names=0 | ...
+```
+
+### Totals
+
+`v6139` **44** · `v6140` 9 · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21 · `suite-registration` 12/12.
+
+A4 running total: **41 disclosures closed, 1 claim withdrawn.**
+
+## v6.11.47 — money is not a person, in every row
+
+The small-count rule was too eager in exactly the way these releases have been
+closing leaks from the other direction.
+
+The expenditure document prints one line per category:
+
+```
+Outpatient expenses | KES 420,000 | KES 0 | KES 18,687 | KES 4,998 | KES 401,313 | 4% | 3 transactions
+```
+
+The exclusion list looked for `transactions`, `receipts`, `payments`, `fares` —
+so the row was excluded, until the wider person vocabulary consulted for the
+same row found the word **outpatients** in the category name and banded the
+transaction count sitting beside a shilling figure.
+
+> A row carrying money is a money row, whatever else is in it.
+
+The rule now leaves every cell alone in any row containing a currency figure or a
+percentage. **Both the rule and the test scanner were corrected together**,
+because a detector that disagrees with the rule it is testing reports on itself.
+
+A banded expense line tells a finance officer their own accounts are unavailable,
+and the number it hides is not a person. That is the same severity as a leak.
+
+### Totals
+
+`v6139` 43 · `v6140` 9 · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21 · `suite-registration` 12/12.
+
+## v6.11.46 — two suites, and what they are for
+
+The two detectors written in the last two releases are now part of the standard
+run rather than afternoon experiments.
+
+### `v6139` — small counts, 44 checks
+
+Asks the A4 question of **every printable document** with exactly three patients
+in scope, and asserts the **exception** as well as the rule:
+
+> A register that names all three of them bands **none** of them. A named row is
+> already identified by its name; banding the number beside the names protects
+> nobody and just looks broken.
+
+That exception is asserted so a later reader does not "fix" it.
+
+### `v6140` — every authority drives every action
+
+| | |
+|---|---|
+| accounts driven | **61** (every authority that can open only part of the register) |
+| actions | 614 |
+| probe ids per action | 3 |
+| channels read | modal **title**, **subtitle**, **body**, `toast` |
+| runtime | ~15 minutes, the slowest suite in the repository |
+
+This is the only suite here that would have found Leaks 39 and 40.
+
+**Coverage is asserted before the verdict**: 61 of 61 accounts must return a
+result, and the sweep must have opened modals. A run that tested nothing cannot
+report a clean estate.
+
+### Registered, because an unrun suite counts for nothing
+
+Both are in `test:all` and `suite-registration` passes 12/12. As that suite says:
+*a suite nothing runs is worse than no suite — it counts for nothing, it rots
+against code nobody is checking, and when it is finally run it reports failures
+that have been true for releases.*
+
+### A control that was wrong, recorded rather than replaced
+
+The authority suite's first full run passed its sweep — **61 accounts, zero
+offenders** — and failed its own control. The control asserted that its fixture
+group could open records; the group it picked was an authority that can open
+none. The control now asks its own question of the whole register, and the
+failure is written into the release note because a control that was silently
+corrected teaches nobody anything.
+
+### Totals
+
+`v6139` **44** · `v6140` **9** · `v6138` 90 · `v6137` 73 · `v6133` 59 ·
+`bundle-boot` 64 · `views` all render · `lint` 21/21 · `suite-registration` 12/12.
+
+## v6.11.45 — the audit read one channel
+
+Every modal audit in this sequence inspected `modal.body` and nothing else.
+
+| Surface | Where the name was | Where the audit was looking |
+|---|---|---|
+| `PAT_DISCHARGE.openModal` (`open-discharge-summary`, `pdca-sheet-mode`) | **title**: name · code · county · village · days in programme | body — already scoped, already saying *"Clinical report unavailable in this account scope"* |
+| `edit-consent` | body: name · code · **entire consent history** — who withdrew what, when, why | the action was ungated, but the audit never reached it because it only read bodies of actions that opened for its probes |
+
+A refusal is not a suppression if its heading identifies the person being refused.
+
+### The fix is in the detector, not only the surfaces
+
+The audit now reads **title · subtitle · body** as one string. Within the same
+run it found the second leak. Both surfaces are gated twice:
+
+| # | Surface | Gates |
+|---|---|---|
+| 39 | `PAT_DISCHARGE.openModal` | identity predicate + `AUDIT.deny`; exports were already scoped through `CARE_REVIEW.data()` |
+| 40 | `edit-consent` | `media.consent.manage` **and** identity predicate |
+
+Fault injections, for the right accounts:
+
+```
+removing the discharge gate   FAIL  ... open-discharge-summary:1 pdca-sheet-mode:1
+removing both consent gates   FAIL  ... edit-consent:1
+removing only the consent identity gate   PASSED - the capability gate still holds
+```
+
+That last line is recorded rather than hidden: the refusal is a conjunction, and
+an injection that removes one half of it proves only that the other half works.
+
+### The sweep that found them
+
+Every account with a partial authority — **61 of them** — driven through all 614
+actions with three probes each, reading modal title, subtitle, body and toast
+text, each account in its own process so one heap limit costs one account instead
+of the run.
+
+**Result: 2 offending actions, both now closed. Zero.**
+
+That is the first sweep in this sequence to finish with nothing left for the next
+release to find.
+
+### Totals
+
+`v6138` **90 checks** · `v6139` 42 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21.
+
+A4 running total: **40 disclosures closed, 1 claim withdrawn.**
+
+## v6.11.44 — a rule applied by argument is a rule applied where somebody remembered
+
+Audit item **A4: small-count and differencing disclosure**, in its own words.
+
+The rule existed in this codebase before this release. It lived in one report,
+per row, applied by hand — and beside it, on the same pages, the same counts were
+printed in full:
+
+| Document | Printed | Already banded nearby |
+|---|---|---|
+| `patient_figures` | *Opening active caseload (start of period) = 3*, *Partial calculation = 3*, *System active count = 3* | its own ministry-area cells: *Fewer than 5* |
+| `weekly_indicators` | *Village-based 4*, *Slum-based 3* | the same areas one line above |
+| `home_visits` | *Caregiver, Nyalenda 4 · Ahero 3 · Ombeyi 2 · Manyatta 1* | — |
+| `hospital_ops` | *Service completed 1 · Returned 1 · Open 2* | — |
+
+With three patients in scope, a bare count of one to four people appeared in
+**six of the eleven printable documents**.
+
+### Where the rule lives now
+
+Two shared places, so it is applied where nobody remembered:
+
+1. **`table()` in `ui.js`** — the builder every screen and document table uses:
+   person-count cells band, and a total column is withheld when two or more
+   count columns sit beside it (differencing).
+2. **`bandSmallCountsInDoc()` in `views_ops.js`** — one pass over the finished
+   report document, because the documents are hand-written `<table>`s.
+
+A withheld figure is **a band that says what it is** — *Fewer than 5*, with the
+reason on the cell or in the band — never a blank. A reader shown a blank
+supplies their own explanation, and it is usually zero.
+
+**Money is exempt by construction**, and that is asserted rather than assumed:
+a 3 KES probe line still prints in `expenditure`. Banding a cost would be the
+over-suppression defect these suites are equally required to catch.
+
+### Three probe defects, recorded
+
+All the same mistake in different clothes:
+
+1. Scanning the document for the digit `3` found chart geometry, axis ticks and
+   a five-digit hash. A count is a **cell whose row and column heads describe
+   people**.
+2. Reading the row's context from its **first cell**. Caseload and movement
+   tables put an empty cell first and the label in the second, so `" | | 60 days
+   | | 2 |"` read as a duration.
+3. A detector whose vocabulary arrived in the sandbox **escaped twice**, so
+   `\b` became a literal backslash-b. It matched nothing, could not fire, and
+   certified the fix it was written to test. The scan now runs in the parent
+   process on plain strings and **prints its own positive control** before it is
+   trusted.
+
+### Leak 38 — the list was scoped, the action behind it was not
+
+`PLAN6.add` checked whether the account may schedule visits and never asked which
+patient. Any id in the register was accepted and confirmed with the patient's
+code, so an account could enumerate the register one code at a time and could put
+a patient from another ministry area on its own plan. The suggestion list was
+correctly scoped; the action behind it was not.
+
+```
+coord.nyalenda  plan-add p003 (Ahero)  ->  "LOM-AHE-1003 is on your plan"
+                after v6.11.44         ->  "That patient is outside the area you are responsible for."
+```
+
+### Fault injection
+
+Switching the document rule off fails **6 checks in a captured child process**,
+reported as a count so that a passing run never prints the word FAIL anywhere.
+
+### Totals
+
+`v6139` **42 checks** (new) · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot`
+64 · `views` all render · `lint` 21/21.
+
+A4 running total: **38 disclosures closed, 1 claim withdrawn** after its own
+fault injection passed.
+
+## v6.11.43 — an account is not a role
+
+The render detector exists to stop this sequence reporting on a sample of the
+estate. It was still reporting on a sample — of the **people**.
+
+It logged in one account per `roleId` and skipped the rest, on the theory that a
+role is an authority:
+
+| | value |
+|---|---|
+| usernames in the demonstration register | 93 |
+| distinct `roleId`s | 36 |
+| distinct **authorities** (scope + openable records) | **65** |
+
+Seven area coordinators share `roleId: coordinator` and see different villages.
+The first one rendered; the other six, and their villages, were never drawn.
+
+### The key is now the authority
+
+```
+roleId | sorted(areaIds) | countyId | sorted(ids of openable patients)
+```
+
+| | before | after |
+|---|---|---|
+| accounts rendered | 36 | **71** |
+| renders | 2,880 | **5,751** |
+| leaks | 0 | **0** |
+
+The estate is still clean at almost twice the width — which is the only sentence
+worth writing in a release note about a detector.
+
+### Both floors asserted, and both injections fail
+
+`rendered >= 5000` and `seenRoles.size >= 68`. Putting the old per-role key back:
+
+```
+FAIL  the sweep really rendered the estate - renders=2916
+FAIL  the sweep covers every authority, not one account per role - authorities=36
+```
+
+### The action sweep, asked the same question
+
+Driven across every account with a partial authority — 56 of the 65 — all 614
+registered actions were inspected for names, codes and free text the account
+cannot open, through **both** output channels: the modal body *and* the `toast`
+text. Result: **zero**. Recorded as a measured result, not a fix, because a clean
+sweep is only evidence when the sweep is known to be able to fail.
+
+Two probe defects were found and fixed inside that sweep before it could be
+trusted, both of them repeats of mistakes already in this log:
+
+1. Breaking out of the probe loop on the first `toast` — "not found" is the most
+   common reply to a probe aimed at the wrong entity kind, so the patient-keyed
+   actions were never reached. Every probe is now tried and the results unioned.
+2. Not reassigning `AUTH.user` inside the loop, so all 80 "accounts" were one
+   identity tested 80 times. The verdict was identical for every account, which
+   is what a bug looks like when it is reported as a result.
+
+`v6138` 90 checks · `v6137` 73 · `v6133` 59 · `smoke` 26 · `lint` 21/21.
+
+## v6.11.42 — the audit could not see what it was not asked to open
+
+Most of this release is about the audit rather than about what it found.
+
+### The probe was a placeholder
+
+The sweep that drives every registered action passed the same id to all of them.
+Any action **keyed on a patient or a request id** therefore never opened its
+modal — and that is the largest category of action in the registry. Each one
+counted as clean. An audit that tests nothing reports nothing, and reports it
+with the same confidence as an audit that tests everything.
+
+Widening the probe to try a concern id, a patient id **and** a request id:
+
+| | narrow probe (`cnp001` only) | widened |
+|---|---|---|
+| modals opened for the administrator | 80 | **89** |
+| modals naming a patient it may open | 11 | **17** |
+| offenders for `finance.kisumu` / `president` | 0 | **2** |
+
+The two numbers are now asserted (`modals >= 85`, `namedOpenable >= 15`), so a
+future narrowing of the probe fails the suite instead of silently passing it.
+The positive control stays what it was: an entitled account is still **shown**
+names, which is the only thing that proves the audit can see one.
+
+### Leaks 36 and 37 — the button was gated, the action was not
+
+Both surfaces printed the patient's name above clinical fields, and both sat
+behind a button their own module already refused:
+
+| # | Surface | Printed | Gate before |
+|---|---|---|---|
+| 36 | `HOSP_FOLLOWUP.openModal` (`open-hosp-followup`) | name, CareLink code, facility | none — `canOpen`/`canAck` role lists four methods away, never consulted |
+| 37 | `CLINIC_APPT_UI.openModal` (`open-tca`) | name, request number | none — `canRecord` guarded the button only |
+
+Each is now gated **twice** — on the capability that may record, and on the
+identity predicate that may name — with `AUDIT.deny` and a refusal that says so
+rather than an empty modal. "Access denied" with no reason is a dead end for a
+clinician holding a legitimate request, so both refusals name the condition.
+
+### Fault injection
+
+Removing **either** gate alone leaves the other one holding: the refusal is a
+conjunction and is stated as one. Removing **both** is the only injection that
+makes the audit fail, and it fails for the right reason and the right accounts:
+
+```
+FAIL  no modal offers finance.kisumu a patient it cannot open - open-hosp-followup:1 open-tca:1
+FAIL  no modal offers president     a patient it cannot open - open-hosp-followup:1 open-tca:1
+```
+
+Restored: 89 checks pass. The same injections were first tried one gate at a
+time and **passed** — which is why the conjunction is documented here rather
+than left to look like a test that cannot fail.
+
+### Totals
+
+`v6138` 89 checks · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 · `views` all
+render · `lint` 21/21. A4 suppression audit: 37 real disclosures closed, 1 claim
+withdrawn after its own fault injection passed.
+
+## v6.11.41 — a picker is a list of names
+
+v6.11.40 found one modal by **noticing** it. This release stopped noticing and
+**drove every registered action** — 614 of them — asking what each modal body
+would print.
+
+### Leaks 33–34 — five pickers, one helper
+
+| Surface | What it offered `finance.kisumu` |
+|---|---|
+| `record-visit` / `new-form` / `new-careplan` → `patientOptions()` | 36 patients, `code · name` on every option |
+| `new-request` | 36 patients by name, code and ministry area |
+| `uc-add-open` | 36 patients |
+| `new-publication` | 9 consenting patients |
+
+`patientOptions()` fed **four** surfaces from one place — so fixing it fixed four
+and removed the fifth version somebody would have written later. It now lists
+only records the reader could open, and **states** how many were withheld:
+
+> *"… 36 further records not named to this account"*
+
+### The publication picker was defensible, and wrong anyway
+
+It lists only patients whose **storytelling consent** is recorded. Consent is a
+real basis for naming a person — but *consent to tell a story* is not permission
+for a finance officer to read a clinical register. Every consenting patient on
+that list was one the account could not open. Both conditions are now required.
+
+### The positive control that had to be re-thought
+
+An entitled account will **never** be an offender by definition, so
+*"admin has offenders"* is a false control. The control asserts the audit can
+**see** a name: that an entitled account is still *shown* patients it may open.
+
+### Result
+
+| Account | modal actions naming a patient it cannot open |
+|---|---|
+| `finance.kisumu` | **0** (was 5) |
+| `president` | **0** (was 5) |
+| `kisumu.admin` | 11 modals still name patients it may open |
+
+`v6138` is now **80 checks**; reverting the shared helper fails it naming
+`record-visit`, `new-form` and `new-careplan` for both accounts.
+
+## v6.11.40 — a modal is a surface
+
+Every sweep in this sequence renders **views**. A modal is not a view: it is
+built by a click, so the router never encounters it and no render count will
+ever include it.
+
+### Leak 31 — the discharge-review modal
+
+`ACTIONS['discharge-review']` listed every patient whose status recommends
+discharge, with:
+
+- the **name**
+- the **CareLink code**
+- days in the programme
+- the **clinician's reason for the recommendation**
+
+…to any account that may merely **list** those patients — and then offered a
+button labelled **Review** for a record those accounts cannot open.
+
+### Why no sweep had found it
+
+The demonstration register contains **no patient in `discharge_recommended`
+status**, so the modal had never rendered — not in 2,880 renders, not in any
+earlier run. A surface that never renders cannot fail a sweep. The fixture had
+to be built by hand.
+
+### The gate
+
+| Column | Entitled reader | Enumerating reader |
+|---|---|---|
+| name | shown | *"Not named to this account"* |
+| reason | shown | *"Withheld with identity"* |
+| Review button | offered | *"No access"* |
+
+The suite drives the **click** and hooks `openModal`, so the assertion is on the
+body the reader would see, not on the source. `v6138` is now **72 checks**;
+reverting the column fails it for both accounts.
+
+## v6.11.39 — gated once, or gated nowhere
+
+v6.11.38 concluded that a free-text field must be **gated, not scanned**.
+Applying that conclusion to the remaining free-text fields found two more.
+
+### Leak 29 — the request reason
+
+    {label:'Request', render:r => esc(r.reason.slice(0,58))}
+
+A reason reads *"DEMO Patient 001 transport to JOOTRH, mother accompanying"* —
+it identifies the patient and their care without containing a recorded name. The
+request number does not identify anyone, so it stays; the reason does not.
+
+### Leak 30 — one of two blocks, which is worse than none
+
+A probe that planted a marker into **every** free-text field and asked which
+views still printed it found the `attention` screen.
+
+Two releases earlier, v6.11.36 gated the **clinical priority** block on that
+screen. The **administrative follow-up** block, a few lines below it, prints the
+same `concern.detail` field with the ministry area beside it — and was not gated.
+
+> Gating one of two blocks that draw the same records is not a partial fix. It is
+> worse than no fix, because it makes the screen look audited.
+
+Both sites (`views_patients.js:400` and `:1139`) now ask the same question.
+
+### The probe plants a marker, not a name
+
+    DB.db.concerns.forEach(c => c.detail = "DEMO-ZZ " + c.detail)
+
+A name is the one thing free text may not contain, so looking for a name is the
+wrong instrument. The suite seeds the field with a marker and asserts which
+accounts can read it.
+
+`v6138` is now **55 checks**; reverting the gate fails it four times across two
+accounts.
+
+## v6.11.38 — free text cannot be scanned for what it contains
+
+Every detector written so far matched **recorded identifiers**: this name, that
+code, this telephone number.
+
+### Leak 28 — a sentence is not a field
+
+A caregiver note is free text a person wrote about another person:
+
+> *"DEMO Patient 001 missed the ART refill again, spoke to her mother."*
+
+It identifies the patient and describes her care, **without containing her
+recorded name as a field**. A name-matching sweep is structurally incapable of
+finding it — and the demo register writes generic notes, so the column looked
+clean in every run, including the 2,880-render sweep.
+
+A fixture note that names its own patient is what exposed it:
+
+| Account | before | after |
+|---|---|---|
+| `finance.kisumu` | note body printed | *"Note on file / Withheld with identity"* |
+| `president` | note body printed | *"Note on file / Withheld with identity"* |
+| `kisumu.admin` | note body printed | note body printed |
+
+### Not a blank cell
+
+A blank cell in a notes column reads as **"no note"**, which is a different and
+false statement. The cell says a note exists, dates it, and says why it is not
+shown.
+
+### The generalisable lesson
+
+> A detector over recorded identifiers **cannot vouch for free text**. The
+> assurance for a free-text field has to be a *gate*, not a scan.
+
+Visit notes and concern details were checked the same way with fixture text that
+named its patient — both were already gated. The note body was the gap.
+
+`v6138` is now **46 checks**; reverting the gate fails it four times across the
+two accounts.
+
+## v6.11.37 — search answers the question an outsider is asking
+
+Search exists to **confirm that a named person exists**. Type two characters and
+the panel answers yes or no.
+
+### Leak 27 — the gate asked scope, not authority
+
+`repo.search()` filtered on:
+
+    .filter(p => RBAC.patientVisible(user, p))
+
+`patientVisible` asks *is this record inside the reader's scope*. It does not ask
+*is this reader permitted to identify this person*. `finance.kisumu` and
+`president` both hold `patient.list`, so:
+
+| Search | Returned | Openable |
+|---|---|---|
+| `"DEMO"` as `finance.kisumu` | **5 names + 5 CareLink codes** | 0 |
+| `"DEMO"` as `president` | **5 names + 5 CareLink codes** | 0 |
+
+### Why `v6137` never caught it
+
+`v6137-search-confirms-nothing-out-of-scope.js` was written for this exact
+surface and passed **68 checks** against the defect. Every check asked whether a
+search reached *outside the reader's list*. None asked whether the reader may be
+shown a name at all. **The test was aimed at the wrong noun.**
+
+It now asks the second question (`73` checks):
+
+| Account | may list | may open | search "DEMO" confirms |
+|---|---|---|---|
+| `finance.kisumu` | 36 | 0 | **nothing** |
+| `president` | 50 | 0 | **nothing** |
+| `kisumu.admin` | 36 | 36 | its own records |
+
+### Two gates, not one
+
+The **repository** now filters to records the reader can open, and the **panel
+that renders the result** asks again rather than trusting the payload — because
+the reader sees the panel, not the query.
+
+Injection (repo gate reverted to visibility-only): `finance.kisumu hits=5`,
+`president hits=5`. Note that `v6138`'s render sweep does **not** catch this —
+search returns a panel object, not view HTML — which is why the identity
+assertion belongs in `v6137`.
+
+## v6.11.36 — the sweep reported on its sample
+
+Twenty-five views rendered as every role came back **zero leaks**, twice — and
+the list of views had been **chosen by hand**. The router dispatches **80**.
+
+| Sweep | Renders | Leaks found |
+|---|---|---|
+| 18 views (v6.11.32) | 684 | 5 |
+| 25 views (v6.11.33–35) | 684 | 1 (Leak 22, only after adding `pmi` by hand) |
+| **80 views — the full router** | **2,880** | **7, in four more places** |
+
+### Leaks 23–26
+
+| Surface | What it printed | Found in |
+|---|---|---|
+| `attention` | patient names on **four** separate blocks — clinical priority, administrative follow-up, overdue visits, reconciliation | `views_patients.js:1113` |
+| `appointments` | patient name on every row | `views_ops.js:1101` |
+| `calendar` | `Home visit due - LOM-NYA-1002` | `views_extra.js:49` |
+| `liaison` / `pdca` | patient name and cycle, on two tables | `care_review_ui.js:411` |
+
+The calendar one is the most telling: the function *already contained*
+
+    const mine = p => repo.patient(user, p.id);
+
+and never called it. The predicate was written and forgotten, four lines above
+the loop that needed it.
+
+None of these were new. They had survived every screen-by-screen audit because
+**nobody had looked at those screens**.
+
+### Guards
+
+- The suite now renders the **full router** and asserts `rendered >= 2000`, so
+  the sample cannot quietly shrink back to a clean-looking subset.
+- Four fault injections, each naming the surface and the patient:
+  `president/calendar 20 by code`, `president/attention 14`,
+  `president/appointments 10`, `liaison.kisumu/pdca 2`.
+- Mirror direction re-checked at full width: **168 surfaces still name patients
+  for accounts entitled to them**; `finance.kisumu` and `president` name on
+  zero.
+
+`v6138` remains **41 checks** but now covers 2,880 renders instead of 684.
+
+## v6.11.35 — the advisory named the patient it warns about
+
+A retained discharge advisory is the most sensitive name on any screen. It does
+not merely say a person exists — it says **a concern is recorded about them**.
+
+### Leak 22 — the card that asked the wrong question
+
+`DISCHARGE_HARDCOPY.watchlistSummaryCard(user)` gated on
+`RBAC.has(user,'patient.list')` and then named every patient on it. Both
+`finance.kisumu` and `president` hold that grant and can open **no** record, so
+they were shown name and code of a patient carrying an advisory — while the
+button to open that record was correctly withheld beside it.
+
+The banner was worse: `watchlistBannerFor(res.matches)` was assembled from a
+search result that had already been scoped, then printed the name **without
+asking the identity question at all**, because the caller never passed the
+reader. The signature is now `watchlistBannerFor(matches, user)` and the caller
+in `pmi.js` passes `AUTH.user`.
+
+### What is withheld, and what is not
+
+| | Shown | Withheld |
+|---|---|---|
+| the flag | ✅ *"Prior advisory recorded"* | |
+| the safety sentence | ✅ *"unverified … seek authorized review"* | |
+| the identity | | ❌ name and code → *"A patient you cannot open"* |
+
+A reader who cannot identify a patient may still need to know an advisory exists
+before acting on that record. **Suppressing the flag would be a safety defect;
+the name is what is withheld, and the card says so.**
+
+### Why the 684-render sweep missed it
+
+`pmi` — the returning-patient surface — was **not in the sweep's view list**.
+The sweep reported zero while this card printed a name. The list now includes
+`pmi`, `repeat` and `recognition`.
+
+The fixture also taught a lesson: rendering `pmi` *seeds an advisory of its own*,
+so the first version of the check asserted "exactly 2 flagged" and broke the
+moment the sweep grew a view. The fixture now establishes its own state first.
+**An order-dependent test is a test that will fail for the wrong reason later.**
+
+`v6138` is now **41 checks**. Reverting the card's gate fails it with
+`named=2` for both accounts.
+
+## v6.11.34 — counting and naming are two different entitlements
+
+The render sweep cannot see the assistant. An answer is generated prose, not a
+view, so 684 clean renders can sit beside an assistant that answers:
+
+> **visit plan** → `DEMO Patient 001 (Nyahera, 45d) -> DEMO Patient 002 …`
+
+to an account that can open none of those records.
+
+### Leak 21 — `patient.list` read as "may identify"
+
+`AI.context()` set `canPatients = RBAC.has(user,'patient.list')`. That grant is
+permission to **enumerate** — `finance.kisumu` and `president` hold it
+legitimately for reconciliation, and can open zero records. Three places printed
+a name through it:
+
+| Site | Now gated on |
+|---|---|
+| `visit plan` → five priority stops | `canIdentify` |
+| `highest risk` / concerns → clinical priority list | `canIdentify` |
+| named-patient lookup | `canIdentify` |
+
+`canIdentify` = `patient.list` **and** `patient.view.basic` — the question
+`repo.patient()` asks.
+
+### The over-suppression this fix first caused
+
+The first attempt gated **both** names and counts on `canIdentify`. The finance
+officer then lost 36 records from its own reconciliation figures and was told:
+
+> *"Patient records are not within your authority, so I cannot summarise
+> caseload, concerns or hospital activity for you."*
+
+That is false, and it is the v6.11.30 defect repeated in a new place: **a count
+is not an identity**, and a count withheld with the same excuse teaches the
+reader the tool lies just as surely as a withheld name.
+
+So the two entitlements are now separate:
+
+| Account | `patients.total` | names in `visit plan` |
+|---|---|---|
+| `finance.kisumu` | **36** (25 active) | 0 — *"households not named to this account"* |
+| `president` | **50** (34 active) | 0 |
+| `kisumu.admin` | 36 (25 active) | **5** |
+
+`v6138` is now **33 checks**, and both fault injections fail it:
+
+| Injection | Result |
+|---|---|
+| names gated back on `patient.list` | `leaked=20` |
+| counts gated on `canIdentify` | counts `{total:0,…}` and *"not within your authority"* |
+
+## v6.11.33 — a code in a sentence is still an identifier
+
+v6.11.32's sweep matched **patient names**, and reported zero leaks. It was
+clean on a screen that was printing **25 CareLink codes** to an account that
+could open none of those records.
+
+### Leak 20 — identity in prose
+
+The data-quality screen formats each finding as a sentence:
+
+    LOM-NYA-1001 — Treatment adherence is not recorded
+
+The identifier is interpolated into the string, so a detector matching names
+cannot see it. Identity is not only the name: the code, the telephone number,
+the CCC number and the national identifier each name a person to anyone holding
+a list.
+
+The sweep now asks the same question of **every identifier kind** the register
+holds — `name=50 code=50 phone=50` — and the three come back clean across 684
+renders.
+
+### Two producers, one answer
+
+| Producer | Was | Now |
+|---|---|---|
+| `insight6.scan()` | `${p.code}` in five rule texts | `label(p)` → `donorPatientLabel()` |
+| `dq6_rules.scan()` | `${p.code}` in `emit()` | `donorPatientLabel()` |
+
+`donorPatientLabel(user, patient)` returns the CareLink code where the reader
+could open the record, and *"A record you cannot open"* where they could not. A
+duplicate-identifier finding now reports the collision without printing the
+shared CCC or national ID to a reader who cannot open either record.
+
+### The count must not change
+
+Withholding an identifier may change what is **printed**; it must never change
+what is **found**.
+
+| Account | Codes read | Findings (`DQ6` / `DQ_RULES`) |
+|---|---|---|
+| `kisumu.admin` | 40 | 57 / 39 |
+| `finance.kisumu` | 0 (40 "cannot open" labels) | **57 / 39** |
+
+The suite asserts that identity directly: *"withholding the identifier changes
+nothing that is counted."*
+
+`v6138` is now **28 checks**. Reverting the formatter fails it naming 25 codes
+and the two surfaces; reverting the artefact fails it naming 36 and 50.
+
+## v6.11.32 — the detector stopped naming screens
+
+Every disclosure fixed before this release was found screen by screen, and each
+fix was correct on its own screen. That is why the question changed. Instead of
+asking *where else is a patient name printed*, the estate was rendered wholesale
+and asked *which patients can this account actually open*: **18 views × every
+role = 684 renders**, each compared against `repo.patient()`, the function that
+decides whether a record may be opened at all.
+
+### Leak 19 — one grant, five surfaces
+
+`finance` is granted `patient.list` **without** `patient.view.basic`
+(`v6/src/data.js:301`). That is coherent: a finance officer may enumerate the
+register to reconcile money against people, and may not open a case. Five
+surfaces read "this account is in the county" as "this account may identify":
+
+| Surface | What the finance officer was shown |
+|---|---|
+| Patient register | name, CareLink code, **telephone**, village, household GPS, weight/height, caregiver, **72 "Open" buttons** to records that refuse them |
+| Visits log | patient name, area, visit weight, visit notes, dead Open buttons |
+| Requests | patient name on three separate tables |
+| Clinic TCA panel | patient name with the Open button withheld beside it |
+| Clinic reminders strip | patient name (the filter was `areaIds`, not authority) |
+
+`president` shared the defect on two of the five (46 and 23 names). Neither
+account could open a single record: `openable = 0` for both.
+
+### The fix is one predicate, not five
+
+`donorMayNamePatient()` (`v6/src/donor_gate.js`) already mirrored the four
+checks inside `repo.patient()` in the same order. It is now applied to every
+column that reads a patient out of the register — 11 call sites across
+`views_patients.js`, `views_ops.js` and `clinic_appts_ui.js`.
+
+Withheld cells read **"Not named to this account"**, never blank, and the
+register states the position at page level: *"36 of 36 rows are listed without
+identity — this account holds `patient.list` for reconciliation and counting,
+but not `patient.view.basic` … A count of rows is not a count of people you may
+identify."*
+
+Contact detail and measurements are withheld **with** identity rather than
+separately. A phone number, a village and a weight are identifying on their own
+in a county of this size; withholding only the name while publishing the
+telephone number would be a fix in name only.
+
+### The detector, now a suite
+
+`v6/test/v6138-identity-matches-what-the-account-can-open.js` — 18 checks.
+It asserts the equivalence **in both directions**: every surface names exactly
+the patients the account can open, no more **and no less**. Over-suppression is
+recorded as a defect of the same severity, because a name withheld from someone
+entitled to it teaches them the screen lies.
+
+The requests page is asserted **exactly** (names printed == openable patients
+referenced by the rows shown) rather than sampled, because it is paginated by
+status rather than by page.
+
+Six fault injections each fail the suite and name the surface and the patients:
+
+| Injection | Result |
+|---|---|
+| Register identity column reverted | names `president/patients` 46, `finance.kisumu/patients` 32 |
+| Shared predicate loosened to area membership | all five Leak 19 surfaces reappear |
+| Requests identity column over-suppressed | `kisumu.admin expected 17 named 15` |
+| Register blanked for an entitled account | 5 accounts flagged by the positive control |
+| Why-banner removed | `finance.kisumu explains why at page level` fails |
+| Clinic TCA panel tightened to `false` | correctly does **not** fail — tightening is not a leak; the over-suppression check was then extended to `requests` to cover that direction |
+
+### Probe mistakes recorded in the suite, not repeated
+
+1. `contentFor(view)` with no user throws on `roleId`. The signature is
+   `contentFor(view, params, user)`.
+2. `try/catch{continue}` hid the fact that every `home` render was throwing.
+3. `DB.db.users` keys people by `username`, not `id` — sweeping `id` produced
+   **zero roles** and a perfectly clean, perfectly empty result.
+
+## v6.11.31 — one account, two financial surfaces, two different answers
+
+Leak 18, found by turning the equivalence from v6.11.30 into a sweep: for every
+account, the names a financial surface shows must be exactly the patients that
+account can open.
+
+The finance officer's **reconciliation queue** printed patient names straight out
+of the register. The cost ledger beside it withheld the same seven patients'
+names. One account, two surfaces on the same home screen, disagreeing about what
+that account is entitled to. A rule enforced on one screen and not on its
+neighbour is not a rule; it is a habit.
+
+The queue now says "Not named to this account" where the ledger says "Withheld",
+and `kisumu.admin` — which may open those records — still sees the names. Both
+directions are asserted for three surfaces across six accounts, because both
+directions have now been wrong at least once each. Reverting that single column
+fails the suite and names the three patients that reappeared.
+
+The predicate lives in one place (`donorMayNamePatient`) instead of being
+answered inline, which is how the two surfaces came to disagree in the first
+place.
+
+## v6.11.30 — a name may not appear where the record would be refused
+
+The identity rule for the cost ledger had been written twice and wrong both
+times, in opposite directions. Both errors were found by asserting the mirror
+image of the leak, which no earlier pass had thought to do.
+
+**Over-suppression.** The predicate asked `RBAC.can(user,'cost.ledger',…)`. A
+read-only role is refused every capability outside a small read pattern, so the
+auditor — which holds `patient.list` and can open every record — was shown 4,046
+ledger lines with **no name against any of them**, while the country director saw
+92. A name withheld from someone entitled to it is a defect of its own: it
+teaches the reader that the screen is unreliable, and the next time it is right
+they may not believe it.
+
+**Then a real leak, in the fix.** Dropping to `patient.list` plus visibility let
+the finance office name patients it cannot open. The finance office holds
+`patient.list` and **not** `patient.view.basic`: it may enumerate the register and
+may not open a record. `patientVisible` is true for it, so 52 names came back of
+patients `repo.patient()` refuses outright.
+
+The predicate now asks exactly what `repo.patient()` asks, in the same order —
+`patient.list`, `patient.view.basic`, visibility, and a scoped capability check —
+so a name cannot appear where the record would be refused. `v6133` asserts that
+equivalence for every account holding the ledger: **names = records it can open,
+no more and no less.** Loosening the predicate fails on `openable=0 named=52`.
+
+Two of this suite's own assertions were wrong and are corrected in place with the
+reason kept: it required a county finance reader to be named within its county,
+which was an assumption, not the system's rule, and it passed by making the
+ledger more permissive than opening the record.
+
+## v6.11.29 — search must not confirm a person it will not show
+
+Search is the surface where a system confirms someone exists without ever
+showing them. A reader who types a name and gets a hit has learnt that this
+person is in the register — a disclosure even when every field on the result is
+withheld, and the exact kind that answers the question an outsider is asking:
+"is she a patient here?"
+
+`v6137` searches every patient name as every role: 36 roles, 21 of which
+successfully confirm patients they hold, **none confirming a patient outside
+their own list**. `repo.patientList` already gates on `patient.list` and
+`patientVisible`, and `repo.search` filtered a second time; this holds both true.
+
+Three things had to be corrected before that result meant anything.
+
+**The probe read the wrong shape.** It called `repo.search` as though it returned
+an array, took `.length` off an object and got `undefined` for every query, so the
+estate looked clean because nothing was being measured.
+
+**The first injection proved nothing.** Removing `search`'s own `patientVisible`
+filter changed no result at all — because `patientList` underneath already
+enforces it. That is defence in depth working, not a hole, but it means the
+injection has to bypass the gate where the gate lives. Doing that fails the suite
+**27 times**, naming the accounts and patients.
+
+**The clean result needed a control.** A zero only means something if searches
+succeed elsewhere, so the suite requires that most accounts holding patients do
+get their own hits back, and prints both counts.
+
+## v6.11.28 — a document may only name a patient its reader can open
+
+`v6135` asks screens whether they publish a count to someone who could not have
+computed it. `v6136` asks the companion question of the documents, which are
+worse: a screen is read once by one person while signed in, whereas a document is
+forwarded, printed, attached to a funding report and read years later by people
+who were never in the room.
+
+The rule is the same one. A document may only name a patient the reader could
+open; anything else has taken that person's record out of the system and put it
+in a file. 396 documents across 36 roles, 33 of them naming patients, **none
+naming a patient its reader cannot open.** Reverting is not the way this one
+proves itself, so the fault was injected instead: one patient added to the data
+quality report, and the suite names the accounts and the patients.
+
+Both directions matter here. Empty because every report is denied would be a
+clean result that means the reports are broken for everyone, so the counts are
+asserted and printed — a document count of zero fails.
+
+The count sweep's surface list was widened in the same pass. The home screen is
+the notice board — counts arrive there without anyone opening a report, which is
+exactly why it belongs in a sweep like this — and the visit planner rank a
+patient list. 324 renders now, still no leak. Proven load-bearing the same way as
+the documents: a count injected into the home screen is caught, naming five
+accounts and the figure 50.
+
+This probe's first version reported a clean estate and was measuring nothing:
+it asked for report types that do not exist (`patient`, `referrals`, `finance`)
+and got an empty string from all 36 accounts. Two thresholds were also asserted
+from memory rather than measurement — 100 patients where the demonstration
+register holds 50 — and failed on a correct estate. Both are now facts about the
+fixture, checked before they are relied on.
+
+## v6.11.27 — a count of people is not a sum of money
+
+The rule from v6.11.26 was applied by name: a list of aggregates, each checked.
+That only ever covers surfaces somebody remembered to list. `v6135` does not need
+the list. It asks every registered surface for every distinct role and reads what
+comes back — is there a number next to the word "patients", and can this reader
+enumerate patients at all? — 252 renders across 36 roles. A screen added next
+month is covered the moment it renders.
+
+**It immediately found leak 17.** The cost console told a stores clerk, and a
+procurement officer, that **2,010 patients have a recorded cost**. Neither can
+open a single patient record. The expenditure beside that figure is legitimately
+theirs — a procurement officer is entitled to know what the programme spends —
+but the number of people behind it is a fact about people, and no arithmetic on
+the expenditure yields it.
+
+The distinction the earlier passes had missed is that these are two different
+kinds of number on one screen. So they are treated differently. Every money
+figure stays exactly as it was. The count of patients, the patient-days, the
+average per patient and the per-category patient columns are withheld from
+accounts without `patient.list`, stated as "Withheld" with the reason, and the
+cost-per-patient-day KPI says "Needs a count of patients" rather than printing a
+rate divided by a hidden denominator. Accounts that can list patients see all of
+it, unchanged — withholding from them would be a screen contradicting its own
+data.
+
+Verified: `procurement` and `clerk.stores.kisumu` get 5,572,226 and no count;
+`finance.kisumu` gets the same money with 2,010 patients; `director` gets all of
+it. Reverting the fix fails `v6135`, naming the account and the surface.
+
+The detector's vocabulary was widened after the fix, and the whole estate swept
+again with it: the nouns people wear in this product are not only "patients" —
+beneficiaries, households, children, caregivers, guardians, individuals. 120
+renders under the wider set, no further hits. "Cases" is deliberately excluded: a
+case load is workload a clerk may legitimately see, and counting it here would
+report a disclosure that is not one.
+
+The detector had to be taught to see first. Its initial pattern counted
+`de-001 patients active in the programme` as a figure and reported five leaks in
+the indicator catalogue that did not exist. A count is a standalone number; an
+identifier preceded by a letter, digit or hyphen is not. The suite now plants a
+count and asserts the pattern catches it, plants an indicator id and asserts it
+does not, and counts what it inspected — a detector that inspected nothing would
+otherwise report a clean bill of health forever.
+
+## v6.11.26 — the rule behind A4, written as a test instead of argued screen by screen
+
+Every suppression decision in this audit was made one surface at a time: is this
+table's floor low enough, does this pivot need a band, does this ledger need a
+name. Each argument was sound and each was local, which is why nothing stopped
+the next aggregate from publishing a figure its reader could not have reached.
+
+The rule they were all groping for is shorter: **an aggregate may only be
+published to a reader who could compute it themselves.** If you can list the
+patients, a count of them tells you nothing you did not already have — suppress
+it and the screen contradicts its own arithmetic. If you cannot list them, any
+figure you did not have before is a disclosure, however small it looks.
+
+`v6134` applies that rule to every aggregate surface and every account in the
+register at once — 141 checks — so a new surface joins the audit by existing
+rather than by someone remembering to argue about it. It found no new leak,
+which is the point: the rule holds, and now something proves it each run.
+
+It also pins the two cases settled in v6.11.25 as executable statements rather
+than comments. The analytics pivot is sound because **no account gets a grid it
+could not have built from its own list** — measured across all 60+ accounts, the
+non-enumerators receive 0 rows and a 0 grand total, not a suppressed-looking
+zero. The cost ledger needed a rule of its own because its audience genuinely
+includes accounts that cannot enumerate; those keep the spend and lose the name.
+
+### A test that failed on a schedule
+
+`v6126` failed inside the full run and passed standalone, three times running.
+The cause was not the code under test. It searched the whole printed donor
+report for a bare `42` — the withheld programme total — and the report header
+prints the generation time. Any run whose wall clock read **09:42** matched the
+timestamp and went red. A gate that fails once an hour for no reason is worse
+than no gate: people learn to re-run it, and the once when it means something
+they re-run it too.
+
+The fix is the one that should have been there: scrub the timestamps, then look
+for the figure. Verified with the clock frozen at 09:42 — the raw text matches,
+the scrubbed text does not — and with a negative control that a real `42` in the
+report body is still caught, so the check cannot quietly become a tautology. Two
+further raw uses in the same file were found and fixed with it.
+
+Chasing it produced a false alarm worth recording. A probe without the suite's
+fixture showed `Care plans on file 42` in the report and I briefly took it for a
+real disclosure — the withheld total published as a plan count. Re-run with the
+fixture, the value is 0. The comment in the file says what was measured, not
+what was feared.
+
+### The artefact had no disclosure test at all
+
+Every A4 suite loads `v6/src/*`. The file a user downloads is the built bundle.
+A fix can be in the sources, pass every unit suite, and be missing from the
+artefact if a builder reads a stale copy or a module drops out of the
+concatenation — and nothing would say so.
+
+`bundle-boot.js` already booted the real artefact and checked the sync boundary
+and the sign-in screen through it. It now also measures the withholding **inside
+the booted bundle**: `procurement` must receive no real patient name while still
+receiving the spend, `director` must still receive names, the withheld wording
+and the CSV band must both be present. 64 checks, up from 54.
+
+Proven load-bearing against the case that matters — a bundle current in every
+other way and missing only the fix. Regenerating from the pre-fix `costing.js`
+gives an artefact that reports version 6.11.26 and fails on the disclosure check
+with `blockedReal: 27`: twenty-seven patients named to an account that cannot
+open one of them, in a file that otherwise passes everything.
+
+### The ledger's own account of what is left
+
+The in-app ledger's `S1` entry was rewritten to match: the disclosure work behind
+it is closed as far as code can close it, and what remains is the case
+definition, which is a clinical-authority question and not a coding one. The
+ledger still says plainly that without validated Kenya-priority definitions this
+system may not claim to report a disease to anyone.
+
+Auditability of the check itself caught a real flaw. The first version asserted
+`named === 0` on a flag — and passed against a reverted build, because the
+pre-fix code has no `named` property at all, and `undefined !== true` is quietly
+fine with leaking. A check that passes when the mechanism is missing proves
+nothing. It now judges the output: it looks for the patient's actual name and
+actual code in each row. Against the pre-fix ledger it fails 9 times, naming the
+accounts and the row counts (33, 26, 33, 33).
+
+## v6.11.25 — the cost ledger stops naming patients to accounts that may not open them
+
+A different defect class from the differencing work, found by following the CSV
+exports of the reports that had just been gated.
+
+The cost ledger is readable by finance, procurement, audit and stores roles.
+Several of those hold `cost.ledger` and **no `patient.list` at all** — they may
+not open a single patient record. The ledger gave them a patient name, a patient
+code, a ministry area and a per-visit amount on every line, and `COSTX.csv`
+wrote all of it to a file. On the demo register that is **2,010 identifiable
+patients, each with their spend, to an account that could not open one of them**.
+
+`access_rules.js:215` already stated the rule this breaks — a financial record
+belongs to the patient it belongs to, and may not be read outside that patient's
+scope — but `COSTX.lines()` never passed a patient context, so the rule was never
+reached. Nothing enforced it.
+
+The rule now lives in one function, `COSTX.mayName`, used by the console, the
+printable report and the export together so the three cannot disagree. A reader
+who may open the record keeps the name and code; a reader who may not gets the
+cost with the identity removed — explicitly, as "Patient not named to this
+account", never as a blank. The expenditure itself is untouched: a procurement
+officer is entitled to know what the programme spends. Only who it was spent on
+is withheld. `v6133` holds 25 checks; reverting the fix fails 8 of them, naming
+the exact code and name that were leaking.
+
+One defect of my own, caught before it shipped: the first version put the
+identity predicate on the wrong method, so the identifier was undefined in the
+scope that used it and **every coordinator and caregiver home page fell back to
+an error panel**. `views.js` caught it across 21 accounts. Reverted; 5,426 view
+renders clean again. The lesson is the same one this whole audit keeps
+reteaching — a fix is not finished when the surface it was written for passes.
+
+Two smaller things in the same pass. The report CSV export
+(`LOMAMO-patient-figures-…-current.csv`) wrote the gated `null`s straight out,
+which put an empty cell in every withheld row — summed as zero by every
+spreadsheet that opens it, the exact false statement the screen had just been
+changed to stop making. It now writes the band and marks the affected column in
+the header, via `donorCsvCell` and `donorCsvColumnWithheld`.
+
+The analytics pivot was examined and deliberately **left unsuppressed**, with
+the reason recorded: every role that can reach it either holds `patient.list`
+and can already enumerate the records it counts, or sees zero rows. Suppression
+there would have been ceremony.
+
+## v6.11.24 — report tables that cannot be read back a person at a time
+
+The audit item A4 asked one question of every report surface: where does a count
+of one or two people print as a number? Four surfaces answered yes, and fixing
+two of them created two further leaks in the same arithmetic.
+
+1. **Executive report, county rows.** One patient alone in Homa Bay printed
+   `Homa Bay County Office | 1 | 0 | 15`, with no suppression wording anywhere
+   in the document. Every cell now goes through the shared gate.
+2. **Monday Planning Indicators, ministry-area rows.** An area holding one
+   patient printed `1` beside neighbours holding hundreds.
+3. **Patient-figures planning report, ministry-area rows.** The same row shape,
+   twelve small cells, no band at all.
+4. **The subtrahend problem these created.** The area rows add up to the
+   programme totals printed above them. Withholding a row while publishing the
+   total hands the row back: 1,574 in scope minus 1,573 visible rows is the one
+   person the rule had just hidden. The programme figures, the village/slum
+   category totals and the patient-figures caseload count now withhold
+   together with the rows they are the sum of.
+5. **A hidden 1 printed as a visible 0.** The first version of the fix let a
+   withheld cell contribute nothing to its category total, so the category
+   printed `0`; the chart then drew that withheld total as a zero-height bar.
+   Withheld figures now leave the sum and the chart entirely.
+
+6. **The master-workbook analysis.** It reproduces the worksheet's rows 152-160
+   live, so a one-patient ministry area printed `1` in eleven columns, and the
+   totals row then summed that row as zero into a total the hidden figure could
+   be subtracted from. The row is now banded, every derived share withheld with
+   the count it divides by, and the column totals withheld because a total over
+   a withheld cell publishes that cell back.
+7. **The slum/village split**, which partitions the register, is withheld on
+   both sides together and labelled "withheld by partition" rather than as a
+   band: a figure that may be thousands must not be described as small. The
+   first version of this fix filtered the withheld area out of the list
+   entirely, hiding the very case it was written to flag.
+
+8. **Two published halves of a partition.** A director holds
+   `patient.ministry.view`, so the weekly report prints the recorded-decision
+   count and the blank count exactly — and those two add up to the in-programme
+   population above them. That population is now withheld for an authorised
+   reader, who keeps both halves and loses only the figure they are halves of.
+   `v6127` asserted the old behaviour in two places; both are superseded in
+   place, with the reason written into the suite, rather than deleted.
+
+9. **The expenditure report.** It carries a "patients served" column per
+   ministry area. Filtered to one service category it leaves areas holding a
+   single patient, and the row printed that count beside an average per patient
+   computed by dividing by it. The count is gated, the average withheld with
+   it, and the money left alone: money is not a count of people, and the count
+   of patients behind a figure is what identifies them.
+10. **A load-order dependency, found by a failing test rather than by reading.**
+    `smoke.js` failed with "donorSuppress is not defined": its harness loads a
+    hand-maintained subset of modules and did not list `donor_gate.js`, which
+    `reports.js` now calls. The harness is fixed and `donor_gate.js` moved ahead
+    of `reports.js` in all three manifests, so the dependency is declared rather
+    than left to whichever order a loader happens to use. `bundle-boot`'s order
+    guard caught the divergence at once.
+
+11. **Over-suppression, caught by an older suite.** The first version of the
+    workbook fix nulled a whole row when one cell was withheld: an area of one
+    patient lost its disease counts and its duration bands as well as its
+    patient count, and `v62` failed five arithmetic assertions because of it.
+    Each cell is now judged on its own terms. The day totals stay withheld with
+    the count they sum, because 290,510 days minus the visible 290,170 would
+    have handed back the hidden area's 340.
+
+`v6/test/v6132-report-tables-withhold-small-counts.js` holds 79 checks. Reverting
+the source fixes fails 21 of them on the seed register, including the exact
+string the old document printed (`Homa Bay County Office | 1 | 0`). The suite
+also pins the manifest order, so the dependency above cannot silently return.
+
+## v6.11.23 — a floor that cannot be lowered, and a total that cannot be subtracted from
+
+Three defects, all found by attacking the running code rather than by reading a
+document that described it. The progression matters: the first two were found
+because the earlier donor work taught me what to look for, and the third because
+I checked whether the *other* surface with the same shape had been missed.
+
+### 1. A stored setting could disable suppression entirely
+
+`api/public-statistics.mjs` read its floor straight from
+`settings.publicStatistics.floor` and handed it to the rules:
+
+```js
+const floor = Number(state?.db?.settings?.publicStatistics?.floor || SUPPRESSION_FLOOR);
+```
+
+So a stored value of `0`, `-1`, or the string `"0"` turned suppression off, and a
+figure **released by a named reviewer** published a count of **three people**.
+Nothing in the code was wrong in the ordinary sense — every rule was correct
+given the floor it was handed. The floor was the hole.
+
+The floor is now a minimum, not a preference. A stored value may raise it (a
+programme that wants ten-person cells gets ten) but never lower it; anything
+unreadable falls back to five; and the response states which value it refused
+and what it actually ran at, so the refusal is visible rather than absorbed.
+
+The client gate in `donor_gate.js` had the same shape. It was safe only because
+no current caller passes a floor — a guarantee held up by the accident of its
+call sites. It now normalises the floor for the same reason.
+
+### 2. The review screen could be subtracted from itself
+
+The internal public-health screen shows three condition categories, each
+suppressed below five, and warned that suppression "does not guarantee
+confidentiality". That warning was true and did nothing.
+
+A clinician scoped to 40 patients, shown categories of 12 and 13, learns that at
+least 15 carry neither — a figure nobody released, produced by two correctly
+suppressed cells. The donor report and the public-statistics page were each fixed
+for this exact class. This surface had the warning but not the rule.
+
+The same correction is now applied: the scoped total is withheld when two or more
+categories carry a number. One numeric category beside bands and zeros is left
+alone, because a band cannot be subtracted from — over-suppressing would turn an
+internal review screen into an empty page, which is its own failure.
+
+**A note on getting it wrong first.** My first version withheld the total
+whenever two or more categories were *visible*, including bands and zeros. That
+over-suppressed the single-category case, where nothing can be recovered. The
+suite pins both directions so a later "tighten privacy" change cannot quietly
+empty the screen.
+
+I also deleted the original warning sentence while rewriting the paragraph, and
+the existing clinical suite caught it. The sentence was honest and is restored
+verbatim: a rule being added does not make an honest caveat untrue.
+
+### 3. The printable condition summary had the same shape
+
+`COND.aggregate()` returned `total: patients.length` beside sixteen numeric
+category rows, and backs the printable Condition Summary. Identical subtrahend,
+identical recovery. Now guarded by the same rule with a stated reason.
+
+### 4. A sign-out whose audit row failed was silent
+
+`SESSION.expire()` ends the session and writes `session.expired` to the audit
+trail inside one `try{...}catch(e){}`. A full or blocked store meant **no audit
+row and no evidence that one was attempted** — the one failure an auditor most
+needs to know about. The session still ends (this must never block sign-out), but
+the failure is now recorded as `session.expiry_audit_failed` with the error.
+
+### Verification
+
+- `v6130-suppression-floor-cannot-be-weakened.js` — 54 checks
+- `v6131-public-health-reach-differencing.js` — 34 checks
+- Both **proven load-bearing**: reverting the fix produces 20 and 7 failures
+  respectively. A test that passes without the fix proves nothing.
+- `npm run test:all` EXIT=0, zero failures
+- `clinical-ui` 31 policy groups, unchanged
 
 ## v6.11.22 — one system, one deployment, and the open work inside it
 

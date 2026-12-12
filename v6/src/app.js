@@ -246,7 +246,20 @@ const SESSION = {
             : 'Ended because the host session expired'});
         DB.save();
       }
-    }catch(e){}
+    }catch(e){
+      /* A sign-out audit row that was never written is exactly what an auditor
+         needs to know about later, so it is not swallowed. The session still
+         ends — this runs inside sign-out and must never block it — but the
+         failure is recorded where the rest of the audit trail lives. */
+      try{
+        if(typeof console!=='undefined' && console.warn) console.warn('[CareLink] sign-out audit row was not written', e && e.message);
+        if(typeof AUDIT!=='undefined' && AUDIT.append){
+          AUDIT.append({actor:'system', action:'session.expiry_audit_failed', entity:'session',
+            entityId:(typeof AUTH!=='undefined' && AUTH.user && AUTH.user.id) || 'unknown',
+            detail:'The sign-out audit row could not be written: '+((e && e.message) || 'unknown error')});
+        }
+      }catch(_e){}
+    }
     this.stop();
     closeAllModals(true);
     const box=$('#idleWarn'); if(box) box.remove();
@@ -2012,7 +2025,7 @@ const ACTIONS = {
         </div>
         ${field('Summary','summary','textarea',{required:true,hint:'Two or three sentences. This is what the public portal shows.'})}
         ${field('Body','body','textarea',{hint:'The full text. Leave empty for media that is produced elsewhere.'})}
-        ${field('Linked patient (only with recorded storytelling consent)','patientId','select',{options:[{v:'',l:'No patient is identified'}].concat((DB.db.patients||[]).filter(p=>GOV.consentFor(p,'storytelling').ok).map(p=>({v:p.id,l:p.code+' - '+p.name}))),hint:'Only patients whose storytelling consent is granted appear in this list.'})}
+        ${field('Linked patient (only with recorded storytelling consent)','patientId','select',{options:[{v:'',l:'No patient is identified'}].concat((DB.db.patients||[]).filter(p=>GOV.consentFor(p,'storytelling').ok && donorMayNamePatient(AUTH.user,p)).map(p=>({v:p.id,l:p.code+' - '+p.name}))),hint:'Only patients whose storytelling consent is granted appear in this list.'})}
         <label class="switch" style="margin-top:8px"><input type="checkbox" name="public" checked><span class="track"></span> Eligible for the public portal once published</label>
       </form>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
@@ -2905,7 +2918,21 @@ function workflowActionsUI(){ return {
     toast('Recorded', r.msg,'ok'); render();
   },
   'resolve-concern':(d)=>{
-    const c = DB.db.concerns.find(x=>x.id===d.id);
+    /* The button that opens this is capability-gated in the view, but the
+       ACTION was not, so any caller reached a modal that printed the concern
+       detail - free text about a person - and the resolution form beside it.
+       A gate on the button is not a gate on the surface. Leak 32. */
+    const _cp = DB.db.concerns.find(x=>x.id===d.id);
+    const _cpPatient = _cp ? DB.db.patients.find(p=>p.id===_cp.patientId) : null;
+    if(!RBAC.has(AUTH.user,'patient.edit') && !RBAC.has(AUTH.user,'pdca.review')){
+      AUDIT.deny(AUTH.user,'concern.resolve',{concernId:d.id},'no concern-resolving capability');
+      return toast('Access denied','Your role does not resolve concerns. The attempt has been recorded.','err');
+    }
+    if(_cpPatient && !donorMayNamePatient(AUTH.user,_cpPatient)){
+      AUDIT.deny(AUTH.user,'concern.resolve',{concernId:d.id},'concern patient outside identity scope');
+      return toast('Access denied','This concern relates to a patient outside your authority.','err');
+    }
+    const c = _cp;
     openModal({title:'Resolve concern', narrow:true, body:`<form data-form="resolve-concern" id="rcForm">
       <input type="hidden" name="id" value="${d.id}">
       <p class="small muted">${esc(c?.detail||'')}</p>
@@ -3099,7 +3126,10 @@ function clinicalActions(){ return {
   },
   'submit-visit':()=>toast('Use the source-mapped visit sheet','Open Record home visit and submit the detailed form for verification. The former short entry is no longer used.','warn'),
   'new-request':(d)=>{
-    const ps = repo.patientList(AUTH.user);
+    /* A picker is a list of names. `repo.patientList` is the enumeration grant,
+       and offering every enumerated patient as a select option prints each one
+       - to accounts that may count those records and open none. Leak 33/34. */
+    const ps = repo.patientList(AUTH.user).filter(p=>donorMayNamePatient(AUTH.user,p));
     openModal({title:'Hospital appointment & transport request', sub:'Stage 1 of 7 - the request goes to the Medical Case Manager for clinical decision.',
       body:`<form data-form="request" id="reqForm">
         ${field('Patient','patientId','select',{required:true,value:d.patient,options:ps.map(p=>({v:p.id,l:p.name+' · '+p.code+' · '+areaName(p.areaId)}))})}
@@ -3148,10 +3178,22 @@ function clinicalActions(){ return {
   'submit-newpdca':()=>toast('Use the editable template','Legacy note-only reports cannot be submitted as reviewed PDCAs.','warn'),
   'discharge-review':()=>{
     const ps=repo.patientList(AUTH.user).filter(p=>p.status==='discharge_recommended');
+    /* A modal is a surface. The render sweep cannot reach this one because it
+       is built by a click, not by the router, and it printed the patient's name,
+       their CareLink code and the clinician's discharge reason to every account
+       that may merely list them. Leak 31. `ps` is the enumeration list; the
+       modal offers to REVIEW each record, so it may only name the ones the
+       reader can actually open. */
     openModal({title:'Discharge recommendations', body: ps.length? table([
-      {label:'Patient',render:p=>`<div class="cellname">${esc(p.name)}<span class="sm">${esc(p.code)} · ${PAT.days(p)} days</span></div>`},
-      {label:'Reason',render:p=>`<span class="small">${esc(p.dischargeRecommendation?.reason||'')}</span>`},
-      {label:'',cls:'act',render:p=>`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${esc(p.id)}">Review</button>`}
+      {label:'Patient',render:p=>donorMayNamePatient(AUTH.user,p)
+        ?`<div class="cellname">${esc(p.name)}<span class="sm">${esc(p.code)} · ${PAT.days(p)} days</span></div>`
+        :`<div class="cellname muted">Not named to this account<span class="sm">${esc(areaName(p.areaId))} · ${PAT.days(p)} days</span></div>`},
+      {label:'Reason',render:p=>donorMayNamePatient(AUTH.user,p)
+        ?`<span class="small">${esc(p.dischargeRecommendation?.reason||'')}</span>`
+        :'<span class="small muted">Withheld with identity</span>'},
+      {label:'',cls:'act',render:p=>donorMayNamePatient(AUTH.user,p)
+        ?`<button class="btn btn-xs btn-primary" data-act="open-patient" data-id="${esc(p.id)}">Review</button>`
+        :'<span class="xs muted">No access</span>'}
     ], ps) : emptyState('No pending recommendations','','check'), footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>`});
   }
 };}
@@ -3409,6 +3451,21 @@ function mediaActions(){ return {
   },
   'edit-consent':(d)=>{
     const p=DB.db.patients.find(x=>x.id===d.id);
+    if(!p) return toast('Consent record unavailable','That patient is not in the register.','err');
+    /* The buttons that reach this action are gated on media.consent.manage;
+       the action was not. It prints the person's name and CareLink code and
+       their whole consent history - who withdrew what, when, and why - so a
+       finance officer who can enumerate the register could read it by id.
+       Leak 40. Both conditions are required: the capability to manage consent,
+       and the authority to name the person whose consent it is. */
+    if(!RBAC.has(AUTH.user,'media.consent.manage')){
+      AUDIT.deny(AUTH.user,'media.consent.manage',{patientId:d.id},'no consent capability');
+      return toast('Access denied','Your role does not manage consent records.','err');
+    }
+    if(!donorMayNamePatient(AUTH.user,p)){
+      AUDIT.deny(AUTH.user,'consent.view',{patientId:d.id},'patient outside scope');
+      return toast('Access denied','This patient is outside the records your account may open.','err');
+    }
     const purposes = GOV.purposesOf(p);
     const c = p.consent||{};
     openModal({title:'Consent record', sub:p.name+' · '+p.code, wide:true, body:`<form data-form="consent" id="conForm">
@@ -4075,9 +4132,15 @@ function reportActions(){ return {
     const basis='Current data at '+new Date().toISOString().slice(0,10)+' — not the issued report (v'+r.version+', '+(r.periodKey||'')+')';
     if(r.type==='patient_figures'){
       const f=REPORTS.patientFigures(AUTH.user,{countyId:r.countyId==='all'?'all':r.countyId});
+      /* The export is the same report in a different container, so it carries
+         the same bands. Writing the gated nulls straight out would have put an
+         empty cell in every withheld row, which a spreadsheet sums as zero -
+         the exact false statement the screen was changed to stop making. */
+      const col = (k, label) => ({ label: donorCsvColumnWithheld(f.byArea, k) ? `${label} (some withheld)` : label,
+        get:x => donorCsvCell(x.cells && x.cells[k]) });
       const csv=toCSV(f.byArea,[{label:'Basis',get:()=>basis},{label:'Ministry area',get:x=>x.area.name},{label:'Classification',get:x=>x.area.cls},
-        {label:'Active',get:x=>x.active},{label:'New',get:x=>x.newEnrol},{label:'Discharged',get:x=>x.discharged},
-        {label:'Follow-up',get:x=>x.followup},{label:'Requests',get:x=>x.requests}]);
+        col('active','Active'),col('newEnrol','New'),col('discharged','Discharged'),
+        col('followup','Follow-up'),col('requests','Requests')]);
       download('LOMAMO-patient-figures-'+r.periodKey+'-current-'+new Date().toISOString().slice(0,10)+'.csv',csv);
     } else {
       download('LOMAMO-'+r.type+'-'+r.periodKey+'-current.csv',
@@ -4514,7 +4577,7 @@ document.addEventListener('input',(e)=>{
     document.body.appendChild(panel); }
   panel.innerHTML = `<div style="padding:10px 14px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)">Search results</div>
     ${ps.length?`<div style="padding:6px">${ps.map(p=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-patient" data-id="${esc(p.id)}">
-      ${ic('users',15)}<span style="color:var(--ink)">${esc(p.name)}</span><span class="xs muted" style="margin-left:auto">${esc(p.code)}</span></button>`).join('')}</div>`:''}
+      ${ic('users',15)}<span style="color:var(--ink)">${esc((typeof donorMayNamePatient==='function'&&donorMayNamePatient(AUTH.user,p))?p.name:'A patient you cannot open')}</span><span class="xs muted" style="margin-left:auto">${esc((typeof donorMayNamePatient==='function'&&donorMayNamePatient(AUTH.user,p))?p.code:'withheld')}</span></button>`).join('')}</div>`:''}
     ${rs.length?`<div style="padding:6px;border-top:1px solid var(--line-2)">${rs.map(r=>`<button class="nav-item" style="color:var(--ink);background:transparent" data-act="open-request" data-id="${esc(r.id)}">
       ${ic('hospital',15)}<span style="color:var(--ink)">${esc(r.no)}</span><span class="xs muted" style="margin-left:auto">${esc(r.status)}</span></button>`).join('')}</div>`:''}
     ${(!ps.length&&!rs.length)?`<div class="empty" style="padding:26px"><p class="small muted">No results within your authorised records.</p></div>`:''}`;

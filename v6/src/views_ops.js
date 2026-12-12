@@ -27,7 +27,7 @@ function renderRequests(user, params){
     </div>
     ${pendingHospAck.length ? table([
       {label:'Request & Clinic', render:r=>`<div class="cellname">${esc(r.no||r.code)} · ${badge(r.postFollowUp.clinic,'b-info','nodot')}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
-      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);return p?`<b>${esc(p.name)}</b><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'-';}},
+      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<b>${esc(p.name)}</b><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:`<span class="muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
       {label:'Next Review', render:r=>`<span class="small mono">${fmtDate(r.postFollowUp.reviewDate)}</span>`},
       {label:'Caregiver Feedback to Hospital Dept', render:r=>`<span class="small">${esc(r.postFollowUp.feedbackToHospital)}</span>`},
       {label:'Hospital Dept Status', cls:'act', render:r=>HOSP_FOLLOWUP.canAck(user)
@@ -55,8 +55,14 @@ function renderRequests(user, params){
     </div>
     ${PAGER.tabs([['','All']].concat(['submitted','approved','assigned','completed','reconciled','closed','rejected'].map(x=>[x,WORKFLOW.request.labels[x]])), f||'', 'req-filter', '', 'status')}
     ${table([
-      {label:'Request',render:r=>`<div class="cellname">${esc(r.no)}<span class="sm">${esc(r.reason.slice(0,58))}</span></div>`},
-      {label:'Patient',render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);return p?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'-';}},
+      {label:'Request',render:r=>{const _rp=DB.db.patients.find(x=>x.id===r.patientId);
+        /* `reason` is free text and routinely names the patient: "DEMO Patient
+           001 transport to JOOTRH, mother accompanying". Same class as the
+           caregiver note body - a detector over recorded identifiers cannot see
+           it. Leak 29. The request number is not identifying, so it stays. */
+        const _mayId=donorMayNamePatient(user,_rp);
+        return `<div class="cellname">${esc(r.no)}<span class="sm">${esc(_mayId?r.reason.slice(0,58):'Reason withheld with the patient’s identity')}</span></div>`;}},
+      {label:'Patient',render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:`<span class="small muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
       {label:'Facility & Follow-Up',render:r=>`<span class="small">${esc(r.facility)}</span>${r.postFollowUp?`<div style="margin-top:3px">${badge(r.postFollowUp.clinic+' · '+fmtDate(r.postFollowUp.reviewDate), r.postFollowUp.hospitalAck?'b-ok':'b-info','nodot')}</div>`:''}`},
       {label:'Priority',render:r=>badge(titleCase(r.priority),r.priority==='critical'?'b-crit':r.priority==='urgent'?'b-warn':'b-neutral')},
       {label:'Transport',render:r=>r.transport?.required?badge(money(r.transport.fare),'b-info','nodot'):'<span class="muted xs">-</span>'},
@@ -113,7 +119,7 @@ function renderLiaison(user){
     </div>
     ${feedbackItems.length ? card('Caregiver Post-Visit Clinic & Referral Feedback Queue', table([
       {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc(r.postFollowUp.targetFacility||r.facility)}</span></div>`},
-      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);return p?esc(p.name):'-';}},
+      {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);if(!p) return '-';return donorMayNamePatient(user,p)?esc(p.name):'<span class="muted">Not named to this account</span>';}},
       {label:'Clinic / Action', render:r=>badge(r.postFollowUp.clinic,'b-info','nodot')},
       {label:'Review Date', render:r=>fmtDate(r.postFollowUp.reviewDate)},
       {label:'Caregiver Feedback', render:r=>`<span class="small">${esc(r.postFollowUp.feedbackToHospital)}</span>`},
@@ -150,7 +156,7 @@ function renderRecon(user){
   + (e.flags.length? `<div style="margin-bottom:16px">${e.flags.slice(0,6).map(f=>`<div class="alert ${f.level==='crit'?'crit':'warn'}" style="margin-bottom:9px">${ic('alert',17)}<div><b>${esc(f.level==='crit'?'Exception':'Evidence gap')}</b><span class="small">${esc(f.text)}</span></div></div>`).join('')}</div>`:'')
   + card('Reconciliation queue', table([
       {label:'Transaction',render:t=>`<div class="cellname">${esc(t.no)}<span class="sm">${esc(t.payee)} · ref ${esc(t.ref||'-')}</span></div>`},
-      {label:'Patient',render:t=>esc(DB.db.patients.find(p=>p.id===t.patientId)?.name||'-')},
+      {label:'Patient',render:t=>{const _p=DB.db.patients.find(p=>p.id===t.patientId);return esc(donorMayNamePatient(user,_p)?(_p.name||'-'):'Not named to this account');}},
       {label:'Category',render:t=>badge(titleCase(t.category),'b-neutral')},
       {label:'Amount',cls:'num',render:t=>money(t.amount)},
       {label:'Receipt',render:t=>t.receipt?badge('Attached','b-ok'):badge('Missing','b-crit')},
@@ -517,13 +523,13 @@ function buildReportDocInner(type, params, user){
     // version, and weekly actuals cannot be compared to monthly targets.
     // Withhold comparisons rather than substitute one county's target.
     const rows = [
-      ['Active patients at cut-off', f.active.length, 'active_caseload'],
-      ['Initial and repeat assessment records (not unique patients)', f.newAssessed.length, 'new_assessed'],
+      ['Active patients at cut-off', f.totalWithheld.active ? null : f.active.length, 'active_caseload'],
+      ['Initial and repeat assessment records (not unique patients)', f.totalWithheld.newEnrol ? null : f.newAssessed.length, 'new_assessed'],
       ['Approved for enrolment', f.approved.length, null],
-      ['Enrolled this reporting week', f.enrolledPeriod.length, null],
+      ['Enrolled this reporting week', f.totalWithheld.newEnrol ? null : f.enrolledPeriod.length, null],
       ['Discharged in report period', f.dischargedWeek.length, null],
       ['Discharged month to date', f.dischargedMonth.length, 'discharged_month'],
-      ['Requiring follow-up', f.followup.length, null],
+      ['Requiring follow-up', f.totalWithheld.followup ? null : f.followup.length, null],
       ['Not found at home (report period)', f.notFound.length, null],
       ['Inpatients', null, 'inpatient'],
       ['Outpatients (tracked)', null, 'outpatient'],
@@ -534,10 +540,10 @@ function buildReportDocInner(type, params, user){
       ['Blanket support records', f.support['Blanket']||0, null],
       ['Special bag support records', f.support['Special bag']||0, null],
       ['Children recorded as supported in households (unverified)', f.childSupportCoverage.recorded?f.orphans:null, null],
-      ['Hospital requests submitted', f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
-      ['Hospital requests approved', f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
-      ['Hospital requests completed', f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
-      ['Hospital requests outstanding', f.hosp.filter(r=>!['closed','rejected'].includes(r.status)).length, null]
+      ['Hospital requests submitted', f.totalWithheld.requests ? null : f.hosp.filter(r=>inRange(r.submittedAt,f.period)).length, 'hosp_submitted'],
+      ['Hospital requests approved', f.totalWithheld.requests ? null : f.hosp.filter(r=>r.decision&&inRange(r.decision.at,f.period)).length, 'hosp_approved'],
+      ['Hospital requests completed', f.totalWithheld.requests ? null : f.hosp.filter(r=>r.serviceCompletedAt&&inRange(r.serviceCompletedAt,f.period)).length, 'hosp_completed'],
+      ['Hospital requests outstanding', f.totalWithheld.requests ? null : f.hosp.filter(r=>!['closed','rejected'].includes(r.status)).length, null]
     ];
     const targetRows = ['active_caseload','new_assessed','discharged_month'].map(k=>{
       const actual = k==='active_caseload'? f.active.length : k==='new_assessed'? f.newAssessed.length : f.dischargedMonth.length;
@@ -545,13 +551,18 @@ function buildReportDocInner(type, params, user){
         <td class="tnum">Unavailable</td><td class="tnum">Unavailable</td><td>Review required</td></tr>`;
     }).join('');
 
+    const pfCell = (c) => (!c ? 'Unavailable' : c.suppressed ? 'Fewer than 5' : num(c.value));
+    const pfReason = (c) => (c && c.suppressed)
+      ? ' title="Counts of one to four people are withheld as a band, not a number. A withheld cell is not zero and must not be added up as one."' : '';
     const areaRows = f.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
-      <td class="tnum">${a.active}</td><td class="tnum">${a.newEnrol}</td><td class="tnum">${a.discharged}</td><td class="tnum">${a.followup}</td><td class="tnum">${a.requests}</td></tr>`).join('');
+      <td class="tnum"${pfReason(a.cells&&a.cells.active)}>${pfCell(a.cells&&a.cells.active)}</td><td class="tnum"${pfReason(a.cells&&a.cells.newEnrol)}>${pfCell(a.cells&&a.cells.newEnrol)}</td><td class="tnum"${pfReason(a.cells&&a.cells.discharged)}>${pfCell(a.cells&&a.cells.discharged)}</td><td class="tnum"${pfReason(a.cells&&a.cells.followup)}>${pfCell(a.cells&&a.cells.followup)}</td><td class="tnum"${pfReason(a.cells&&a.cells.requests)}>${pfCell(a.cells&&a.cells.requests)}</td></tr>`).join('');
+    const pfSuppressNote = (f.byArea||[]).some(a=>(a.withheld||[]).length)
+      ? '<p style="font-size:11px;color:#5F6B7A">Cells showing “Fewer than 5” are withheld under the small-number rule: a count that low in one ministry area would describe the people in it. A withheld cell is not zero, and the column must not be added up as though it were.</p>' : '';
 
     const body = `
       <h4>1. Programme indicators</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Definition source</th></tr></thead><tbody>
-        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[0].startsWith('Children recorded')?esc(`${f.childSupportCoverage.recorded} valid values; ${f.childSupportCoverage.unknown} missing or invalid`):r[1]===null?'Verified hospital episode data not available':esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
+        ${rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="tnum" style="text-align:right"><b>${r[1]===null?'Unavailable':num(r[1])}</b></td><td style="font-size:10px;color:#5F6B7A">${r[0].startsWith('Children recorded')?esc(`${f.childSupportCoverage.recorded} valid values; ${f.childSupportCoverage.unknown} missing or invalid`):r[1]===null?(r[2]==='inpatient'||r[2]==='outpatient'?'Verified hospital episode data not available':'Withheld: a ministry area in this report shows fewer than five people, and the area rows add up to this figure. It is not zero.'):esc((INDICATORS[r[2]]||{}).src||'operational records')}</td></tr>`).join('')}
       </tbody></table>
 
       <h4>2. Caseload calculation</h4>
@@ -561,22 +572,23 @@ function buildReportDocInner(type, params, user){
         <tr><td>Less: discharges effective in period</td><td class="tnum" style="text-align:right">−${num(f.dischargedPeriod.length)}</td></tr>
         <tr><td>Transfers and other authorised status changes</td><td class="tnum" style="text-align:right">Unavailable</td></tr>
         <tr style="font-weight:700"><td>Partial calculation excluding transfers</td><td class="tnum" style="text-align:right">${num(f.closingCalc)}</td></tr>
-        <tr><td>System active count at cut-off</td><td class="tnum" style="text-align:right">${num(f.active.length)}</td></tr>
-        <tr><td>Variance</td><td class="tnum" style="text-align:right">${f.closingCalc-f.active.length}</td></tr>
+        <tr><td>System active count at cut-off</td><td class="tnum" style="text-align:right">${f.totalWithheld.active?'Withheld':num(f.active.length)}</td></tr>
+        <tr><td>Variance</td><td class="tnum" style="text-align:right">${f.totalWithheld.active?'Withheld':f.closingCalc-f.active.length}</td></tr>
       </tbody></table>
       <p style="font-size:11px;color:#5F6B7A">Transfers and other changes are not assessed. This partial calculation and its variance do not establish a reconciled closing caseload or explain a discrepancy; review the sources.</p>
       ${chartWaterfall([
         {label:'Opening caseload', value:f.opening.length, kind:'total'},
         {label:'Enrolments', value:f.enrolledPeriod.length, color:CHART_PALETTE[3]},
         {label:'Discharges', value:-f.dischargedPeriod.length, color:CHART_PALETTE[6]},
-        {label:'Partial calculation', value:f.closingCalc, kind:'total'},
-        {label:'System count', value:f.active.length, kind:'total'}
-      ], {title:'Caseload movement in the period', height:220,
-        caption:'Partial calculation excludes unassessed transfers and other changes; it is not a reconciled balance.'})}
+        {label:'Partial calculation', value:f.closingCalc, kind:'total'}
+      ].concat(f.totalWithheld.active ? [] : [{label:'System count', value:f.active.length, kind:'total'}])
+      , {title:'Caseload movement in the period', height:220,
+        caption:'Partial calculation excludes unassessed transfers and other changes; it is not a reconciled balance.' + (f.totalWithheld.active ? ' The system active count is withheld, so no bar is drawn for it: a withheld figure is not zero.' : '')})}
 
       <h4>3. Ministry area breakdown</h4>
       <table><thead><tr><th>Ministry area</th><th>Classification</th><th style="text-align:right">Active</th><th style="text-align:right">New</th><th style="text-align:right">Discharged</th><th style="text-align:right">Follow-up</th><th style="text-align:right">Requests</th></tr></thead>
       <tbody>${areaRows}</tbody></table>
+      ${pfSuppressNote}
 
       <h4>3b. Ministry area profile</h4>
       ${chartGrouped({
@@ -617,13 +629,33 @@ function buildReportDocInner(type, params, user){
     const w = REPORTS.weeklyIndicators(user,{countyId,date:params.date});
     const row = (label, value, note) => `<tr><td>${esc(label)}</td><td class="tnum" style="text-align:right"><b>${value===null?'<span style="font-weight:400">Unavailable</span>':num(value)}</b></td><td style="font-size:10px;color:#5F6B7A">${esc(note||'')}</td></tr>`;
     const childRow=(label,key,value)=>{const c=w.childFieldCoverage[key];return row(label,c.recorded?value:null,`Legacy field; unverified. ${c.recorded} records contain valid values; ${c.unknown} are missing or invalid.`);};
+    /* A withheld cell prints a band with its reason. It is never a blank and
+       never a zero: an area holding one patient used to print "1" beside
+       neighbours holding hundreds. */
+    const wReason = (c) => (c && c.suppressed)
+      ? ' title="Counts of one to four people are withheld as a band, not a number. A withheld cell is not zero and must not be added up as one."' : '';
+    const wcell = (c) => (!c ? 'Unavailable' : c.suppressed ? 'Fewer than 5'
+      : `<b>${num(c.value)}</b>`);
+    /* The two categories partition the programme figure, so publishing one and
+       withholding the other hands the reader the difference. If either is
+       withheld, neither total is printed. */
+    const kindWithheld = !!(w.byKind.village.withheld || w.byKind.slum.withheld);
+    const kindTotal = (k) => (kindWithheld ? 'Withheld'
+      : `<b>${num(k.total)}</b>`);
     const areaRows = w.byArea.map(a=>`<tr><td>${esc(a.area.name)}</td><td style="text-transform:capitalize">${esc(AREA_CLASS_LABEL[a.area.cls]||a.area.cls)}</td>
-      <td class="tnum">${num(a.patients)}</td><td class="tnum">${num(a.inProgramme)}</td><td class="tnum">${num(a.discharged)}</td>
-      <td class="tnum">${num(a.visits)}</td><td class="tnum">${num(a.weights)}</td><td class="tnum">${num(a.notFound)}</td></tr>`).join('');
+      <td class="tnum"${wReason(a.cells&&a.cells.patients)}>${wcell(a.cells&&a.cells.patients)}</td><td class="tnum"${wReason(a.cells&&a.cells.inProgramme)}>${wcell(a.cells&&a.cells.inProgramme)}</td><td class="tnum"${wReason(a.cells&&a.cells.discharged)}>${wcell(a.cells&&a.cells.discharged)}</td>
+      <td class="tnum"${wReason(a.cells&&a.cells.visits)}>${wcell(a.cells&&a.cells.visits)}</td><td class="tnum"${wReason(a.cells&&a.cells.weights)}>${wcell(a.cells&&a.cells.weights)}</td><td class="tnum"${wReason(a.cells&&a.cells.notFound)}>${wcell(a.cells&&a.cells.notFound)}</td></tr>`).join('');
+    const areaSuppressNote = w.programmeWithheldByAreas
+      ? '<p style="font-size:11px;color:#5F6B7A">The programme figure is withheld along with the ministry-area cells below: the area rows add up to it, so the published total minus the visible rows would recover an area count of fewer than five people. It is not zero.</p>'
+      : w.inProgrammeWithheld
+        ? '<p style="font-size:11px;color:#5F6B7A">The programme figure is withheld because the two recorded-decision counts below add up to it. Both halves are printed exactly, to a reader entitled to them; the population they are halves of is not, so neither half can be read as a remainder. It is not zero.</p>'
+        : (w.byArea||[]).some(a=>(a.withheld||[]).length)
+          ? '<p style="font-size:11px;color:#5F6B7A">Cells showing “Fewer than 5” are withheld under the small-number rule: a count that low in one ministry area would describe the people in it. A withheld cell is not zero, and the column must not be added up as though it were.</p>'
+          : '';
     const body = `
       <h4>1. Programme position this week</h4>
       <table><thead><tr><th>Indicator</th><th style="text-align:right">Value</th><th>Basis</th></tr></thead><tbody>
-        ${row('Patients in programme', w.inProgramme, 'Active, extension and discharge-recommended cases')}
+        ${row('Patients in programme', w.inProgramme, w.inProgrammeReason || 'Active, extension and discharge-recommended cases')}
         ${row('Discharged this week', w.dischargedInPeriod, 'Discharge date inside the period')}
         ${childRow('Legacy recorded orphan-prevention field', 'childrenRescued', w.childrenRescued)}
         ${childRow('Legacy recorded orphanhood field', 'becameOrphans', w.becameOrphans)}
@@ -667,7 +699,7 @@ function buildReportDocInner(type, params, user){
       <h4>5. Recorded decisions</h4>
       <table><tbody>
         <tr><td>Households with a recorded decision</td><td class="tnum" style="text-align:right"><b>${w.savedInChrist===null?'Restricted':num(w.savedInChrist)}</b></td></tr>
-        <tr><td>Households with no recorded decision</td><td class="tnum" style="text-align:right">${w.faithRestricted?esc(w.faithBand||'Not published'):num(w.faithNotRecorded)}</td></tr>
+        <tr><td>Households with no recorded decision</td><td class="tnum" style="text-align:right"${w.faithBandReason?` title="${esc(w.faithBandReason)}"`:''}>${w.faithRestricted?esc(w.faithBand||'Not published'):num(w.faithNotRecorded)}</td></tr>
       </tbody></table>
       <p style="font-size:11px;color:#5F6B7A">${w.faithRestricted
         ? 'The recorded-decision count is restricted to the ministry and leadership roles. This report therefore publishes neither side of the split: it prints the number of households in the programme and a band for the blank field, but never the exact blank count, because that count subtracted from the programme figure is the restricted figure. The blank records remain visible to an authorised reader in the console; they are not published here.'
@@ -675,11 +707,14 @@ function buildReportDocInner(type, params, user){
 
       <h4>6. Ministry areas, villages and slums</h4>
       <table><thead><tr><th>Category</th><th style="text-align:right">Areas</th><th style="text-align:right">Patients</th></tr></thead><tbody>
-        <tr><td>Village-based</td><td class="tnum" style="text-align:right">${num(w.byKind.village.areas)}</td><td class="tnum" style="text-align:right"><b>${num(w.byKind.village.total)}</b></td></tr>
-        <tr><td>Slum-based (urban)</td><td class="tnum" style="text-align:right">${num(w.byKind.slum.areas)}</td><td class="tnum" style="text-align:right"><b>${num(w.byKind.slum.total)}</b></td></tr>
+        <tr><td>Village-based</td><td class="tnum" style="text-align:right">${num(w.byKind.village.areas)}</td><td class="tnum" style="text-align:right">${kindTotal(w.byKind.village)}</td></tr>
+        <tr><td>Slum-based (urban)</td><td class="tnum" style="text-align:right">${num(w.byKind.slum.areas)}</td><td class="tnum" style="text-align:right">${kindTotal(w.byKind.slum)}</td></tr>
       </tbody></table>
+      ${kindWithheld
+        ? '<p style="font-size:11px;color:#5F6B7A">Both category totals are withheld because one of the categories contains a withheld ministry area. The two categories partition the programme figure, so publishing the other total would let it be subtracted to recover the hidden number. Neither total is zero.</p>' : ''}
       <table style="font-size:10.5px;margin-top:8px"><thead><tr><th>Ministry area</th><th>Category</th><th style="text-align:right">Patients</th><th style="text-align:right">In programme</th><th style="text-align:right">Discharged</th><th style="text-align:right">Visits</th><th style="text-align:right">Weights</th><th style="text-align:right">Not found</th></tr></thead>
       <tbody>${areaRows||'<tr><td colspan="8">No ministry areas in scope</td></tr>'}</tbody></table>
+      ${areaSuppressNote}
       <p style="font-size:11px;color:#5F6B7A">${esc(w.basis)}</p>`;
     return reportShell({ title:'Weekly Planning Indicators',
       sub:'Monday–Friday working week · dated activity comes from recorded events; standing totals use the current register. The 52-week numbering convention is provisional pending the official calendar.',
@@ -689,7 +724,9 @@ function buildReportDocInner(type, params, user){
   if(type==='patient_days'){
     const d = REPORTS.patientDays(user,{countyId});
     const rows = d.rows.slice(0,60).map(r=>`<tr>
-      <td>${esc(r.p.code)}</td><td>${esc(r.p.name)}</td><td>${esc(areaName(r.p.areaId))}</td>
+      ${donorMayNamePatient(user,r.p)
+        ? `<td>${esc(r.p.code)}</td><td>${esc(r.p.name)}</td>`
+        : `<td class="muted">withheld</td><td class="muted">Not named to this account</td>`}<td>${esc(areaName(r.p.areaId))}</td>
       <td>${fmtDate(r.p.intake)}</td><td class="tnum"><b>${r.days===null?'Unavailable':r.days}</b></td>
       <td>${r.lastVisit?fmtDate(r.lastVisit.date):'-'}</td><td class="tnum">${r.openPdca}</td>
       <td>${esc(WORKFLOW.patient.labels[r.p.status]||r.p.status)}</td>
@@ -780,11 +817,29 @@ function buildReportDocInner(type, params, user){
 
   if(type==='executive'){
     const ex = REPORTS.executive(user);
-    const rows = ex.counties.map(c=>`<tr><td>${esc(c.county.name)}</td><td class="tnum">${c.active}</td><td class="tnum">${c.discharged}</td>
-      <td class="tnum">${c.requests}</td><td class="tnum">${RBAC.has(user,'finance.view')?money(c.spend):'restricted'}</td><td class="tnum">${money(c.budget)}</td></tr>`).join('');
+    /* A withheld cell prints its reason as a band, never a blank, a zero or the
+       word null. A blank beside a number invites the reader to assume zero. */
+    const cellText = (cell, format) => {
+      if(!cell) return 'Unavailable';
+      if(cell.value === 0) return '0';
+      if(cell.suppressed) return 'Fewer than 5';
+      return format ? format(cell.value) : String(cell.value);
+    };
+    /* The reason travels on the cell, not inside it: the value is escaped, so a
+       span written into the value would print as source. */
+    const cellReason = (cell) => (cell && cell.suppressed)
+      ? ' title="Counts of one to four people are withheld as a band, not a number. A withheld cell is not zero and must not be added up as one."' : '';
+    const suppressNote = ex.counties.some(c=>(c.withheld||[]).length)
+      ? `<p style="font-size:11px;margin:6px 0 0">Cells showing “Fewer than 5” are withheld: a count below five people in a county office would describe individuals. Withheld figures are not zero and must not be added up as if they were.</p>`
+      : '';
+    const rows = ex.counties.map(c=>`<tr><td>${esc(c.county.name)}</td>
+      <td class="tnum"${cellReason(c.cells&&c.cells.active)}>${esc(cellText(c.cells&&c.cells.active))}</td>
+      <td class="tnum"${cellReason(c.cells&&c.cells.discharged)}>${esc(cellText(c.cells&&c.cells.discharged))}</td>
+      <td class="tnum"${cellReason(c.cells&&c.cells.requests)}>${esc(cellText(c.cells&&c.cells.requests))}</td>
+      <td class="tnum">${RBAC.has(user,'finance.view')?money(c.spend):'restricted'}</td><td class="tnum">${money(c.budget)}</td></tr>`).join('');
     const body=`
       <h4>County performance</h4>
-      <table><thead><tr><th>County office</th><th style="text-align:right">Active</th><th style="text-align:right">Discharged</th><th style="text-align:right">Requests</th><th style="text-align:right">Spend (MTD)</th><th style="text-align:right">Monthly budget</th></tr></thead><tbody>${rows}</tbody></table>
+      <table><thead><tr><th>County office</th><th style="text-align:right">Active</th><th style="text-align:right">Discharged</th><th style="text-align:right">Requests</th><th style="text-align:right">Spend (MTD)</th><th style="text-align:right">Monthly budget</th></tr></thead><tbody>${rows}</tbody></table>${suppressNote}
       <h4>Data-integrity position</h4>
       <p style="font-size:12px">${ex.quality.length} observations, of which ${ex.quality.filter(q=>q.level==='crit').length} are critical.</p>
       ${ex.quality.filter(q=>q.level==='crit').slice(0,8).map(q=>`<p style="font-size:11px;margin:2px 0">• ${esc(q.text)}</p>`).join('')||'<p style="font-size:12px">No critical findings.</p>'}
@@ -809,9 +864,14 @@ function buildReportDocInner(type, params, user){
     const referred = week.filter(v=>v.outcome==='referred').length;
     const byCare = {};
     week.forEach(v=>{ byCare[v.caregiverId]=(byCare[v.caregiverId]||0)+1; });
+    /* The visit log is a list of people, and it is inside a report a finance
+       or leadership account may read on the strength of visit.view alone. The
+       counts above it are aggregates and may be published; the rows may only
+       name patients the reader can open. Leak 41. */
     const rows = week.slice(0,70).map(v=>{
       const p=DB.db.patients.find(x=>x.id===v.patientId)||{};
-      return `<tr><td>${esc(p.code||'-')}</td><td>${esc(p.name||'-')}</td><td>${esc(areaName(p.areaId))}</td>
+      const nameable = !!p.id && donorMayNamePatient(user, p);
+      return `<tr><td>${esc(nameable?(p.code||'-'):'Withheld')}</td><td>${esc(nameable?(p.name||'-'):'Not named to this account')}</td><td>${esc(nameable?areaName(p.areaId):'-')}</td>
         <td>${fmtDate(v.date)}</td><td>${esc(titleCase(v.type))}</td><td>${esc(titleCase(v.outcome))}</td>
         <td class="tnum">${v.weight?v.weight+' kg':'-'}</td><td style="font-size:10.5px">${esc((v.notes||'').slice(0,90))}</td>
         <td style="font-size:10.5px">${esc(userName(v.caregiverId).replace(/^Demo - /,''))}</td></tr>`;
@@ -899,10 +959,12 @@ function buildReportDocInner(type, params, user){
         const totalRow = reach.totalPublishable
           ? `<tr><td><b>Patients in the programme</b></td><td class="tnum"><b>${esc(String(reach.total))}</b></td><td>Verified register at cut-off</td></tr>`
           : `<tr><td><b>Patients in the programme</b></td><td class="tnum"><span class="muted">— ${esc(reach.totalReason)}</span></td><td>Verified register at cut-off</td></tr>`;
+        /* The register total travels with each standalone measure: a count that
+           happens to equal it is that total, and this document withholds it. */
         const extras = [
-          donorStandalone('Home visits recorded', f.visits.length),
-          donorStandalone('Care plans on file', f.withPlan),
-          donorStandalone('Referrals closed with a clinical report', f.closed.length),
+          donorStandalone('Home visits recorded', f.visits.length, DONOR_FLOOR, reach.total),
+          donorStandalone('Care plans on file', f.withPlan, DONOR_FLOOR, reach.total),
+          donorStandalone('Referrals closed with a clinical report', f.closed.length, DONOR_FLOOR, reach.total),
         ];
         const extraRows = extras.map((c, k) => cellRow(c.label, ['All visits in the register','Initial plan recorded at enrolment','Status closed with evidence'][k], c)).join('');
         return `<table><thead><tr><th>Measure</th><th style="text-align:right">Value</th><th>Definition</th></tr></thead><tbody>
@@ -971,7 +1033,7 @@ function buildReportDocInner(type, params, user){
       <table><thead><tr><th>Condition</th><th>Classification</th><th>Sensitivity</th><th style="text-align:right">Patients</th></tr></thead><tbody>
         ${agg.rows.map(r=>`<tr><td>${esc(r.label)}</td><td>${esc((COND.def(r.key)||{}).cls||'-')}</td>
           <td>${r.sensitive?'Sensitive':'Standard'}</td>
-          <td class="tnum">${r.n===null?esc(r.band):r.n}</td></tr>`).join('')||'<tr><td colspan="4">No conditions recorded</td></tr>'}
+          <td class="tnum"${r.n===null?' title="Counts of one to four people are withheld as a band, not a number. A withheld figure is not zero."':''}>${r.n===null?esc(r.band):r.n}</td></tr>`).join('')||'<tr><td colspan="4">No conditions recorded</td></tr>'}
       </tbody></table>
       <h4>2. Suppression statement</h4>
       <p style="font-size:12px">${agg.note||'No category fell below the reporting threshold of five patients.'}
@@ -987,8 +1049,110 @@ function buildReportDocInner(type, params, user){
    omitted by one builder: a document whose sources hold nothing says so in one
    place, on the page, instead of leaving a reader to infer a measured zero from
    a column of noughts. */
+/* ---------- A4 on printed documents -----------------------------------------
+   The report documents are hand-written tables, and the small-number rule was
+   applied by argument: patient_figures bands its ministry-area cells at
+   "Fewer than 5" and then prints the same three people three paragraphs lower
+   under "Opening active caseload", "Partial calculation" and "System active
+   count". Gating one of two blocks that draw the same records is worse than
+   gating neither, because the page looks audited.
+
+   The rule is now applied to the finished document, to every table on it, on
+   the way out. A cell is banded when its row and column heads describe people
+   and its text is a bare 1-4; money, percentages, durations and bare year or
+   month columns are left alone, because a cost is not a person. Each banded
+   cell states what was withheld and why, in place.
+   ---------------------------------------------------------------------------- */
+const DOC_PERSON = /\b(patients?|children|child|people|persons?|households?|caregivers?|families|orphans?|widows?|deceased|clients?|beneficiaries|members|adults|minors|girls|boys|women|men|mothers?|fathers?|visits?|support records|requests?|referrals?|inpatients?|outpatients?|caseload|enrolled|discharged|follow.?up|assessed|found at home|calculation|transfers?|indicators?|milestones?|awaiting|outstanding|submitted|approved|completed|rejected|screened|counselled|tested|village-based|slum-based|ministry area)\b/i;
+const DOC_NOT_PERSON = /\b(kes|ksh|usd|eur|percent|%|shillings?|budget|cost|spent|paid|committed|remaining|amount|value|score|rate|days?|weeks?|months?|years?|hours?|variance|column|cell)\b/i;
+const DOC_BARE = /^(\d{1,3})$/;
+const DOC_FINANCIAL_ROW = /\b(transactions?|receipts?|payments?|fares?|amounts?|budgets?|costs?|spent|paid|invoices?|vouchers?|reconciled|reconciliation (?:total|amount)|balances?|minutes|hours|days?|weeks?|months?|years?|average|rate)\b/i;
+function bandSmallCountsInDoc(html){
+  if(typeof html !== 'string' || html.indexOf('<table') < 0) return html;
+  const tables = html.split(/(<table[\s\S]*?<\/table>)/g);
+  return tables.map(chunk => {
+    if(chunk.indexOf('<table') !== 0) return chunk;
+    const rows = chunk.split(/(<tr[\s\S]*?<\/tr>)/g);
+    let tableHeads = [];
+    const out = rows.map(rowHtml => {
+      if(rowHtml.indexOf('<tr') !== 0) return rowHtml;
+      const cells = rowHtml.split(/(<t[hd][\s\S]*?<\/t[hd]>)/g);
+      const texts = [];
+      for(let i=0;i<cells.length;i++){
+        if(cells[i].indexOf('<t')===0){
+          const inner = cells[i].replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
+          texts.push(inner);
+        }
+      }
+      if(/<th[\s>]/.test(rowHtml)) { tableHeads = texts; return rowHtml; }   /* header row */
+      let col = -1;
+      return cells.map(c => {
+        if(c.indexOf('<t')!==0) return c;
+        col += 1;
+        const inner = c.replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
+        const m = DOC_BARE.exec(inner);
+        if(!m) return c;
+        const n = Number(m[1]);
+        if(n < 1 || n >= 5) return c;
+        /* The row's identifying text is not always its first cell: caseload and
+           movement tables put an empty cell first and the label in the second
+           cell. Read every text cell in the row except the ones that are
+           themselves bare numbers, so the label is found wherever it sits. */
+        /* A duration is a unit, not a subject: "60 days · 2" is two people at
+           the sixty-day milestone, so the "days" must not be read as the row
+           being about time. Durations and percentages are removed before the
+           row is described, not after. */
+        const stripUnits = t => t.replace(/\b\d+\s*(days?|weeks?|months?|years?)\b/gi,' ')
+                                 .replace(/\b\d+(\.\d+)?\s*%/g,' ')
+                                 .replace(/\b\d+(st|nd|rd|th)\b/gi,' ')
+                                 .replace(/\s+/g,' ').trim();
+        const rowText = texts.filter(t => t && !DOC_BARE.test(t)).map(stripUnits).filter(Boolean).join(' ')
+          || stripUnits(texts[0]||'');
+        const colHead = tableHeads[col] || '';
+        const context = rowText + ' ' + colHead;
+        /* A row that is explicitly about money, a document or a duration is
+           never a person count, whatever the column above it is headed. "Requests
+           awaiting reconciliation" and "Transactions posted" share a column, and
+           only one of them counts people. */
+        if(DOC_FINANCIAL_ROW.test(rowText)) return c;
+        /* A row carrying money is a money row, whatever else it is headed: the
+           expenditure line reads "Outpatient expenses | KES 420,000 | ... |
+           4% | 3 transactions", and the word "transactions" in its last cell
+           must not turn the count beside a shilling figure into a person. */
+        if(/\b(KES|KSh|USD|EUR)\b/.test(rowText) || /\b\d[\d,]*(\.\d+)?\s*%/.test(rowText)) return c;
+        if(!DOC_PERSON.test(context)) return c;
+        if(DOC_NOT_PERSON.test(rowText) && !DOC_PERSON.test(rowText)) return c;
+        return c.replace(/>[\s\S]*</, '><span title="Counts of one to four people are withheld as a band, not a number: beside a village, a caregiver or a condition, a figure that low describes the people in it.">Fewer than 5</span><');
+      }).join('');
+    }).join('');
+    return out;
+  }).join('');
+}
+
+/* The statement that belongs with any document that withheld something. It is
+   added here, after the banding, and not in reportShell: the shell is handed an
+   unbanded body, so a check for a band inside it can never fire - the same
+   wrong-layer mistake this audit made twice before. A band protects the people
+   it describes; it does not make two releases unlinkable, and a reader who is
+   not told that will trust the band further than it deserves. */
+const DIFFERENCING_NOTE = `<p class="rpt-differencing-note" style="font-size:10.5px;color:#5F6B7A;margin:10px 0 0;border-top:1px solid #E3E7EE;padding-top:8px">
+  <b>About the withheld figures.</b> A cell reading “Fewer than 5” is <b>withheld, not zero</b>, and must not be added up as one.
+  Withholding protects the people a small count describes; it does not make two releases unlinkable. Comparing this document
+  with an earlier or later one — including one issued for a narrower period, a single ministry area or a subset of the register —
+  can still recover a figure withheld here, by subtraction. That risk is stated rather than implied, and it is a reason to control
+  who holds both documents, not a reason to trust the band alone.
+</p>`;
+
+function withDifferencingNote(html){
+  if(!/Fewer than 5/.test(html)) return html;
+  if(/rpt-differencing-note/.test(html)) return html;
+  const at = html.lastIndexOf('<div class="rfoot">');
+  if(at < 0) return html;
+  return html.slice(0,at) + DIFFERENCING_NOTE + html.slice(at);
+}
+
 function buildReportDoc(type, params, user){
-  const html = buildReportDocInner(type, params, user);
+  const html = withDifferencingNote(bandSmallCountsInDoc(buildReportDocInner(type, params, user)));
   if(!/class="report-doc"/.test(html)) return html;
   let countyId = 'all';
   try{ countyId = reportCountyForUser(user, params && params.countyId); }catch(_e){}
@@ -1088,7 +1252,10 @@ function renderAppointments(user){
       table([
         {label:'Request', render:r=>`<div class="cellname">${esc(r.no||r.code)}<span class="sm">${esc((r.reason||'').slice(0,58))}</span></div>`},
         {label:'Patient', render:r=>{const p=DB.db.patients.find(x=>x.id===r.patientId);
-          return p?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`:'—';}},
+          if(!p) return '—';
+          return donorMayNamePatient(user,p)
+            ?`<span class="small">${esc(p.name)}</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`
+            :`<span class="small muted">Not named to this account</span><span class="xs muted" style="display:block">${esc(areaName(p.areaId))}</span>`;}},
         {label:'Status', render:r=>rBadge(r.status)},
         {label:'', cls:'act', render:r=>recording?`<button class="btn btn-xs btn-primary" data-act="open-tca" data-id="${r.id}">${ic('calendar',12)} Record date</button>`:'<span class="xs muted">read only</span>'}
       ], pending.slice(0,10), {emptyMsg:'Every open request in your scope has an appointment date or needs none.'}),

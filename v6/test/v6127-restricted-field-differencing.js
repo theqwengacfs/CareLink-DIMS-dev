@@ -83,8 +83,17 @@ for (const who of ['me.homabay', 'caregiver.nairobird', 'coord.nyalenda']) {
     blank !== null && BANDS.includes(blank), String(blank));
   ok(`${who}: the printed report still shows a band`,
     BANDS.includes(blank), String(blank));
-  ok(`${who}: the programme total it prints is still the published figure`,
-    t.includes(`Patients in programme`) && t.includes(String(w.inProgramme)));
+  /* Superseded by v6.11.24, deliberately rather than quietly. This suite used to
+     require the in-programme population to be printed here. Once a ministry area
+     in the scoped register held fewer than five people, that population figure
+     became the subtrahend for the area rows, so it is now withheld with them.
+     The old assertion is kept in spirit: the report must state the figure or
+     state, in words, that it is withheld - never print a blank or a zero. */
+  ok(`${who}: the programme total is either published or explicitly withheld`,
+    t.includes('Patients in programme') && (t.includes(String(w.inProgramme)) || /Patients in programme\s*Unavailable/.test(t)),
+    String(w.inProgramme));
+  ok(`${who}: a withheld programme total says it is not zero`,
+    w.inProgramme !== null || /not zero/i.test(t));
 
   /* The old wording claimed the reader was being given the audit figure
      instead of the restricted one. That sentence is now false, so it must be
@@ -103,9 +112,19 @@ ok('the director still receives the recorded-decision count', typeof d.savedInCh
   String(d.savedInChrist));
 ok('the director still receives the exact blank count', typeof d.faithNotRecorded === 'number',
   String(d.faithNotRecorded));
-ok('the two counts still add back to the in-programme population',
-  d.savedInChrist + d.faithNotRecorded === d.inProgramme,
-  `${d.savedInChrist}+${d.faithNotRecorded} vs ${d.inProgramme}`);
+/* Superseded by v6.11.24. This assertion required the population figure to be
+   published beside both exact halves. Two exact halves of a partition are the
+   same disclosure as the population plus one half, so the authorised reader now
+   receives both counts and a withheld population. Asserting the arithmetic
+   against a null would hide the change rather than record it, so the check is
+   stated for what is now true. */
+ok('the authorised reader still receives both exact halves',
+  typeof d.savedInChrist === 'number' && typeof d.faithNotRecorded === 'number',
+  `${d.savedInChrist}/${d.faithNotRecorded}`);
+ok('the population figure the halves partition is withheld, not printed',
+  d.inProgramme === null, String(d.inProgramme));
+ok('and the report says why, rather than leaving a blank',
+  /add up to it/.test(doc()));
 const directorHtml = docHtml();
 const directorDoc = textOf(directorHtml);
 ok('the director\u2019s printed report prints both exact numbers',

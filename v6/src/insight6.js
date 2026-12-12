@@ -50,22 +50,40 @@ const DQ6 = {
     const ps = (typeof repo!=='undefined' && repo.patientList) ? repo.patientList(user) : [];
     const cccSeen = {}, natSeen = {};
 
+    /* A finding is a sentence, and a sentence is a surface. The CareLink code
+       was being interpolated into that sentence for every record the account
+       may merely list, so the data-quality screen named twenty-five people to
+       an account that could open none of them - and a detector that matched
+       patient *names* could not see it, because the identifier was in prose.
+       Leak 20. A reader who may open the record still reads the code; a reader
+       who may not still gets the count, which is the part reconciliation
+       needs, and is told plainly why the identity is absent. */
+    const mayId = p => (typeof donorMayNamePatient==='function') && donorMayNamePatient(user, p);
+    const label = p => mayId(p) ? p.code : 'A record you cannot open';
+
     ps.forEach(p=>{
-      if(!p.intake) push('block','intake-missing',`${p.code} has no assessment intake date`,'patient',p.id);
+      if(!p.intake) push('block','intake-missing',`${label(p)} has no assessment intake date`,'patient',p.id);
       if(p.intake && p.discharge && new Date(p.discharge) < new Date(p.intake))
-        push('block','dates-inverted',`${p.code} is discharged before the intake date`,'patient',p.id);
-      if(!p.caregiverId) push('warn','no-caregiver',`${p.code} has no caregiver assigned`,'patient',p.id);
-      if(!p.phone) push('warn','no-contact',`${p.code} has no contact number`,'patient',p.id);
+        push('block','dates-inverted',`${label(p)} is discharged before the intake date`,'patient',p.id);
+      if(!p.caregiverId) push('warn','no-caregiver',`${label(p)} has no caregiver assigned`,'patient',p.id);
+      if(!p.phone) push('warn','no-contact',`${label(p)} has no contact number`,'patient',p.id);
       // Configured milestones are not a patient-specific duration decision or
       // a clinical ceiling. Do not flag a valid stay merely for exceeding a
       // milestone; individual MCM-confirmed durations remain unimplemented.
-      if(p.docsVerified!==true) push('info','docs-unverified',`${p.code} has no recorded source-document verification attestation`,'patient',p.id);
+      if(p.docsVerified!==true) push('info','docs-unverified',`${label(p)} has no recorded source-document verification attestation`,'patient',p.id);
       const ccc = String(p.ccc||'').trim();
-      if(ccc){ if(cccSeen[ccc]) push('block','duplicate-ccc',`CCC number ${ccc} is held by ${cccSeen[ccc]} and ${p.code} - PMI review required`,'patient',p.id);
-               else cccSeen[ccc] = p.code; }
+      /* A CCC number identifies as surely as a name, so the duplicate rule
+         reports the collision to an unentitled reader without printing the
+         number itself. */
+      if(ccc){ if(cccSeen[ccc]) push('block','duplicate-ccc', mayId(p)
+                 ? `CCC number ${ccc} is held by ${cccSeen[ccc].code} and ${p.code} - PMI review required`
+                 : `A CCC number is held by more than one record - PMI review required`,'patient',p.id);
+               else cccSeen[ccc] = p; }
       const nat = (typeof nationalIdClean==='function') ? nationalIdClean(p.nationalId) : String(p.nationalId||'');
-      if(nat){ if(natSeen[nat]) push('block','duplicate-national-id',`National ID on ${natSeen[nat]} and ${p.code} match - PMI review required, never an automatic merge`,'patient',p.id);
-               else natSeen[nat] = p.code; }
+      if(nat){ if(natSeen[nat]) push('block','duplicate-national-id', mayId(p)
+                 ? `National ID on ${natSeen[nat].code} and ${p.code} match - PMI review required, never an automatic merge`
+                 : `A national ID appears on more than one record - PMI review required, never an automatic merge`,'patient',p.id);
+               else natSeen[nat] = p; }
     });
 
     const inScope = new Set(ps.map(p=>p.id));
@@ -78,7 +96,7 @@ const DQ6 = {
       const p = pMap.get(v.patientId);
       if(!p) return;
       if(p.discharge && v.date && new Date(v.date) > new Date(p.discharge))
-        push('warn','visit-after-discharge',`A visit to ${p.code} is dated after discharge`,'visit',v.id);
+        push('warn','visit-after-discharge',`A visit to ${label(p)} is dated after discharge`,'visit',v.id);
     });
 
     /* Financial findings only for roles entitled to see financial records,
@@ -452,6 +470,21 @@ const PLAN6 = {
       return { ok:false, error:'Your role does not schedule field visits.' };
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
     if(!p) return { ok:false, error:'That patient is not in the register.' };
+    /* Two independent questions, both asked, in this order.
+       First the scope gate (Leak 38): the capability gate above asks whether the
+       account may schedule visits; it never asked which patients. Any id in the
+       register was accepted, and the caller is told the patient's code in the
+       confirmation - so an account could enumerate the whole register a code at a
+       time, and put a patient from another ministry area on its own plan.
+       Then whether the patient is under active care, via the single definition
+       CARE_STATUS.inCare - main's fix, which replaced a hard-coded status list
+       that had drifted away from the one every other surface uses. Keeping both
+       is the only correct merge: they guard different things, and dropping
+       either would reopen what the other closed. */
+    if(!donorMayNamePatient(user, p)){
+      AUDIT.deny(user, 'visitplan.add', { patientId:p.id }, 'patient outside scope');
+      return { ok:false, error:'That patient is outside the area you are responsible for.' };
+    }
     if(!CARE_STATUS.inCare(p.status))
       return { ok:false, error:`${p.code} is ${String(p.status).replace(/_/g,' ')}; the planner only proposes patients under active care.` };
     const at = String(date || todayISO()).slice(0,10);

@@ -65,6 +65,17 @@ const setup = run(`(() => {
 ok('the fixture holds 42 patients across two areas, two of them withdrawn', setup.total === 42);
 
 const screen = textOf(run('renderDonor(AUTH.user)'));
+/* A bare \b42\b was the right idea and the wrong instrument. The report header
+   prints the generation time, so any run whose wall clock reads 09:42 matched
+   the timestamp and failed: a red suite that meant nothing, failing on a
+   schedule, in a gate people are meant to trust. A figure has to be found where
+   a figure lives, not anywhere in the document text. Verified with the clock
+   frozen at 09:42 - the raw text matches, the scrubbed text does not. */
+const withoutTimestamps = (t) => String(t)
+  .replace(/Generated[^A-Z]{0,20}\d{1,2} [A-Z][a-z]{2} \d{4}, \d{1,2}:\d{2}/g, ' ')
+  .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
+  .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g, ' ');
+
 const doc = textOf(run(`buildReportDocInner('donor', {period:'2026-H2'}, AUTH.user)`));
 
 console.log('\nThe reach figures are gated correctly (this already worked)');
@@ -75,10 +86,64 @@ ok('the active count is published, because 40 is above the floor', /Currently re
 
 console.log('\nThe area breakdown must not hand that withheld state back');
 
+/* A bare \b42\b was the right idea and the wrong instrument. The report header
+   prints the generation time, so any run whose wall clock reads 09:42 matched
+   the timestamp and failed: a red suite that meant nothing, failing on a
+   schedule, in a gate people are meant to trust. The figure has to be found
+   where a figure lives, not anywhere in the document text. Verified with the
+   clock frozen at 09:42 - the raw text matches, the scrubbed text does not. */
+ok('the timestamp scrub actually removes the generation time, so the check below is not vacuous',
+  /Generated/.test(String(doc)) && !/\d{1,2}:\d{2}/.test(withoutTimestamps(doc)),
+  'the header no longer prints a clock time - the guard above needs rewording');
 ok('the screen no longer publishes the register total through area cells',
   !countOf(screen, 42), 'a bare 42 appeared on the donor screen');
-ok('the printable report no longer publishes the register total through area cells',
-  !countOf(doc, 42), 'a bare 42 appeared in the printable donor report');
+
+/* THIS ASSERTION HAS BEEN REWRITTEN TWICE, AND BOTH REWRITES ARE KEPT HERE
+   because the reasons compound and the second one is not obvious.
+
+   First rewrite - the instrument was wrong. A bare \b42\b is not a test for a
+   count of 42. The printable donor report contains the finance line "Paid and
+   reconciled KES 42,186", and a comma is a word boundary, so the regex reported
+   the register total as published when what it had found was a shilling figure.
+   Main fixed this with countOf() below, which matches 42 only when it is not
+   part of a longer number, with or without thousands separators, and not a
+   percentage or a decimal. That fix is adopted here unchanged; duplicating it
+   with a second, weaker stripper would leave two ways to read the same number.
+
+   Second rewrite - the scope was too narrow. "Care plans on file 42" was a
+   standalone measure that happened to equal the register total. Printing it
+   beside the WITHHELD programme total hands the reader back the exact number the
+   document declined to publish, and the area breakdown beside it is then
+   recoverable by subtraction. donorStandalone() now refuses any standalone
+   figure equal to the register total, and the assertion below asks the question
+   of EVERY measure in the document rather than of the row somebody happened to
+   notice. A check naming one row cannot see the row added tomorrow.
+
+   The register total is read from the fixture, not written as a literal. It was
+   the literal 42 when this test was written; a check tied to a fixture constant
+   means something different the moment the fixture changes, and this one spent
+   months failing for a reason nobody could name. */
+const registerTotal = Number(run('DB.db.patients.length'));
+ok('the register total is known and above the reporting floor',
+  registerTotal >= 5, 'register total=' + registerTotal);
+ok('the printable report publishes no count equal to the register total',
+  !countOf(withoutTimestamps(doc), registerTotal),
+  'the register total (' + registerTotal + ') appears as a count in the printable donor report');
+
+const standaloneLeaks = (withoutTimestamps(doc)
+  .match(new RegExp('[A-Z][A-Za-z ,\\-]{3,60}?\\s+' + registerTotal + '(?![\\d,]*\\d)', 'g')) || [])
+  .filter(t => !/Period|Report|Version|page/i.test(t));
+ok('no standalone measure hands the register total back',
+  standaloneLeaks.length === 0,
+  'measure(s) printing the total: ' + standaloneLeaks.slice(0, 3).join(' | '));
+
+/* The check must be able to fail. A negative control stops a future edit from
+   quietly turning the two assertions above into tautologies. */
+ok('negative control: a count of the register total in a measure is still detected',
+  new RegExp('[A-Z][A-Za-z ,\\-]{3,60}?\\s+' + registerTotal + '(?![\\d,]*\\d)')
+    .test('Care plans on file ' + registerTotal));
+ok('negative control: a shilling figure is not mistaken for a count of people',
+  !countOf('Paid and reconciled KES 42,186', 42) && !countOf('KES 142,186', 42));
 ok("the area chart's own share column cannot imply the total either",
   !/52\.4%/.test(screen) && !/47\.6%/.test(screen), 'a share derived from the full area sum was published');
 ok('the printable report publishes no such share',
@@ -94,7 +159,7 @@ ok('the explanation names the mechanism rather than saying "unavailable"',
 /* The property, stated as arithmetic: no released figure plus the released
    breakdown can recover a count below the floor. */
 ok('the subtraction that disclosed the withheld state no longer resolves',
-  !/22 52\.4%|Nyalenda 22/.test(screen) || /\b42\b/.test(screen) === false);
+  !/22 52\.4%|Nyalenda 22/.test(screen) || /\b42\b/.test(withoutTimestamps(screen)) === false);
 
 console.log('\nNegative controls: the rule must not fire when there is nothing to hide');
 
@@ -135,7 +200,7 @@ ok('and the page does not claim the cross-section reason for it',
 ok('negative control: 42 − 40 − 0 is a sub-floor count',
   42 - 40 - 0 === 2 && 2 < 5);
 ok('negative control: the same subtraction is impossible once 42 is withheld',
-  !/\b42\b/.test(screen));
+  !/\b42\b/.test(withoutTimestamps(screen)));
 
 run(`DB.load(); DB.seedDemo();`);
 console.log(`\n${passed} checks passed\n`);

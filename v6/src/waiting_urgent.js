@@ -475,7 +475,11 @@ Object.assign(ACTIONS, {
   },
   'uc-tab': d => { URG_STATE.tab=d.tab||'register'; render(); revealLanding(landingTarget(APPX.view)); },
   'uc-add-open': () => {
-    const rows = RBAC.has(AUTH.user,'patient.list')? repo.patientList(AUTH.user).slice(0,600) : [];
+    /* Record-an-urgent-case offers a patient picker. Every option printed a
+       name from the enumeration list, so an account that may count records but
+       open none was handed fifty names to choose from. Leak 34. */
+    const rows = RBAC.has(AUTH.user,'patient.list')
+      ? repo.patientList(AUTH.user).filter(p=>(typeof donorMayNamePatient!=='function')||donorMayNamePatient(AUTH.user,p)).slice(0,600) : [];
     openModal({ title:'Record an urgent case', sub:'NAME, WHAT, COSTS and the budget line - the URGCAS sheet\u2019s own columns.',
       body:`<form data-form="uc-add" id="ucAddForm">
         <div class="field"><label>Patient (optional)</label><select class="input" name="patientId">

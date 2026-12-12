@@ -111,3 +111,36 @@ The remaining open list is: **Q1** (donor rule) · **Q3** (programme default cyc
 · **Q4** (regimen lengths) · **Q5** (medicine list) · **W18 Windows signing** ·
 **W19 vault** — plus the wider platform items that predate all of this, chiefly
 C1, the sync foundations.
+
+---
+
+## Addendum at v6.11.24 — the differencing class is closed, the case definitions are not
+
+Audit item A4 was carried as "current suppression can be differenced". That part
+is now closed, in the system rather than in a note:
+
+| Surface | Defect | Fixed in |
+|---|---|---|
+| Public statistics | a stored floor of 0, -1 or "0" disabled suppression; a release published a count of three | v6.11.23 |
+| Public-health review | the number of patients in scope sat beside its category counts and could be subtracted from them | v6.11.23 |
+| Condition summary | `COND.aggregate` returned the same subtrahend | v6.11.23 |
+| Executive report | a county office holding one patient printed `1`, with no suppression wording in the document | v6.11.24 |
+| Weekly planning | an area holding one patient printed `1` beside neighbours holding hundreds | v6.11.24 |
+| Patient figures | the same row shape, twelve small cells, no band | v6.11.24 |
+| Master workbook | one area printed `1` in eleven columns; the totals row summed it as zero | v6.11.24 |
+| Expenditure | a "patients served" column printed small counts, and an average divided by them | v6.11.24 |
+| Sign-out | a failed audit write was silent | v6.11.23 |
+
+The arithmetic that suppression alone does not stop is now handled in every place
+it appears: a total is withheld when the rows it sums are withheld, one side of a
+partition is never published alone, and two published halves withhold the whole
+they belong to. Withheld figures are never printed or charted as zero.
+
+**What remains open is what A4 always had beyond the arithmetic:** validated
+Kenya-priority case definitions and statutory reporting. Nothing here notifies a
+public-health authority, and the screens say so. That is held open in the in-app
+open-work ledger as **S1**, where the form can be closed by a clinical authority
+rather than by a commit.
+
+Tests: `v6130` (54) · `v6131` (34) · `v6132` (76). Each proven load-bearing by
+reverting its fix and watching the suite fail.

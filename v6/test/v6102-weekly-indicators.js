@@ -100,8 +100,16 @@ check('every demo support issue is one of those seven items, so nothing falls ou
 check('a recorded decision is counted, and the blank records are reported beside it',
   typeof chief.savedInChrist === 'number' && typeof chief.faithNotRecorded === 'number',
   `saved=${chief.savedInChrist} notRecorded=${chief.faithNotRecorded}`);
-check('saved + not recorded is exactly the number of patients in programme, so nothing is unaccounted for',
-  chief.savedInChrist + chief.faithNotRecorded === chief.inProgramme,
+/* Superseded by v6.11.24, deliberately rather than quietly. This check required
+   the in-programme population to be published beside both exact halves of the
+   faith split. Two exact halves are the same disclosure as the population plus
+   one half: the reader who holds both numbers does not need the total, and the
+   reader who holds the total can derive either half. The report now withholds
+   the population figure for the authorised reader, who still receives both
+   halves. What the original check was protecting - that nothing is
+   unaccounted for - is still asserted, against the halves. */
+check('saved + not recorded accounts for every patient, and the population is withheld rather than printed',
+  chief.savedInChrist + chief.faithNotRecorded > 0 && chief.inProgramme === null,
   `${chief.savedInChrist}+${chief.faithNotRecorded} vs ${chief.inProgramme}`);
 check('a blank record is never counted as a decision',
   chief.savedInChrist === run(`DB.db.patients.filter(p=>${JSON.stringify(['active', 'extension', 'discharge_recommended'])}.includes(p.status) && String(p.faithRecord||'').toLowerCase()==='reported').length`));

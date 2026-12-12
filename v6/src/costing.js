@@ -402,7 +402,15 @@ const COSTX = {
     const total = this.sum(rows);
     const patientIds = new Set(rows.filter(l=>l.patientId).map(l=>l.patientId));
     const byCat = this.group(rows, l=>l.cat).sort((a,b)=>b.total-a.total);
-    const byArea = this.group(rows, l=>l.areaId).sort((a,b)=>b.total-a.total);
+    /* Small-number suppression on the per-area patient counts. These are the
+       same counts the planning reports carry, printed in a different document,
+       so a ministry area holding one patient printed 1 beside its expenditure.
+       Money is not a count of people and is left alone; the count of patients
+       behind a figure is what identifies them. */
+    const byArea = this.group(rows, l=>l.areaId).sort((a,b)=>b.total-a.total).map(a=>{
+      const cell = donorSuppress(a.patients);
+      return { ...a, patientsCell:cell, withheld: cell.suppressed ? ['patients'] : [] };
+    });
     const byCounty = this.group(rows, l=>l.countyId).sort((a,b)=>b.total-a.total);
     const byMonth = this.group(rows, l=>this.monthKey(l.date)).sort((a,b)=>a.key.localeCompare(b.key));
     const byDept = this.group(rows, l=>l.dept).sort((a,b)=>b.total-a.total);
@@ -426,11 +434,24 @@ const COSTX = {
       return cond? cond.category : ((p.clinical||{}).conditionCategory || 'unclassified');
     }).sort((a,b)=>b.total-a.total);
 
+    /* Who may be named.
+       The cost ledger is readable by finance, procurement and audit roles, and
+       several of those hold no patient.list capability at all - they may not
+       open a single patient record. The ledger used to hand them the name, the
+       patient code, the ministry area and the spend of every patient in scope:
+       2,010 identifiable people to an account that could not open one of them.
+       A reader who cannot open the record is given the cost without the
+       identity; a reader who can is given both. */
+    const mayNamePatient = (p) => this.mayName(user, p);
+
     /* per patient */
     const perPatient = this.group(rows.filter(l=>l.patientId), l=>l.patientId).map(e=>{
       const p = patientById.get(e.key)||{};
       const days = Number(p.programDays)||0;
-      return { patientId:e.key, name:p.name||'(unknown)', code:p.code||'', areaId:p.areaId||'', countyId:p.countyId||'',
+      const named = mayNamePatient(p);
+      return { patientId:e.key, named,
+        name: named ? (p.name||'(unknown)') : 'Patient not named to this account',
+        code: named ? (p.code||'') : '', areaId:p.areaId||'', countyId:p.countyId||'',
         status:p.status||'', total:e.total, lines:e.lines, days,
         perDay: days>0? e.total/days : 0,
         disease: canSeeDisease ? (((db.patientConditions||[]).find(c=>c.patientId===e.key)||{}).label || (p.clinical||{}).diagnosis || '') : '',
@@ -444,13 +465,28 @@ const COSTX = {
     const budgets = (db.budgets||[]).filter(b=> (roleObj(user.roleId)||{scope:{}}).scope?.geo==='global' || (roleObj(user.roleId)||{}).scope?.crossCounty || !filter.countyId || b.countyId===filter.countyId || b.countyId===user.countyId);
     const budgetTotal = budgets.reduce((n,b)=>n+(Number(b.amount)||0),0);
 
+    /* A count of people is a different thing from a sum of money.
+       A procurement or stores account holds cost.ledger and no patient.list:
+       it may not open a single patient record, so "2,010 patients with a
+       recorded cost" tells it how many people the programme serves - a fact
+       about people it is not entitled to, and one that is recoverable by no
+       arithmetic from the expenditure beside it. The expenditure stays: a
+       procurement officer is entitled to know what the programme spends. Only
+       the count of people is withheld, and it says so rather than printing a
+       blank, because a blank reads as zero and every rate divided by it lies.
+       Accounts that can list patients already have the count, so withholding
+       it from them would be a screen contradicting its own data. */
+    const mayCountPatients = RBAC.has(user,'patient.list');
     return {
-      rows, total, patientCount:patientIds.size, lineCount:rows.length,
-      avgPerPatient: patientIds.size? total/patientIds.size : 0,
+      rows, total, mayCountPatients,
+      patientCount: mayCountPatients ? patientIds.size : null,
+      lineCount:rows.length,
+      avgPerPatient: (mayCountPatients && patientIds.size)? total/patientIds.size : 0,
       avgPerLine: rows.length? total/rows.length : 0,
-      costPerPatientDay: daysTotal? total/daysTotal : 0,
-      patientDays: daysTotal,
-      byCat, byArea, byCounty, byMonth, byDept, byBag, bySource, byDisease, byCategory, perPatient,
+      costPerPatientDay: (mayCountPatients && daysTotal)? total/daysTotal : 0,
+      patientDays: mayCountPatients ? daysTotal : null,
+      byCat: mayCountPatients ? byCat : byCat.map(c=>({...c, patients:null, avg:0})),
+      byArea, byCounty, byMonth, byDept, byBag, bySource, byDisease, byCategory, perPatient,
       canSeeDisease, lens:this.lensFor(user),
       budgetTotal, budgetVariance: budgetTotal? (budgetTotal-total) : 0,
       budgetUsedPct: budgetTotal? (total/budgetTotal*100) : 0,
@@ -492,10 +528,10 @@ const COSTX = {
       <h3>1. Summary</h3>
       <table class="rpt"><thead><tr><th>Measure</th><th class="num">Value</th><th>How it is computed</th></tr></thead><tbody>
         <tr><td>Total expenditure attributed to patients</td><td class="num">${money(s.total)}</td><td>Sum of every cost line in scope</td></tr>
-        <tr><td>Patients with a recorded cost</td><td class="num">${num(s.patientCount)}</td><td>Distinct patients in scope</td></tr>
-        <tr><td>Average cost per patient</td><td class="num">${money(Math.round(s.avgPerPatient))}</td><td>Total / patients - the master workbook's "Cost p.p.p."</td></tr>
-        <tr><td>Patient-days in programme</td><td class="num">${num(s.patientDays)}</td><td>Sum of counted days in programme (master column K)</td></tr>
-        <tr><td>Cost per patient-day</td><td class="num">${money(Math.round(s.costPerPatientDay*100)/100)}</td><td>Total / patient-days</td></tr>
+        <tr><td>Patients with a recorded cost</td><td class="num">${s.mayCountPatients? num(s.patientCount) : '<span class="muted">Withheld</span>'}</td><td>${s.mayCountPatients? 'Distinct patients in scope' : 'Your account may not open a patient record'}</td></tr>
+        <tr><td>Average cost per patient</td><td class="num">${s.mayCountPatients? money(Math.round(s.avgPerPatient)) : '<span class="muted">Withheld</span>'}</td><td>${s.mayCountPatients? 'Total / patients - the master workbook\'s "Cost p.p.p."' : 'Divides by the withheld count'}</td></tr>
+        <tr><td>Patient-days in programme</td><td class="num">${s.mayCountPatients? num(s.patientDays) : '<span class="muted">Withheld</span>'}</td><td>${s.mayCountPatients? 'Sum of counted days in programme (master column K)' : 'A count of people\'s days in care'}</td></tr>
+        <tr><td>Cost per patient-day</td><td class="num">${s.mayCountPatients? money(Math.round(s.costPerPatientDay*100)/100) : '<span class="muted">Withheld</span>'}</td><td>Total / patient-days</td></tr>
         <tr><td>Cost lines</td><td class="num">${num(s.lineCount)}</td><td>Transactions, support issues, visit forms, requests, TB dispensing</td></tr>
         <tr><td>Budget for the same reach</td><td class="num">${money(s.budgetTotal)}</td><td>Approved budget lines</td></tr>
         <tr><td>Variance</td><td class="num">${money(s.budgetVariance)}</td><td>Budget less attributed expenditure (${s.budgetUsedPct.toFixed(1)}% used)</td></tr>
@@ -504,15 +540,16 @@ const COSTX = {
       <h3>2. By cost category</h3>
       <table class="rpt"><thead><tr><th>Category</th><th class="num">Amount</th><th class="num">Share</th><th class="num">Patients</th><th class="num">Average per patient</th><th>Master workbook source</th></tr></thead>
       <tbody>${s.byCat.map(c=>`<tr><td>${esc(costCatName(c.key))}</td><td class="num">${money(Math.round(c.total))}</td>
-        <td class="num">${s.total? (100*c.total/s.total).toFixed(1)+'%':'-'}</td><td class="num">${num(c.patients)}</td>
-        <td class="num">${money(Math.round(c.avg))}</td><td class="xs">${esc((COST_CAT[c.key]||{}).master||'')}</td></tr>`).join('')}
-        <tr class="tot"><td>Total</td><td class="num">${money(Math.round(s.total))}</td><td class="num">100.0%</td><td class="num">${num(s.patientCount)}</td><td class="num">${money(Math.round(s.avgPerPatient))}</td><td></td></tr>
+        <td class="num">${s.total? (100*c.total/s.total).toFixed(1)+'%':'-'}</td><td class="num">${s.mayCountPatients? num(c.patients) : '<span class="muted">Withheld</span>'}</td>
+        <td class="num">${s.mayCountPatients? money(Math.round(c.avg)) : '<span class="muted">Withheld</span>'}</td><td class="xs">${esc((COST_CAT[c.key]||{}).master||'')}</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="num">${money(Math.round(s.total))}</td><td class="num">100.0%</td><td class="num">${s.mayCountPatients? num(s.patientCount) : '<span class="muted">Withheld</span>'}</td><td class="num">${s.mayCountPatients? money(Math.round(s.avgPerPatient)) : '<span class="muted">Withheld</span>'}</td><td></td></tr>
       </tbody></table>
 
       <h3>3. By ministry area</h3>
       <table class="rpt"><thead><tr><th>Ministry area</th><th class="num">Expenditure</th><th class="num">Patients</th><th class="num">Average per patient</th><th class="num">Share</th></tr></thead>
-      <tbody>${s.byArea.map(a=>`<tr><td>${esc(areaName(a.key))}</td><td class="num">${money(Math.round(a.total))}</td><td class="num">${num(a.patients)}</td>
-        <td class="num">${money(Math.round(a.avg))}</td><td class="num">${s.total?(100*a.total/s.total).toFixed(1)+'%':'-'}</td></tr>`).join('')||'<tr><td colspan="5">No attributed expenditure in scope.</td></tr>'}</tbody></table>
+      <tbody>${s.byArea.map(a=>`<tr><td>${esc(areaName(a.key))}</td><td class="num">${money(Math.round(a.total))}</td><td class="num">${a.patientsCell.suppressed?'Fewer than 5':num(a.patients)}</td>
+        <td class="num">${a.patientsCell.suppressed?'Withheld':money(Math.round(a.avg))}</td><td class="num">${s.total?(100*a.total/s.total).toFixed(1)+'%':'-'}</td></tr>`).join('')||'<tr><td colspan="5">No attributed expenditure in scope.</td></tr>'}</tbody></table>
+      ${s.byArea.some(a=>(a.withheld||[]).length) ? '<p class="xs">A patient count of “Fewer than 5” is withheld, together with the average per patient that divides by it: an area with so few patients would be described by its own row. The expenditure beside it is the cost of everything attributed to that area, not a per-person figure. A withheld count is not zero.</p>' : ''}
 
       <h3>4. By county office</h3>
       <table class="rpt"><thead><tr><th>County office</th><th class="num">Expenditure</th><th class="num">Patients</th><th class="num">Average per patient</th></tr></thead>
@@ -548,14 +585,51 @@ const COSTX = {
     });
   },
 
+  /* One decision, used by the screen, the printable report and the export.
+     A reader who cannot open a patient record is not shown who the cost
+     belongs to; the cost itself is theirs to see, the identity is not. */
+  mayName(user, p){
+    if(!p || !p.id) return false;
+    try {
+      /* Two separate questions, and the earlier versions conflated them.
+
+         Naming a patient on a ledger line is a READ of that patient. It is
+         permitted when the account may list patients, the record is in its
+         scope, and the account holds the basic view capability. It is not a
+         cost.ledger decision: asking RBAC.can for cost.ledger refused every
+         read-only role, so an auditor holding patient.list and able to open
+         every record saw 4,046 lines with no name against any of them.
+
+         Nor is visibility alone enough. The finance office holds patient.list
+         but not patient.view.basic: it may enumerate the register and may not
+         open a record. Visibility alone is true for it, so the earlier version
+         handed it 52 names of patients it cannot open.
+
+         The three clauses below are exactly what repo.patient() requires, in
+         the same order, so a name can never be shown where the record would be
+         refused. That equivalence is asserted in v6133 against every account
+         holding the ledger. */
+      if(!RBAC.has(user,'patient.list')) return false;
+      if(!RBAC.has(user,'patient.view.basic')) return false;
+      if(!RBAC.patientVisible(user, { id:p.id, countyId:p.countyId, areaId:p.areaId })) return false;
+      return RBAC.can(user,'patient.view.basic',{countyId:p.countyId,areaId:p.areaId}).ok !== false;
+    } catch(_e){ return false; }
+  },
+
   csv(user, filter={}){
     const rows = this.lines(user, filter);
     const head = ['date','county','ministry_area','patient_code','patient','category','department','source','reference','qty','unit','bag','amount_kes'];
     const pById = new Map((DB.db.patients||[]).map(p=>[p.id,p]));
+    /* The same identity rule as the screen. A CSV leaves the building: it is
+       emailed, filed and forwarded, so it cannot rely on the console's scoping
+       to stay around the record. An account that may not open a patient record
+       exports the cost with the identity removed, not a name on every line. */
     const body = rows.map(l=>{
       const p = pById.get(l.patientId)||{};
-      return [l.date, countyName(l.countyId), areaName(l.areaId), p.code||'', p.name||'', costCatName(l.cat),
-        (deptObj(l.dept)||{}).name||l.dept, l.source, l.ref||'', l.qty, l.unit, l.bag||'', Math.round(l.amount)];
+      const named = this.mayName(user, p);
+      return [l.date, countyName(l.countyId), areaName(l.areaId),
+        named ? (p.code||'') : (p.id ? 'Withheld' : ''), named ? (p.name||'') : (p.id ? 'Patient not named to this account' : ''),
+        costCatName(l.cat), (deptObj(l.dept)||{}).name||l.dept, l.source, l.ref||'', l.qty, l.unit, l.bag||'', Math.round(l.amount)];
     });
     download('LOMAMO-cost-per-patient-'+todayISO().slice(0,10)+'.csv',
       '\uFEFF'+[head,...body].map(r=>r.map(c=>`"${String(c??'').replace(/"/g,'""')}"`).join(',')).join('\n'), 'text/csv');
@@ -608,8 +682,8 @@ const COSTX = {
 
     const kpis = `<div class="grid g4" style="margin:16px 0">
         ${kpi('Total attributed cost', money(Math.round(s.total)), `${num(s.lineCount)} cost lines in scope`, 'ok', 'wallet')}
-        ${kpi('Average cost per patient', money(Math.round(s.avgPerPatient)), `${num(s.patientCount)} patients with a recorded cost`, 'info', 'users')}
-        ${kpi('Cost per patient-day', money(Math.round(s.costPerPatientDay*100)/100), `${num(s.patientDays)} patient-days in programme`, 'warn', 'clock')}
+        ${kpi('Average cost per patient', money(Math.round(s.avgPerPatient)), s.mayCountPatients? `${num(s.patientCount)} patients with a recorded cost` : `${num(s.lineCount)} cost lines, de-identified`, 'info', 'users')}
+        ${kpi('Cost per patient-day', s.mayCountPatients? money(Math.round(s.costPerPatientDay*100)/100) : 'Withheld', s.mayCountPatients? `${num(s.patientDays)} patient-days in programme` : 'Needs a count of patients', 'warn', 'clock')}
         ${kpi('Budget used', s.budgetTotal? s.budgetUsedPct.toFixed(1)+'%' : 'No budget', s.budgetTotal? money(Math.round(s.budgetVariance))+' remaining' : 'Budget lines not set', s.budgetUsedPct>100?'crit':'ok', 'layers')}
       </div>`;
 
@@ -649,7 +723,7 @@ const COSTX = {
               {label:'Transport', values:s.byMonth.slice(-12).map(m=>Math.round(this.sum(s.rows.filter(l=>this.monthKey(l.date)===m.key && l.cat==='transport')))), color:'#475569'}
             ], fmt:v=>money(v), title:'Monthly expenditure by group', labelHead:'Month'}))}
           ${card('Average cost per patient by ministry area', chartRows({
-            rows:s.byArea.map(a=>({label:areaName(a.key), value:Math.round(a.avg)})), fmt:v=>money(v),
+            rows:s.byArea.filter(a=>!a.patientsCell.suppressed).map(a=>({label:areaName(a.key), value:Math.round(a.avg)})), fmt:v=>money(v),
             title:'Average cost per patient', valueHead:'Average', labelHead:'Ministry area', unit:'KES per patient'}))}
         </div>`
       + `<div style="margin-top:16px">${card('Cost categories in detail', table([
@@ -696,18 +770,18 @@ const COSTX = {
     if(st.tab==='area'){
       body = kpis
       + card('Ministry area expenditure', chartStacked({
-          labels:s.byArea.map(a=>areaName(a.key)),
+          labels:s.byArea.filter(a=>!a.patientsCell.suppressed).map(a=>areaName(a.key)),
           series:['foodbag','medication','transport','outpatient','inpatient','hygiene','support','tb','shif','consultation']
             .filter(k=>s.rows.some(l=>l.cat===k))
             .map(k=>({ label:costCatName(k), color:(COST_CAT[k]||{}).colour,
-              values:s.byArea.map(a=>Math.round(this.sum(s.rows.filter(l=>l.areaId===a.key && l.cat===k)))) })),
+              values:s.byArea.filter(a=>!a.patientsCell.suppressed).map(a=>Math.round(this.sum(s.rows.filter(l=>l.areaId===a.key && l.cat===k)))) })),
           fmt:v=>money(v), title:'Expenditure by ministry area and category', labelHead:'Ministry area'
         }), {sub:'Total expenditure for each ministry area, split by the service that produced the cost.'})
       + `<div style="margin-top:16px">${card('Ministry area cost table', table([
           {label:'Ministry area',render:a=>`<div class="cellname">${esc(areaName(a.key))}</div><div class="xs muted">${esc(countyName((DB.db.patients||[]).find(p=>p.areaId===a.key)?.countyId||user.countyId))}</div>`},
           {label:'Expenditure',cls:'num',render:a=>money(Math.round(a.total))},
-          {label:'Patients served',cls:'num',render:a=>num(a.patients)},
-          {label:'Average / patient',cls:'num',render:a=>`<b>${money(Math.round(a.avg))}</b>`},
+          {label:'Patients served',cls:'num',render:a=>a.patientsCell.suppressed?'<span class="xs">Fewer than 5</span>':num(a.patients)},
+          {label:'Average / patient',cls:'num',render:a=>a.patientsCell.suppressed?'<span class="xs">Withheld</span>':`<b>${money(Math.round(a.avg))}</b>`},
           {label:'Share',cls:'num',render:a=>(s.total?(100*a.total/s.total).toFixed(1):'0.0')+'%'},
           {label:'Distribution',render:a=>progressBar(a.total, Math.max(...s.byArea.map(x=>x.total),1))},
           {label:'Largest category',render:a=>{
@@ -721,7 +795,7 @@ const COSTX = {
             fmt:v=>money(v), title:'Average cost per patient by ministry area', labelHead:'Ministry area', valueHead:'Average cost'
           }), {sub:'Each ministry area compared on its own KES per patient scale.'})}
           ${card('Patients served by area', chartRows({
-            rows:s.byArea.slice(0,10).map(a=>({label:areaName(a.key), value:a.patients})),
+            rows:s.byArea.filter(a=>!a.patientsCell.suppressed).slice(0,10).map(a=>({label:areaName(a.key), value:a.patients})),
             fmt:v=>num(v)+' patients', title:'Patients served by ministry area', labelHead:'Ministry area', valueHead:'Patients served'
           }), {sub:'Beneficiary reach separated from currency totals for clean visual symmetry.'})}
         </div>`;

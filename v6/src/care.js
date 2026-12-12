@@ -152,8 +152,17 @@ const COND = {
       if(row.n>0 && row.n<5){ suppressed++; return {...row,n:null,band:'Fewer than 5'}; }
       return row;
     }).sort((a,b)=>(b.n||0)-(a.n||0));
+    /* The same differencing rule the review screen uses, applied here before it
+       can be forgotten again: the number of patients in scope is the subtrahend
+       that turns two published category counts into an unpublished one. Two or
+       more numeric categories and the total goes with them. */
+    const numericRows = rows.filter(r => typeof r.n === 'number');
+    const totalPublishable = numericRows.length < 2;
     return { allowed:true, rows, suppressed, maySeeSensitive,
-      total: patients.length,
+      total: totalPublishable ? patients.length : null,
+      totalPublishable,
+      totalReason: totalPublishable ? ''
+        : 'Withheld because two or more category counts are shown; read beside this total they would disclose how many patients carry none of these conditions.',
       note: suppressed? `${suppressed} categor${suppressed===1?'y':'ies'} held fewer than five patients and are shown as a band, not a number.` : '' };
   },
 
@@ -189,7 +198,42 @@ const COND = {
       if(record && ids.has(record.patientId) && String(record.item||'').trim().toLowerCase()==='mosquito net') netIds.add(record.patientId);
     });
     const netCount=netIds.size;
-    return {allowed:true, rows, nets:{display:netCount===0?'No recorded entries':netCount<5?'Fewer than 5':String(netCount)}};
+
+    /* Differencing across the categories on this one screen.
+       ------------------------------------------------------------------
+       Suppression is per row, and per row is not enough. The three categories
+       here are not a partition — a patient may hold more than one, which is
+       common for TB and HIV — but the *distinct patient* count across them is a
+       figure the reader can still subtract from. A lead-scoped clinician sees a
+       register of 40 and categories of 12 and 13, and has therefore learned that
+       at least 15 patients carry neither. That is not a count of individuals,
+       but it is a figure nobody released, and the reach total is the figure that
+       makes it derivable.
+
+       The donor and public-statistics surfaces already withhold such a total
+       when a breakdown is released beside it. This one did not, and the page
+       said only that suppression "does not guarantee confidentiality" — an
+       honest warning, but not an enforced rule.
+
+       The correction is the same one used there: the reach total is withheld
+       whenever more than one category is visible, so no published number can be
+       subtracted to recover a withheld one. A single visible category is left
+       alone, because one row and its own register size describes the same
+       people and discloses nothing extra. */
+    const visible = rows.filter(r => r.display !== 'Restricted');
+    const numeric = visible.filter(r => /^\d+$/.test(String(r.display)));
+    /* One number beside rows that show no number discloses nothing extra: the
+       reader can subtract nothing from a band. Two or more numbers are a
+       subtraction waiting to happen. */
+    const reachPublishable = numeric.length < 2;
+
+    return {allowed:true, rows,
+      nets:{display:netCount===0?'No recorded entries':netCount<5?'Fewer than 5':String(netCount)},
+      reach: reachPublishable
+        ? { publishable:true, value:ids.size, reason:'' }
+        : { publishable:false, value:null,
+            reason:'Withheld because a published count of patients in scope, read beside the categories above, would let a reader calculate how many patients carry none of them. Release the register size separately, with a stated basis, if it is wanted.' },
+      differencing:{checked:true, numericCategories:numeric.length, reachWithheld:!reachPublishable}};
   }
 };
 
@@ -204,7 +248,9 @@ function renderPublicHealthReview(user){
       {label:'Recorded category',render:r=>esc(r.label)},
       {label:'Distinct patients',render:r=>esc(r.display)}
     ], snapshot.rows, {emptyMsg:'No available categories.'}),
-    {sub:'Counts 1–4 are suppressed, but comparing overlapping groups or releases can reveal small counts. Suppression alone does not guarantee confidentiality. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
+    {sub:'Counts 1–4 are suppressed as a band. When more than one category is shown as a number, the count of patients in scope is withheld with them, so it cannot be subtracted to reveal how many carry none of these conditions. Comparing overlapping groups or releases can still reveal small counts. Suppression alone does not guarantee confidentiality. Data may be incomplete, stale, duplicated across categories, or unavailable on this device.'})
+    + `<div class="alert info"><div><b>Patients in scope: ${esc(snapshot.reach.publishable ? String(snapshot.reach.value) : 'withheld')}</b>
+      <span class="small">${esc(snapshot.reach.publishable ? 'One category is shown, so this total describes the same patients and discloses nothing further.' : snapshot.reach.reason)}</span></div></div>`
     + card('Mosquito-net support records',
       `<p>Distinct patients with a support record labelled mosquito net, of any date: <b>${esc(snapshot.nets.display)}</b>.</p><p class="small">This is not verified net distribution, current household access, usage, coverage or an absence-of-risk measure. Records may be incomplete, historical or unverified. Counts 1–4 are suppressed.</p>`)
     + card('Other requested programme indicators',

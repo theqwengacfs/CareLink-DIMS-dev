@@ -263,7 +263,22 @@ const AI = {
 
   context(user){
     const role = roleObj(user.roleId)||{};
+    /* Counting and naming are two different entitlements, and this assistant
+       was conflating them. `patient.list` is permission to enumerate: the
+       finance officer and the president both hold it and can open no patient
+       record at all. `canPatients` therefore governs *figures* - how many
+       records, how many active - which those accounts are entitled to for
+       reconciliation. It does not govern *names*: the assistant answered
+       "visit plan" and "highest risk" with five patient names each, on a
+       surface no render sweep can reach because the answer is generated prose
+       rather than a view. Leak 21.
+       `canIdentify` is the gate for every name, and it asks what opening a
+       record asks. Suppressing the figures as well would have been the
+       over-suppression defect of v6.11.30 repeated in a new place: a name
+       withheld from someone entitled to it teaches them the tool lies, and so
+       does a count withheld with the same excuse. */
     const canPatients = RBAC.has(user,'patient.list');
+    const canIdentify = RBAC.has(user,'patient.list') && RBAC.has(user,'patient.view.basic');
     const canRequests = ['hosp.request.create','hosp.request.review','hosp.request.assign','hosp.visit.record','hosp.receipt.review','hosp.close'].some(c=>RBAC.has(user,c));
     const st = canPatients? repo.stats(user) : { patients:0, active:0, discharged:0, pipeline:0 };
     const ps = canPatients? repo.patientList(user) : [];
@@ -280,7 +295,7 @@ const AI = {
         awaitingReview:reqs.filter(r=>r.status==='submitted').length,
         unreconciled:reqs.filter(r=>r.status==='completed').length },
       finance,
-      canPatients, canRequests,
+      canPatients, canIdentify, canRequests,
       monday: REPORTS.mondayStatus()
     };
   },
@@ -481,7 +496,13 @@ const AI = {
     /* Visit Route & Weather Check */
     if(/visit plan|route|weather/.test(q)){
       const ps = ctx.canPatients ? repo.patientList(user).filter(p=>['active','extension'].includes(p.status)) : [];
-      const topStops = ps.slice(0,5).map(p=>`${p.name} (${areaName(p.areaId)}, ${PAT.days(p)}d)`);
+      /* The count is a reconciliation figure; the stop list is an identity.
+         An account that may enumerate but not open records gets the count and
+         the route guidance, and is told plainly that the households are not
+         named to it - not a blank, and not a name. */
+      const topStops = ctx.canIdentify
+        ? ps.slice(0,5).map(p=>`${p.name} (${areaName(p.areaId)}, ${PAT.days(p)}d)`)
+        : ['households not named to this account (it may count them, not identify them)'];
       return out(`**Field Visit Route & Lake Basin Weather Guidance**\n• Active households eligible for field stops in your scope: **${ps.length}**\n• Suggested priority stops: ${topStops.join(' -> ') || 'No active households assigned'}\n• Field readiness tip: Complete morning visits in low-lying Nyalenda, Ombeyi, Ahero and Makongeni corridors ahead of afternoon Lake Victoria convection showers, and confirm phone reachability before departure.`, [FACT, REC], ['visit order learner','weather advisory']);
     }
 
@@ -500,7 +521,9 @@ const AI = {
       const clinical = cs.filter(c=>c.level==='clinical');
       const admin = cs.filter(c=>c.level==='administrative');
       if(!cs.length) return out('No open patient concerns are recorded within your scope. If you believe a patient needs attention, record the observation so the alert is evidence-based.',[FACT]);
-      return out(`**${new Set(cs.map(c=>c.patientId)).size} patients** in your scope have open concerns: **${new Set(clinical.map(c=>c.patientId)).size} clinical** and **${new Set(admin.map(c=>c.patientId)).size} administrative**.\n\nClinical priority: ${[...new Set(clinical.map(c=>c.patientId))].slice(0,5).map(id=>{const p=DB.db.patients.find(x=>x.id===id);return p?`${p.name} (${areaName(p.areaId)})`:''}).filter(Boolean).join('; ')||'none'}.\n\nClinical urgency is kept separate from administrative urgency: a missing form is never labelled a medical emergency.`, [FACT, AIX], ['concerns','visits','pdca']);
+      return out(`**${new Set(cs.map(c=>c.patientId)).size} patients** in your scope have open concerns: **${new Set(clinical.map(c=>c.patientId)).size} clinical** and **${new Set(admin.map(c=>c.patientId)).size} administrative**.\n\nClinical priority: ${ctx.canIdentify
+    ? ([...new Set(clinical.map(c=>c.patientId))].slice(0,5).map(id=>{const p=DB.db.patients.find(x=>x.id===id);return p?`${p.name} (${areaName(p.areaId)})`:''}).filter(Boolean).join('; ')||'none')
+    : 'not named to this account (it may count these records, not identify them)'}.\n\nClinical urgency is kept separate from administrative urgency: a missing form is never labelled a medical emergency.`, [FACT, AIX], ['concerns','visits','pdca']);
     }
 
     /* Hospital */
@@ -536,7 +559,7 @@ const AI = {
     if(defHit) return out(`**${defHit[1].l}**\n${defHit[1].def}\n\nSource: ${defHit[1].src}.`, [FACT], ['indicator dictionary']);
 
     /* Patient-specific question */
-    const named = ctx.canPatients ? repo.patientList(user).find(p=>q.includes(p.name.toLowerCase())||q.includes(p.code.toLowerCase())) : null;
+    const named = ctx.canIdentify ? repo.patientList(user).find(p=>q.includes(p.name.toLowerCase())||q.includes(p.code.toLowerCase())) : null;
     if(named){
       /* Asking the assistant about a patient returns that patient's clinical
          detail — diagnosis, weight, adherence — so it is a read of the record

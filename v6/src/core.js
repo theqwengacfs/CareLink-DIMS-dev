@@ -971,7 +971,15 @@ const repo = {
   search(user, q){
     const term = String(q||'').trim().toLowerCase();
     if(!user || term.length < 2) return { patients:[], requests:[], term };
-    const patients = this.patientList(user,{q:term}).filter(p=>RBAC.patientVisible(user,p)).slice(0,5);
+    /* Visible is not identifiable. A reader who may enumerate the register but
+       may not open a record could still type "DEMO" and get five names and
+       five CareLink codes back in the search panel - the surface whose whole
+       purpose is to confirm that a named person exists. v6137 held the scope
+       rule here (nothing outside the reader's list comes back); this held no
+       identity rule at all. Leak 27. The result set is now the records the
+       reader can actually open, which is what the panel offers to open. */
+    const mayId = p => (typeof donorMayNamePatient==='function') ? donorMayNamePatient(user,p) : RBAC.patientVisible(user,p);
+    const patients = this.patientList(user,{q:term}).filter(p=>RBAC.patientVisible(user,p)&&mayId(p)).slice(0,5);
     const ids = new Set(patients.map(p=>p.id));
     const requests = this.requests(user)
       .filter(r=>String(r.no||'').toLowerCase().includes(term)||String(r.reason||'').toLowerCase().includes(term))

@@ -407,14 +407,16 @@ const CARE_REVIEW = (()=>{
     return pageHead('Official CareLink C-DIMS PDCA Register',
       'Editable two-spread reports, fixed day-30 through day-360 milestones and on-demand evaluations. Current and prior support cycles are never combined.',
       button('care-review-new','On-demand PDCA','',true))+
-      clinicalRetryNotice()+card('County MCM · repeat / returning assessment decisions',referrals.map(r=>`<div class="care-referral-row">${flag({...find(r.patientId),status:'active',assessmentKind:r.kind})}<b>${esc(find(r.patientId)?.code)}</b><span>${esc(fmtDateTime(r.evaluatedAt))}</span>${button('care-referral-open','Open office decision report',`data-id="${esc(r.id)}"`)}</div>`).join('')||'<p class="muted">No repeat / returning report awaits an office decision in your scope.</p>')+
+      clinicalRetryNotice()+card('County MCM · repeat / returning assessment decisions',referrals.map(r=>`<div class="care-referral-row">${flag({...find(r.patientId),status:'active',assessmentKind:r.kind})}<b>${esc((typeof donorMayNamePatient==='function'&&donorMayNamePatient(user,find(r.patientId)))?find(r.patientId)?.code:'withheld')}</b><span>${esc(fmtDateTime(r.evaluatedAt))}</span>${button('care-referral-open','Open office decision report',`data-id="${esc(r.id)}"`)}</div>`).join('')||'<p class="muted">No repeat / returning report awaits an office decision in your scope.</p>')+
       card('Clinical reports & Beneficiary Archive',table([
-        {label:'Patient / cycle',render:r=>`<b>${esc(find(r.patientId)?.name)}</b><div class="xs">${esc(find(r.patientId)?.code)} · ${esc(r.cycleId)}</div>`},
+        {label:'Patient / cycle',render:r=>{const _p=find(r.patientId);return (typeof donorMayNamePatient==='function'&&donorMayNamePatient(user,_p))
+          ?`<b>${esc(_p&&_p.name)}</b><div class="xs">${esc(_p&&_p.code)} · ${esc(r.cycleId)}</div>`
+          :`<b class="muted">Not named to this account</b><div class="xs">${esc(r.cycleId)}</div>`;}},
         {label:'Actual evaluation / due',render:r=>`${esc(fmtDateTime(r.evaluatedAt))}<div class="xs">${r.dueDay?'Day '+r.dueDay+' · due '+esc(r.dueDate):'On demand'}</div>`},
         {label:'Workflow',render:r=>esc(statusText(r.status))+' · v'+r.version},
         {label:'',render:r=>button('care-review-open','Open report / revisions',`data-id="${esc(r.id)}"`)}
       ],reports,{emptyMsg:'No saved reports yet. Existing legacy PDCAs remain in each patient’s support-cycle history.'}))+card('Patient evaluation / prior-cycle access',table([
-        {label:'Patient',render:p=>`<b>${esc(p.name)}</b> · ${esc(p.code)}`},{label:'Classification',render:p=>flag(p)},
+        {label:'Patient',render:p=>(typeof donorMayNamePatient==='function'&&donorMayNamePatient(user,p))?`<b>${esc(p.name)}</b> · ${esc(p.code)}`:'<span class="muted">Not named to this account</span>'},{label:'Classification',render:p=>flag(p)},
         {label:'',render:p=>button('patient-tab','Open care reviews & history',`data-id="${esc(p.id)}" data-tab="pdca"`)}
       ],patients));
   }

@@ -15,6 +15,9 @@ const ctx={
 };
 ctx.globalThis=ctx;
 vm.createContext(ctx);
-for(const f of ['data.js','care_rules.js','care_workflow.js','core.js','reports.js','ai.js']) vm.runInContext(fs.readFileSync(path.join(SRC,f),'utf8'),ctx,{filename:f});
+/* donor_gate.js must load before reports.js: reports.js now gates every report
+   cell through donorSuppress, and this harness runs a subset of the bundle
+   rather than the bundle itself. Keep this list in bundle order. */
+for(const f of ['data.js','care_rules.js','care_workflow.js','core.js','donor_gate.js','reports.js','ai.js']) vm.runInContext(fs.readFileSync(path.join(SRC,f),'utf8'),ctx,{filename:f});
 const run=(code)=>vm.runInContext(code,ctx);
 module.exports={ctx,run};

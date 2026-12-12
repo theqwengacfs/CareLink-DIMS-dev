@@ -42,11 +42,17 @@ function openCalendarMeetingForm(){
 
 function calendarEvents(user){
   const ev = [];
-  const mine = p => repo.patient(user, p.id);
+  /* `mine` was defined here and never used, while the loop below printed the
+     CareLink code of every patient in the list. A calendar entry titled "Home
+     visit due - LOM-OMB-1030" tells the reader a named person is due a visit,
+     and it was shown to accounts that can open no record at all. Leak 23. */
+  const mine = p => !!repo.patient(user, p.id);
   if(RBAC.has(user,'patient.list')){
     repo.patientList(user).forEach(p=>{
       const v = DB.visitsFor(p.id)[0];
-      if(v && v.nextDue) ev.push({ at:v.nextDue, kind:'visit', title:'Home visit due - '+p.code, detail:areaName(p.areaId), tone:'ok', ref:p.id, sensitive:true });
+      if(v && v.nextDue) ev.push({ at:v.nextDue, kind:'visit',
+        title: mine(p) ? 'Home visit due - '+p.code : 'Home visit due - a patient you cannot open',
+        detail:areaName(p.areaId), tone:'ok', ref: mine(p) ? p.id : null, sensitive:true });
     });
     repo.requests(user).filter(r=>['approved','assigned'].includes(r.status)).forEach(r=>{
       if(r.appointment) ev.push({ at:r.appointment, kind:'hospital', title:'Hospital appointment - '+r.no, detail:titleCase(r.priority)+' priority', tone:'crit', ref:r.id, sensitive:true });

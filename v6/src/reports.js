@@ -181,18 +181,44 @@ const REPORTS = {
     const byArea = areas.map(a=>{
       const ps = all.filter(p=>p.areaId===a.id);
       const act = active.filter(p=>p.areaId===a.id);
-      return { area:a, active:act.length, newEnrol:enrolledPeriod.filter(p=>p.areaId===a.id).length,
-        discharged:dischargedPeriod.filter(p=>p.areaId===a.id).length,
-        followup:[...followup].filter(id=>ps.some(p=>p.id===id)).length,
-        requests:DB.db.requests.filter(r=>r.areaId===a.id).length };
+      /* Same small-number rule as the weekly and executive reports: an area
+         row must not print a count that describes the people in it. */
+      const cells = {
+        active: donorSuppress(act.length),
+        newEnrol: donorSuppress(enrolledPeriod.filter(p=>p.areaId===a.id).length),
+        discharged: donorSuppress(dischargedPeriod.filter(p=>p.areaId===a.id).length),
+        followup: donorSuppress([...followup].filter(id=>ps.some(p=>p.id===id)).length),
+        requests: donorSuppress(DB.db.requests.filter(r=>r.areaId===a.id).length),
+      };
+      const val = (c) => (c.suppressed ? null : c.value);
+      return { area:a, active:val(cells.active), newEnrol:val(cells.newEnrol),
+        discharged:val(cells.discharged),
+        followup:val(cells.followup),
+        requests:val(cells.requests), cells,
+        withheld: Object.entries(cells).filter(([,c])=>c.suppressed).map(([k])=>k) };
     });
 
     const closingCalc = opening.length + enrolledPeriod.length - dischargedPeriod.length;
 
+    /* The area rows partition the programme totals. If a row withholds a
+       number, publishing the total beside it hands it straight back by
+       subtraction: 1574 in scope minus 1573 visible rows is the one person the
+       rule just hid. Where that is true the matching total is withheld too,
+       and the report says which figures this affects rather than printing a
+       blank the reader will read as zero. */
+    const areaCells = byArea.reduce((acc, a) => { (a.withheld||[]).forEach(k => { acc[k] = true; }); return acc; }, {});
+
     return {
       countyId, period, cutoff, active, opening, enrolledPeriod, dischargedPeriod, newAssessed, approved,
       dischargedWeek, dischargedMonth, notFound, followup:[...followup], overdue, openConcerns,
-      support, hosp, orphans, childSupportCoverage, byArea, closingCalc,
+      support, hosp, orphans, childSupportCoverage, byArea, closingCalc, areaCells,
+      totalWithheld: {
+        active: !!areaCells.active,
+        newEnrol: !!areaCells.newEnrol,
+        discharged: !!areaCells.discharged,
+        followup: !!areaCells.followup,
+        requests: !!areaCells.requests
+      },
       indicators: INDICATORS
     };
   },
@@ -337,9 +363,15 @@ const REPORTS = {
     const maySeeFaith = RBAC.has(user,'patient.ministry.view');
     const recordedFaith = inProgramme.filter(p=>String(p.faithRecord||'').toLowerCase()==='reported').length;
     const faithNotRecorded = inProgramme.length - recordedFaith;
+    /* The band states its own reason where it is printed: a reader who sees
+       "Fewer than 5" with no explanation supplies their own, usually "none".
+       The explanation travels as text rather than markup because the cell
+       escapes what it is given - a span here would print as source. */
     const faithBand = !faithNotRecorded ? 'None'
       : faithNotRecorded < 5 ? 'Fewer than 5'
       : faithNotRecorded < 10 ? '5 to 9' : '10 or more';
+    const faithBandReason = faithNotRecorded > 0 && faithNotRecorded < 5
+      ? 'Counts of one to four people are withheld as a band, not a number. A withheld figure is not zero.' : '';
 
     /* ---- hospital activity in the period ---- */
     const hosp = (DB.db.requests||[]).filter(r=>idset.has(r.patientId) && (!countyId || r.countyId===countyId));
@@ -362,20 +394,55 @@ const REPORTS = {
       const ps = all.filter(p=>p.areaId===a.id);
       const act = inProgramme.filter(p=>p.areaId===a.id);
       const vs = visitsInPeriod.filter(v=>v.areaId===a.id);
+      /* Small-cell suppression on the Monday leadership page. The area table
+         printed raw counts, so an area holding one patient printed "1" beside
+         neighbours holding hundreds — an identifiable person in a document a
+         planning meeting reads. Every count here goes through the shared gate,
+         and the withheld ones carry a band with their reason rather than a
+         blank that reads as zero. */
+      const cells = {
+        patients: donorSuppress(ps.length),
+        inProgramme: donorSuppress(act.length),
+        discharged: donorSuppress(ps.filter(p=>p.status==='discharged' && within(p.discharge||p.dischargedAt)).length),
+        visits: donorSuppress(vs.length),
+        notFound: donorSuppress(vs.filter(v=>v.outcome==='not_found').length),
+        weights: donorSuppress(vs.filter(v=>Number(v.weight)>0).length),
+      };
+      const val = (c) => (c.suppressed ? null : c.value);
       return { area:a, countyId:a.countyId || countyId, kind: a.cls==='urban' ? 'slum' : 'village',
-        patients: ps.length, inProgramme: act.length,
-        discharged: ps.filter(p=>p.status==='discharged' && within(p.discharge||p.dischargedAt)).length,
-        visits: vs.length, notFound: vs.filter(v=>v.outcome==='not_found').length,
-        weights: vs.filter(v=>Number(v.weight)>0).length };
+        patients: val(cells.patients), inProgramme: val(cells.inProgramme),
+        discharged: val(cells.discharged),
+        visits: val(cells.visits), notFound: val(cells.notFound),
+        weights: val(cells.weights),
+        cells,
+        withheld: Object.entries(cells).filter(([,c])=>c.suppressed).map(([k])=>k) };
     });
     const byKind = { village:{ label:'Village-based', total:0, areas:0 }, slum:{ label:'Slum-based (urban)', total:0, areas:0 } };
-    byArea.forEach(a=>{ byKind[a.kind].total += a.patients; byKind[a.kind].areas++; });
+    byArea.forEach(a=>{ byKind[a.kind].total += (a.patients||0); if((a.withheld||[]).includes('patients')) byKind[a.kind].withheld = true; byKind[a.kind].areas++; });
+    /* The area rows partition the programme figure: if any row withholds its
+       patient count, the published total minus the visible rows is that count.
+       Withhold the total and say so. */
+    const programmeWithheld = byArea.some(a=>(a.withheld||[]).includes('patients'));
+
+    /* The recorded-decision count and the blank count are the two halves of the
+       in-programme population: printed exactly, either one is the other
+       subtracted from it. An authorised reader keeps both and loses the
+       population figure - which no band can replace, because the halves are a
+       partition and a band would be arithmetic they could undo. A reader
+       without the capability is already given neither half (see faithBand). */
+    const faithSplitPublished = maySeeFaith;
 
     return {
       period, countyId,
       scope:{ countyId: countyId || 'all', areas: byArea.length, global },
       basis: 'Based on available register records; sources and operational figures require verification. Unavailable figures are not zero.',
-      inProgramme: inProgramme.length,
+      inProgramme: (programmeWithheld || faithSplitPublished) ? null : inProgramme.length,
+      inProgrammeWithheld: programmeWithheld || faithSplitPublished,
+      inProgrammeReason: programmeWithheld
+        ? 'Withheld because a ministry area in this report shows its patient count as a band. The area rows partition this figure, so publishing it would let the hidden area count be recovered by subtraction. It is not zero.'
+        : faithSplitPublished
+          ? 'Withheld because the recorded-decision count and the blank count are both printed below, and they add up to this figure. Publishing the population beside both halves would not add a single figure to the page, but the rule does not depend on which side a reader starts from.'
+          : '',
       dischargedInPeriod: dischargedInPeriod.length,
       childrenRescued, becameOrphans, orphanedChildren,
       childFieldCoverage:{childrenRescued:childClaims,becameOrphans:orphanEvents,orphanedChildren:supportClaims},
@@ -384,6 +451,7 @@ const REPORTS = {
       savedInChrist: maySeeFaith ? recordedFaith : null,
       faithNotRecorded: maySeeFaith ? faithNotRecorded : null,
       faithBand,
+      faithBandReason,
       faithRestricted: !maySeeFaith,
       notFoundAtHome, visitsSeen, visitsRecorded: visitsInPeriod.length,
       inpatient, outpatient, hospitalRequests: hospInPeriod.length,
@@ -392,7 +460,11 @@ const REPORTS = {
       mosquitoNets: supportToday['Mosquito net'],
       foodbags: supportToday['Foodbag'], specialBags: supportToday['Special bag'],
       weightsTaken,
-      byArea, byKind
+      byArea, byKind,
+      /* True only when the area rows themselves forced the programme figure to
+         be withheld; the printer must not claim a band was the cause when it
+         was the two published halves. */
+      programmeWithheldByAreas: programmeWithheld
     };
   },
 
@@ -401,12 +473,18 @@ const REPORTS = {
     const ps = repo.patientList(user);
     const issues = [];
     const seen = {};
+    /* The register may be enumerated by an account that cannot identify it, and
+       this report is built from the enumeration list. It printed a CareLink code
+       on every finding, so a finance officer received thirty-six codes - one per
+       patient - while every screen in the estate withheld the same names. A
+       quality finding only names a record the reader can act on. Leak 41b. */
+    const label = p => donorMayNamePatient(user, p) ? p.code : 'A record outside your authority';
     ps.forEach(p=>{
-      if(!p.phone) issues.push({level:'warn', text:`${p.code} - no contact number`});
-      if(!p.intake) issues.push({level:'crit', text:`${p.code} - missing intake date`});
-      if(p.intake && p.discharge && new Date(p.discharge)<new Date(p.intake)) issues.push({level:'crit', text:`${p.code} - discharge precedes intake`});
-      if(p.docsVerified!==true) issues.push({level:'info', text:`${p.code} - no recorded source-document verification attestation`});
-      if(p.ccc){ if(seen[p.ccc]) issues.push({level:'crit', text:`Duplicate CCC number ${p.ccc} - ${seen[p.ccc]} and ${p.code}`}); else seen[p.ccc]=p.code; }
+      if(!p.phone) issues.push({level:'warn', text:`${label(p)} - no contact number`});
+      if(!p.intake) issues.push({level:'crit', text:`${label(p)} - missing intake date`});
+      if(p.intake && p.discharge && new Date(p.discharge)<new Date(p.intake)) issues.push({level:'crit', text:`${label(p)} - discharge precedes intake`});
+      if(p.docsVerified!==true) issues.push({level:'info', text:`${label(p)} - no recorded source-document verification attestation`});
+      if(p.ccc){ if(seen[p.ccc]) issues.push({level:'crit', text:`Duplicate CCC number ${p.ccc} - ${seen[p.ccc]} and ${label(p)}`}); else seen[p.ccc]=label(p); }
     });
     DB.db.requests.filter(r=>ps.some(p=>p.id===r.patientId))
       .forEach(r=>{ if(['completed','reconciled'].includes(r.status) && !r.clinicalReport) issues.push({level:'warn', text:`${r.no} - service recorded without clinical report`}); });
@@ -426,9 +504,32 @@ const REPORTS = {
       const st = { county:c, patients:0, active:0, discharged:0, requests:0, spend:0, budget:0 };
       try{
         const ps = repo.patientList(user,{countyId:c.id});
-        st.patients=ps.length; st.active=ps.filter(p=>CARE_STATUS.inCare(p.status)).length;
-        st.discharged=ps.filter(p=>p.status==='discharged').length;
-        st.requests=DB.db.requests.filter(r=>r.countyId===c.id).length;
+        /* Every count on this row goes through the same gate as the donor report
+           and the public pages. Before this, a county office holding a single
+           patient printed "1" beside a large neighbouring district — a count of
+           one person, in a leadership report, with no suppression note anywhere
+           in the document. Suppression that exists on three surfaces and not on
+           the fourth is not a policy; it is a habit.
+
+           "Active" comes from CARE_STATUS.inCare, the single definition every
+           other surface uses. Main replaced a hard-coded ['active','extension']
+           list here because it had drifted; the merge keeps that definition and
+           keeps the gate around it, because the two changes answer different
+           questions - which patients count as in care, and whether a number that
+           low may be printed at all. */
+        const gate = (n) => donorSuppress(Number(n));
+        const cell = (n) => { const g = gate(n); st.suppressed = st.suppressed || g.suppressed; g.suppressed ? st.anySuppressed = true : null; return g; };
+        const patientsCell = cell(ps.length);
+        const activeCell = cell(ps.filter(p=>CARE_STATUS.inCare(p.status)).length);
+        const dischargedCell = cell(ps.filter(p=>p.status==='discharged').length);
+        const requestsCell = cell(DB.db.requests.filter(r=>r.countyId===c.id).length);
+        st.patients=patientsCell.value; st.active=activeCell.value;
+        st.discharged=dischargedCell.value; st.requests=requestsCell.value;
+        st.cells = {
+          patients: patientsCell, active: activeCell,
+          discharged: dischargedCell, requests: requestsCell,
+        };
+        st.withheld = Object.entries(st.cells).filter(([,v])=>v.suppressed).map(([k])=>k);
         /* The spend figure is restricted to finance.view. It used to be
            computed for everyone and merely not printed, so the number was in
            the returned object for any reader who could open the report: the

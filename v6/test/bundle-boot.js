@@ -197,6 +197,52 @@ for(const bundle of ['public/carelink-v6.html','v6/LOMAMO-CareLink-DIMS-v6.0.htm
   /* The date fixes from 6.11.5 must be inside the artefact, not only the source. */
   ok(`${bundle}: carries the Kenyan civil-date renderer`,
     /_isDateOnly/.test(src), 'bundle predates the 6.11.4c date fix');
+
+  /* ---- the disclosure rules must hold in the artefact, not just the sources --
+     Every A4 suite loads v6/src/*. The file a user downloads is this bundle. A
+     fix can be present in the sources, pass every unit suite, and still be
+     absent here if the builder read a stale copy or a module is dropped from
+     the concatenation. So the withholding is measured against the booted
+     bundle itself: an account that may not open a patient record must not
+     receive a patient name, and one that may must.
+
+     This is the same shape as the leak it guards. The ledger used to hand 2,010
+     identifiable patients and their spend to accounts holding cost.ledger and
+     no patient.list. If that ever returns, it returns here first. */
+  const disclosure = vm.runInContext(`(function(){
+    try{
+      DB.load(); DB.seedDemo();
+      const real = (s) => s.perPatient.filter(function(x){
+        const p = (DB.db.patients||[]).filter(function(q){return q.id===x.patientId;})[0] || {};
+        return !!p.name && String(x.name||'').indexOf(p.name) >= 0;
+      }).length;
+      AUTH.logout(); AUTH.login('procurement','LOMAMO2026');
+      const costOnly = COSTX.summary(AUTH.user,{});
+      const blockedReal = real(costOnly);
+      const blockedNames = RBAC.has(AUTH.user,'patient.list');
+      const blockedTotal = Number(costOnly.total)||0;
+      AUTH.logout(); AUTH.login('director','LOMAMO2026');
+      const full = COSTX.summary(AUTH.user,{});
+      const allowedReal = real(full);
+      const mayName = typeof COSTX.mayName === 'function';
+      AUTH.logout();
+      return JSON.stringify({ blockedReal:blockedReal, blockedNames:blockedNames,
+        blockedTotal:blockedTotal, allowedReal:allowedReal, mayName:mayName });
+    }catch(e){ return 'ERR:'+e.message; }
+  })()`, ctx);
+  let d = null;
+  try { d = JSON.parse(disclosure); } catch (e) { d = { error: disclosure }; }
+  ok(`${bundle}: the cost ledger withholds identity in the artefact itself`,
+    d && d.mayName === true && d.blockedReal === 0 && d.blockedNames === false,
+    d && d.error ? d.error : JSON.stringify(d));
+  ok(`${bundle}: and still publishes the spend to that account`,
+    d && d.blockedTotal > 0, d && String(d.blockedTotal));
+  ok(`${bundle}: while an account that may open records still receives names`,
+    d && d.allowedReal > 0, d && String(d.allowedReal));
+  ok(`${bundle}: carries the withheld-identity wording, not a blank cell`,
+    html.includes('Patient not named to this account'));
+  ok(`${bundle}: carries the small-count band used by the report CSV export`,
+    html.includes('Fewer than 5') && /donorCsvCell/.test(html));
 }
 
 console.log(`\nbundle boot: ${checks} checks passed, 0 failed`);

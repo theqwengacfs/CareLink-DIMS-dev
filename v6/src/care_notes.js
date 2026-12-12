@@ -153,6 +153,15 @@ const CARE_NOTES = {
   openModal(patientId){
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
     if(!p) return toast('Patient not found','','err');
+    /* The add-a-note form prints the patient's name and CareLink code in its
+       header. It took a bare patient id, so any caller could open it for any
+       record - and did, for accounts that can open none of them. A note is also
+       a write, so the gate is the write gate this module already defines, not
+       merely the identity predicate. Leak 35. */
+    if(!this.mayWrite(AUTH.user, p)){
+      AUDIT.deny(AUTH.user,'care.note.write',{patientId:p.id},'note form outside authority');
+      return toast('Access denied','You may not write a note on this patient. The attempt has been recorded.','err');
+    }
     openModal({ title:'Add a caregiver note',
       body:`<form data-form="care-note" data-id="${esc(p.id)}">
         ${alertBox('info', `${esc(p.name)} · ${esc(p.code)}`,
@@ -175,9 +184,24 @@ const CARE_NOTES = {
   },
 
   /* ---------- the register column --------------------------------- */
-  registerCell(p, latest){
+  /* A note body is free text written by a caregiver about a person. It is not
+     a field with a known shape: it says "she missed the ART refill again, spoke
+     to her mother", which identifies the patient and describes her care even
+     though the body never contains the recorded name. That is why a detector
+     scanning for names passed this column while the register printed the note
+     to an account that could open no record at all. Leak 28.
+     The note stays visible to a reader who may open the record. A reader who
+     may only count rows sees that a note exists and is told why it is not
+     shown - a blank cell would read as "no note", which is a different and
+     false statement. */
+  registerCell(p, latest, user){
     const n = latest && latest.get ? latest.get(p.id) : null;
     if(!n) return '<span class="muted xs">—</span>';
+    if(typeof user!=='undefined' && user && typeof donorMayNamePatient==='function' && !donorMayNamePatient(user,p)){
+      return `<div class="xs"><span class="badge b-neutral nodot">Note on file</span></div>
+        <div class="xs muted">Withheld with identity</div>
+        <div class="xs muted">${fmtDate(n.at)}</div>`;
+    }
     const k = this.kind(n.kind);
     const cls = k.tone==='crit'?'b-crit':k.tone==='warn'?'b-warn':k.tone==='info'?'b-info':'b-neutral';
     return `<div class="xs">${badge(k.label, cls, false)}</div>

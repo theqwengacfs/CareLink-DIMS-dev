@@ -15,8 +15,24 @@ function reportExport(r){
   else toast('Not exported', r.msg||'The file could not be written.', 'err');
 }
 
+/* One helper feeds four patient-picking surfaces - the form picker, the
+   prescription picker, the care-plan picker and the CCC referral picker - and
+   it listed every patient the account could merely ENUMERATE, with the CareLink
+   code and the name on every option. The finance officer was offered fifty
+   names to choose from for a home visit it can neither record nor open.
+   Leak 33: fixing four callers would have left a fifth to be written later, so
+   the helper itself now lists only records the reader could open, and states
+   how many were withheld rather than silently shortening the list. */
 function patientOptions(user){
-  return repo.patientList(user).slice(0,200).map(p=>({v:p.id,l:`${p.code} · ${p.name.slice(0,28)}`}));
+  const all = repo.patientList(user);
+  const may = all.filter(p=> (typeof donorMayNamePatient==='function') ? donorMayNamePatient(user,p) : true);
+  const opts = may.slice(0,200).map(p=>({v:p.id,l:`${p.code} · ${p.name.slice(0,28)}`}));
+  if(!opts.length && all.length){
+    opts.push({v:'',l:`${all.length} patient records are listed for reconciliation but not named to this account`});
+  } else if(may.length < all.length){
+    opts.push({v:'',l:`… ${all.length-may.length} further records not named to this account`});
+  }
+  return opts;
 }
 function openPatientPicker(kind, patientId){
   /* The picker is opened from a card or a patient row; a volunteer may only

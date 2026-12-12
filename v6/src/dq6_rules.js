@@ -166,7 +166,10 @@ const DQ_RULES = {
         rule: field.rule,
         field: field.key,
         condition: condition || '',
-        text: `${p.code} — ${field.label} is not recorded`,
+        /* The identity is decided by one predicate, not by the formatter:
+           an account that may list a record but not open it gets the finding
+           and the count, not the CareLink code. See donorPatientLabel. */
+        text: `${(typeof donorPatientLabel==='function')?donorPatientLabel(user,p):p.code} — ${field.label} is not recorded`,
         why: field.why,
         owner: owner.id,
         ownerBasis: owner.basis,
