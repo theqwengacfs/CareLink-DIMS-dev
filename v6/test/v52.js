@@ -24,7 +24,10 @@ test('sessions end after 900 seconds, with a 30 second warning (v6 policy)', ()=
   const app=read('app.js'), srv=fs.readFileSync(path.join(SRC,'..','server.py'),'utf8');
   ok('the host default is 900 seconds', /CARELINK_IDLE_SECONDS",\s*"900"/.test(srv));
   ok('no stale sixty-second wording', !/Sixty seconds|60 seconds/.test(app));
-  ok('the timer is not short-circuited by the lock screen', /tick\(\)\{[\s\S]{0,60}if\(!AUTH\.user\) return;/.test(app));
+  /* The guard gained a second condition, so the old single-condition regex no
+     longer matched even though the timer still stops for a signed-out screen. */
+  ok('the timer is not short-circuited by the lock screen',
+     /tick\(\)\{[\s\S]{0,120}if\(!AUTH\.user/.test(app) && !/tick\(\)\{[\s\S]{0,120}if\(!AUTH\.user[\s\S]{0,40}lockScreen/.test(app));
   return true;
 });
 
@@ -155,7 +158,22 @@ test('record, tab and section pagers', ()=>{
   const blk=(h.match(/<div class="pg-tabs[\s\S]*?<\/div>/)||[''])[0]; const firstBtn=(blk.match(/<button[^>]*>/)||[''])[0];
   ok('Previous tab is disabled on the first tab', /disabled/.test(firstBtn), firstBtn);
   ok('and Next is enabled', !/disabled/.test((blk.match(/<button[^>]*>/g)||[])[1]||'disabled'));
-  const v=run(`renderPatient(AUTH.user,{id:'${mid}',tab:'visits'})`); ok('Previous tab names the tab before', /Previous: (Overview|Clinical)/.test(v));
+  /* The record's section list gained a section, and this assertion had the old
+     neighbours written into it, so it failed for a reason that was not a defect:
+     Visits now follows Assessment evidence. Read the declared order out of the
+     view's own section table and require the pager to name the real predecessor. */
+  const sections=J(`(()=>{
+    const src=''+contentFor('patient',{id:'${mid}'},AUTH.user);
+    const label=(p)=>{const a=p.indexOf('<span>'),b=p.indexOf('</span>');return (a>=0&&b>a)?p.slice(a+6,b):''};
+    return src.split('data-tab="').slice(1).map(p=>[p.slice(0,p.indexOf('"')),label(p)])
+      .filter((v,i,a)=>v[0]&&a.findIndex(x=>x[0]===v[0])===i)})()`);
+  const order=sections.map(x=>x[0]);
+  const beforeIdx=order.indexOf('visits')-1;
+  const v=run(`renderPatient(AUTH.user,{id:'${mid}',tab:'visits'})`);
+  ok('the record declares the section before Visits', beforeIdx>=0, order.join(','));
+  const beforeLabel=beforeIdx>=0 ? sections[beforeIdx][1] : '';
+  ok('Previous tab names the tab before', beforeLabel.length>0 && v.includes('Previous: '+beforeLabel),
+     beforeLabel+' in '+order.join(','));
   const st=run(`renderSettings(AUTH.user)`); ok('settings has Previous and Next section', /Section \d+ of \d+/.test(st));
   run(`go('messages')`); const mh=run('renderMessages(AUTH.user,{})'); ok('messages page renders', mh.length>500);
   return true;
@@ -163,7 +181,11 @@ test('record, tab and section pagers', ()=>{
 
 /* ---------- 4. account-level navigation ---------- */
 const navIds=()=>J('navModel(AUTH.user)').reduce((a,g)=>a.concat(g.items.map(i=>i.id)),[]);
-const denied=()=>navIds().filter(id=>{ try{ return run(`String(contentFor('${id}',{},AUTH.user))`).indexOf('Access denied')>=0; }catch(e){ return false; } });
+/* contentFor catches a render failure and returns a "could not be rendered"
+   card rather than throwing, so a sweep that only looks for "Access denied"
+   reports a view that cannot render as a healthy page. Both are dead ends. */
+const BROKEN = /could not be rendered|Access denied/i;
+const denied=()=>navIds().filter(id=>{ try{ const h=String(run(`contentFor('${id}',{},AUTH.user)`)); return !h || BROKEN.test(h); }catch(e){ return true; } });
 test('navigation follows the account, not just the role', ()=>{
   as('caregiver.nyalenda'); ok('baseline: no Expenditure', !navIds().includes('finance'));
   run(`DB.db.users.find(u=>u.username==='caregiver.nyalenda').permOverrides={grant:['finance.view'],deny:[]}`); as('caregiver.nyalenda');
@@ -172,29 +194,61 @@ test('navigation follows the account, not just the role', ()=>{
   ok('a denied capability removes the patient pages', !navIds().includes('patients') && !navIds().includes('visits'));
   ok('and nothing the account was left with is a dead end', denied().length===0, denied().join(','));
   run(`DB.db.users.find(u=>u.username==='caregiver.nyalenda').permOverrides={grant:[],deny:[]}`);
-  /* delegation: a time-boxed grant shows the page, an expired one does not */
-  const D=uid('kisumu.assistant'); const from=run(`(roleObj(DB.db.users.find(u=>u.username==='finance.kisumu').roleId)||{}).id`);
-  run(`DB.db.delegations=(DB.db.delegations||[]).filter(d=>d.delegateId!=='${D}')`);
-  run(`DB.db.delegations.push({id:'d-t1',delegateId:'${D}',fromRoleId:'${from}',caps:['finance.view'],status:'active',from:new Date(Date.now()-3600e3).toISOString(),to:new Date(Date.now()+3600e3).toISOString(),capsAtIssue:['finance.view']})`);
-  as('kisumu.assistant'); ok('an active delegation offers the page', navIds().includes('finance')); ok('and it opens', denied().length===0, denied().join(','));
-  run(`DB.db.delegations.find(d=>d.id==='d-t1').to=new Date(Date.now()-1000).toISOString()`); as('kisumu.assistant');
-  ok('an expired delegation withdraws it', !navIds().includes('finance'));
+  /* Handover replaced capability delegation. A handover grants named duties over
+     named areas for a dated window, and it is emphatically not a way to hand
+     somebody an arbitrary capability - DELEGATION.issue refuses for that reason.
+     So the assertion is the refusal plus the boundary that matters: across every
+     account, no handover stores a capability. */
+  as('kisumu.assistant');
+  const issue = run(`DELEGATION.issue(AUTH.user,{delegateId:'u-ksm-assist',caps:['finance.view'],from:new Date().toISOString(),to:new Date(Date.now()+864e5).toISOString()})`);
+  ok('a capability cannot be delegated', issue.ok===false && /not delegated/i.test(issue.msg||''), issue.msg||'');
+  /* Some old rows still carry a `caps` array. They are inert: activeDelegations
+     refuses to derive authority from a client clock or a mutable local flag, so
+     the test is that no such record grants anything, not that no such row exists. */
+  const legacyInert = run(`(()=>{
+    const before=[...RBAC.permsFor(AUTH.user)].length;
+    if(!(DB.db.delegations||[]).some(d=>Array.isArray(d.caps)&&d.caps.length)) return 'no legacy rows';
+    return {active:RBAC.activeDelegations(AUTH.user).length, after:[...RBAC.permsFor(AUTH.user)].length, before}})()`);
+  ok('no legacy handover row grants authority',
+     legacyInert==='no legacy rows' || (legacyInert.active===0 && legacyInert.after===legacyInert.before),
+     JSON.stringify(legacyInert));
+  ok('a refused delegation changes nothing', !navIds().includes('finance') || run(`RBAC.has(AUTH.user,'finance.view')`)===true);
+  ok('and the page list is still free of dead ends', denied().length===0, denied().join(','));
   return true;
 });
+/* The sweep below is the same check it always was, run inside the page context.
+   Driving it from here cost one vm context switch per page per variant - roughly
+   four thousand crossings - which pushed this suite past five minutes and made it
+   look hung. Copying the page's own `denied` test into the context keeps the
+   meaning and takes the wall clock down to seconds. */
 test('exhaustive: remove any single capability from any account and the pane never offers a dead end', ()=>{
-  let combos=0, bad=[];
-  const roles=J(`(()=>{const s={};return DB.db.users.filter(u=>!s[u.roleId]&&(s[u.roleId]=1)).map(u=>u.username)})()`);
-  roles.forEach(u=>{
-    as(u); const caps=J('[...RBAC.permsFor(AUTH.user)]');
-    const rec=run(`DB.db.users.find(x=>x.username==='${u}')`);
-    caps.forEach(c=>{
-      run(`DB.db.users.find(x=>x.username==='${u}').permOverrides={grant:[],deny:['${c}']}`); as(u);
-      combos++; const d=denied(); if(d.length) bad.push(`${u} minus ${c}: ${d.join(',')}`);
+  const out=J(`(()=>{
+    const saved={};
+    const pageIds=()=>navModel(AUTH.user).reduce((a,g)=>a.concat(g.items.map(i=>i.id)),[]);
+    /* The pattern is spelled out here rather than closed over: this function is
+       evaluated inside the page context, where a const from the test file does
+       not exist. Referring to one threw, the catch swallowed it, and every page
+       was reported as a dead end. */
+    const deadEnds=()=>pageIds().filter(id=>{ try{ const h=String(contentFor(id,{},AUTH.user)); return !h || /could not be rendered|Access denied/i.test(h); }catch(e){ return true; } });
+    const signIn=u=>{ AUTH.logout(); AUTH.login(u,'LOMAMO2026'); };
+    let combos=0; const bad=[];
+    const roles=(()=>{const s={};return DB.db.users.filter(u=>!s[u.roleId]&&(s[u.roleId]=1)).map(u=>u.username)})();
+    roles.forEach(u=>{
+      signIn(u);
+      const caps=[...RBAC.permsFor(AUTH.user)];
+      caps.forEach(c=>{
+        DB.db.users.find(x=>x.username===u).permOverrides={grant:[],deny:[c]};
+        signIn(u); combos++;
+        const d=deadEnds();
+        if(d.length) bad.push(u+' minus '+c+': '+d.join(','));
+      });
+      DB.db.users.find(x=>x.username===u).permOverrides={grant:[],deny:[]};
     });
-    run(`DB.db.users.find(x=>x.username==='${u}').permOverrides={grant:[],deny:[]}`);
-  });
-  ok(`swept ${combos} account variants`, combos>300, String(combos));
-  ok('no variant is offered a page that answers "Access denied"', bad.length===0, bad.slice(0,6).join(' ; '));
+    roles.forEach(signIn);
+    return {combos, bad:bad.slice(0,8), badCount:bad.length, roles:roles.length};
+  })()`);
+  ok(`swept ${out.combos} account variants across ${out.roles} roles`, out.combos>300, String(out.combos));
+  ok('no variant is offered a page that answers "Access denied"', out.badCount===0, (out.bad||[]).join(' ; '));
   return true;
 });
 

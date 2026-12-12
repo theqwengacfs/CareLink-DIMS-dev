@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.16 |
+| Application | CareLink DIMS v6.11.22 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-12-11 |
+| Build date | 2026-12-14 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,127 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-10-18 — 14 defects found and fixed (docs/12 §9) |
+
+## v6.11.22 — one system, one deployment, and the open work inside it
+
+The instruction was precise: one system, no separate testing environment, strip
+it of separate versions, and let everything be captured in it. An audit found
+three real things, and one assumption of mine that was wrong.
+
+**1. Parallel live links.** Every branch produced its own Vercel preview
+deployment with its own hostname. Both live branches had one; there were four
+distinct hostnames in play for one application. `vercel.json` now denies a
+preview deployment for every branch (`deploymentEnabled['*'] = false`), so a
+branch push no longer mints a shareable link.
+
+Config stops *new* links. It does not silence the ones already answering, so
+eight existing preview deployments were deleted live — every `-git-arena-*`
+branch alias and its immutable URL. The only remaining hostnames belong to
+production.
+
+**I had this wrong once, in the same turn.** My first attempt set
+`deploymentEnabled: false` at the top level — which disables *all* git
+deployments including production, killing the one link this system needs. Caught
+before it was committed, reverted, and replaced with a per-branch map that leaves
+`main` deploying. The suite now asserts the production target is **not** disabled,
+because that failure mode is silent and total.
+
+`main` is now pinned `true` explicitly rather than left to the wildcard. A
+wildcard is not proof: the config that governs a deployment comes from the
+commit being deployed, so an unqualified `"*": false` would have stopped the
+production deploy the moment this merged. The suite asserts `main === true`, not
+merely `main !== false`, and asserts every other entry is `false`.
+
+**2. A second rendering of the application, in the repository.** `.preview/` held
+seven standalone HTML files — six per-batch "preview" pages and an `index.html`
+that was a full copy of the application pinned at v6.11.4. A second rendering of
+a system that must remain one is precisely what should not sit beside it. Deleted,
+and the `.gitignore` entry now explains why rather than vanishing silently.
+
+**3. The open work was not in the system.** Releases were already captured in the
+development console — 39 of them, with schema and telemetry — but the *outstanding*
+work was only in Markdown files beside the code. The console gains an **Open Work**
+tab:
+
+- the four questions held on a decision, each stating what it blocks and who can
+  close it;
+- the three items built only as far as the installation allows — W14 as an index
+  rather than a vault, W19 paused by policy, W18 not built;
+- the three standing ceilings, quoted in the register's own words, including that
+  the sync foundations must not be relied on for durable or confidential clinical
+  work.
+
+The tab counts the open questions in its own label, and the page says plainly
+that a green suite is not acceptance. It sits behind `dev.console`, so it is a
+development surface — a caregiver opening it gets a refusal.
+
+**4. The prompts were outside it too.** The instruction that produces a change
+belongs beside the change, or it cannot be judged later. A second tab, **Prompt
+Record**, holds the instructions this system was built from. Each row is marked
+for basis — `verbatim` where the text is what was asked, `indexed` where the
+original message was long and `docs/audit/` holds the full text — and each states
+what actually happened to it. That includes the request that was withdrawn as a
+duplicate of a parallel branch's work, and the items still open. The page says
+outright that recording an instruction is not evidence of obeying it.
+
+**What is deliberately unchanged.** `main` still deploys to production on every
+push; that is the one link. The Android project, the release ledger, the version
+audit and the bundle are untouched. No new environment, no staging target, no
+second URL.
+
+39 checks in `v6129-one-system-and-open-work.js`. `npm run test:all` → **EXIT=0**.
+Bundle 5793.7 KB. Version audit 16/16 on v6.11.22.
+
+## v6.11.21 — a restricted figure may not be one subtraction away
+
+### What was wrong
+
+The weekly planning indicators report restricted one field and then published its exact complement beside the exact population. In section 5:
+
+| Row | What the page printed |
+|---|---|
+| Patients in programme | **9** (published) |
+| Households with a recorded decision | Restricted |
+| Households with no recorded decision | **5** (published) |
+
+9 − 5 = **4** — the restricted count, to the person.
+
+The panel text made the over-claim plain: the blank count was described as "the figure an audit can act on, rather than a count the reader is not entitled to see". That was true of the arithmetic and false of the restriction. This is the same defect class as C4 (public statistics, v6.11.18) and C6 (donor report, v6.11.19): each section was correct in isolation, and nobody checked the page as one document.
+
+### What changed
+
+- `REPORTS.weeklyIndicators` no longer returns the exact blank count to a reader without `patient.ministry.view`. It returns `faithNotRecorded: null` and a `faithBand` instead — `None`, `Fewer than 5`, `5 to 9`, `10 or more`.
+- The printed report publishes **neither side** of the split for such a reader, and states that plainly: it prints the band, and explains that the exact blank count is withheld because subtracted from the programme figure it *is* the restricted figure.
+- A reader who holds `patient.ministry.view` still receives both exact counts, and the panel still reports the blank count beside the recorded one. The fix is a restriction on one audience, not a removal of the field.
+
+### Why a band and not a number
+
+A band is only safe if it is not invertible. `10 or more` covers every count of ten and above, so a reader cannot map the band back to a number. The suite asserts the mapping widens and that the top band is open-ended, so a later edit cannot quietly narrow it into an encoding.
+
+### A restricted figure that is only unprinted is not restricted
+
+The same review found the same mistake in a different shape on the executive summary. County spend is gated on `finance.view`, but the gate lived in the template: `REPORTS.executive()` summed the figure for every reader who could open the report, and the page simply printed `restricted` instead of it. The returned object therefore carried the real total — `56,903` and `9,918` — for a reader not entitled to it.
+
+This is worth stating plainly because the repository claims the opposite for itself: "County, ministry area and department boundaries are checked on every record, not hidden in the interface." Here it was hidden in the interface.
+
+The figure is now computed only for a reader who holds the capability, and is `null` otherwise. A finance reader is unaffected and still receives the total for every county; `v6127` asserts that direction too, so the fix cannot have been made by removing the column.
+
+### Checked and found sound
+
+- **Condition summary.** Per-row suppression, and deliberately no total is published. The rows are not a partition — a patient may hold several conditions — so the published cells sum to more or less than the patient count and cannot be subtracted back to a suppressed cell. Verified by probing the aggregate across four roles.
+- **Weekly indicators, section 6.** The village/slum split *is* a partition of the register and both rows are published, but neither underlying cell is withheld, so there is nothing to recover.
+
+### Why the old test was superseded rather than deleted
+
+`v6102-weekly-indicators.js` asserted that a field role *is* told how many records are blank. That assertion encoded the defect as a requirement. It now requires the band and forbids the exact count, with a comment naming `v6127` and the reason, so the change of intent is recorded in the place a future reader will look.
+
+### Verification
+
+- New suite `v6/test/v6127-restricted-field-differencing.js` — **36 checks**. Three restricted readers (a county M&E officer, a caregiver, a coordinator), a director as a negative control, and the band's non-invertibility.
+- **The suite was run against the pre-fix sources and fails 14 checks**, including the exact leaked values (`5`, `4`) — so it tests the defect and not merely the current code.
+- `v6102-weekly-indicators` **54**, `report-period-labels` **25**, `report-snapshot-and-blank-forms` **24**, `report-layout-provenance` pass.
+- `npm run test:all` → EXIT=0.
+- Bundles rebuilt at 6.11.20; `sync-lovable.mjs` and `build.py` outputs verified byte-identical. `test:version` 16/16.
 
 ## v6.11.17 — the donor report may not say more than the code does
 

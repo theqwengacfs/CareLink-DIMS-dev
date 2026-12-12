@@ -92,7 +92,25 @@ const REPORTS = {
 
   /* ---------- B/C/D. Patient Figures ---------- */
   patientFigures(user, f={}){
-    const countyId = (f.countyId && f.countyId!=='all') ? f.countyId : ((roleObj(user.roleId)?.scope?.geo==='global'||roleObj(user.roleId)?.scope?.crossCounty)? null : user.countyId);
+    /* Which counties this report may count. This has to resolve the same way the
+       register does. It used the role's scope alone, which disagreed with
+       RBAC.patientVisible in exactly one place that matters: the lead MCM holds
+       a deliberate two-county clinical reach (leadMcmClinicalCounty, and
+       repo.scope already honours it), but her role scope still says 'county'. So
+       the report counted 1,678 Kisumu patients while the register she was
+       reading listed 3,363 across both counties, and the assistant printed both
+       numbers in one sentence and blamed the gap on "a date outside the period".
+       A person reconciling those two figures has been told, wrongly, that her
+       own data is inconsistent. */
+    const leadMcmTwoCounty = (() => {
+      try { return typeof leadMcmClinicalCounty==='function'
+        && COUNTIES.every(c => !leadMcmClinicalCounty(user, c.id)); } catch (_e) { return false; }
+    })();
+    const countyId = (f.countyId && f.countyId!=='all') ? f.countyId
+      : ((roleObj(user.roleId)?.scope?.geo==='global'||roleObj(user.roleId)?.scope?.crossCounty
+          || (typeof isGlobal==='function'&&isGlobal(user))
+          || (typeof leadMcmClinicalCounty==='function' && COUNTIES.some(c=>leadMcmClinicalCounty(user,c.id))))
+        ? null : user.countyId);
     const period = f.period || PERIOD.week(new Date());
     const cutoff = period.end;
     const all = repo.patientList(user, {countyId: countyId||undefined});
@@ -102,9 +120,17 @@ const REPORTS = {
     // count a paper verification as a separate office enrollment.
     const recordedCycles=new Map();
     for(const c of DB.db.careCycles||[]){if(!recordedCycles.has(c.patientId))recordedCycles.set(c.patientId,[]);recordedCycles.get(c.patientId).push(c);}
+    /* A record that has not been enrolled is not a support cycle. The
+       demonstration register writes an enrolment date onto every record it
+       creates, including the assessment pipeline, so a cycle start taken from
+       that field alone pulls people who have not been enrolled into the active
+       caseload. Eighteen of them were being counted as active beneficiaries,
+       which inflated the county figure and made it disagree with the register
+       by exactly the number of people still being assessed. */
+    const notYetEnrolled = p => CARE_STATUS.pipeline(p&&p.status);
     const cycles=all.flatMap(p=>{
       const rows=[...(recordedCycles.get(p.id)||[])];
-      if(CARE_RULES.supported(p)&&CARE_RULES.cycleStart(p)&&!rows.some(c=>c.id===CARE_RULES.cycleId(p)))rows.push({id:CARE_RULES.cycleId(p),startedAt:CARE_RULES.cycleStart(p),dischargedAt:p.dischargedAt||p.discharge||'',legacy:true});
+      if(!notYetEnrolled(p)&&CARE_RULES.supported(p)&&CARE_RULES.cycleStart(p)&&!rows.some(c=>c.id===CARE_RULES.cycleId(p)))rows.push({id:CARE_RULES.cycleId(p),startedAt:CARE_RULES.cycleStart(p),dischargedAt:p.dischargedAt||p.discharge||'',legacy:true});
       return rows.filter(c=>CARE_RULES.programDate(c.startedAt)).map(c=>({...p,
         household:c.snapshot?.household||p.household,master:c.snapshot?.master||p.master,
         careCycleId:c.id,cycleStartedAt:CARE_RULES.programDate(c.startedAt),enrolDate:CARE_RULES.programDate(c.startedAt),
@@ -302,12 +328,18 @@ const REPORTS = {
 
     /* ---- recorded decisions ----
        A decision is a record a person wrote. Only the ministry and leadership
-       roles that hold patient.ministry.view may read the count; everyone else
-       is told the field is restricted and given the number of records that are
-       still blank, which is the audit figure they can act on. */
+       roles that hold patient.ministry.view may read the count.
+       The blank count is NOT handed to everyone else as an audit figure: it was
+       published beside the programme total, so anyone who could read both could
+       subtract and recover the restricted count exactly (the C4/C6 defect class,
+       on a different report). A reader without the capability gets a band, which
+       tells them the field is sparse or complete without naming the number. */
     const maySeeFaith = RBAC.has(user,'patient.ministry.view');
     const recordedFaith = inProgramme.filter(p=>String(p.faithRecord||'').toLowerCase()==='reported').length;
     const faithNotRecorded = inProgramme.length - recordedFaith;
+    const faithBand = !faithNotRecorded ? 'None'
+      : faithNotRecorded < 5 ? 'Fewer than 5'
+      : faithNotRecorded < 10 ? '5 to 9' : '10 or more';
 
     /* ---- hospital activity in the period ---- */
     const hosp = (DB.db.requests||[]).filter(r=>idset.has(r.patientId) && (!countyId || r.countyId===countyId));
@@ -350,7 +382,8 @@ const REPORTS = {
       deceased: deceased.length,
       foodBags,
       savedInChrist: maySeeFaith ? recordedFaith : null,
-      faithNotRecorded,
+      faithNotRecorded: maySeeFaith ? faithNotRecorded : null,
+      faithBand,
       faithRestricted: !maySeeFaith,
       notFoundAtHome, visitsSeen, visitsRecorded: visitsInPeriod.length,
       inpatient, outpatient, hospitalRequests: hospInPeriod.length,
@@ -393,10 +426,16 @@ const REPORTS = {
       const st = { county:c, patients:0, active:0, discharged:0, requests:0, spend:0, budget:0 };
       try{
         const ps = repo.patientList(user,{countyId:c.id});
-        st.patients=ps.length; st.active=ps.filter(p=>['active','extension'].includes(p.status)).length;
+        st.patients=ps.length; st.active=ps.filter(p=>CARE_STATUS.inCare(p.status)).length;
         st.discharged=ps.filter(p=>p.status==='discharged').length;
         st.requests=DB.db.requests.filter(r=>r.countyId===c.id).length;
+        /* The spend figure is restricted to finance.view. It used to be
+           computed for everyone and merely not printed, so the number was in
+           the returned object for any reader who could open the report: the
+           check sat in the interface, not in the data layer. It is now only
+           ever computed for a reader who may read it. */
         if(RBAC.has(user,'finance.view')){ st.spend = DB.db.transactions.filter(t=>t.countyId===c.id&&['paid','reconciled'].includes(t.status)).reduce((n,t)=>n+t.amount,0); }
+        else { st.spend = null; st.spendReadable = false; }
         st.budget = DB.db.budgets.filter(b=>b.countyId===c.id).reduce((n,b)=>n+b.amount,0);
       }catch(e){}
       return st;

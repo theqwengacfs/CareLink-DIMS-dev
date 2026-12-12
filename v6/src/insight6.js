@@ -374,7 +374,7 @@ const PLAN6 = {
   due(user){
     if(typeof SCHED==='undefined') return [];
     return repo.patientList(user)
-      .filter(p=>['active','extension','discharge_recommended'].includes(p.status))
+      .filter(p=>CARE_STATUS.inCare(p.status))
       .map(p=>({ p, due:SCHED.nextDue(p) }));
   },
 
@@ -438,7 +438,7 @@ const PLAN6 = {
       return { ok:false, error:'Your role does not schedule field visits.' };
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
     if(!p) return { ok:false, error:'That patient is not in the register.' };
-    if(!['active','extension','discharge_recommended'].includes(p.status))
+    if(!CARE_STATUS.inCare(p.status))
       return { ok:false, error:`${p.code} is ${String(p.status).replace(/_/g,' ')}; the planner only proposes patients under active care.` };
     const at = String(date || todayISO()).slice(0,10);
     DB.db.calendarEvents = DB.db.calendarEvents||[];

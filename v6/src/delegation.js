@@ -38,7 +38,24 @@ const DELEGATION = (() => {
     return Number.isNaN(d.getTime()) ? null : s;
   };
   const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
-  const today = (now) => String(now || new Date().toISOString()).slice(0, 10);
+  /* The civil date in Nairobi, not the UTC date. Slicing a UTC instant ended a
+     delegation at 03:00 EAT the following morning instead of midnight, so a
+     reliever kept three extra hours of patient access on every handover, and
+     the same defect opened the start a day early.
+
+     This file loads BEFORE core.js, so dateOnly() does not exist yet when the
+     closure is created. A `typeof dateOnly === 'function'` test here would be
+     false forever and would silently restore the UTC slice — the exact silent
+     fallback this change exists to remove. The resolution is therefore done at
+     call time, against the required timezone, and with no UTC fallback. */
+  const NAIROBI_OFFSET_MINUTES = 180; /* EAT is UTC+3 all year; Kenya has no DST */
+  const civilDate = (instant) => {
+    const d = new Date(instant);
+    if (Number.isNaN(d.getTime())) return '';
+    const shifted = new Date(d.getTime() + NAIROBI_OFFSET_MINUTES * 60000);
+    return shifted.toISOString().slice(0, 10);
+  };
+  const today = (now) => civilDate(now || new Date().toISOString());
   const store = (db) => {
     if (!Array.isArray(db.delegations)) db.delegations = [];
     return db.delegations;

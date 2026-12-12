@@ -30,7 +30,11 @@ const CCC_NEED_OPTIONS = [
 const HANDOVER_PARTNERS = {
   ensureStore(){
     if(!DB.db) return;
-    const today = todayISO().slice(0,10);
+    /* A handover packet's dates are read by people in Kenya, so they are the
+       Nairobi dates. Slicing a UTC instant dated the leave period from
+       yesterday for anything opened between midnight and 03:00 EAT. This file
+       loads after core.js, so dateOnly() is available here. */
+    const today = dateOnly(todayISO());
     if(DB.db.meta?.synthetic!==true || !(DB.db.patients||[]).every(p=>p.demo===true)){
       for(const c of ['handoverPackets','cccReferrals','intlPdcaDossiers'])DB.db[c]=DB.db[c]||[];
       return;

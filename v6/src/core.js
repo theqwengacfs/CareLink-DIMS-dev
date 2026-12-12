@@ -72,6 +72,23 @@ const roleObj = id => ROLE(id) || (DB.db?.roles||[]).find(r=>r.id===id) || (DB.d
 const userById = id => DB.db?.users.find(u=>u.id===id) || null;
 const userName = id => userById(id)?.name || '-';
 const capLabel = c => (CAPS[c]?.l) || c;
+/* Who is in care, defined once. 'discharge_recommended' is still care: the state
+   machine only reaches it from active/extension (recommend_discharge) and can
+   return to active (decline_discharge), so the person has not left the caseload
+   - a decision is pending. Several screens had each written their own list, and
+   they had drifted: the register count omitted discharge_recommended while the
+   Patient Figures report and the BMI register included it, so the same county
+   read 3,363 in one place and 3,379 in another, and the assistant printed both
+   numbers in a single answer and blamed the gap on a date. */
+const CARE_STATUS = {
+  inCare: status => ['active','extension','discharge_recommended'].includes(String(status||'')),
+  /* Records still being assessed. They carry an enrolment date in the
+     demonstration register, but they are not yet beneficiaries. */
+  pipeline: status => ['assessment_initiated','form_submitted','physical_completed',
+    'digital_entered','awaiting_verification','returned','approved_enrolment']
+    .includes(String(status||''))
+};
+
 /* The Kisumu lead MCM's hospital oversight spans Kisumu and Homa Bay,
    without elevating the MCM role or granting national/financial authority. */
 function leadMcmClinicalCounty(user, countyId){
@@ -985,7 +1002,7 @@ const repo = {
     const ids = new Set(ps.map(p=>p.id));
     return {
       patients: ps.length,
-      active: ps.filter(p=>['active','extension'].includes(p.status)).length,
+      active: ps.filter(p=>CARE_STATUS.inCare(p.status)).length,
       discharged: ps.filter(p=>p.status==='discharged').length,
       pipeline: ps.filter(p=>['digital_entered','awaiting_verification','returned','approved_enrolment'].includes(p.status)).length,
       visits: DB.db.visits.filter(v=>ids.has(v.patientId)).length,

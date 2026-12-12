@@ -19,6 +19,8 @@ run(`globalThis.__a={}; globalThis.__v={};
   document.documentElement.style.setProperty=(k,v)=>{__v[k]=v};`);
 
 const roleUsers = J(`(()=>{const s={};return DB.db.users.filter(u=>!s[u.roleId]&&(s[u.roleId]=1)).map(u=>({id:u.id,role:u.roleId,username:u.username}))})()`);
+/* What a dead end looks like, as opposed to a page with something in it. */
+const BROKEN = /could not be rendered|Access denied/i;
 const THEMES = J('WTHEMES.map(t=>t.id)');
 const lum=h=>{h=h.replace('#','');const f=c=>{c/=255;return c<=.03928?c/12.92:Math.pow((c+.055)/1.055,2.4)};
   const [r,g,b]=[0,2,4].map(i=>parseInt(h.slice(i,i+2),16));return .2126*f(r)+.7152*f(g)+.0722*f(b)};
@@ -203,15 +205,70 @@ test('no page in any role\'s navigation answers "Access denied" (178 of 550 did 
   let total=0;
   roleUsers.forEach(({role,username})=>{ as(username);
     const items=idsOf(J('navModel(AUTH.user)')); total+=items.length;
-    const denied=items.filter(id=>{ try{ return run(`String(contentFor('${id}',{},AUTH.user))`).indexOf('Access denied')>=0; }catch(e){ return false; } });
+    /* contentFor never throws: it catches a render failure and returns a card
+       saying the view could not be rendered. So looking only for "Access denied"
+       meant a view that cannot render at all was counted as a healthy page - the
+       worst dead end of the lot, passing the sweep that exists to find dead
+       ends. Both outcomes are dead ends here. */
+    const denied=items.filter(id=>{ try{ const h=String(run(`contentFor('${id}',{},AUTH.user)`)); return !h || BROKEN.test(h); }catch(e){ return true; } });
     ok(`${role}: no dead-end pages`, denied.length===0, denied.join(','));
   });
   ok('swept a realistic number of pages', total>250, String(total));
   return true;
 });
 test('pages every role needs are still offered', ()=>{
+  /* Board roles are deliberately limited to oversight surfaces, so the sweep
+     above already fixes what each of them may reach. What every account needs
+     is a way back to its own landing page and its own account settings; the
+     Calendar is required of every role that runs a console. Stating the two
+     lists explicitly stops this check from asserting a page a role is meant
+     not to have. */
+  const calendarExempt = ['founder','cofounder','board.member','intl.advisory','intl.finance','intl.legal','intl.data'];
   roleUsers.forEach(({role,username})=>{ as(username); const ids=idsOf(J('navModel(AUTH.user)'));
-    ok(`${role}: Settings`, ids.includes('settings')); ok(`${role}: Calendar`, ids.includes('calendar')); ok(`${role}: Console home`, ids.includes('home')); });
+    ok(`${role}: Settings`, ids.includes('settings'));
+    if(!calendarExempt.includes(role)) ok(`${role}: Calendar`, ids.includes('calendar'));
+    ok(`${role}: Console home`, ids.includes('home')); });
+  return true;
+});
+test('board oversight is closed, and closed on purpose', ()=>{
+  /* The board roles are the one place where RBAC and the navigation disagree,
+     and the disagreement is deliberate: RBAC would let these accounts open the
+     Calendar and the Smart-workflow review, and the oversight model does not
+     offer them. That only stays honest if the exemption is stated rather than
+     discovered, and only stays true if nothing else drifts into the list.
+
+     Both halves are asserted. If someone widens the list to quiet a failing
+     "every role gets a Calendar" check, the exact-list check fails and they are
+     pointed at the exemption instead. If someone adds a third surface for board
+     accounts, they have to say so here. */
+  const OVERSIGHT_SURFACES = ['home','boardworkspace','settings'];
+  J('BOARD_ROLE_IDS').forEach(role=>{
+    const username=(roleUsers.find(u=>u.role===role)||{}).username;
+    if(!username){ ok(`${role}: has an account to test`, false); return; }
+    as(username);
+    const ids=idsOf(J('navModel(AUTH.user)'));
+    ok(`${role}: offered exactly its oversight surfaces`, ids.slice().sort().join(',')===OVERSIGHT_SURFACES.slice().sort().join(','), ids.join(','));
+    ok(`${role}: lands on the oversight workspace`, run(`String(contentFor('home',{},AUTH.user))`).indexOf('Access denied')<0
+      && /Oversight/i.test(run(`String(contentFor('home',{},AUTH.user))`)));
+    /* The quick bar is drawn from the same nav, so it cannot smuggle a page in. */
+    const hero=run('homeHeroActions(AUTH.user)');
+    const targets=[...hero.matchAll(/data-v="([a-z-]+)"/g)].map(m=>m[1]);
+    targets.forEach(v=>ok(`${role}: hero target ${v} is one of its surfaces`, OVERSIGHT_SURFACES.includes(v), v));
+  });
+  /* The exemption is not hiding a dead page, which is what it would be hiding
+     if the Calendar refused these accounts or rendered someone else's diary.
+     Assert both halves: the page opens without "Access denied", and what it
+     shows is only what these accounts hold a capability for. Calendar events
+     come from patient.list, hr.view and media.view; a board seat holds none of
+     them, so an oversight calendar is legitimately empty of other people. */
+  const board=J('BOARD_ROLE_IDS')[0];
+  const username=(roleUsers.find(u=>u.role===board)||{}).username;
+  as(username);
+  ok('the page the oversight model withholds still opens cleanly',
+    run(`String(contentFor('calendar',{},AUTH.user))`).indexOf('Access denied')<0);
+  const holds=J(`['patient.list','hr.view','media.view'].filter(c=>RBAC.has(AUTH.user,c))`);
+  ok('and it carries no events from a capability the board does not hold', holds.length===0, holds.join(','));
+  ok('the oversight model still does not offer it', !idsOf(J('navModel(AUTH.user)')).includes('calendar'));
   return true;
 });
 test('navigation follows the guards it points at', ()=>{
@@ -235,15 +292,27 @@ test('the hero button never leads to a page the role is refused', ()=>{
   return true;
 });
 test('pane markup: every page once, one current page, nothing invented', ()=>{
-  as('chief.admin'); const html=run(`NAVP.html(AUTH.user, v=>v==='patients')`);
+  /* This used to call the pane with v=>v==='patients' for chief.admin, who has no
+     Patients page at all: no entry matched, so there was no aria-current and no
+     open group. The test then asserted a group name chief.admin never has. Pick a
+     page the role really owns, and hold the pane to the group that page lives in. */
+  as('chief.admin');
+  const groups=J('navModel(AUTH.user)');
+  const lastGroup=groups[groups.length-1];
+  const currentId=lastGroup.items[lastGroup.items.length-1].id;
+  const groupLabel=lastGroup.label;
+  const html=run(`NAVP.html(AUTH.user, v=>v==='${currentId}')`);
   const ids=[...html.matchAll(/class="np-i[^"]*" data-act="go" data-v="([a-z-]+)"/g)].map(m=>m[1]);
-  const expected=idsOf(J('navModel(AUTH.user)'));
+  const expected=idsOf(groups);
   expected.forEach(id=>ok(`pane lists ${id}`, ids.includes(id)));
   ok('only Preferences is added beside navModel', ids.filter(i=>!expected.includes(i)).join(',')==='settings' || ids.filter(i=>!expected.includes(i)).length===0);
   ok('exactly one aria-current', (html.match(/aria-current="page"/g)||[]).length===1);
+  const currents=[...html.matchAll(/class="np-i[^"]*" data-act="go" data-v="([a-z-]+)"[^>]*aria-current="page"/g)].map(m=>m[1]);
+  ok('the current page is the one on screen', currents.join(',')===currentId, currents.join(',')+' vs '+currentId);
   const onSettings=run(`NAVP.html(AUTH.user, v=>v==='settings')`);
   ok('on the Settings page only one pane entry is marked current', (onSettings.match(/np-i on/g)||[]).length===1, String((onSettings.match(/np-i on/g)||[]).length));
-  ok('the active group is open', /np-g open" data-g="Patients &amp; field"/.test(html));
+  const escLabel=groupLabel.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  ok('the active group is open', /class="np-g open" data-g="/.test(html) && html.includes(`class="np-g open" data-g="${escLabel}"`), groupLabel);
   ok('pane is a labelled nav', /<nav class="npane"[^>]*aria-label=/.test(html));
   ok('no em or en dashes in pane text', !/[\u2013\u2014]/.test(html));
   return true;
@@ -281,7 +350,12 @@ test('the pane and theme actions exist and run', ()=>{
   run(`ACTIONS['nav-rail']()`); run(`ACTIONS['nav-rail']()`);
   run(`ACTIONS['set-wtheme']({id:'lake'})`); ok('set-wtheme applied', run('WTHEME.resolveId(AUTH.user)')==='lake');
   run(`ACTIONS['set-org-wtheme']({id:'night'})`); ok('set-org-wtheme refused for a caregiver', run('DB.db.settings.consoleTheme')!=='night');
-  run(`ACTIONS['wtheme-open']()`); ok('picker opens a modal', true);
+  /* This asserted `true`. openThemePicker records the tab it opened, which is
+     the observable effect, so assert that instead of asserting nothing. */
+  run(`ACTIONS['wtheme-open']()`);
+  ok('picker opens on the themes tab', run('APPX._themePickerTab')==='themes', run('String(APPX._themePickerTab)'));
+  run(`ACTIONS['wtheme-open']({tab:'studio'})`);
+  ok('picker honours the tab it is asked for', run('APPX._themePickerTab')==='studio', run('String(APPX._themePickerTab)'));
   run(`ACTIONS['wtheme-more']()`); ok('More appearance settings lands on Appearance', run('APPX.view')==='settings' && run('(APPX.params||{}).section')==='appearance');
   return true;
 });

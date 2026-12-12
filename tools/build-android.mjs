@@ -12,8 +12,8 @@
  *   node tools/build-android.mjs
  *
  * Environment overrides:
- *   CARELINK_APP_VERSION_NAME  (default: 6.10.0)
- *   CARELINK_APP_VERSION_CODE  (default: 696)
+ *   CARELINK_APP_VERSION_NAME  (default: package.json version)
+ *   CARELINK_APP_VERSION_CODE  (default: derived from that version)
  *   CARELINK_MANIFEST_URL      (default: live Vercel manifest)
  *   CARELINK_ANDROID_DIR       (default: ./android)
  *
@@ -39,8 +39,43 @@ const ANDROID_DIR = path.resolve(
   REPO_ROOT,
   process.env.CARELINK_ANDROID_DIR || 'android',
 );
-const APP_VERSION_NAME = process.env.CARELINK_APP_VERSION_NAME || '6.10.0';
-const APP_VERSION_CODE = Number(process.env.CARELINK_APP_VERSION_CODE || 696);
+/* The Android version is not a separate number. It is the system version,
+   read from package.json, because this repository is one system: an app that
+   reports 6.9.6 while the site serves 6.11.21 is a second version in
+   circulation, and a support call cannot tell which build the person is on.
+
+   The version code is derived the same way. Android requires a monotonically
+   increasing integer per release, so 6.11.21 becomes 61121: major*10000 +
+   minor*100 + patch. That only works while minor and patch stay under 100,
+   which the guard below enforces rather than letting a wrap silently produce
+   a version code lower than the previous release - Play would reject it, or
+   worse, accept it as an update to something older. */
+const SYSTEM_VERSION = JSON.parse(
+  fs.readFileSync(path.resolve(REPO_ROOT, 'package.json'), 'utf8'),
+).version;
+
+function versionCodeFor(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version).trim());
+  if (!m) throw new Error(`package.json version "${version}" is not major.minor.patch`);
+  const [, major, minor, patch] = m.map(Number);
+  if (minor > 99 || patch > 99) {
+    throw new Error(
+      `package.json version "${version}" cannot be encoded as an Android version code: ` +
+        `minor and patch must each be 0-99, otherwise the code wraps. ` +
+        `Choose a version scheme that fits, or pass CARELINK_APP_VERSION_CODE explicitly.`,
+    );
+  }
+  return major * 10000 + minor * 100 + patch;
+}
+
+const APP_VERSION_NAME = process.env.CARELINK_APP_VERSION_NAME || SYSTEM_VERSION;
+const APP_VERSION_CODE = process.env.CARELINK_APP_VERSION_CODE
+  ? Number(process.env.CARELINK_APP_VERSION_CODE)
+  : versionCodeFor(APP_VERSION_NAME);
+
+if (!Number.isInteger(APP_VERSION_CODE) || APP_VERSION_CODE <= 0) {
+  throw new Error(`Android version code must be a positive integer, got "${APP_VERSION_CODE}"`);
+}
 const PACKAGE_ID = 'com.lomamo.carelink';
 const KEYSTORE_FILE = 'android.keystore';
 const KEY_ALIAS = 'carelink';

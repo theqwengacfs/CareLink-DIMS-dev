@@ -168,6 +168,21 @@ const goodAck = `SYNC._json=async(url,opts)=>{const b=JSON.parse(opts.body||'{}'
     d.values.set('carelink.sync.transition-review', '1');
     check('but a review that still protects work in this page is kept',
       d.run('SYNC.resolveStaleTransition()===false && SYNC.transitionReviewPending()'));
+
+    /* A box the shared source already refused is not an open question: no
+       receipt can exist for it. The page may start again, provided it says the
+       earlier work was not applied and was not discarded. */
+    const r = blockedCtx();
+    r.run(`${signIn}`);
+    r.run(`SYNC.holdWork(true, null, false);`);
+    r.values.set('carelink.sync.transition-review', '1');
+    check('a box the source already refused does not hold the page shut',
+      r.run('SYNC.transitionReviewPending() ? SYNC.resolveStaleTransition()===true : true'),
+      `pending=${r.run('SYNC.transitionReviewPending()')}`);
+    check('and it says the earlier work was not saved rather than assumed kept',
+      r.run(`/Nothing was saved on their behalf/.test(SYNC.transitionNotice)`) &&
+      r.run(`/check the records you were editing/.test(SYNC.transitionNotice)`),
+      String(r.run('SYNC.transitionNotice')));
   }
 
   /* ---- signing in is how the work gets saved --------------------------- */

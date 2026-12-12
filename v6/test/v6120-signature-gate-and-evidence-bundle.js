@@ -256,6 +256,61 @@ const scanClaim = (() => {
 ok('the panel never positively claims malware scanning has happened', scanClaim.length === 0, JSON.stringify(scanClaim));
 
 /* =====================================================================
+   Printing the signed form (B3) — main's implementation
+   ===================================================================== */
+console.log('\nThe bundle can print the form it reports, through one renderer\n');
+
+run(`AUTH.logout(); AUTH.login('mcm.kisumu','LOMAMO2026');`);
+
+/* B3 was closed on main (PR #162) by a different route than the one I first
+   took, and the route matters: it reuses the form module's own printable
+   document instead of growing a second renderer, so the ink, the provenance and
+   the reproduction note cannot drift between two renderers. These assertions
+   describe that implementation, not the one I discarded. */
+const printable = JSON.parse(run(`(function(){
+  const r = ASSESSMENT_BUNDLE.printableForm(AUTH.user, ${JSON.stringify(patientId)});
+  return JSON.stringify({ ok: r.ok, reason: r.reason || '', ink: r.ink || '', signed: r.signed === true,
+    rec: r.rec ? r.rec.id : null });
+})()`));
+
+ok('the bundle can name a printable form for a patient in scope', printable.ok === true, printable.reason);
+ok('it returns the record to print, not markup', typeof printable.rec === 'string' && printable.rec.length > 0);
+ok('it reports the ink state alongside the record', ['signed', 'draft', 'unsignable'].includes(printable.ink), printable.ink);
+ok('it only calls a record signed when the gate says signed', printable.signed === (printable.ink === 'signed'));
+
+/* A module that printed would be a module that could print for the wrong
+   reader, so printableForm must return a refusal rather than markup. */
+const printableFnSrc = require('node:fs').readFileSync(
+  require('node:path').join(SRC, 'assessment_bundle.js'), 'utf8')
+  .split('function printableForm')[1].split('function panel')[0];
+ok('it prints nothing itself', !/window\.print|printDoc\(|do-print/.test(printableFnSrc));
+
+const outOfScope = JSON.parse(run(`(function(){
+  AUTH.logout(); AUTH.login('caregiver.nairobird','LOMAMO2026');
+  const r = ASSESSMENT_BUNDLE.printableForm(AUTH.user, ${JSON.stringify(patientId)});
+  AUTH.logout(); AUTH.login('mcm.kisumu','LOMAMO2026');
+  return JSON.stringify({ ok: r.ok, reason: r.reason || '', rec: r.rec });
+})()`));
+ok('a reader outside the patient scope is refused the printable form', outOfScope.ok === false);
+ok('the refusal returns no record to print', outOfScope.rec === null);
+ok('the refusal carries a sentence, not a bare false', outOfScope.reason.length > 20, outOfScope.reason);
+
+/* The one-renderer rule. */
+const bundleSrc = require('node:fs').readFileSync(require('node:path').join(SRC, 'assessment_bundle.js'), 'utf8');
+ok('it reuses the form module rather than rendering a second document',
+  /FORMSX\.printable/.test(bundleSrc));
+ok('there is no second form renderer in the bundle', !/function formDoc|class="doc-head"/.test(bundleSrc));
+ok('the print control it offers is the form module\'s own', /data-act="print-form"/.test(bundleSrc));
+
+/* The panel must not invite a reader to print "the signed form" for a draft. */
+const panelDraft = run(`ASSESSMENT_BUNDLE.panel(AUTH.user, ${JSON.stringify(patientId)})`);
+ok('the panel offers a print control only when there is a form to print',
+  /print-form/.test(panelDraft) === printable.ok);
+ok('a draft is labelled as a draft on the print control, not as signed',
+  printable.signed === true || !/Print the signed form/.test(panelDraft),
+  printable.signed ? 'signed' : 'draft');
+
+/* =====================================================================
    Integration
    ===================================================================== */
 console.log('\nIntegration — the tab, the gate and the bundle agree\n');

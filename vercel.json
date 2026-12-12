@@ -2,7 +2,11 @@
   "version": 2,
   "git": {
     "deploymentEnabled": {
-      "arena/64bdf6d9-carelink-dims-dev": false
+      "main": true,
+      "arena/64bdf6d9-carelink-dims-dev": false,
+      "arena/0087b7a0-carelink-dims-dev": false,
+      "arena/4af512a6-carelink-dims-dev": false,
+      "*": false
     }
   },
   "functions": {

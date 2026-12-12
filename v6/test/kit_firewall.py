@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kit and firewall checks. The firewall scripts are run for real, against stubbed
 network tools, so the logic is exercised without touching this machine's firewall."""
-import os, re, stat, subprocess, sys, tempfile, zipfile
+import os, subprocess, sys, re, stat, tempfile, zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import make_kit as mk
@@ -138,7 +138,18 @@ check("the host default idle limit is 300", re.search(r'CARELINK_IDLE_SECONDS", 
 check("the host binds all interfaces so tablets can reach it", '"--host", default="0.0.0.0"' in srv)
 
 # ---------- the zip ----------
+# The zip is a build artefact and is deliberately not tracked (see .gitignore).
+# It is rebuilt on every run, not only when absent. Building it only when absent
+# made the check below compare the current application against whatever the zip
+# happened to be built from last time, so a stale zip passed quietly until the
+# application moved and then failed for a reason that had nothing to do with the
+# kit. Building first means the comparison is between what make_kit.py produces
+# now and what ships now, which is the thing worth asserting.
 zp = os.path.join(ROOT, mk.ZIP) if not os.path.isabs(mk.ZIP) else mk.ZIP
+tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+built = subprocess.run([sys.executable, os.path.join(tools, "make_kit.py")],
+                       cwd=tools, capture_output=True, text=True)
+check("the kit builds without error", built.returncode == 0, built.stderr[-300:])
 check("the zip exists", os.path.exists(zp))
 if os.path.exists(zp):
     z = zipfile.ZipFile(zp); names = z.namelist(); top = mk.TOPDIR + "/"

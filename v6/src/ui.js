@@ -103,7 +103,19 @@ const ICONS = {
   msg2:'M4 5h16v11H9l-5 4V5Z',
   wifi2:'M4 9a12 12 0 0 1 16 0M7 12.5a8 8 0 0 1 10 0M10 16a4 4 0 0 1 4 0M12 20h.01',
   sync2:'M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5M6 3v3h3M18 21v-3h-3',
-  target2:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM12 12h.01'
+  target2:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM12 12h.01',
+  /* Named by screens before the glyph existed. An unknown name silently draws
+     the 'info' dot, so a missing entry is a wrong picture rather than an error.
+     'arrow-right' and 'arrowright' are both spelled in the source; the second
+     keeps its own key so neither call site has to change to keep the same
+     picture. Names are matched case-sensitively, as ICONS lookup is. */
+  'arrow-right':'M5 12h14M13 6l6 6-6 6',
+  arrowright:'M5 12h14M13 6l6 6-6 6',
+  edit:'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
+  globe:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18',
+  laptop:'M4 5h16v11H4zM2 19h20l-1.5-3H3.5Z',
+  play:'M7 4l13 8-13 8Z',
+  printer:'M6 9V3h12v6M6 18H4v-7h16v7h-2M6 14h12v7H6z'
 };
 function ic(name, size=18, cls=''){
   const p = ICONS[name]||ICONS.info;
@@ -194,7 +206,7 @@ function navModel(user){
       { id:'conditions', label:'Condition register', icon:'clipboard', show:has('condition.aggregate')||has('condition.sensitive') },
       { id:'donor', label:'Donor summary', icon:'heart', show:has('report.executive')||has('report.patient_figures')||has('media.publish') },
       { id:'analytics', label:'Pivot tables & maps', icon:'chart', show:has('report.patient_days')||has('report.patient_figures')||has('report.executive')||has('report.departmental') },
-      { id:'performance', label:'Performance index — where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
+      { id:'performance', label:'Performance index: where work waits', icon:'chart', show:has('report.executive')||has('report.departmental')||has('clinical.mcm')||has('cost.view') }
     ]},
     { label:'Finance & procurement', show:has('finance.view')||has('procurement.view')||has('admin.ops'), items:[
       { id:'adminops', label:'Admin ops & 9th statutory', icon:'calendar', show:has('admin.ops')||has('finance.view') },
@@ -341,6 +353,12 @@ function navModel(user){
   };
   const roleExcl = user && ROLE_NAV_EXCLUDE[user.roleId] ? ROLE_NAV_EXCLUDE[user.roleId] : null;
   const isAllowedForRoleScope = (itemId) => {
+    /* Board roles are limited to oversight surfaces: their landing page and the
+       oversight workspace. Nothing else. Pages that RBAC would let these
+       accounts open - the Calendar and the Smart-workflow review among them -
+       are deliberately not offered, so they must not be listed here to satisfy
+       a check. The suite exempts board roles from every "every role gets X"
+       rule rather than the rule being widened to cover them. */
     if(BOARD_ROLE_IDS.includes(user.roleId))return ['home','boardworkspace','settings'].includes(itemId);
     if(!roleExcl || !roleExcl.has(itemId)) return true;
     const unlockCaps = VIEW_EXPLICIT_CAPS[itemId] || [];

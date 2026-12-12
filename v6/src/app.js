@@ -146,6 +146,20 @@ const SESSION = {
     if(this.warned){ this.warned=false; const m=$('#idleWarn'); if(m) m.remove(); }
   },
   idleSeconds(){ return (Date.now()-this.last)/1000; },
+  /* Restarting the local clock alone would only postpone the warning: the host
+     counts the same idle window from its own record and would still refuse the
+     session. Ask it to slide that window, and report honestly when it cannot.
+     Returns true (host confirmed), 'local' (device-only, nothing to confirm)
+     or false (asked, not confirmed). */
+  async extend(){
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken && typeof SYNC.beat==='function'){
+      let left=null;
+      try{ left=await SYNC.beat(); }catch(_e){ left=null; }
+      if(left===null) return false;
+      this.touch(); this.warned=false; return true;
+    }
+    this.touch(); this.warned=false; return 'local';
+  },
   shouldWarn(idle){ return idle>=this.WARN_AT && idle<this.END_AT; },
   shouldEnd(idle){ return idle>=this.END_AT; },
   tick(){
@@ -2300,6 +2314,28 @@ const ACTIONS = {
   },
   'call-camera':()=>CALLING.toggleCamera(),
   'close-modal':()=>closeModal(),
+  /* During the 30-second warning the clock is already close to ending, so
+     extending it silently would only postpone the same warning. Ask the shared
+     source for more time first; if that cannot be confirmed, the click says so
+     rather than appearing to work and signing the person out anyway. */
+  'stay-signed-in':async()=>{
+    const box=$('#idleWarn');
+    const btn=$('[data-act="stay-signed-in"]');
+    if(btn){ btn.disabled=true; btn.textContent='Checking…'; }
+    let granted=null;
+    try{ if(typeof SESSION!=='undefined') granted=await SESSION.extend(); }catch(_e){}
+    if(btn){ btn.disabled=false; btn.textContent='Stay signed in'; }
+    /* The person is present, so the local clock restarts either way: signing
+       them out mid-form because a host was briefly unreachable would lose work
+       without protecting anything. What changes is what we are entitled to
+       claim. The host enforces its own window, so an unconfirmed extension is
+       exactly as safe — and described as unconfirmed. */
+    SESSION.touch(); SESSION.warned=false;
+    if(box && box.remove) box.remove();
+    if(granted===false) toast('Session continued on this device only','The shared source did not answer, so its idle window was not extended. Save open work; if it ends, sign in again to reach shared records.','warn');
+    else if(granted==='local') toast('Session continued','This device is not signed in to the shared source, so the session rests on this browser. Do not leave it unattended.','info');
+    else toast('Session continued','The shared source confirmed the extension.','ok');
+  },
   'modal-close':()=>closeModal(),
   'confirm-yes':()=>{ const f=window.__confirmYes; window.__confirmYes=null; f&&f(); },
   /* There is no permanent side panel. This opens the console's own map, on
@@ -2597,6 +2633,14 @@ const ACTIONS = {
   'open-patient':(d)=>{
     const p = repo.patient(AUTH.user,d.id);
     if(!p) return toast('Access denied','This patient is outside your authorised scope. The attempt was logged.','err');
+    /* Who read a clinical record, and when, is the question a record-access
+       inquiry asks. The denial path has always been recorded (AUDIT.deny);
+       the successful read was not, so the trail only ever showed people who
+       were turned away. Recorded here because this is the one funnel every
+       route into a patient record passes through, so a new view cannot
+       introduce an unrecorded read. */
+    AUDIT.append({actor:AUTH.user.id,action:'patient.view',entity:'patient',entityId:p.id,
+      detail:`Opened ${p.code}`,meta:{county:countyName(p.countyId),area:areaName(p.areaId),via:'open-patient'}});
     go('patient',{id:d.id});
   },
   'req-filter':(d)=>{ go('requests',{status:d.status}); },
@@ -3176,23 +3220,6 @@ Requested by ${esc(userName(r.requestedBy))}</pre>
         </div>
       </div>`,
     footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>` });
-}
-
-function openUploadModal(patientId){
-  openModal({title:'Upload patient document', sub:'Documents are classified. A clinical record is not a media asset.',
-    body:`<div class="alert warn" style="margin-bottom:12px">${ic('alert',16)}<div><b>Secure sharing is not configured.</b><span>The legacy standalone file service does not enforce document-level permissions or scan uploads; signed-in users may be able to access files outside their scope. The hosted service does not support file uploads. Use an approved secure procedure for sensitive documents.</span></div></div><form data-form="upload" id="upForm">
-      ${field('Patient','patientId','select',{value:patientId,required:true,options:repo.patientList(AUTH.user).map(p=>({v:p.id,l:p.name+' · '+p.code}))})}
-      ${field('Document type','kind','select',{options:[
-        {v:'assessment_form',l:'Signed assessment form'},{v:'ccc_card',l:'CCC clinic card'},{v:'hospital_record',l:'Hospital record'},
-        {v:'lab_result',l:'Laboratory result'},{v:'wound_photo',l:'Wound / condition photograph'},{v:'story_photo',l:'Photograph for potential storytelling'}]})}
-      ${field('Classification','classification','select',{options:[
-        {v:'clinical',l:'Clinical record'},{v:'identification',l:'Identification document'},{v:'hospital',l:'Hospital document'},
-        {v:'internal_photo',l:'Internal patient photograph'},{v:'story_material',l:'Potential storytelling material'},{v:'restricted',l:'Restricted confidential attachment'}]})}
-      ${field('File','file','file',{hint:'The hosted service cannot store this file. The legacy standalone store is not an approved secure sharing service.',accept:'.pdf,.jpg,.jpeg,.png,.docx,.xlsx'})}
-      ${field('Consent confirmed for intended use','consent','checkbox',{})}
-      ${field('Restrict to clinical roles','restricted','checkbox',{})}
-    </form>`,
-    footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="submit-upload">Upload</button>`});
 }
 
 function financeActions(){ return {
@@ -3865,7 +3892,7 @@ function systemActions(){ return {
       <div class="alert ${v.ok?'ok':'crit'}">${ic(v.ok?'check':'alert',18)}<div><b>${v.ok?'Chain intact':'Chain integrity failure'}</b>
         <span class="small">${v.entries} entries verified against their predecessor hashes.</span></div></div>
       ${v.ok?'':`<p class="small" style="margin-top:10px">Broken at sequence: ${v.broken.join(', ')}</p>`}
-      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Each entry's hash covers the previous entry's hash, so inserting, editing or deleting an entry breaks the chain at that point.</span></div>`,
+      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Each entry's hash covers the previous entry's hash, so an entry edited or inserted without also rewriting every later entry breaks the chain at that point. <b>This is a check performed in this browser.</b> It cannot prove that entries were not removed from the end of the log, and anyone able to change the stored log can re-link it — that is why the shared source signs its own entries and why only its verification counts. A clean result here means this copy is internally consistent, not that the audit is complete.</span></div>`,
       footer:`<button class="btn btn-primary" data-act="close-modal">Close</button>`});
   },
   'run-security-test':()=>{
@@ -3937,14 +3964,30 @@ function systemActions(){ return {
     });
     if(!res.ok) return toast('Notice not published', res.msg, 'err');
     AUDIT.append({ actor:AUTH.user.id, action:'notice.published', entity:'announcement', entityId:res.rec.id,
-      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} people)` });
+      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} of ${res.rec.namedCount || res.rec.resolvedCount} named accounts reached)`
+        + (res.rec.exclusionNote ? ` - ${res.rec.exclusionNote}` : '') });
     DB.save(); closeModal(true); render();
-    toast('Notice entered', `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}. Shared save and delivery are not confirmed; this entry may not be retained.`, 'warn');
+    /* The count alone read as "sent". When part of the audience cannot be
+       reached the author is told which part, because a notice that quietly
+       misses the caregiver holding a whole ministry area is worse than no
+       notice: it is recorded as sent. */
+    toast(res.rec.exclusionNote ? 'Notice entered - not everyone named can see it' : 'Notice entered',
+      `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}.`
+        + (res.rec.exclusionNote ? ` ${res.rec.exclusionNote}` : '')
+        + ' Shared save and delivery are not confirmed; this entry may not be retained.',
+      res.rec.exclusionNote ? 'err' : 'warn');
   },
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
     if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
-    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    /* Opening a notice is the moment "was this person told" is decided, and it
+       was the one receipt that left no trace in the audit: the timestamp was
+       written into the notice with no entry to match it, while acknowledging
+       and withdrawing both recorded theirs. An inquiry asking who opened a
+       safeguarding notice, and when, could not answer from the audit alone. */
+    const seen=ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    if(seen) AUDIT.append({ actor:AUTH.user.id, action:'notice.opened', entity:'announcement', entityId:rec.id,
+      detail:`${rec.severity} notice opened: ${rec.title}` });
     const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
     const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
     openModal({ title: rec.title, wide:true,
@@ -4677,13 +4720,23 @@ Object.assign(ACTIONS,{
     const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');
     if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId))return;
     const desks=DEV_REFERRALS.desks();if(desks[target.id]?.permittedBy)return;
-    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();DEV_REFERRALS.refresh();
+    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();
+    /* The desk chain carries a named patient's referral from one named person to
+       another. The record keeps who did what, but none of the three steps wrote
+       to the audit trail, so a referral could carry an approval that left no
+       ordered, hash-chained trace of how it became approved. */
+    AUDIT.append({actor:AUTH.user.id,action:'devdesk.permitted',entity:'user',entityId:target.id,
+      detail:`CCC desk permitted for ${target.username} (${target.countyId})`});
+    DEV_REFERRALS.refresh();
   },
   'dev-desk-authorize':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='countyadmin')return;
     const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');const desk=DEV_REFERRALS.desks()[d.id];
     if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId)||!desk?.permittedBy||desk.authorizedBy)return;
-    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();DEV_REFERRALS.refresh();
+    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devdesk.authorized',entity:'user',entityId:target.id,
+      detail:`CCC desk authorised for ${target.username} (${target.countyId})`});
+    DEV_REFERRALS.refresh();
   },
   'dev-referral-new':()=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician')return;
@@ -4700,12 +4753,18 @@ Object.assign(ACTIONS,{
     const f=document.querySelector('#devReferralForm');if(!f||!f.reportValidity())return;const data=new FormData(f);
     const p=DB.db.patients.find(x=>x.id===data.get('patientId')&&x.countyId===AUTH.user.countyId);if(!p)return;
     DEV_REFERRALS.rows().unshift({id:uid('dref'),patientId:p.id,countyId:p.countyId,areaId:p.areaId,facility:String(data.get('facility')),notes:String(data.get('notes')),createdBy:AUTH.user.id,createdAt:todayISO(),status:'submitted'});
-    DB.save();const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
+    DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devreferral.submitted',entity:'patient',entityId:p.id,
+      detail:`CCC referral submitted for ${p.code}`,meta:{county:p.countyId,area:p.areaId}});
+    const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
   },
   'dev-referral-approve':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
     const r=DEV_REFERRALS.rows().find(x=>x.id===d.id);if(!r||r.status!=='submitted'||!DEV_REFERRALS.sameCounty(AUTH.user,r.countyId))return;
-    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
+    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devreferral.approved',entity:'patient',entityId:r.patientId,
+      detail:`CCC referral approved (${r.id})`,meta:{county:r.countyId}});
+    DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
   }
 });
 
