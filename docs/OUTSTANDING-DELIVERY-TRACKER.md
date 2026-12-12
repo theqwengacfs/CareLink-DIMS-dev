@@ -249,7 +249,11 @@ Settings → role preferences offered eighteen toggles across seven role groups,
 
 Wiring eighteen behaviours is eighteen design decisions, and several would change clinical or financial behaviour that is deliberately paused. Saying a safeguard is active is not a design decision. Every row now reads **not yet applied** with "This setting is recorded but does not yet change what the system does", and each card carries a banner that also states what remains true: *the clinical, finance and consent rules that do run are enforced regardless of these switches*. Stored preferences are preserved, so wiring a key later honours the choices people have already made, and `ROLE_PREF_WIRED` is the one place a key is declared connected.
 
-`v6/test/role-preference-honesty.mjs` renders every role's card and fails if any switch is presented as an active safeguard while nothing consults it. Pretending the switches are wired fails 8 checks.
+**Two are now genuinely connected.** `focusDigest` — "Show Daily Priority Summary Strip" — is `heroQuickTabs()`, the strip itself, so the switch removes it and restores it. `critBannerFirst` — "Pin Critical Clinical Concerns & Escalations First" — reorders the attention page: with the switch off the clinical block is drawn below the administrative one and the page says the position is a preference, not a judgement about urgency.
+
+`ROLE_PREF_WIRED` is the single declaration of which keys are connected. `v6/test/role-preference-honesty.mjs` (48 checks) holds three things together: a switch is rendered as an active control if and only if it is declared; each declared switch is driven through both positions on the real render path; and a switch the code demonstrably honours may not be flagged. The first version of these checks read each row up to the *next* key and so swallowed the following row's badge, and deleting a declaration while the code still honoured the preference passed every check — both are now pinned, and each of the four mutations fails.
+
+**The remaining sixteen stay flagged**, because wiring each one is a decision about clinical or financial behaviour that has been deliberately paused — starting with `strictConsentGate` (block publication without signed consent) and `receiptEnforce` (flag disbursements lacking a voucher), which are the two with real safety consequences.
 
 ## Announcement reach — the rule was right, the silence was not
 
@@ -260,6 +264,20 @@ The exclusion is correct. The silence around it was not: the author saw a count 
 `addressed()` now returns what the rule selects before the eligibility gate, with the reason for each exclusion. `publish()` records `namedCount`, `excludedCount`, `excludedWhy` and an `exclusionNote` — *"2 of the 4 accounts this audience names can be reached. 2 cannot sign in yet (2 not yet confirmed) and will not see it."* — the audit entry records reached-of-named, and the confirmation says so in the error tone rather than the warning tone. An audience whose holders all exist but none can sign in is no longer refused as "includes nobody". Reach itself is unchanged: an unconfirmed seat is still never counted, which the suite enforces.
 
 `v6/test/announcement-reach.mjs` — 24 checks. Muting the note fails 3; disabling the exclusion rule fails 7.
+
+## What cannot be closed from this repository
+
+A request to "solve all of them" needs this stated plainly, because most of the open items are not code.
+
+| Cannot be closed by code | Count | Why |
+|---|---:|---|
+| Foundation decisions | 3 | Calendar boundary rule, the 4,444-patient reconciliation, the 16 → 11 department mapping. Each is an organisational decision, not a defect. |
+| Physical / account acceptance | 5 | Tablet and desktop sign-in, two-browser refusal, a real printer, stylus ink, offline sign-in. Needs a person and a device. |
+| Licences and third parties | 4 | Bible translation licence, private storage and malware scanning supplier, clinical/privacy review, lawful source for any real engine. |
+| Private-process verification | 2 | Real-patient completeness and independent review of the Capacitor build. Must run outside this repository. |
+| Design decisions with no approved requirement | ~20 | Care Cycle File audiences and consent, PWA/sync vault, internal workspace scope, native Android parity, immutable report snapshots. Writing code before the requirement is approved would produce a system nobody specified. |
+
+**Nothing in the table above can be discharged by editing source.** What can be done, and has been done in each batch, is to make the residual risk explicit and measured rather than assumed: a fault that is written down with a suite that fails when it returns is a different object from one that is merely listed.
 
 ## Record integrity — measured once, as a regression guard
 
