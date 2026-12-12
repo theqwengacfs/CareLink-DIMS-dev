@@ -256,7 +256,7 @@ const BMI_CLINICAL = {
 
   /* ---------------- 2. OVERHAULED MEDICAL CASE MANAGER CASELOAD REGISTER & CLINICAL CONSOLE ---------------- */
   clinicalAlertsFor(user){
-    const ps = repo.patientList(user).filter(p=>p.status==='active'||p.status==='discharge_recommended'||p.status==='extension');
+    const ps = repo.patientList(user).filter(p=>CARE_STATUS.inCare(p.status));
     const alerts = [];
     ps.forEach(p=>{
       const days = PAT.days(p);
