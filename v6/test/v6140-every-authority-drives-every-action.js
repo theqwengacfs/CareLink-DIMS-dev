@@ -139,6 +139,43 @@ ok('no action shows any account a patient it cannot open, in title, subtitle, bo
    offenders.length === 0,
    offenders.slice(0, 5).map(r => r.u + ' -> ' + JSON.stringify(r.off)).join(' | '));
 
+console.log('\nThe assistant answers without naming an out-of-scope patient\n');
+
+/* The assistant is a surface: an account can ask it a question and read the
+   answer. The first version of this probe called `AIX.answer`, which does not
+   exist, so every call threw, nothing was compared, and the result read
+   "clean". A probe that cannot run reports the same thing as a probe that
+   found nothing, so the count of answers actually produced is asserted. */
+const AI_PROMPTS = ['list patients', 'show me the patients', 'who is in the register',
+  'patient names', 'which patients do we have', 'count of patients', 'patients in nyalenda'];
+const ai = JSON.parse(run('(function(){' +
+  'var prompts = ' + JSON.stringify(AI_PROMPTS) + ';' +
+  'var usernames = ["finance.kisumu","president","deputy.finance","clerk.accounts.kisumu"];' +
+  'var codes = DB.db.patients.map(function(p){return p.code}).filter(Boolean);' +
+  'var names = DB.db.patients.map(function(p){return p.name}).filter(Boolean);' +
+  'var checked = 0, leaks = [], errors = [];' +
+  'for (var i = 0; i < usernames.length; i++) {' +
+  '  var usr = DB.db.users.find(function(x){return x.username===usernames[i]});' +
+  '  var openable = DB.db.patients.filter(function(p){try{return !!repo.patient(usr,p.id)}catch(e){return false}});' +
+  '  var openCodes = openable.map(function(p){return p.code}), openNames = openable.map(function(p){return p.name});' +
+  '  for (var j = 0; j < prompts.length; j++) {' +
+  '    var t;' +
+  '    try { var o = AI.answer(usr, prompts[j]);' +
+  '      t = typeof o === "string" ? o : String((o && (o.text || o.answer || o.html)) || JSON.stringify(o)); }' +
+  '    catch (e) { errors.push(usernames[i] + ": " + String(e.message).slice(0,60)); continue; }' +
+  '    checked++;' +
+  '    var bc = codes.filter(function(c){return t.indexOf(c) >= 0 && openCodes.indexOf(c) < 0}).length;' +
+  '    var bn = names.filter(function(n){return t.indexOf(n) >= 0 && openNames.indexOf(n) < 0}).length;' +
+  '    if (bc || bn) leaks.push(usernames[i] + " / " + prompts[j] + " codes=" + bc + " names=" + bn);' +
+  '  }' +
+  '}' +
+  'return JSON.stringify({ checked: checked, leaks: leaks, errors: errors.slice(0,3) });' +
+  '})()'));
+ok('the assistant was actually asked, and answered (a probe that throws proves nothing)',
+   ai.checked >= 20, 'answers=' + ai.checked + ' errors=' + JSON.stringify(ai.errors));
+ok('the assistant names no patient the asker cannot open', ai.leaks.length === 0,
+   ai.leaks.slice(0, 3).join(' | '));
+
 console.log('\nThe sweep can fail\n');
 
 /* The positive control cannot be "an entitled account has offenders" - it has

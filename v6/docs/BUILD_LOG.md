@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.48 |
+| Application | CareLink DIMS v6.11.49 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-08 |
+| Build date | 2027-01-09 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,41 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.49 — the assistant is a surface
+
+An account can ask the assistant a question and read the answer, so the assistant
+is a surface like any other — and no sweep in this sequence had asked it anything.
+
+It is asked now: **4 accounts × 7 prompts = 21 answers**, and every answer is
+compared against the set the asker can open.
+
+### The probe that could not run
+
+The first version called **`AIX.answer`** — a function that does not exist. Every
+call threw, nothing was compared, and the result read *clean*.
+
+That is the fourth time in this sequence a detector has been unable to run, or
+unable to fire, and reported exactly what a detector reports when it finds
+nothing. So this one asserts **the number of answers it actually received**
+before it says anything about their contents, and fails if that number collapses.
+
+Fault injection: planting a patient name in every answer fails the check for the
+account that cannot open that patient.
+
+### Also swept, also clean
+
+Two surface classes nobody had touched:
+
+| Class | Driven | Result |
+|---|---|---|
+| export & print actions (45) | `download`, print-window and modal channels captured, 4 accounts | no name or code |
+| notification / mail / message views | 5 accounts that can open no clinical record | no name or code |
+
+### Totals
+
+`v6140` **11** · `v6139` 44 · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21 · `suite-registration` 12/12.
 
 ## v6.11.48 — documents were never asked
 
