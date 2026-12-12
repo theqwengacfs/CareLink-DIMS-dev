@@ -864,9 +864,14 @@ function buildReportDocInner(type, params, user){
     const referred = week.filter(v=>v.outcome==='referred').length;
     const byCare = {};
     week.forEach(v=>{ byCare[v.caregiverId]=(byCare[v.caregiverId]||0)+1; });
+    /* The visit log is a list of people, and it is inside a report a finance
+       or leadership account may read on the strength of visit.view alone. The
+       counts above it are aggregates and may be published; the rows may only
+       name patients the reader can open. Leak 41. */
     const rows = week.slice(0,70).map(v=>{
       const p=DB.db.patients.find(x=>x.id===v.patientId)||{};
-      return `<tr><td>${esc(p.code||'-')}</td><td>${esc(p.name||'-')}</td><td>${esc(areaName(p.areaId))}</td>
+      const nameable = !!p.id && donorMayNamePatient(user, p);
+      return `<tr><td>${esc(nameable?(p.code||'-'):'Withheld')}</td><td>${esc(nameable?(p.name||'-'):'Not named to this account')}</td><td>${esc(nameable?areaName(p.areaId):'-')}</td>
         <td>${fmtDate(v.date)}</td><td>${esc(titleCase(v.type))}</td><td>${esc(titleCase(v.outcome))}</td>
         <td class="tnum">${v.weight?v.weight+' kg':'-'}</td><td style="font-size:10.5px">${esc((v.notes||'').slice(0,90))}</td>
         <td style="font-size:10.5px">${esc(userName(v.caregiverId).replace(/^Demo - /,''))}</td></tr>`;

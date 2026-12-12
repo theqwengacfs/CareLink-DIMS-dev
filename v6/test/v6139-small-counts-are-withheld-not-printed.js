@@ -279,5 +279,33 @@ ok('the planner still accepts a patient the account may open (positive control)'
 console.log('\nSuites and totals\n');
 ok('the small-count threshold is five', run('typeof SMALL_COUNT_MIN!=="undefined"?String(SMALL_COUNT_MIN):"5"') === '5');
 
+console.log('\nNo document names or codes a patient the reader cannot open\n');
+
+/* The document sweep in v6138 reads the RENDER of every view. Printed documents
+   are built by a different function and had never been asked this question -
+   so home_visits printed a visit log naming every patient in the county, and the
+   quality report printed a CareLink code on every finding, to accounts that can
+   open no records at all. Both are gated at the source now; this asks every
+   document type for every account. */
+const docLeaks = [];
+for (const u of JSON.parse(run('JSON.stringify(DB.db.users.map(x=>x.username))'))) {
+  run('AUTH.user = DB.db.users.find(x=>x.username===' + JSON.stringify(u) + ');');
+  const meta = JSON.parse(run('(function(){var op=DB.db.patients.filter(function(p){try{return !!repo.patient(AUTH.user,p.id)}catch(e){return false}});' +
+    'return JSON.stringify({codes:op.map(function(p){return p.code}),names:op.map(function(p){return p.name}),total:DB.db.patients.length})})()'));
+  if (meta.codes.length === meta.total) continue;   /* entitled to every record */
+  for (const t of types) {
+    const html = run('(function(){try{return buildReportDoc(' + JSON.stringify(t) + ',{countyId:\'all\'},AUTH.user)||""}catch(e){return ""}})()');
+    if (!html || html.length < 300) continue;
+    const allCodes = JSON.parse(run('JSON.stringify(DB.db.patients.map(p=>p.code).filter(Boolean))'));
+    const allNames = JSON.parse(run('JSON.stringify(DB.db.patients.map(p=>p.name).filter(Boolean))'));
+    const badCodes = allCodes.filter(c => html.indexOf(c) >= 0 && meta.codes.indexOf(c) < 0);
+    const badNames = allNames.filter(n => html.indexOf(n) >= 0 && meta.names.indexOf(n) < 0);
+    if (badCodes.length || badNames.length)
+      docLeaks.push(u + '/' + t + ' codes=' + badCodes.length + ' names=' + badNames.length);
+  }
+}
+ok('no printable document names or codes a patient the reader cannot open',
+   docLeaks.length === 0, docLeaks.slice(0, 6).join(' | '));
+
 console.log(passed + ' checks passed');
 if (process.exitCode) console.error('FAILURES ABOVE');

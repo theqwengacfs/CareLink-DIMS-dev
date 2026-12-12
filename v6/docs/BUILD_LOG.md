@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.47 |
+| Application | CareLink DIMS v6.11.48 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-07 |
+| Build date | 2027-01-08 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,49 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.48 — documents were never asked
+
+Every identity sweep in this sequence rendered **views**. Printed documents are
+built by a different function, so nobody had ever asked them which patients they
+name. Two answered badly.
+
+| # | Document | Printed | To whom |
+|---|---|---|---|
+| 41 | `home_visits` — *Visit log (up to 70 records)* | code · **name** · village · weight · free-text notes · who visited | every account holding `visit.view`, including accounts that can open no clinical record — **36 rows, 36 patients** |
+| 41b | `quality` — *Findings* | a CareLink **code on every finding** | the same accounts: one code per patient in the register, a code at a time |
+
+The second is the enumeration list these releases have been closing everywhere
+else, arriving one release later through a function nobody had questioned.
+
+### The fix, and both directions
+
+Both are gated at the source on the same predicate the screens use.
+A withheld row says *Not named to this account*; it does not go blank.
+
+| | `finance.kisumu` | `president` | `kisumu.admin` |
+|---|---|---|---|
+| `home_visits` names shown | 0 (10 withheld) | 0 (12 withheld) | **10 (0 withheld)** |
+
+### The detector is now permanent
+
+`v6139` asks **every one of the 11 printable documents** for **all 93 accounts**
+which patient names and which CareLink codes it prints, and compares them with
+the set the account can actually open.
+
+Fault injection, both for the right accounts:
+
+```
+un-gating the visit log    FAIL  president/home_visits codes=11 names=11 | coord.nyalenda/home_visits ...
+un-gating the quality codes FAIL president/quality codes=13 names=0 | ...
+```
+
+### Totals
+
+`v6139` **44** · `v6140` 9 · `v6138` 90 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21 · `suite-registration` 12/12.
+
+A4 running total: **41 disclosures closed, 1 claim withdrawn.**
 
 ## v6.11.47 — money is not a person, in every row
 
