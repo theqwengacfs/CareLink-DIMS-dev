@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.54 |
+| Application | CareLink DIMS v6.11.55 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-14 |
+| Build date | 2027-01-15 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,45 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.55 — the panel a tester actually reads
+
+A document in `docs/` can go stale quietly. The **Open Work tab inside the
+development console** is what a person testing the deployment actually reads, so
+it has to be right. It had two defects.
+
+### 1. Arithmetic a reader can see is wrong
+
+```
+tab label     Open Work (4)
+rows shown    11  (4 decisions + 1 active + 3 partial + 3 ceilings)
+```
+
+`count()` counted only the decision questions. A number a reader can see is wrong
+is a number that teaches them to distrust the rest of the panel. The label now
+counts every row shown; the decision count remains available as `openCount()`.
+
+### 2. Not false, only incomplete — which is worse
+
+The C3 ceiling read:
+
+> *"Blocked on a supplier; legacy file routes lack per-document authority and scanning."*
+
+Every word true, and a tester reasonably reads it as **the documents feature is
+exposed**. What is deployed refuses every document route with a `503` and always
+has. Both facts now appear, each naming its own server, and a check requires the
+panel to keep the distinction — so neither the exposure nor the reassurance can
+be dropped silently.
+
+### Fault injection
+
+```
+count reverted   FAIL  label says 4, panel shows 11
+C3 reverted      FAIL  the legacy exposure has been dropped from the panel
+restored         ok    12 checks passed
+```
+
+`v6142` is registered in `test:all`.
 
 ## v6.11.54 — a closing condition nobody checked
 

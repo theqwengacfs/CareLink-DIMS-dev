@@ -1286,7 +1286,7 @@ const OPEN_WORK = {
   active: [
     { id: 'S1', title: 'Public-health case definitions and statutory reporting', blocks: 'any claim that this system reports a disease to an authority',
       state: 'open', needs: 'Validated Kenya-priority case definitions from a clinical authority',
-      note: 'The numbers a review screen shows are register counts, not notified cases. Nothing here is a notification, and the screens say so. The disclosure work behind this item is closed as far as code can close it: a total that would expose a withheld category by subtraction is now withheld with it, the report tables withhold small counts in a way that cannot be read back a person at a time, the cost ledger no longer names patients to accounts that may not open them, and the rule is now enforced generally rather than screen by screen - an aggregate is only published to a reader who could have computed it from their own list. What remains is the case definition itself, which is a clinical authority question and not a coding one: without validated Kenya-priority definitions this system may not claim to report a disease to anyone.' }
+      note: 'The numbers a review screen shows are register counts, not notified cases. Nothing here is a notification, and the screens say so. The disclosure work behind this item is closed as far as code can close it, and is deployed: a total that would expose a withheld category by subtraction is now withheld with it, the report tables withhold small counts in a way that cannot be read back a person at a time, the cost ledger no longer names patients to accounts that may not open them, every document that withholds says in the document that two releases can still be differenced, and the rule is enforced generally rather than screen by screen - an aggregate is only published to a reader who could have computed it from their own list, now checked across all eleven report types in both a wide and a narrow scope. What remains is the case definition itself, which is a clinical authority question and not a coding one: without validated Kenya-priority definitions this system may not claim to report a disease to anyone.' }
   ],
 
   /* Built to the limit of what the installation can support. */
@@ -1303,11 +1303,17 @@ const OPEN_WORK = {
   ceilings: [
     { id: 'C1', title: 'Sync and safety foundations', note: 'Do not rely on it for durable or confidential clinical work.' },
     { id: 'C2', title: 'Clinical source integrity', note: 'SOAP entry and the home-visit shortcut remain disabled pending private review.' },
-    { id: 'C3', title: 'Document evidence and sharing', note: 'Blocked on a supplier; legacy file routes lack per-document authority and scanning.' }
+    { id: 'C3', title: 'Document evidence and sharing', note: 'Blocked on a supplier. The legacy v6/server.py store still has no per-document authority or scanning, and that is where the risk lives. The deployed API is not that server: it refuses every document route with 503 until an approved storage service exists, and a suite drives the real handler to keep it that way. Documents cannot be served in production; they also cannot be stored, scanned or shared until the supplier decision.' }
   ],
 
   statement(){ return 'One system, one deployment. This list is the open work, held here rather than in a document beside the software. A green suite is not acceptance.'; },
-  count(){ return this.questions.filter(q=>q.state==='open').length; }
+  /* This counted only the four decision questions while the panel displayed
+     four tables. A tab labelled "Open Work (4)" above twenty rows is the kind of
+     number a reader stops trusting. It now counts every row the panel shows. */
+  count(){
+    return this.questions.length + this.active.length + this.partial.length + this.ceilings.length;
+  },
+  openCount(){ return this.questions.filter(q=>q.state==='open').length; }
 };
 
 /* ---------------- 2a3. Prompt record ----------------
@@ -1339,6 +1345,9 @@ const PROMPT_RECORD = [
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
+    { tag:'v6.11.55', date:'2027-01-15', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'The panel a tester actually reads',
+      notes:'A document in docs/ can go stale quietly. The Open Work tab inside the development console is what a person testing the deployment actually reads, so it has to be right, and it had two defects. The first is arithmetic: the tab was labelled Open Work (4) above four tables holding eleven rows, because the count only counted the decision questions. A number a reader can see is wrong is a number that teaches them to distrust the rest of the panel, so the label now counts every row shown and the decision count remains available separately. The second is worse because it is not false, only incomplete: the document ceiling said documents were blocked on a supplier and that legacy file routes lack per-document authority, which a tester reasonably reads as the documents feature is exposed. What is deployed refuses every document route with a 503 and always has. Both statements are now in the panel, each naming the server it belongs to, and a check requires the panel to distinguish them - so the reassurance cannot be dropped silently, and neither can the exposure. The public-health item now says the disclosure half is closed and deployed, which it is, while the case definitions remain open, which they do.'},
     { tag:'v6.11.54', date:'2027-01-14', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       title:'A closing condition nobody checked',
       notes:'Issue 173 says the hosted API must never grow a document route until storage authorization, scanning and access audit exist. Nothing verified that. A closing condition nobody checks is a hope, so there is now a suite that does - and writing it corrected two things I had wrong. The first version asserted that the hosted handler had no document route at all. That check failed, and the failure was correct: a files route exists. It fails closed with a 503 and a machine-readable code, and says why in words a person can act on. So the claim that matters was never no route, it was no route can serve a document, which is both true and stronger than what I set out to assert. The second correction: a check for whether the hosted handler reaches the legacy python server matched a comment describing that legacy server, not a reach. Third: my check for a single-document route never matched anything, so it could not have failed - a regex that cannot fire. All three were my errors, found by running the thing rather than reading it. The suite now drives the real exported handler with real requests: GET the collection, GET one document, POST an upload, and an unrelated route as a positive control so the 503s prove something about documents rather than about everything. Removing the guard fails nine checks. Separately, and not fixable by a commit: the domain could not be reached from the build sandbox either, so the live 503 is verified against the exact commit Vercel built, not by a request - and that distinction is written down rather than glossed.'},
