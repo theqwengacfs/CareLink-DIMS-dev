@@ -3964,9 +3964,18 @@ function systemActions(){ return {
     });
     if(!res.ok) return toast('Notice not published', res.msg, 'err');
     AUDIT.append({ actor:AUTH.user.id, action:'notice.published', entity:'announcement', entityId:res.rec.id,
-      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} people)` });
+      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} of ${res.rec.namedCount || res.rec.resolvedCount} named accounts reached)`
+        + (res.rec.exclusionNote ? ` - ${res.rec.exclusionNote}` : '') });
     DB.save(); closeModal(true); render();
-    toast('Notice entered', `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}. Shared save and delivery are not confirmed; this entry may not be retained.`, 'warn');
+    /* The count alone read as "sent". When part of the audience cannot be
+       reached the author is told which part, because a notice that quietly
+       misses the caregiver holding a whole ministry area is worse than no
+       notice: it is recorded as sent. */
+    toast(res.rec.exclusionNote ? 'Notice entered - not everyone named can see it' : 'Notice entered',
+      `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}.`
+        + (res.rec.exclusionNote ? ` ${res.rec.exclusionNote}` : '')
+        + ' Shared save and delivery are not confirmed; this entry may not be retained.',
+      res.rec.exclusionNote ? 'err' : 'warn');
   },
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);

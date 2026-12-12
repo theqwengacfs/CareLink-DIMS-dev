@@ -164,7 +164,7 @@ computed indirectly still needs a reviewer. Server-side date handling in
 - **Report history and output:** draft PR #75 says archive entries retain metadata but are reconstructed from current data; implement immutable snapshots if required. Validate all report layouts, long narratives, Word and PDF output and actual printer behavior. See [PDCA layout](PDCA-REPORT-LAYOUT-AND-PROVENANCE.md).
 - **Full privacy:** the repository-only check is not clearance. Obtain the authorized workbook through a private channel, use ephemeral storage and complete the full identity comparison under [privacy verification](PRIVACY_VERIFICATION.md). Never put workbook contents in chat, Git or test fixtures.
 - **Real-world acceptance and live diagnostics:** investigate the account/setup issue described in draft PR #75 without assuming its cause. Verify authorized real-account access, configured data, PC/Android/tablet layouts, accessibility, physical printer output and two-account calling using an approved test plan. Synthetic patient counts do not establish production counts. Do not reset or seed live data to test.
-- **Dependencies and release security:** At v6.11.5, `npm audit --omit=dev` and the full dependency audit both report zero vulnerabilities after the transitive production resolution `minimatch` was moved from 11.0.9 to 11.0.10. Re-run and review advisories whenever dependencies change; dependency audit is not privacy, security, clinical or legal sign-off, and production exposure must not be conflated with development-only findings.
+- **Dependencies and release security:** At v6.11.5, `npm audit --omit=dev` and the full dependency audit both report zero vulnerabilities after the transitive production resolution `minimatch` was moved from 11.0.9 to 11.0.10. **Re-run at v6.11.22** (2026-12-12) after a clean `npm install`: both audits report **0 vulnerabilities**, and `package-lock.json` was byte-identical afterwards, so the result describes the lockfile in this repository rather than a resolved set from a different day. Re-run and review advisories whenever dependencies change; dependency audit is not privacy, security, clinical or legal sign-off, and production exposure must not be conflated with development-only findings.
 
 ## Subsequent 16-point request — staged, not complete
 
@@ -236,6 +236,30 @@ Both numbers came from the same database and the same signed-in person. The repl
 `TBCARE.nextDue` decided a refill's status from the refill window alone. A ten-day course given nine days ago still had a dose left — `daysToExhaust` was `0` — but the row read **`overdue`**, with copy saying "The cover ran out on *<a date still to come>*". `daysToExhaust` is not rendered anywhere, so the status word was the only signal a person had. Keeping an accurate stock count meant a patient reading as needing tablets they still held, and the patient who had genuinely run out read identically. On a course that must not be interrupted that is the worse way round: the board becomes noise and the row that matters stops standing out.
 
 The status is now anchored on the cover, not the window — `overdue` and `missed` both claim the patient has no tablets left, so they may not be used while any remain — and the window only decides the wording. `v6/test/tb-refill-status.mjs` (18 checks) pins eight boundary days from freshness to past the grace period, cross-checks every `overdue`/`missed` row against its own `daysToExhaust`, refuses any panel that dates a run-out in the future, and requires an open window with cover remaining to be described in terms of the cover it still has. Reverting the ternary fails two checks.
+
+## Role preferences — eighteen switches, none of them connected
+
+Settings → role preferences offered eighteen toggles across seven role groups, each rendered as **Enabled** beside a specific promise. Three of them:
+
+- **Mandatory Signed Consent Verification Gate** — "Block publication if beneficiary consent has expired or lacks guardian co-signature for minors." (media head, PR; on by default)
+- **Strict Receipt & Voucher Reference Check** — "Highlight disbursements and hospital reconciliations awaiting supporting voucher numbers." (finance, procurement)
+- **Auto-Compile Full Discharge Summary on Approval** — "Generate the printable Patient Programme Discharge Summary and Referral Handover sheet upon discharge." (nurse, MCM, dept head)
+
+**Not one of the eighteen keys is read anywhere outside the file that draws the switch.** The button stores a value in `personalPrefs` that no other code consults. A media officer was shown a consent gate switched on, and the application would publish without one.
+
+Wiring eighteen behaviours is eighteen design decisions, and several would change clinical or financial behaviour that is deliberately paused. Saying a safeguard is active is not a design decision. Every row now reads **not yet applied** with "This setting is recorded but does not yet change what the system does", and each card carries a banner that also states what remains true: *the clinical, finance and consent rules that do run are enforced regardless of these switches*. Stored preferences are preserved, so wiring a key later honours the choices people have already made, and `ROLE_PREF_WIRED` is the one place a key is declared connected.
+
+`v6/test/role-preference-honesty.mjs` renders every role's card and fails if any switch is presented as an active safeguard while nothing consults it. Pretending the switches are wired fails 8 checks.
+
+## Announcement reach — the rule was right, the silence was not
+
+Publishing to the Nyalenda ministry area showed the author *"Current audience: 2 · One ministry area · Nyalenda"*. The area rule selects four accounts. The two that were left out are unconfirmed seats — including **the caregiver who holds all 286 of Nyalenda's patients** — and `resolve()` excludes unconfirmed seats on purpose, because a notice must not be addressed to an account nobody can sign into yet.
+
+The exclusion is correct. The silence around it was not: the author saw a count with no hint that the rule had found anyone else, so a clinic-day notice read as sent while the person who would have brought the patients never received it. It is systemic — of 93 accounts in this register, **57 are unconfirmed, and every caregiver is among them**. "One role · caregiver" names 10 people and reaches 2; a Kisumu county letter names 70 and reaches 29.
+
+`addressed()` now returns what the rule selects before the eligibility gate, with the reason for each exclusion. `publish()` records `namedCount`, `excludedCount`, `excludedWhy` and an `exclusionNote` — *"2 of the 4 accounts this audience names can be reached. 2 cannot sign in yet (2 not yet confirmed) and will not see it."* — the audit entry records reached-of-named, and the confirmation says so in the error tone rather than the warning tone. An audience whose holders all exist but none can sign in is no longer refused as "includes nobody". Reach itself is unchanged: an unconfirmed seat is still never counted, which the suite enforces.
+
+`v6/test/announcement-reach.mjs` — 24 checks. Muting the note fails 3; disabling the exclusion rule fails 7.
 
 ## Record integrity — measured once, as a regression guard
 
