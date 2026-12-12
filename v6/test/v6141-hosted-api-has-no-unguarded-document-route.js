@@ -55,9 +55,26 @@ ok('the hosted API handler exists where Vercel builds it', fs.existsSync(hostedA
 const src = fs.readFileSync(hostedApi, 'utf8');
 ok('the hosted handler is not empty, so a scan of it means something',
   src.length > 5000, src.length + ' bytes');
-ok('the hosted handler parses as JavaScript', (() => {
-  try { new (require('vm').Script)(src); return true; } catch (e) { return false; }
-})());
+/* api/index.js is an ES MODULE (`import crypto from 'node:crypto'`), so
+   `new vm.Script(src)` throws "Cannot use import statement outside a module" on
+   perfectly correct code. The first version of this check used vm.Script and
+   failed for that reason alone - a check that fails on valid input is as useless
+   as one that cannot fail, and it is worse, because it teaches people to ignore
+   red.
+
+   The honest question is "does this file parse as what it is", so the check
+   reads the module syntax from the source and validates it the way Node will. */
+const isModule = /^\s*(import|export)\s/m.test(src);
+ok('the hosted handler is an ES module, not a script', isModule,
+  'the file has no import/export - if it became CommonJS this check needs rewording');
+ok('the hosted handler parses as an ES module', (() => {
+  try {
+    /* Compile as a module without executing it. `--check` semantics for ESM. */
+    const { execFileSync } = require('child_process');
+    execFileSync(process.execPath, ['--check', hostedApi], { stdio: 'pipe' });
+    return true;
+  } catch (e) { return false; }
+})(), 'node --check rejected api/index.js - the deployed handler does not parse');
 
 console.log('\nDocuments are refused, and refused with a reason\n');
 
