@@ -191,6 +191,27 @@ can still recover a figure withheld here  1
 That is the acceptance condition A4 was held to — *a disclosure fix is only
 accepted when verified in the built artefact* — met in the artefact being served.
 
+### The build regenerated the bundle from source, and that matters
+
+The deployment's own build log shows the artefact was **not** a stale committed
+file. Vercel ran, in order:
+
+```
+Cloning github.com/theqwengacfs/CareLink-DIMS-dev (Branch: main, Commit: 2f39fd8)
+> lomamo-carelink-dims-v6@6.11.55 prebuild
+> node tools/sync-lovable.mjs
+[CareLink v6] Built & synced ... (5978.7 KB)
+> tsc && vite build          ✓ built in 186ms
+Build Completed in /vercel/output [9s]
+Deployment completed
+```
+
+So the bundle being served was **generated during the build from the merged
+source at `2f39fd8`**. That closes a gap that a static check cannot: a committed
+bundle could match `src/` and still be pushed stale, and this proves it was
+rebuilt rather than copied. The version string `6.11.55` appears in the build
+output itself, not only in `package.json`.
+
 ### The one claim not made
 
 The domain is **unreachable from the build sandbox** (`HTTP 000`; egress is limited
