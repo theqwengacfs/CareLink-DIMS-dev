@@ -16,17 +16,18 @@ This is a development operating decision, not a claim of production, clinical, p
 
 ## Source reconciliation
 
-The active working tree was reconstructed from the shared development material while the current `main` line had unrelated Git history. A temporary-index three-way review used the common content base `8538ecb`:
+The active working tree was reconstructed from shared development material while the current `main` line advanced. A three-way review used the common content base `8538ecb`:
 
 - `main` supplied the newer account/head-identity, clinical-history, session, sync-recovery, donor-gate, malformed-delete-ledger and other hardening changes;
-- the active branch supplied a bounded document-path containment that `main` did not contain;
-- generated standalone bundles are rebuilt from merged source rather than hand-merged.
+- both the preserved reconstruction and current `main` carried the same bounded document-path containment; no older or less-safe document behavior was reintroduced;
+- the active-branch reconciliation records both histories while materializing the exact current-`main` source tree; and
+- generated standalone bundles are rebuilt from source rather than hand-merged.
 
 The retained document containment intentionally keeps hosted `/api/files` unavailable, rejects generic `documents` mutations, pauses browser upload/download/publication actions, and does not claim that consent withdrawal performed a remote takedown. Existing metadata remains readable only through existing scoped paths. This is containment, not a secure document vault or approved evidence/publication workflow.
 
 ## Deployment inventory boundary
 
-The Vercel project inventory contains historical staged branch deployments as well as the promoted `main` deployment. Staged branch deployments are separate links and are not the unified endpoint. After the merged branch passes the full suite and is promoted, those staged deployments are to be removed; no new preview deployment is created for this work.
+The Vercel project keeps `main` as its production branch and has automatic Git deployments disabled for the active working branch. The one currently promoted endpoint is the authoritative development endpoint. No preview deployment, project, domain, alias, deployment setting, or stored data was created or changed for this reconciliation. Historical deployment retention is an operational decision outside this audit and is not changed here.
 
 ## Validation record
 
@@ -39,3 +40,18 @@ Before promotion, require:
 5. a final status review confirming only that endpoint remains promoted.
 
 A repository-only privacy check may provide limited code-repository evidence, but it cannot become a full identity/history clearance in a shallow checkout or without the authorised private comparison source. No private workbook, patient data, account data, secret, or data migration is created by this audit.
+
+## Reconciliation and validation status — 2026-11-22 UTC
+
+The preserved reconstruction and the current `main` source were reconciled through explicit merge ancestry, without a reset, clean, force push, or automatic content overwrite. The reconciled branch materializes the exact tree of promoted `main` commit `01e879d`, including the paused document boundary above. This does **not** itself promote, redeploy, or otherwise mutate the Vercel project.
+
+Completed non-mutating checks on that exact source tree:
+
+- `npm ci` and `npm audit --audit-level=low`: completed with zero dependency vulnerabilities;
+- `npm run build`: completed successfully;
+- `npm run test:version`: 23 version checks agreed on `6.11.22`;
+- `node v6/test/bundle-boot.js`: 54 standalone-bundle boot checks passed; the two rebuilt standalone outputs were checked as identical;
+- `npm run test:all`: completed successfully, including the registered safety, API, clinical, containment, workflow, browser-fixture and negative-control suites; and
+- `npm run privacy:repository`: completed checks found no vehicle, IMEI, chassis or live-range phone pattern. It remains **blocked**, not failed, for full clearance because the clone is shallow and no authorised private comparison source is present.
+
+The Vercel project confirms that the one promoted production deployment is `READY` and sourced from that same `main` commit. Project SSO protection prevents this automation from creating an authenticated browser session. Consequently, the required live same-origin smoke remains a human-authenticated release gate: sign in through the approved SSO flow on the existing promoted endpoint, verify the sign-in shell and same-origin `/api/health` behavior using synthetic/demo-only data, and confirm that the document route remains unavailable. Do not bypass SSO, change protection settings, create a preview, or use production/private records to perform this check.
