@@ -2,7 +2,8 @@
 
 **Issue:** #173 · **Status:** the production path is closed; the legacy store is
 not · **Last verified:** v6.11.55, against deployed commit `2f39fd8`
-(`dpl_EjQD2kchpoqBYL5Pqf8yA4jkpph8`, READY/PROMOTED).
+(READY/PROMOTED on `main`; the deployment id is not pinned here — see
+`A4-SMALL-COUNT-DISCLOSURE.md` §7 for why a pinned id goes stale).
 
 ---
 
@@ -41,9 +42,11 @@ Verified three ways, in the order of how much each is worth:
    something about the whole service rather than about documents.
 2. **Statically** — the guard is asserted to appear **before** the data routes in
    the dispatcher, because a guard placed after an answering handler never runs.
-3. **Against the deployed commit** — `git show b36cb38:api/index.js` contains the
-   guard, and `b36cb38` is the exact SHA Vercel built as
-   `dpl_HxE5dYjbfERod12E8synwfx7uDvg` (`READY` / `PROMOTED`).
+3. **Against the deployed commit** — `git show 2f39fd8:api/index.js` contains the
+   guard, and `2f39fd8` is the merge commit Vercel built and promoted as
+   v6.11.55. (The earlier verification ran against `b36cb38`, whose deployment
+   is superseded; the guard text is unchanged between them.) Re-checked when
+   `main` moved to `90ff51a` — still present, one occurrence.
 
 ### The honest gap in verification
 

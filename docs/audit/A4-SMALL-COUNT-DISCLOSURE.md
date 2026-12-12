@@ -164,10 +164,21 @@ automatically.
 
 | | |
 |---|---|
-| merge | PR #188 → `2f39fd8` |
-| deployment | `dpl_EjQD2kchpoqBYL5Pqf8yA4jkpph8` — **READY / PROMOTED** |
+| merge that made it live | PR #188 → `2f39fd8` |
+| deployment | whatever Vercel has PROMOTED for `main` — deployed on every commit, **not pinned** |
 | version | **6.11.55** |
 | alias | `care-link-dims-dev-three.vercel.app` |
+
+Neither the deployment id nor the SHA at the head of `main` is pinned, and the
+reason is worth stating because it caught me twice: this file is deployed too.
+Correcting it creates a commit, the commit creates a deployment, and the
+"current" id written one paragraph earlier is already wrong. That is not a
+hypothetical — it happened while this section was being written.
+
+What is durable is the **version** and the **merge that introduced the change**.
+Those answer "is this live?" without pretending to answer "what is deployed this
+second", which is a question only the Vercel dashboard can answer and only
+momentarily.
 
 This section has now said three different things, and each was true when written:
 
