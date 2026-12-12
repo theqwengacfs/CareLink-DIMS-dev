@@ -340,6 +340,23 @@ Live integrity needs the approved private process (row 13). Deletion paths that
 could create orphans are the place this would break first, and are not exercised
 here.
 
+## The address bar — closed, and not by finding a bad deployment
+
+Reported with a screenshot: header **v6.11.53**, address bar `?v=6.11.22`. The
+obvious diagnosis is a stale deployment. The deployment was correct. **Nothing in
+the application had ever read `?v=` or written it**, so a bookmarked or forwarded
+link kept the version it was captured with indefinitely, and every correct
+redeployment left it telling the same old story.
+
+`alignVersionParam()` runs as the first statement of `boot()` and rewrites a stale
+parameter in place with `history.replaceState` — no new history entry, parameter
+order and `#fragment` preserved, `file://` untouched. `v6/test/address-bar-version.mjs`
+(24 checks) fails 7 when `URLSearchParams` is reintroduced and 2 when the call is
+removed from `boot()`; the second gap was found only because the first version of
+the suite stayed green with the wiring deleted.
+
+Recorded in full in [the build log](../v6/docs/BUILD_LOG.md).
+
 ## Part B — the twelve items that could be closed here
 
 Part A (35 items) needs a person: Foundation decisions, devices, licences and
@@ -401,6 +418,28 @@ Messages, Inbox and Drafts — that is what `readOnly` gates — and was taken b
 **No visual audit was performed in this work.** Where a check is structural or
 timing-based, the suite says so in its own header, so a later reader cannot
 mistake it for rendered acceptance.
+
+### Why "no browser" is a finding, not an excuse
+
+An attempt was made to remove the blocker rather than restate it. `registry.npmjs.org`
+is the one reachable package host, so a Chromium that ships **inside its own npm
+tarball** (`@sparticuz/chromium`) was installed alongside `puppeteer-core`, which
+avoids the blocked `cdn.playwright.dev` download entirely. That got further than
+expected and then stopped at the operating system:
+
+```
+/tmp/chromium: error while loading shared libraries: libnspr4.so
+ldd /tmp/chromium | grep "not found"
+  libnspr4.so   libnss3.so   libnssutil3.so
+apt-get update   E: /var/lib/apt/lists/partial — Acquire (13: Permission denied)
+npm view libnss3 / nss-bin / @napi-rs/nss   -> 404
+```
+
+The browser binary **does execute**; it cannot be linked because three NSS
+libraries are absent, the system package manager is sealed, and they are not
+published on the one host that is reachable. This is a real environment limit with
+a reproducible trace, not an assumption. Any future session can retry it quickly by
+re-running that sequence.
 
 ## Completion evidence for each item
 
