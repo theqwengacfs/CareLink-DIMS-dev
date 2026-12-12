@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.53 |
+| Application | CareLink DIMS v6.11.55 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-13 |
+| Build date | 2027-01-15 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,97 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.55 — the panel a tester actually reads
+
+A document in `docs/` can go stale quietly. The **Open Work tab inside the
+development console** is what a person testing the deployment actually reads, so
+it has to be right. It had two defects.
+
+### 1. Arithmetic a reader can see is wrong
+
+```
+tab label     Open Work (4)
+rows shown    11  (4 decisions + 1 active + 3 partial + 3 ceilings)
+```
+
+`count()` counted only the decision questions. A number a reader can see is wrong
+is a number that teaches them to distrust the rest of the panel. The label now
+counts every row shown; the decision count remains available as `openCount()`.
+
+### 2. Not false, only incomplete — which is worse
+
+The C3 ceiling read:
+
+> *"Blocked on a supplier; legacy file routes lack per-document authority and scanning."*
+
+Every word true, and a tester reasonably reads it as **the documents feature is
+exposed**. What is deployed refuses every document route with a `503` and always
+has. Both facts now appear, each naming its own server, and a check requires the
+panel to keep the distinction — so neither the exposure nor the reassurance can
+be dropped silently.
+
+### Fault injection
+
+```
+count reverted   FAIL  label says 4, panel shows 11
+C3 reverted      FAIL  the legacy exposure has been dropped from the panel
+restored         ok    12 checks passed
+```
+
+`v6142` is registered in `test:all`.
+
+## v6.11.54 — a closing condition nobody checked
+
+Issue **#173** names its own closing condition: *"Verification that the hosted
+`api/index.js` never grows a `/api/files` route until storage authorization,
+scanning and access audit exist."*
+
+Nothing verified it. A closing condition nobody checks is a hope.
+
+### Writing the check corrected three of my own errors
+
+| I assumed | What the run showed |
+|---|---|
+| the hosted API has no document route | it **has** one — and it **fails closed** with `503 document_storage_unavailable` and a sentence saying why |
+| a match for `server.py` meant the handler reaches the legacy server | it matched a **comment describing** that legacy server, not a reach |
+| my single-document regex worked | it matched nothing, so it **could not have failed** — a regex that cannot fire |
+
+The first was the important one. The claim that matters was never *"no route"*, it
+was ***"no route can serve a document"*** — which is true, stronger, and not what
+I set out to assert.
+
+### What the suite does now
+
+It **drives the real exported handler** with real requests rather than reading it:
+
+| Request | Expected |
+|---|---|
+| `GET /api/files` | 503, `document_storage_unavailable`, no `patient` column, no listing |
+| `GET /api/files/<id>` | same gate, no `sha`/`mime`/`bytes` metadata |
+| `POST /api/files` | 503, does not claim success |
+| `GET /api/state` | **not** the document refusal — positive control, so the 503s prove something about documents rather than about everything |
+
+Plus: the guard precedes the data routes (a guard after an answering handler never
+runs); it returns rather than falling through; it covers `files`, `files/<id>` and
+nested paths; and the legacy server still exists, so #173 is still **tracked, not
+silently deleted**.
+
+### Fault injection
+
+```
+guard disabled   FAIL  the hosted handler routes document requests to a guard
+                 ... 9 failures total, including the driven requests
+guard restored   ok   24 checks passed
+```
+
+### What is still open in #173
+
+The **legacy** `/api/files` in `v6/server.py` still has no document-level
+authorization. It is not the deployed API, and closing it needs storage
+authorization, malware scanning and an access audit — item 3 in
+`PENDING-AND-OPEN-ITEMS.md`, blocked on a supplier decision. This release proves
+the exposure **cannot reach production**; it does not fix the exposure.
 
 ## v6.11.53 — eleven documents, not two
 
