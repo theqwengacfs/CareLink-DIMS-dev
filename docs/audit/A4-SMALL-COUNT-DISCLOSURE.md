@@ -186,3 +186,24 @@ artefact that is actually being served.
 **A READY deployment is still not acceptance.** Items in
 [PENDING-ON-YOUR-SIDE.md](../../PENDING-ON-YOUR-SIDE.md) are untouched by any of
 this, and §6 lists what A4 itself still cannot claim.
+
+---
+
+## 8. Where this sits in the wider list, as of the merge
+
+A4 is closed. The rest of the open list is **not**, and merging #170 moved none of
+it. Recorded here so the audit is not read as a clean bill of health.
+
+| Item | State | Why it is not closed by this work |
+|---|---|---|
+| **1 — sync and safety foundations** | Hardened, explicitly unfinished | still says *do not rely on it for durable or confidential clinical work*; durable encrypted recovery, the vault, and multi-client conflict proof are open |
+| **3 — document evidence** | Open, and now **tracked as issue #173** | legacy `/api/files` routes have no per-document authorization and no malware scanning. A4 governs *counts of people*; it does not touch a document somebody can fetch |
+| **6, 8, 17 — clinical review** | Open | BMI and paediatric thresholds, hospital episode status, PDCA engine. All need qualified Kenyan clinical review, not code |
+| **20 — public statistics** | Open | the 4,000-record register is synthetic and contractual; the 4,444 reconciliation is a decision for you |
+| **22 — release assurance** | Open | security, privacy, clinical, legal and accessibility sign-off are all still outstanding |
+| **21 items in `PENDING-ON-YOUR-SIDE.md`** | Open | calendar, department mapping, storage supplier, named statistic reviewers, APK signing |
+
+**The honest one-line summary:** the small-count and differencing class is closed
+in code, tested, and now deployed. That is one audit item out of roughly
+twenty-two, and the ones that remain are mostly blocked on a person, a supplier,
+or a clinical judgement rather than on a commit.
