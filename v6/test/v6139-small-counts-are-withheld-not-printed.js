@@ -233,6 +233,24 @@ ok('the condition register withholds its total when two or more counts are publi
 ok('a suppressed category is a band with a note, never a zero',
    agg.err || agg.banded === 0 || agg.note === true, JSON.stringify(agg));
 
+console.log('\nA screen that names the people it counts\n');
+
+/* The rule has an exception, and it is a real one: suppression protects people
+   from being identified by a count. A screen that already names every one of
+   them protects nobody by banding the number beside the names - it just looks
+   broken. The register is the honest case: three patients in scope, three rows
+   naming them. The deliberate absence is asserted here rather than left to be
+   "fixed" by a later reader who sees a bare 3. */
+const screen = JSON.parse(run(`(function(){
+  const html = contentFor('patients', {}, AUTH.user) || '';
+  const names = [...new Set(html.match(/DEMO Patient \\d+/g) || [])];
+  const rows = (html.match(/<tr[\\s\\S]*?<\\/tr>/g) || []).filter(r=>/DEMO Patient /.test(r));
+  return JSON.stringify({ names: names.length, rows: rows.length, bands: (html.match(/Fewer than 5/g)||[]).length });
+})()`));
+ok('the register names exactly the patients in scope', screen.names === 3, JSON.stringify(screen));
+ok('and bands none of them, because a named row is already identified by its name',
+   screen.bands === 0, JSON.stringify(screen));
+
 console.log('\nSuggestion lists name only patients the account can open\n');
 
 /* The visit planner proposed only scoped patients, but PLAN6.add accepted any

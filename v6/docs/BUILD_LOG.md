@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.45 |
+| Application | CareLink DIMS v6.11.46 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-05 |
+| Build date | 2027-01-06 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,59 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.46 — two suites, and what they are for
+
+The two detectors written in the last two releases are now part of the standard
+run rather than afternoon experiments.
+
+### `v6139` — small counts, 44 checks
+
+Asks the A4 question of **every printable document** with exactly three patients
+in scope, and asserts the **exception** as well as the rule:
+
+> A register that names all three of them bands **none** of them. A named row is
+> already identified by its name; banding the number beside the names protects
+> nobody and just looks broken.
+
+That exception is asserted so a later reader does not "fix" it.
+
+### `v6140` — every authority drives every action
+
+| | |
+|---|---|
+| accounts driven | **61** (every authority that can open only part of the register) |
+| actions | 614 |
+| probe ids per action | 3 |
+| channels read | modal **title**, **subtitle**, **body**, `toast` |
+| runtime | ~15 minutes, the slowest suite in the repository |
+
+This is the only suite here that would have found Leaks 39 and 40.
+
+**Coverage is asserted before the verdict**: 61 of 61 accounts must return a
+result, and the sweep must have opened modals. A run that tested nothing cannot
+report a clean estate.
+
+### Registered, because an unrun suite counts for nothing
+
+Both are in `test:all` and `suite-registration` passes 12/12. As that suite says:
+*a suite nothing runs is worse than no suite — it counts for nothing, it rots
+against code nobody is checking, and when it is finally run it reports failures
+that have been true for releases.*
+
+### A control that was wrong, recorded rather than replaced
+
+The authority suite's first full run passed its sweep — **61 accounts, zero
+offenders** — and failed its own control. The control asserted that its fixture
+group could open records; the group it picked was an authority that can open
+none. The control now asks its own question of the whole register, and the
+failure is written into the release note because a control that was silently
+corrected teaches nobody anything.
+
+### Totals
+
+`v6139` **44** · `v6140` **9** · `v6138` 90 · `v6137` 73 · `v6133` 59 ·
+`bundle-boot` 64 · `views` all render · `lint` 21/21 · `suite-registration` 12/12.
 
 ## v6.11.45 — the audit read one channel
 

@@ -22,7 +22,7 @@ function carelinkDistAliasPlugin() {
       fs.mkdirSync(nested, { recursive: true });
       fs.writeFileSync(
         path.resolve(nested, 'carelink-v6.html'),
-        `<!doctype html>\n<meta charset="utf-8">\n<script>location.replace('../carelink-v6.html'+(location.search||'?v=6.11.45')+(location.hash||''));</script>\n<meta http-equiv="refresh" content="0; url=../carelink-v6.html?v=6.11.45">\n<title>CareLink C-DIMS</title>\n<p>Opening CareLink C-DIMS\u2026 <a href="../carelink-v6.html?v=6.11.45">continue</a>.</p>\n`,
+        `<!doctype html>\n<meta charset="utf-8">\n<script>location.replace('../carelink-v6.html'+(location.search||'?v=6.11.46')+(location.hash||''));</script>\n<meta http-equiv="refresh" content="0; url=../carelink-v6.html?v=6.11.46">\n<title>CareLink C-DIMS</title>\n<p>Opening CareLink C-DIMS\u2026 <a href="../carelink-v6.html?v=6.11.46">continue</a>.</p>\n`,
         'utf8',
       );
     },
