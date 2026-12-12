@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.44 |
+| Application | CareLink DIMS v6.11.45 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-04 |
+| Build date | 2027-01-05 |
 | Database schema | 6 |
 | Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
 | Source modules | 11 (`src/`) |
@@ -13,6 +13,57 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.45 — the audit read one channel
+
+Every modal audit in this sequence inspected `modal.body` and nothing else.
+
+| Surface | Where the name was | Where the audit was looking |
+|---|---|---|
+| `PAT_DISCHARGE.openModal` (`open-discharge-summary`, `pdca-sheet-mode`) | **title**: name · code · county · village · days in programme | body — already scoped, already saying *"Clinical report unavailable in this account scope"* |
+| `edit-consent` | body: name · code · **entire consent history** — who withdrew what, when, why | the action was ungated, but the audit never reached it because it only read bodies of actions that opened for its probes |
+
+A refusal is not a suppression if its heading identifies the person being refused.
+
+### The fix is in the detector, not only the surfaces
+
+The audit now reads **title · subtitle · body** as one string. Within the same
+run it found the second leak. Both surfaces are gated twice:
+
+| # | Surface | Gates |
+|---|---|---|
+| 39 | `PAT_DISCHARGE.openModal` | identity predicate + `AUDIT.deny`; exports were already scoped through `CARE_REVIEW.data()` |
+| 40 | `edit-consent` | `media.consent.manage` **and** identity predicate |
+
+Fault injections, for the right accounts:
+
+```
+removing the discharge gate   FAIL  ... open-discharge-summary:1 pdca-sheet-mode:1
+removing both consent gates   FAIL  ... edit-consent:1
+removing only the consent identity gate   PASSED - the capability gate still holds
+```
+
+That last line is recorded rather than hidden: the refusal is a conjunction, and
+an injection that removes one half of it proves only that the other half works.
+
+### The sweep that found them
+
+Every account with a partial authority — **61 of them** — driven through all 614
+actions with three probes each, reading modal title, subtitle, body and toast
+text, each account in its own process so one heap limit costs one account instead
+of the run.
+
+**Result: 2 offending actions, both now closed. Zero.**
+
+That is the first sweep in this sequence to finish with nothing left for the next
+release to find.
+
+### Totals
+
+`v6138` **90 checks** · `v6139` 42 · `v6137` 73 · `v6133` 59 · `bundle-boot` 64 ·
+`views` all render · `lint` 21/21.
+
+A4 running total: **40 disclosures closed, 1 claim withdrawn.**
 
 ## v6.11.44 — a rule applied by argument is a rule applied where somebody remembered
 

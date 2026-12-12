@@ -488,6 +488,11 @@ console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n'
     const offenders = [];
     let modals = 0, namedOpenable = 0;
     for (const a of actions) {
+      /* The audit reads the title and subtitle as well as the body. Leak 39
+         (the PDCA/discharge summary) put the patient's name, code, county,
+         village and days in the programme in the modal TITLE, above a body
+         that had already been scoped and said it was unavailable. An audit
+         that reads one channel reports on one channel. */
       /* An action keyed on a patient id will not fire for a concern id. The
          first version of this audit passed {id:"cnp001"} to everything, so
          `open-note` - which takes a patient id and printed the patient's name
@@ -499,7 +504,7 @@ console.log('\nEvery modal action, not the one that was noticed (Leaks 33-34)\n'
       for (const probeId of ["cnp001", PROBE_PATIENT, PROBE_REQUEST]) {
         run('globalThis.__m=null;');
         try { run('ACTIONS[' + JSON.stringify(a) + ']({id:' + JSON.stringify(probeId) + '})'); } catch (_e) { /* next probe */ }
-        const b = String(run('(globalThis.__m&&globalThis.__m.body)||""'));
+        const b = String(run('(function(){var m=globalThis.__m;if(!m)return "";return String(m.title||"")+" \u00b7 "+String(m.sub||"")+" "+String(m.body||"");})()'));
         if (b) { body = b; break; }
       }
       if (!body) continue;

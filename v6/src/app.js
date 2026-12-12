@@ -3443,6 +3443,21 @@ function mediaActions(){ return {
   },
   'edit-consent':(d)=>{
     const p=DB.db.patients.find(x=>x.id===d.id);
+    if(!p) return toast('Consent record unavailable','That patient is not in the register.','err');
+    /* The buttons that reach this action are gated on media.consent.manage;
+       the action was not. It prints the person's name and CareLink code and
+       their whole consent history - who withdrew what, when, and why - so a
+       finance officer who can enumerate the register could read it by id.
+       Leak 40. Both conditions are required: the capability to manage consent,
+       and the authority to name the person whose consent it is. */
+    if(!RBAC.has(AUTH.user,'media.consent.manage')){
+      AUDIT.deny(AUTH.user,'media.consent.manage',{patientId:d.id},'no consent capability');
+      return toast('Access denied','Your role does not manage consent records.','err');
+    }
+    if(!donorMayNamePatient(AUTH.user,p)){
+      AUDIT.deny(AUTH.user,'consent.view',{patientId:d.id},'patient outside scope');
+      return toast('Access denied','This patient is outside the records your account may open.','err');
+    }
     const purposes = GOV.purposesOf(p);
     const c = p.consent||{};
     openModal({title:'Consent record', sub:p.name+' · '+p.code, wide:true, body:`<form data-form="consent" id="conForm">

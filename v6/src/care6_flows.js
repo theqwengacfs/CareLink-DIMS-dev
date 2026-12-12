@@ -303,6 +303,18 @@ const PAT_DISCHARGE = {
   openModal(patientId, user, opts={}){
     const s = PAT_DISCHARGE.summary(patientId);
     if(!s) return toast('Patient not found','Unable to open PDCA / Discharge summary.','err');
+    /* The BODY of this modal was scoped through CARE_REVIEW.patientSheet, which
+       answers "not available in this account scope" - and the TITLE above it
+       named the patient, the CareLink code, the county, the village and the
+       number of days in the programme. A refusal is not a suppression if its
+       heading identifies the person being refused. Leak 39, found by widening
+       the modal audit from the body to the title and sub: an audit that reads
+       one channel reports on one channel. */
+    const actor = user || AUTH.user;
+    if(!donorMayNamePatient(actor, s.patient)){
+      AUDIT.deny(actor, 'patient.discharge.summary', { patientId }, 'patient outside scope');
+      return toast('Access denied','This patient is outside the records your account may open.','err');
+    }
     const normOpts = typeof opts === 'string' ? { mode: opts } : (opts || {});
     const reqMode = (normOpts.mode && normOpts.mode !== 'auto') ? normOpts.mode : null;
     const mode = reqMode || (s.patient.status==='discharged' || s.patient.status==='discharge_recommended' ? 'discharge' : (s.stayDaysInProg>=120 ? '120day' : 'discharge'));
