@@ -1,7 +1,8 @@
 # Documents — what issue #173 is, and what is actually exposed
 
 **Issue:** #173 · **Status:** the production path is closed; the legacy store is
-not · **Last verified:** v6.11.54, against deployed commit `b36cb38`.
+not · **Last verified:** v6.11.55, against deployed commit `2f39fd8`
+(`dpl_EjQD2kchpoqBYL5Pqf8yA4jkpph8`, READY/PROMOTED).
 
 ---
 
@@ -47,9 +48,13 @@ Verified three ways, in the order of how much each is worth:
 ### The honest gap in verification
 
 The domain could **not** be reached from the build sandbox — egress is limited to
-the package registries and GitHub — so the live `503` was **not** confirmed by an
-HTTP request. It is confirmed against the commit that was deployed. Those are not
-the same claim, and this note says which one was made.
+the package registries and GitHub, and both hosts returned `HTTP 000`. So the live
+`503` was **not** confirmed by an HTTP request. It is confirmed against the commit
+that was deployed, which is a different claim and a weaker one.
+
+**To close it in one step:** open `https://care-link-dims-dev-three.vercel.app/api/files`
+in a browser. It should return `503` with `document_storage_unavailable`. If it
+returns anything else, this document is wrong and #173 has become a live incident.
 
 ## 3. Why the legacy store has not been rewritten
 
