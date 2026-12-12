@@ -154,3 +154,33 @@ Honestly:
   overlapping groups or releases can still reveal small counts. This work closes
   the surfaces the software controls, not the arithmetic an informed reader can
   still do with two documents.
+
+---
+
+## 7. Is any of this live?
+
+**No — and that is a property of the repository, not an oversight.**
+
+`vercel.json` disables automatic deployment for this branch by name:
+
+```json
+"deploymentEnabled": { "main": true, "arena/0087b7a0-carelink-dims-dev": false, "*": false }
+```
+
+So pushing to this branch cannot promote anything. Verified against the Vercel
+API on 2026-12-12, production is:
+
+| | |
+|---|---|
+| deployment | `dpl_68z68fTC3b9nG9CJEdLLtxbuTLTb` |
+| state | `READY` / `PROMOTED` |
+| commit | `ce98fad` — *"Close the six remaining items that code could settle, by measuring them"* |
+| meaning | main's own work, **not** the A4 line |
+
+**What that means for A4.** Everything in this document is verified in the built
+artefact and in the test suite on this branch. None of it is serving traffic. It
+becomes live when PR #170 is merged to `main`, which is the user's decision and
+has not been taken.
+
+**A green suite and a READY deployment are not acceptance.** The deployment that
+is READY is main's, running a tree that does not contain a single A4 change.
