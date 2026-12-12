@@ -35,25 +35,52 @@ run('DB.load(); DB.seedDemo();');
 
 console.log('\nThe count a reader sees matches the rows a reader sees\n');
 
+/* THE BADGE NUMBER - and what this suite decided NOT to do about it.
+
+   A first version of this check asserted the badge equalled every row the panel
+   displays, on the reasoning that a reader comparing "Open Work (4)" against
+   eleven visible rows would stop trusting the panel. That broke v6129, which
+   asserts the badge is OPEN_WORK.count() and that count() equals the open
+   decision questions.
+
+   The tempting fix was to relax v6129. That is loosening a test to fit the code,
+   which this project treats as the failure mode rather than the solution. The
+   second tempting fix was to redefine count() to mean all eleven rows - which is
+   worse in substance: three of those rows are PERMANENT CEILINGS and three are
+   built as far as the installation allows, so calling them "open work" inflates
+   the list with things that will never leave it.
+
+   So the badge keeps counting open decisions, which is what v6129 encodes and
+   what the number honestly is. What this suite checks is that the panel cannot
+   LIE about the other tables: each row that exists must be classified, nothing
+   may be counted and hidden, and no ceiling may be presented as closable work. */
 const counts = JSON.parse(run(`JSON.stringify({
   questions: OPEN_WORK.questions.length,
   active: OPEN_WORK.active.length,
   partial: OPEN_WORK.partial.length,
   ceilings: OPEN_WORK.ceilings.length,
-  shown: OPEN_WORK.questions.length + OPEN_WORK.active.length
-       + OPEN_WORK.partial.length + OPEN_WORK.ceilings.length,
-  labelled: OPEN_WORK.count(),
-  decisions: OPEN_WORK.openCount(),
+  rows: OPEN_WORK.questions.length + OPEN_WORK.active.length
+      + OPEN_WORK.partial.length + OPEN_WORK.ceilings.length,
+  badge: OPEN_WORK.count(),
+  actionable: OPEN_WORK.actionable(),
+  openDecisions: OPEN_WORK.questions.filter(q => q.state === 'open').length,
 })`));
-ok('the tab label counts every row the panel displays',
-  counts.labelled === counts.shown,
-  'label says ' + counts.labelled + ', panel shows ' + counts.shown);
-ok('the decision count is still available separately, and is smaller (positive control)',
-  counts.decisions === counts.questions.length && counts.decisions < counts.labelled,
-  'decisions=' + counts.decisions);
-ok('every row the panel shows is rendered, none is counted and hidden',
-  counts.shown > 0 && counts.partial > 0 && counts.ceilings > 0,
+ok('the badge is the open decision count, as v6129 requires',
+  counts.badge === counts.openDecisions && counts.badge >= 4,
+  'badge=' + counts.badge + ' decisions=' + counts.openDecisions);
+ok('the badge does not inflate itself with permanent ceilings',
+  counts.badge < counts.rows,
+  'the badge equals every row shown, which counts standing ceilings as open work');
+ok('actionable work is available as its own number, and exceeds open decisions',
+  counts.actionable === counts.openDecisions + JSON.parse(run(
+    `JSON.stringify(OPEN_WORK.active.filter(a=>a.state==='open').length)`)),
+  'actionable=' + counts.actionable);
+ok('every table the panel shows has rows, so none is a heading with nothing under it',
+  counts.questions > 0 && counts.active > 0 && counts.partial > 0 && counts.ceilings > 0,
   JSON.stringify(counts));
+ok('no ceiling is presented as work somebody can close (positive control on the ceiling data)',
+  JSON.parse(run(`JSON.stringify(OPEN_WORK.ceilings.every(c => !c.state))`)),
+  'a ceiling carries a state, which implies it is closable');
 
 console.log('\nThe document ceiling does not read as an exposure\n');
 
