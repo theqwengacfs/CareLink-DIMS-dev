@@ -38,10 +38,11 @@ const NAVH = {
   move(delta){
     const i = this.idx + delta;
     if(i < 0 || i >= this.stack.length) return false;
+    const previous=this.idx;
     this.idx = i;
     const e = this.stack[i];
     this._moving = true;
-    try{ go(e.view, e.params); } finally { this._moving = false; }
+    try{ if(go(e.view, e.params)===false) this.idx=previous; } finally { this._moving = false; }
     return true;
   },
   back(){ return this.move(-1); },
@@ -52,7 +53,15 @@ const NAVH = {
     if(typeof AUTH==='undefined' || !AUTH.user) return;
     const n = ev && ev.state && typeof ev.state.n==='number' ? ev.state.n : null;
     if(n===null || n===this.idx) return;
+    const previous=this.idx;
     this.move(n - this.idx);
+    if(this.idx===previous){
+      /* The browser already changed its address before a dirty form refused
+         navigation. Repair both the route and the index on that entry. */
+      const params=(typeof APPX!=='undefined' && APPX.params) || {};
+      const q=Object.keys(params).length ? '?'+Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&') : '';
+      try{ history.replaceState(Object.assign({},ev.state||{},{n:previous}), '', `#/${APPX.view}${q}`); }catch(_e){}
+    }
   },
   /* Writes the new page into the browser history where that is allowed. */
   mirror(target){

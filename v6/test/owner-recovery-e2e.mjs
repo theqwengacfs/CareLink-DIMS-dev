@@ -77,7 +77,13 @@ assert.ok(!JSON.stringify(stored).includes(fresh));
 // Exercise the sharded path, including a newer head credential than its shard.
 const shard= zlib.gzipSync(Buffer.from(JSON.stringify(stored))).toString('base64');
 kv.set('test-owner-shard',shard);
-const head={setup:true,globallyActivated:!!stored.globallyActivated,rev:stored.rev,creds:{...stored.creds,'second.chief':{username:'second.chief',name:'Other Chief',roleId:'chief'},staff:{username:'staff',name:'Staff',roleId:'staff'}},users:stored.db.users,
+/* A credential must carry the typed ID it was issued with: the server binds a
+   session, a saved copy and a receipt to that ID. These two are synthetic
+   additions to a real head, so they are given IDs here rather than modelling a
+   legacy credential the server can no longer prove an owner for. */
+const head={setup:true,globallyActivated:!!stored.globallyActivated,rev:stored.rev,creds:{...stored.creds,
+ 'second.chief':{id:'u-second-chief',username:'second.chief',name:'Other Chief',roleId:'chief'},
+ staff:{id:'u-staff-legacy',username:'staff',name:'Staff',roleId:'staff'}},users:stored.db.users,
  loginFailures:stored.loginFailures||{}, sessions:stored.sessions||{},revokedSessions:stored.revokedSessions||{},audit:stored.audit||[]};
 kv.set('carelink_cloud_v66',JSON.stringify({format:'carelink-cloud-gzip-sharded-v1',rev:stored.rev,saved:stored.saved,
  shardCount:1,shardKeys:['test-owner-shard'],shardDigests:[crypto.createHash('sha256').update(shard).digest('hex')],head}));

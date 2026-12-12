@@ -1,0 +1,41 @@
+# Items 17–22: synthetic review and release gates
+
+This is an incremental safety review, not acceptance, deployment or evidence about real people. No live data, account, physical device or private source document was inspected. Historical records, unverified values and held work must not be silently discarded.
+
+## 17 · Care plans and PDCA
+
+The legacy PDCA heuristic trains on whatever locally available records carry a completion-like flag, including potentially synthetic, incorrectly attributed or unreviewed records. Word lengths and overlap do not establish clinical quality. The clinical review dialog no longer runs or displays that pattern comparison. The standalone experimental functions and their synthetic tests remain in the codebase; they are not a reviewed clinical model, a lawfully sourced 120-cycle training set or an authorization mechanism. Clinicians still need a reviewed, scoped workflow for the requested plans, three review types, duration, closure and international advisory discussions. Server authorization, sensitive-state isolation and provenance remain prerequisites.
+
+## 18 · Archive, referrals and exports
+
+The legacy hard-copy desk now describes stored page labels and filenames as unverified metadata, not scans, signatures or consent. Direct metadata actions check the current client capability, patient visibility and matching county, and hide missing patient links without deleting them. The legacy advisory shortcut that overwrote a prior flag and the inferred-audience alert shortcut are paused; existing flags are preserved and shown without their sensitive narrative. This is client containment, not per-document server authorization, and older clients or generic writes are not stopped. Some historical page metadata, source files and previously inferred signatures may need a private review; do not erase them. An immutable care-cycle archive, documented purpose, authorization, secure storage, consent, justified notifications, download/print controls, and a reviewed referral entity and audit trail remain open. Legacy standalone file routes are intentionally retained and still lack per-document authorization and malware scanning.
+
+## 19 · Calendar, devotions, minutes and paper receipt
+
+The late-paper panel now explicitly directs the user to preserve the source and seek an authorized manual correction: a late entry after the draw is currently unsupported. No historical order or receipt was rewritten. Existing synthetic date/receipt and devotion suites exercise a provisional calendar, not the official 52-week boundary, observances, verse rights, actual attendance or completed meetings. Official templates, auditable late correction, archive-key migration and independent rota/translation review remain outstanding.
+
+## 20 · Public figures and actual register
+
+The anonymous `public/statistics` endpoint previously returned unreviewed raw numbers despite a `publishable:false` flag and recomputed changing values against mutable reviewer metadata. That is publication, and simple suppression cannot prevent differencing. This change withholds all endpoint values, review labels and register size regardless of flags and also hides the legacy static programme and extended-impact figures on the public page. The source constants and stored settings are retained for review, not validated; other public text, caches, old clients and endpoints need separate review. Re-enable only with provenance, a privacy/differencing assessment and an authorized approved release snapshot. The requested 4,444 real patients and historical completeness were not checked; the 4,000-record reference is synthetic. The repository-only privacy guard cannot substitute for an authorized-workbook comparison.
+
+## 21 · Search, notices and recognition
+
+A stale search popover outside the app root is removed when a query is cleared or the user logs out. Notice open now checks current client visibility even for a guessed ID; withdrawn/expired notices cannot be acknowledged by stale actions. Invalid audience names no longer default to everyone; new non-global notices are limited to an explicitly selected home county, and publication refuses at 500 entries rather than trimming older records. This is intentionally restrictive and client-only: legacy notices, dynamic audience membership, recipients, sync, read/delivery semantics, offline behavior and sound need a server-controlled design. Counts are described as local fields, not delivery receipts.
+
+Client-side monthly coin awards and redemptions are paused; existing reward history remains. The current usage score is an unvalidated proxy and stored balances/catalogue are not a reliable ledger or reward authorization. Other rankings/evaluation displays, direct APIs and old clients remain to be audited for fairness, privacy and server enforcement. A legacy workflow shortcut that invented patient IDs and telephone numbers and marked documents verified is paused, including direct stale actions; its estimate screen and assistant response are also paused. Previously affected records need private provenance review, not deletion. The online assistant endpoint could send an arbitrary prompt and aggregate counts to an external processor when a key was configured, and its responder used broad role/county scope. Both hosted and Python-host online probe/chat are now paused server-side; the updated client does not send prompts to that route. Local rule-based answers remain unvalidated. Search/assistant scope, freshness, outputs, audit, other configured processors and all other data flows need independent review. None of these controls proves server confidentiality.
+
+## 22 · Sessions and release
+
+The updated client does not voluntarily release a session when `pagehide.persisted` indicates back/forward cache; a normal exit still only *attempts* a best-effort release. Conflict text no longer promises a browser close is immediately observed. Synthetic tests of a delivered exit request, takeover and bfcache are not proof of reliable close callbacks, multi-tab fencing, server races across workers or physical two-client recovery. Takeover and account switching must preserve pending/unknown work; the separate outbox issues remain.
+
+Dependency audit, synthetic tests and local build are only development checks. Release still requires an approved target, full private identity privacy comparison, representative latency/capacity measurements, actual Android/Windows builds and devices, physical print/call testing, real-account authorization and independent clinical, security, privacy, accessibility and legal sign-off. No 100% or production-readiness claim is made.
+
+### Verification of this increment
+
+On the final source, `npm run test:all` passed, including the isolated AI/workflow containment test; the Python-host API suite passed 50/50. Both v6 bundles were rebuilt and match, the production build and `git diff --check` passed, and `npm audit --audit-level=low` reported no known vulnerabilities. The repository-only privacy check passed its limited checks; it explicitly did not compare identities with an authorized private workbook. The 4,000-person reference and network/capacity numbers in automated logs are synthetic. An earlier overlapping suite was killed with exit 137; the subsequent final-state suite completed successfully on its own. These development checks do not close the release gates above.
+
+### Additional in-memory ink session isolation (uncommitted increment)
+
+The signature-pad controller now prevents a different account or newly created session from reading, recording, drawing over or clearing an earlier session's nonempty or interrupted in-memory pad. An untouched pad can be reused. The earlier mark is retained in memory rather than silently deleted, and the new session receives a warning; this is a client-only guard and is not authentication. Synthetic tests also cover switching while a pointer stroke is in progress.
+
+This does not provide durable recovery, a way for a signed-out user to recover the mark, original raw-stroke provenance, protection across reload, tabs or old clients, or isolation between different forms opened within the same session. SOAP remains paused. Actual stylus, browser, accessibility and print behavior have not been validated.

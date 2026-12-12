@@ -932,6 +932,8 @@ const ROLE_CTX = {
   groupLabel(user, groupLabel){
     if(!user) return groupLabel;
     const r = user.roleId;
+    if(BOARD_ROLE_IDS.includes(r))return ({Overview:'Oversight workspace',Leadership:'Board & international oversight'})[groupLabel]||'Oversight account';
+    if(groupLabel==='Partner & referral'&&['assistant','liaison','nurse'].includes(r))return 'Clinical referral reporting';
     const role = roleObj(r) || {};
     const cLabel = user.countyId ? countyName(user.countyId).replace(/\s+County Office$/i,'') : 'National';
     const byRole = {
@@ -984,7 +986,8 @@ const ROLE_CTX = {
         'Ministry & teams':'Area Team Coordination',
         'People':'Leave & Coverage Coordination',
         'System':'Programme Desk Preferences',
-        'Department life':'Programme Office Directory'
+        'Department life':'Programme Office Directory',
+        'Hospital operations':'Programme Hospital & Clinic Dates'
       },
       chief: {
         'Overview':'CareLink OS Control',
@@ -994,7 +997,9 @@ const ROLE_CTX = {
         'Finance & procurement':'Statutory Compliance Ledger',
         'Patients & field':'Master Registry Index',
         'People':'Platform Delegation & Authority',
-        'Department life':'Online Presence & Custody'
+        'Department life':'Online Presence & Custody',
+        'Hospital operations':'Platform Hospital Liaison Oversight',
+        'Clinical & pharmacy':'Clinical Review Queue Oversight'
       },
       it: {
         'Overview':'ICT & Technical Desk',
@@ -1006,6 +1011,7 @@ const ROLE_CTX = {
       caregiver: {
         'Overview':'My Field Care Desk',
         'Patients & field':'My Assigned Households',
+        'Partner & referral':'Approved Household Referrals',
         'Ministry & teams':'My Ministry Area Team',
         'Hospital operations':'Hospital Escorts & Clinics',
         'Care centre':'Homestay & Respite Handover',
@@ -1016,6 +1022,7 @@ const ROLE_CTX = {
       chw: {
         'Overview':'My CHV Community Desk',
         'Patients & field':'My Community Households',
+        'Partner & referral':'Approved Community Referrals',
         'Ministry & teams':'Area Outreach Team',
         'Hospital operations':'Clinic Escort Requests',
         'Care centre':'Respite & Care Handover',
@@ -1026,6 +1033,7 @@ const ROLE_CTX = {
       coordinator: {
         'Overview':`${cLabel} Area Coordination`,
         'Patients & field':'Area Households & Visits',
+        'Partner & referral':'Approved Area Referrals',
         'Ministry & teams':'Area Caregivers & Visit Days',
         'Hospital operations':'Area Hospital Referrals',
         'Care centre':'Care Centre Placements',
@@ -1139,7 +1147,8 @@ const ROLE_CTX = {
         'Overview':'Media & Ethics Studio',
         'Media & governance':'Storytelling, Consent & Policy',
         'Reporting':'Donor & Impact Publications',
-        'Department life':'Media Library & Gear Custody'
+        'Department life':'Media Library & Gear Custody',
+        'Hospital operations':'Partner Clinic Story Releases'
       },
       pr: {
         'Overview':'Public Relations Desk',
@@ -1181,6 +1190,7 @@ const ROLE_CTX = {
         'Ministry & teams':'Cross-County Area Metrics',
         'Partner & referral':'Global Partner Indicators',
         'Finance & procurement':'Unit-Cost & Steward Metrics',
+        'Hospital operations':'Cross-County Clinic Attendance',
         'System':'Master Sync & Data Governance',
         'Department life':'Data Governance Reference'
       },
@@ -1190,7 +1200,8 @@ const ROLE_CTX = {
         'Patients & field':'Extended-Stay Clinical Cohort',
         'Ministry & teams':'Clinical-Field Case Sync',
         'Reporting':'Clinical Outcome Reports',
-        'Department life':'Clinical Reference Library'
+        'Department life':'Clinical Reference Library',
+        'Hospital operations':'International Clinic Reviews & TCA'
       },
       vehicle: {
         'Overview':'Fleet & Escort Dispatch',
@@ -1205,7 +1216,8 @@ const ROLE_CTX = {
         'Patients & field':'Resident Beneficiaries',
         'Hospital operations':'Resident Clinic Escorts',
         'Reporting':'Occupancy & Care Summary',
-        'Department life':'Care Centre Safety & Weather'
+        'Department life':'Care Centre Safety & Weather',
+        'Clinical & pharmacy':'Homestay Clinical Review Queue'
       },
       'ccc.clinician': {
         'Overview':'CCC / PSC Partner Desk',
@@ -1229,6 +1241,8 @@ const ROLE_CTX = {
 
   navLabel(user, id, fallback){
     if(!user) return fallback;
+    if(BOARD_ROLE_IDS.includes(user.roleId))return ({home:'Oversight home',boardworkspace:'Board & International Oversight',settings:'My oversight account'})[id]||fallback;
+    if(id==='masterreferrals')return 'Master Referral reports';
     const r = user.roleId;
     const role = roleObj(r) || {};
     const cShort = user.countyId ? countyName(user.countyId) : 'Global';
@@ -1241,20 +1255,20 @@ const ROLE_CTX = {
         pdca:'30-Day & 120-Day PDCA', households:'Households & Care Chains', programdays:'Household Programme Days',
         teams:'My Area Team & Visit Days', care:'Homestay Bed & Handover', careplans:'Beneficiary Care Plans',
         reports:'My Area Visit Summary', recognition:'My C-DIMS Coins', weather:'Field Weather Board',
-        repeat:'Returning Beneficiary Check', calendar:'My Visit & Clinic Calendar',
+        repeat:'Returning Beneficiary Check', cccdesk:'Approved Household Referrals', calendar:'My Visit & Clinic Calendar',
         messages:'Area Team & Nurse Inbox', settings:'My Tablet & Field Preferences', leave:'My Leave & Reliever Plan',
         handover:'Household Reliever Handover', workplans:'My Monthly Field Plan'
       },
       chw: {
         home:'CHV Community Home', smartflow:'CHV Household Smart Workflow', monday:`${cShort} Monday Field Sync`,
         patients:'My Community Households', visits:'Household Wellness Visits', drafts:'My Community Drafts',
-        calendar:'Community Visit Calendar', messages:'Coordinator & Nurse Inbox', settings:'My CHV Preferences',
+        cccdesk:'Approved Community Referrals', calendar:'Community Visit Calendar', messages:'Coordinator & Nurse Inbox', settings:'My CHV Preferences',
         leave:'My Availability & Leave'
       },
       coordinator: {
         home:`${cShort} Area Coordinator Home`, smartflow:'Area Coordination Smart QA', monday:`${cShort} Monday Area Agenda`,
         attention:'Area Household Escalations', patients:'Ministry Area Caseload', visits:'Area Caregiver Visits',
-        bmiboard:'Area BMI & Nutrition Watch', pdca:'Area PDCA & Graduation Queue', teams:'Area Caregiver Teams & Days',
+        bmiboard:'Area BMI & Nutrition Watch', pdca:'Area PDCA & Graduation Queue', teams:'Area Caregiver Teams & Days', cccdesk:'Approved Area Referrals',
         drafts:'Area Coordination Drafts', calendar:'Area Visit & Sitting Calendar', messages:'Caregiver & County Inbox',
         settings:'Coordinator Console Settings'
       },
@@ -1279,7 +1293,7 @@ const ROLE_CTX = {
         requests:'Hospital Referral Oversight', drafts:'Department Clinical Drafts', settings:'Clinical Dept Settings'
       },
       liaison: {
-        home:'Hospital Focal Desk Home', smartflow:'Hospital Escort Smart Workflow', monday:`${cShort} Inpatient Monday Update`,
+        home:'Hospital Focal Desk Home', smartflow:'Hospital Escort Smart Workflow', monday:'Hospital Department Update',
         liaison:'JOOTRH & Facility Queue', requests:'Hospital Visits & Clinic Feedback', recon:'Hospital Receipt Reconciliation',
         patients:'Hospitalised Beneficiaries', drafts:'Hospital Liaison Drafts', calendar:'Outpatient Clinic Bookings',
         messages:'Caregiver & MCM Liaison Inbox', settings:'Hospital Desk Preferences'
@@ -1416,6 +1430,10 @@ const ROLE_CTX = {
         settings:'Fleet Desk Preferences'
       }
     };
+    /* The TCA date is the same fact in every console, so it carries the same
+       name in every console rather than a role-specific one. */
+    if(id === 'appointments') return 'Clinic Appointments (TCA)';
+    if(id === 'reviewqueue') return 'Clinical Review Queue (oldest first)';
     if(map[r] && map[r][id]) return map[r][id];
     /* Dynamic customization for any custom user-defined role! */
     const customPrefix = (role.name || r || 'Role').replace(/\s*[\/&]+\s*/g, ' ').replace(/\s+Console$/i,'').trim().split(/\s+/).slice(0,2).join(' ');
@@ -1454,6 +1472,9 @@ const ROLE_CTX = {
       return [
         { label:'Open Concerns', count:openConcerns, v:'attention', icon:'alert', alert:openConcerns>0 },
         { label:'Clinic Follow-Ups', count:followUpsDue, v:RBAC.has(user,'hosp.request.create')?'requests':'visits', icon:'hospital', alert:followUpsDue>0 },
+        ...(typeof CLINIC_APPT!=='undefined' && CLINIC_APPT.upcoming(user,{withinDays:21}).length
+          ? [{ label:'Clinic Dates (TCA)', count:CLINIC_APPT.upcoming(user,{withinDays:21}).length, v:'appointments', icon:'calendar', alert:CLINIC_APPT.upcoming(user,{withinDays:3}).length>0 }]
+          : []),
         { label:'My Home Visits', count:ps.length, v:'visits', icon:'home' },
         { label:'30-Day Reviews', count:PDCAX.due(user,{days:14}).length, v:'pdca', icon:'repeat' },
         msgTab
@@ -1465,6 +1486,10 @@ const ROLE_CTX = {
         { label:'Clinical Concerns', count:openConcerns, v:'attention', icon:'alert', alert:openConcerns>0 },
         { label:'Discharge & Referrals', count:pendingDisch, v:'pdca', icon:'send', alert:pendingDisch>0 },
         { label:'Hospital & MOPC/GOPC', count:activeReqs, v:RBAC.has(user,'hosp.request.create')||RBAC.has(user,'hosp.request.review')?'requests':'patients', icon:'hospital' },
+        { label:'Clinic Dates (TCA)', count:(typeof CLINIC_APPT!=='undefined'?CLINIC_APPT.upcoming(user,{withinDays:21}).length:0), v:'appointments', icon:'calendar' },
+        ...(typeof REVIEW_QUEUE!=='undefined' && REVIEW_QUEUE.build(user).queued
+          ? [{ label:'Review Queue', count:REVIEW_QUEUE.build(user).queued, v:'reviewqueue', icon:'clipboard', alert:REVIEW_QUEUE.build(user).oldestAge>=3 }]
+          : []),
         { label:'Clinical Reports', count:6, v:hasReports?'reports':'careplans', icon:'file' },
         msgTab
       ];
@@ -1621,8 +1646,15 @@ const ROLE_CTX = {
     };
   },
 
-  contextStrip(user, view){
+  /* opts.omitTabs: the console banner above already carries the role tab row,
+     on every signed-in page. Repeating it here produced two identical strips -
+     six chips in the banner and seven in this one - which on a phone read as a
+     duplicated tab bar and doubled the height before any content. The strip
+     still owns what is genuinely per-page: the identity badges, the operator
+     line and the pack/CTA buttons. */
+  contextStrip(user, view, opts){
     if(!user || view==='dualcheck') return '';
+    const omitTabs = !!(opts && opts.omitTabs);
     const role = roleObj(user.roleId) || {};
     const dept = role.dept ? deptObj(role.dept) : null;
     const deptKey = role.dept || 'admin';
@@ -1664,7 +1696,7 @@ const ROLE_CTX = {
     if(!rawTabs.some(t => t.v === 'smartflow')){
       rawTabs.splice(1, 0, { v:'smartflow', l: ROLE_CTX.navLabel(user, 'smartflow', 'Smart Workflow'), ic:'sparkles' });
     }
-    const tabsHTML = rawTabs.length
+    const tabsHTML = (rawTabs.length && !omitTabs)
       ? `<div class="ctx-role-tabs" role="navigation" aria-label="Role contextual workspace tabs">
           ${rawTabs.map(t => `<button type="button" class="ctx-rtab ${view === t.v ? 'on' : ''}" data-act="go" data-v="${esc(t.v)}">${ic(t.ic || 'file', 14)}<span>${esc(t.l)}</span></button>`).join('')}
         </div>`

@@ -14,15 +14,40 @@ const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
 const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = p => p+Math.random().toString(36).slice(2,9);
 const DAY = 86400000;
+/* Displayed times are Kenyan civil time, the clock the officers who file these
+   documents read. The stored value stays an absolute UTC instant; only the
+   rendering is localised. Left to the device, a laptop still on UTC renders a
+   document produced at 02:30 EAT as the previous day, which is the wrong date
+   on a filed clinical sheet. */
+const CARE_TZ = 'Africa/Nairobi';
+/* A bare YYYY-MM-DD already is a civil date: it names a day, not an instant.
+   Parsing it would place it at UTC midnight, which a device west of UTC reads
+   back as the day before, so it is formatted without becoming a Date at all.
+   Only real instants are resolved into Nairobi time. */
+const _isDateOnly = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const _dateFmt = {day:'2-digit',month:'short',year:'numeric'};
 const fmtDate = (v, opt={}) => {
   if(!v) return '-';
+  /* Noon UTC, so no offset anywhere on earth can roll it to another day. */
+  if(_isDateOnly(v)) return new Date(v+'T12:00:00Z').toLocaleDateString('en-GB',{..._dateFmt,...opt});
   const d = new Date(v); if(isNaN(d)) return '-';
-  return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',...opt});
+  return d.toLocaleDateString('en-GB',{..._dateFmt,...opt,timeZone:CARE_TZ});
 };
-const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); };
+const fmtDateTime = v => { const d=new Date(v); return isNaN(d)?'-':d.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:CARE_TZ}); };
 const daysBetween = (a,b=new Date()) => Math.floor((new Date(b) - new Date(a))/DAY);
 const todayISO = () => new Date().toISOString();
-const dateOnly = v => v? new Date(v).toISOString().slice(0,10):'';
+/* The civil date in Nairobi, which is what a date field on a Kenyan form means.
+   This feeds values that are STORED (assessment date, review date, effective
+   from), so slicing a UTC instant stored yesterday's date for anything entered
+   between midnight and 03:00 EAT. */
+const dateOnly = v => {
+  if(!v) return '';
+  if(_isDateOnly(v)) return v;
+  const d = new Date(v); if(isNaN(d)) return '';
+  const p = {}; new Intl.DateTimeFormat('en-CA',{timeZone:CARE_TZ,year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(d).forEach(x=>{p[x.type]=x.value;});
+  return `${p.year}-${p.month}-${p.day}`;
+};
 const money = n => (n===null||n===undefined||isNaN(n))?'-':'KES '+(+n).toLocaleString('en-KE',{maximumFractionDigits:0});
 const num = n => (+n||0).toLocaleString('en-KE');
 const pct = (a,b) => b? Math.round((a/b)*100):0;
@@ -34,7 +59,16 @@ const areaObj = id => { for(const c of COUNTIES){ const a=c.areas.find(x=>x.id==
 const countyName = id => (COUNTIES.find(c=>c.id===id)||{}).name || '-';
 const deptName = id => (DEPARTMENTS.find(d=>d.id===id)||{}).name || '-';
 const deptObj = id => DEPARTMENTS.find(d=>d.id===id);
-const roleObj = id => (DB.db?.roles||[]).find(r=>r.id===id) || (DB.db?.customRoles||[]).find(r=>r.id===id) || ROLE(id);
+/* A compiled role wins over a row in the shared state. The order used to be the
+   reverse, which meant one forged `roles` row redefined a role for every console
+   in the installation - and a row cannot be trusted to grant what the server's
+   own catalogue does not, because the server never reads these rows for
+   authority. State rows are still consulted, but only for ids the compiled
+   catalogue does not define, which is how an installation's own custom roles
+   keep working. `RBAC.catalogue()` is the one list both this and the Roles &
+   permissions screen read, so the matrix cannot show a definition the checks do
+   not use. */
+const roleObj = id => ROLE(id) || (DB.db?.roles||[]).find(r=>r.id===id) || (DB.db?.customRoles||[]).find(r=>r.id===id) || null;
 const userById = id => DB.db?.users.find(u=>u.id===id) || null;
 const userName = id => userById(id)?.name || '-';
 const capLabel = c => (CAPS[c]?.l) || c;
@@ -45,7 +79,9 @@ function leadMcmClinicalCounty(user, countyId){
     ['kisumu','homabay'].includes(String(countyId||''));
 }
 function leadMcmClinicalCap(cap){
-  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|report\.(patient_days|patient_figures|referral))/.test(cap);
+  // Paper clinical forms follow the lead MCM's existing two-county clinical
+  // reach; this does not grant the capabilities or change any other role.
+  return /^(patient\.|condition\.|care\.|visit\.|pdca\.|hosp\.|form\.(view|create|verify)$|report\.(patient_days|patient_figures|referral))/.test(cap);
 }
 /* True when the signed-in role spans more than one county. */
 function isGlobal(user){
@@ -54,6 +90,59 @@ function isGlobal(user){
 }
 
 function fnv1a(str){ let h=0x811c9dc5; for(let i=0;i<str.length;i++){ h^=str.charCodeAt(i); h=Math.imul(h,16777619);} return (h>>>0).toString(16).padStart(8,'0'); }
+/* A real content hash, used where the digest is meant to detect an altered
+   document rather than just an accidental edit. Synchronous because the report
+   is rendered into a printable document in one pass; FNV-1a (fnv1a above) stays
+   what the local audit chain uses and is not a substitute for this. */
+function sha256Hex(input){
+  const bytes = (() => {
+    const str = String(input);
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    const out = [];
+    for (const ch of unescape(encodeURIComponent(str))) out.push(ch.charCodeAt(0));
+    return Uint8Array.from(out);
+  })();
+  const K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+  ];
+  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+  const rotr=(x,n)=>((x>>>n)|(x<<(32-n)))>>>0;
+  const len=bytes.length, bitLen=len*8;
+  const padded=new Uint8Array((((len+9)+63)>>6)<<6);
+  padded.set(bytes); padded[len]=0x80;
+  const dv=new DataView(padded.buffer);
+  dv.setUint32(padded.length-8, Math.floor(bitLen/0x100000000));
+  dv.setUint32(padded.length-4, bitLen>>>0);
+  const w=new Uint32Array(64);
+  for(let off=0; off<padded.length; off+=64){
+    for(let i=0;i<16;i++) w[i]=dv.getUint32(off+i*4);
+    for(let i=16;i<64;i++){
+      const s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>>3);
+      const s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>>10);
+      w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;
+    }
+    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+    for(let i=0;i<64;i++){
+      const S1=rotr(e,6)^rotr(e,11)^rotr(e,25);
+      const ch=(e&f)^((~e)&g);
+      const t1=(h+S1+ch+K[i]+w[i])>>>0;
+      const S0=rotr(a,2)^rotr(a,13)^rotr(a,22);
+      const maj=(a&b)^(a&c)^(b&c);
+      const t2=(S0+maj)>>>0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
+    h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
+  }
+  return [h0,h1,h2,h3,h4,h5,h6,h7].map(x=>x.toString(16).padStart(8,'0')).join('');
+}
 function strongHash(pw,salt){ let x=fnv1a(salt+':'+pw); for(let i=0;i<900;i++) x=fnv1a(x+':'+salt); return x; }
 function newSalt(){ return Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4); }
 function uidNum(){ return Math.random().toString(36).slice(2,7).toUpperCase(); }
@@ -67,10 +156,23 @@ const Store = (()=>{
   try { const k='__cl_probe__'; localStorage.setItem(k,'1'); localStorage.removeItem(k); }
   catch(e){ durable = false; }
   return {
-    durable,
+    get durable(){ return durable; },
     get(k){ if(durable){ try{ return localStorage.getItem(k); }catch(e){} } return k in mem ? mem[k] : null; },
+    // Unlike get(), this does not mistake an inaccessible persistent store for
+    // an absent value. Used by the legacy outbox before warning or writing.
+    getChecked(k){
+      if(!durable) return {ok:false};
+      try{ return {ok:true, value:localStorage.getItem(k)}; }
+      catch(e){ return {ok:false}; }
+    },
+    // A browser can refuse writes and still allow reads (a full quota, or a
+    // policy that blocks persistence after the first probe). Ask directly
+    // instead of treating "cannot write" as "cannot know".
+    peek(k){ try{ return {ok:true, value:localStorage.getItem(k)}; }catch(e){ return {ok:false}; } },
     set(k,v){ if(durable){ try{ localStorage.setItem(k,v); return true; }catch(e){ durable=false; } } mem[k]=v; return false; },
-    del(k){ if(durable){ try{ localStorage.removeItem(k); }catch(e){} } delete mem[k]; },
+    // A full quota can make writes fail while reads and removal still work.
+    // Try the actual store even after a failed probe; callers verify retention.
+    del(k){ try{ localStorage.removeItem(k); }catch(e){} delete mem[k]; },
     bytes(){ try{ return new Blob([JSON.stringify(mem)]).size; }catch(e){ return 0; } }
   };
 })();
@@ -100,7 +202,7 @@ const DB = {
         landingTheme:'clinic', consoleTheme:'foundation', workspaceTheme:'foundation', uiEpoch:691,
         sync:{ mode:'auto', live:true, liveMs:500 }
       },
-      careCycles:[], careReferrals:[], careEvidence:[], programAdmissions:[], careReviews:[], careReviewRevisions:[], intlPdcaDossiers:[],
+      careCycles:[], careReferrals:[], careEvidence:[], programAdmissions:[], careNotes:[], reviewQueueReleases:[], careReviews:[], careReviewRevisions:[], intlPdcaDossiers:[],
       users:[], roles:[], patients:[], visits:[], pdcas:[], pdcaDiscussions:[], requests:[], transactions:[],
       documents:[], supportIssues:[], encounters:[], concerns:[], referralEntities:[],
       budgets:[], targets:[], employees:[], leaveRequests:[], welfareActs:[], contributions:[],
@@ -276,6 +378,16 @@ const DB = {
   adopt(remote){
     if(!remote || !remote.meta) return false;
     const prevPrefs = (this.db && this.db.personalPrefs) || {};
+    /* Notice receipts are per person and add-only. A refresh replaces the whole
+       document, so an acknowledgement made a moment before it - or while the host
+       could not be reached - would silently disappear. Carry them across, and
+       let an announcement record that the host has since accepted lose its
+       "pending" marker. */
+    try {
+      if(typeof ANNOUNCEMENTS !== 'undefined' && typeof ANNOUNCEMENTS.carryReceipts === 'function') {
+        ANNOUNCEMENTS.carryReceipts(this.db, remote);
+      }
+    } catch(_e) {}
     this.db = remote;
     this.migrate();
     this.db.personalPrefs = Object.assign({}, prevPrefs, this.db.personalPrefs || {});
@@ -366,7 +478,14 @@ const AUDIT = {
       seq: log.length+1, ts: todayISO(), actor: actor||'system', action, entity: entity||'-',
       entityId: entityId||'-', detail: detail||'',
       before: before===undefined?null:before, after: after===undefined?null:after,
-      reason: reason||'', meta: meta||{}, prevHash: prev
+      reason: reason||'', meta: meta||{}, prevHash: prev,
+      /* Written here, by this browser, on behalf of whoever is signed in. The
+         hosted server re-stamps both fields from the session it authenticated,
+         so a row that arrived from the network cannot claim this one's
+         provenance. Recorded so a reader can tell a report from a record. */
+      source: 'client',
+      submittedBy: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.id) || actor || 'system',
+      submittedRole: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.roleId) || ''
     };
     e.hash = fnv1a([e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash].join('|'));
     log.push(e);
@@ -375,6 +494,10 @@ const AUDIT = {
     return e;
   },
   verify(){
+    // A scoped hosted snapshot intentionally omits the shared audit history.
+    // Verifying the remaining local events cannot establish global integrity.
+    if(DB.db && DB.db.meta && DB.db.meta.auditHistoryUnavailable)
+      return {ok:false,unavailable:true,entries:0,broken:[]};
     const log = DB.db.audit; let broken=[];
     for(let i=0;i<log.length;i++){
       const e=log[i], prev = i? log[i-1].hash : 'GENESIS';
@@ -415,18 +538,28 @@ const AUTH = {
     /* Held in memory only: the host needs it once, to open the server
        session. It is never written to the database or to storage. */
     this._pw = String(password);
-    this.user = u;
+    this.user = u; this.online = false;
     this.mustChange = Boolean(u.mustChange || u.mustChangePassword);
     this.session = { started:todayISO(), last:Date.now(), token:uidNum()+uidNum() };
     AUDIT.append({actor:u.id,action:'auth.login',entity:'user',entityId:u.id,detail:'Signed in',meta:{role:u.roleId}});
     DB.save(); this.emit();
     return {ok:true,user:u};
   },
-  logout(){
-    if(this.user) AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
+  logout(opts={}){
+    // Search results are outside the app root and otherwise survive account changes.
+    try{ const panel=document.querySelector('#searchPanel'); if(panel) panel.remove(); }catch(_e){}
+    /* Hosted sign-out/expiry has server-side events. Appending a local row
+       after its token has ended would invent a new unsent patch in the old
+       workspace and could block or contaminate the next scoped sign-in. */
+    if(this.user && !(this.online && opts.persist===false))
+      AUDIT.append({actor:this.user.id,action:'auth.logout',entity:'user',entityId:this.user.id,detail:'Signed out'});
     if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.clearCredentialPack) PROD_SETUP.clearCredentialPack();
     if(typeof ENTRY_ADMIN !== 'undefined') ENTRY_ADMIN.clear();
-    this._pw=null; this.mustChange=false; this.user=null; this.session=null; DB.save(); this.emit();
+    this._pw=null; this.mustChange=false; this.user=null; this.session=null; this.online=false;
+    // Hosted sign-out callers can avoid writing an unencrypted workspace
+    // snapshot after the session token has already been removed.
+    if(opts.persist!==false) DB.save();
+    this.emit();
   },
   touch(){ if(this.session) this.session.last = Date.now(); },
   idleMs(){ return this.session? Date.now()-this.session.last : 0; },
@@ -437,19 +570,21 @@ const AUTH = {
   },
   unlock(password){
     if(!this.user) return {ok:false,msg:'No session'};
-    const verifier = this._deviceVerifier(this.user.username);
+    /* A cached verifier cannot validate a hosted session after a password,
+       account or device change. Hosted unlock always goes to the server. */
+    if(this.online) return {ok:false,msg:'Connect to the shared service to unlock.'};
     const localOk = this.user.hash && this.user.salt && this.user.hash===strongHash(password,this.user.salt);
-    const rememberedOk = verifier && verifier.hash===strongHash(password,verifier.salt);
-    if(!localOk && !rememberedOk) return {ok:false,msg:'Incorrect password'};
+    if(!localOk) return {ok:false,msg:'Incorrect password'};
     this.touch();
     if(typeof SESSION !== 'undefined' && SESSION.touch) SESSION.touch();
     AUDIT.append({actor:this.user.id,action:'session.unlock',entity:'user',entityId:this.user.id,detail:'Session resumed'});
     return {ok:true};
   },
   async unlockOnline(password){
-    const local = this.unlock(password);
-    if(local.ok) return local;
-    if(!this.user || typeof SYNC === 'undefined' || !SYNC.available()) return local;
+    if(!this.user || !this.online || typeof SYNC === 'undefined' || !SYNC.available() || !SYNC.sessionToken)
+      return {ok:false,msg:'Connect to the shared service to unlock.'};
+    const user=this.user, context=SYNC.readContext();
+    const same=()=>SYNC.sameReadContext(context);
     try{
       const r = await SYNC._json('api/auth/unlock', {
         method:'POST',
@@ -457,16 +592,17 @@ const AUTH = {
         body: JSON.stringify({ password: String(password||'') }),
         timeoutMs: 12000
       });
-      if(r && r.ok && r.body && r.body.ok){
-        this._rememberVerifier(this.user, String(password||''));
+      if(!same()) return {ok:false,code:'session_changed',msg:'The session changed before unlock completed.'};
+      if(r && r.ok && r.body && r.body.ok===true){
         this.touch();
         if(typeof SESSION !== 'undefined' && SESSION.touch) SESSION.touch();
-        AUDIT.append({actor:this.user.id,action:'session.unlock',entity:'user',entityId:this.user.id,detail:'Session unlocked online'});
+        AUDIT.append({actor:user.id,action:'session.unlock',entity:'user',entityId:user.id,detail:'Session unlocked online'});
         return {ok:true};
       }
-      return {ok:false, msg:(r && r.body && r.body.error) || 'Incorrect password'};
+      return {ok:false, msg:(r && r.body && r.body.error) || 'Unlock was not confirmed by the shared service.'};
     }catch(_e){
-      return local;
+      if(!same()) return {ok:false,code:'session_changed',msg:'The session changed before unlock completed.'};
+      return {ok:false,msg:'The shared service could not confirm unlock.'};
     }
   },
   setPassword(pw){
@@ -500,45 +636,51 @@ const AUTH = {
   online:false,
   mustChange:false,
 
-  async loginOnline(username, password, device){
+  async loginOnline(username, password, device, opts={}){
     const raw = String(username||'').trim();
     const name = raw;
     if(typeof SYNC === 'undefined' || !SYNC.available()){
       return {ok:false, code:'offline', error:'No network'};
     }
     let r;
-    try{ r = await SYNC.login(name, password, device); }
+    try{ r = await SYNC.login(name, password, device, opts); }
     catch(e){ return {ok:false, code:'offline', error:'The shared online source could not be reached. Sign-in was not completed locally.'}; }
     if(!r.ok) return r;
     const resolvedName = String(r.username||name).toLowerCase();
     const usersList = (DB.db && Array.isArray(DB.db.users)) ? DB.db.users : (DB.db ? (DB.db.users = []) : []);
-    let u = usersList.find(x=>String(x.username||'').toLowerCase()===resolvedName || String(x.email||'').toLowerCase()===raw.toLowerCase());
-    if(!u && r.user && r.user.roleId === 'chief'){
-      u = usersList.find(x => x && x.roleId === 'chief');
-      if(u && r.user.username) u.username = r.user.username;
+    const principal=r.user && {username:resolvedName,userId:r.user.id,roleId:r.user.roleId,countyId:r.user.countyId||''};
+    const matches=usersList.filter(x=>x && (String(x.username||'').toLowerCase()===resolvedName || (principal && x.id===principal.userId)));
+    /* Email aliases select credentials on the host, not an arbitrary local
+       directory row. Never promote a different row (including another chief)
+       merely because its email or role looks plausible. */
+    if(!principal || !SYNC.sessionIdentityMatches(principal,r.user) || matches.length>1 ||
+       (matches.length===1 && !SYNC.sessionIdentityMatches(principal,matches[0]))){
+      try{ if(SYNC.sessionToken) await SYNC.abandonUnopenedLogin(SYNC.sessionToken); }catch(_e){}
+      return {ok:false,code:'signin_unconfirmed',error:'The account record did not match the authenticated session. No workspace was opened.'};
     }
-    if(!u && r.user){
-      u = Object.assign({}, r.user);
-      usersList.unshift(u);
-    }
-    if(!u){
-      try{ await SYNC.logout(); }catch(e){}
-      return {ok:false, code:'no_record', error:'The online source accepted the sign-in but returned no account record. No local session was opened.'};
-    }
+    let u=matches[0];
+    if(!u){ u=Object.assign({},r.user); usersList.unshift(u); }
     u.status = 'active';
     u.lastLogin = todayISO();
     if(DB.db && DB.db.settings){
       DB.db.settings.onboarding = Object.assign({ complete:true, step:4 }, DB.db.settings.onboarding || {}, { complete:true });
     }
-    this._rememberVerifier(u, password);
     this.user = u; this.online = true; this.mustChange = !!r.mustChange;
     this.session = {started:todayISO(), last:Date.now(), token:'srv', mustChange:this.mustChange};
+    // Check this account's referral marker even when the first view is not the
+    // referral desk. Until the check completes, a clean-session claim is held.
+    try{if(typeof HOSTED_REFERRALS!=='undefined')void HOSTED_REFERRALS.watchSession();}catch(_e){}
     if(!this.mustChange){
       AUDIT.append({actor:u.id, action:'auth.login', entity:'user', entityId:u.id,
         detail:'Signed in — password verified on the shared online source', meta:{role:u.roleId, mustChange:this.mustChange}});
       if(typeof DB.persistState === 'function') DB.persistState(); else DB.saveLocalPrefs();
-      if(typeof SYNC !== 'undefined' && typeof SYNC.rebase === 'function') SYNC.rebase();
-      if(typeof APPX !== 'undefined') APPX.dirty = false;
+      /* Rebase and "clean" would retire changes this page still holds before
+         they were ever sent. That is only true when the sign-in itself says the
+         work is still unsaved; otherwise the snapshot it adopted is the truth,
+         and leaving the old shadow in place would invent a phantom diff. */
+      const pageWorkKept = Boolean(r && r.pageWorkAtRisk);
+      if(!pageWorkKept && typeof SYNC !== 'undefined' && typeof SYNC.rebase === 'function') SYNC.rebase();
+      if(!pageWorkKept && typeof APPX !== 'undefined') APPX.dirty = false;
     } else {
       DB.saveLocalPrefs();
     }
@@ -546,33 +688,23 @@ const AUTH = {
     return {ok:true, user:u, mustChange:this.mustChange};
   },
 
-  /* A device-local verifier, held outside the shared document. It lets the same
-     account sign in on this device when the host cannot be reached, and it is
-     never synchronised to any other device. */
-  _rememberVerifier(u, password){
-    try{
-      const salt = newSalt();
-      const all = JSON.parse(localStorage.getItem('carelink.device.verifiers')||'{}');
-      all[u.username] = {salt, hash:strongHash(password, salt), at:todayISO()};
-      localStorage.setItem('carelink.device.verifiers', JSON.stringify(all));
-    }catch(e){}
-  },
-  _deviceVerifier(username){
-    try{
-      const all = JSON.parse(localStorage.getItem('carelink.device.verifiers')||'{}');
-      return all[username] || null;
-    }catch(e){ return null; }
-  },
+  /* The older local verifier is neither a managed-device grant nor proof that
+     the current hosted credential is valid. Do not create, renew, read or use
+     it. Existing device records are left untouched for authorised review. */
+  _rememberVerifier(_u, _password){ return false; },
+  _deviceVerifier(_username){ return null; },
 
   async changeOnServer(current, next){
-    if(!SYNC.sessionToken) return {ok:false, error:'Not connected to the host'};
+    if(!SYNC.sessionToken || !this.user || !this.session) return {ok:false, error:'Not connected to the host'};
+    const user=this.user,session=this.session,context=SYNC.readContext();
     const r = await SYNC.changePassword(current, next);
+    if(!SYNC.sameReadContext(context))
+      return {ok:false,code:'session_changed',error:'The session changed while the password request was in flight. The change may have completed; verify it before continuing.'};
     if(r.ok){
       this.mustChange = false;
-      if(this.user) this.user.mustChange = false;
-      if(this.session) this.session.mustChange = false;
-      this._rememberVerifier(this.user, next);
-      AUDIT.append({actor:this.user.id, action:'auth.password_changed', entity:'user', entityId:this.user.id,
+      user.mustChange = false;
+      session.mustChange = false;
+      AUDIT.append({actor:user.id, action:'auth.password_changed', entity:'user', entityId:user.id,
         detail:'Password changed and stored on the shared online source'});
       DB.save();
     }
@@ -597,41 +729,68 @@ const RBAC = {
   permsFor(user){
     if(!user) return new Set();
     const base = this.expandedPerms(user.roleId);
-    const ov = user.permOverrides||{grant:[],deny:[]};
+    const ov = user.permOverrides;
+    /* A malformed override is not a grant. Refuse to derive permissions from
+       it, and never let it throw: a single bad row must not take down every
+       screen that asks which controls to draw. The server fails closed on the
+       same shapes, so an unrecognisable override grants nothing either way. */
+    if(ov!=null && (typeof ov!=='object' || Array.isArray(ov) ||
+       (ov.deny!=null && !Array.isArray(ov.deny)) || (ov.grant!=null && !Array.isArray(ov.grant))))
+      return new Set();
     const set = new Set(base);
-    (ov.deny||[]).forEach(p=>set.delete(p));
-    (ov.grant||[]).forEach(p=>{
+    (ov?.deny||[]).forEach(p=>set.delete(p));
+    (ov?.grant||[]).forEach(p=>{
       if(p.endsWith('.*')){ const pre=p.slice(0,-1); Object.keys(CAPS).forEach(c=>{ if(c.startsWith(pre)) set.add(c); }); }
       else set.add(p);
     });
-    /* Time-boxed delegation. A delegation can only narrow, never widen:
-       the grant is intersected with what the delegator still holds. */
-    this.activeDelegations(user).forEach(d=>{
-      const from = this.expandedPerms(d.fromRoleId||'');
-      (d.caps||[]).forEach(c=>{
-        if(CAPS[c] && (from.includes(c) || (d.capsAtIssue||[]).includes(c)) && !(ov.deny||[]).includes(c)) set.add(c);
-      });
-    });
+    // Retained client-side delegation records are not server-approved grants.
     // Clinical policy changes also apply to installations retaining older
     // role definitions; a delegation cannot turn a field role into the MCM.
     if(user.roleId==='mcm')set.add('patient.enrol');else set.delete('patient.enrol');
     if(user.roleId==='coordinator')set.add('patient.view.clinical');
+    // The online referral desk has its own server-side role and facility
+    // checks. Keep its navigation available to these existing roles even when
+    // the installation still carries an older role catalogue. An explicit
+    // denial remains authoritative; this does not grant any facility access.
+    if(['mcm','countyadmin','ccc.clinician','caregiver','coordinator','chw'].includes(user.roleId)){
+      const denied=Array.isArray(ov?.deny)&&ov.deny.some(p=>p==='*'||p==='ccc.*'||p==='ccc.desk');
+      if(denied)set.delete('ccc.desk');else set.add('ccc.desk');
+    }
     return set;
   },
 
   activeDelegations(user){
-    if(!user || !DB.db) return [];
-    const now = Date.now();
-    return (DB.db.delegations||[]).filter(d=>
-      d.delegateId===user.id && d.status==='active' &&
-      new Date(d.from).getTime() <= now && new Date(d.to).getTime() >= now
-    );
+    // A client clock and mutable local flags cannot establish delegated authority.
+    return [];
   },
 
   delegationFor(user, cap){
     return this.activeDelegations(user).find(d=>(d.caps||[]).includes(cap)) || null;
   },
   has(user, cap){ return this.permsFor(user).has(cap); },
+
+  /* The compiled catalogue, plus any state row whose id it does not define.
+     Purely presentational - every capability decision goes through permsFor,
+     which reads roleObj and therefore the compiled definition first. */
+  catalogue(){
+    const compiled = new Set(ROLES.map(r=>r.id));
+    const out = ROLES.slice();
+    const seen = new Set(compiled);
+    for(const r of [...(DB.db?.roles||[]), ...(DB.db?.customRoles||[])]){
+      if(!r || !r.id || seen.has(r.id)) continue;
+      seen.add(r.id); out.push(r);
+    }
+    return out;
+  },
+
+  /* Rows in the shared state that claim an id the compiled catalogue defines,
+     and are therefore ignored. Named on the Roles & permissions screen rather
+     than silently dropped. */
+  shadowedCatalogueRows(){
+    const compiled = new Set(ROLES.map(r=>r.id));
+    return [...(DB.db?.roles||[]), ...(DB.db?.customRoles||[])]
+      .filter(r=>r && compiled.has(r.id));
+  },
 
   /* Central authorisation decision. Returns {ok, reason}. */
   can(user, cap, ctx={}){
@@ -676,15 +835,23 @@ const RBAC = {
   patientVisible(user, patient){
     if(!user) return false;
     if(!this.has(user,'patient.list')) return false;
+    /* A dated, approved, accepted delegation is the only thing besides the
+       person's own role that can widen this, and only inside its window and its
+       named areas. An expired or revoked delegation grants nothing, because
+       DELEGATION recomputes the status from the record and the clock. */
+    const delegated = () => {
+      try{ return typeof DELEGATION!=='undefined' && DELEGATION.patientInScope(DB.db, user, patient); }
+      catch(_e){ return false; }
+    };
     const role = roleObj(user.roleId)||{scope:{}};
     const scope = role.scope||{};
     if(scope.records==='assigned'){
-      return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id);
+      return DB.db.requests.some(r=>r.patientId===patient.id && r.assignedTo===user.id) || delegated();
     }
     if(scope.geo==='global'||scope.crossCounty) return true;
-    if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId);
-    if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId);
-    return false;
+    if(scope.records==='county') return patient.countyId===user.countyId || leadMcmClinicalCounty(user,patient.countyId) || delegated();
+    if(scope.records==='areas') return (user.areaIds||[]).includes(patient.areaId) || delegated();
+    return delegated();
   },
   patientIds(user){ return new Set((DB.db.patients||[]).filter(p=>this.patientVisible(user,p)).map(p=>p.id)); }
 };
@@ -732,7 +899,33 @@ const repo = {
     if(s.records==='assigned') rows = rows.filter(r=>r.assignedTo===user.id);
     else if(s.records==='areas') rows = rows.filter(r=>(user.areaIds||[]).includes(r.areaId));
     else if(s.records==='county'||s.geo==='county') rows = rows.filter(r=>r.countyId===user.countyId || leadMcmClinicalCounty(user,r.countyId));
+    /* A request that names a patient is only visible to somebody who may see that
+       patient. The county and area tests above read the request's own fields, and
+       a request can disagree with the register it points at (a transfer, a
+       re-assignment, a stale row). The patient record decides, per row, so a
+       scoped officer cannot read a request about a household outside their scope
+       even when the row's county says otherwise. */
+    if(RBAC.has(user,'patient.list')){
+      rows = rows.filter(r=>!r.patientId || RBAC.patientVisible(user, DB.db.patients.find(p=>p.id===r.patientId)||{id:r.patientId}));
+    }
     return rows.sort((a,b)=>new Date(b.submittedAt)-new Date(a.submittedAt));
+  },
+  /* One search over the records a person may see, with the permission checked
+     per row as well as per collection. The handlers below (patient list, request
+     list) already filter, and this repeats the check on each result so that a
+     single widening change elsewhere cannot turn the search box into a way to
+     read a record the person is not entitled to. Nothing here reads a record the
+     person could not open by id. */
+  search(user, q){
+    const term = String(q||'').trim().toLowerCase();
+    if(!user || term.length < 2) return { patients:[], requests:[], term };
+    const patients = this.patientList(user,{q:term}).filter(p=>RBAC.patientVisible(user,p)).slice(0,5);
+    const ids = new Set(patients.map(p=>p.id));
+    const requests = this.requests(user)
+      .filter(r=>String(r.no||'').toLowerCase().includes(term)||String(r.reason||'').toLowerCase().includes(term))
+      .filter(r=>!r.patientId || RBAC.patientVisible(user, DB.db.patients.find(p=>p.id===r.patientId)||{id:r.patientId}))
+      .slice(0,3);
+    return { patients, requests, term };
   },
   transactions(user){
     if(!RBAC.has(user,'finance.view')&&!RBAC.has(user,'finance.reconcile')&&!RBAC.has(user,'audit.view')) { AUDIT.deny(user,'finance.view',{},'no finance capability'); return []; }
@@ -778,6 +971,7 @@ const repo = {
   },
   auditLog(user){
     if(!RBAC.has(user,'system.audit') && !RBAC.has(user,'audit.view')){ AUDIT.deny(user,'system.audit',{},'no audit capability'); return []; }
+    if(DB.db.meta?.auditHistoryUnavailable)return [];
     return DB.db.audit.slice().reverse();
   },
 
@@ -1035,13 +1229,15 @@ const GOV = {
     if(!c.purposes.care && !any) c.status='withdrawn';
     AUDIT.append({actor:user.id,action:'consent.withdrawn',entity:'patient',entityId:p.id,
       detail:`${titleCase(purpose)} consent withdrawn: ${reason}`});
-    /* Anything published or awaiting publication on that purpose is pulled. */
+    /* Do not claim a legacy document was withdrawn from a host or a public
+       channel. This client has no secure document store, document-level access
+       control or authorised publication workflow; changing a local metadata
+       flag would neither remove a file nor prove a takedown. The consent record
+       still blocks a future client-side publication attempt, while existing
+       document references are preserved for the approved review process. */
     if(purpose==='storytelling'||purpose==='photography'){
-      DB.db.documents.filter(d=>d.patientId===p.id && d.publication==='approved').forEach(d=>{
-        d.publication='withdrawn'; d.publicationWithdrawnAt=todayISO(); d.publicationWithdrawnReason=reason;
-        AUDIT.append({actor:user.id,action:'media.withdrawn',entity:'document',entityId:d.id,
-          detail:'Publication withdrawn because consent was withdrawn'});
-      });
+      AUDIT.append({actor:user.id,action:'media.withdrawal_review_required',entity:'patient',entityId:p.id,
+        detail:'Consent changed; existing document publication references were not altered and require authorised review.'});
     }
     return c;
   },
@@ -1253,4 +1449,15 @@ function runSecuritySelfTest(user){
     detail:`Authorisation self-test: ${passed}/${total - skipped} passed, ${skipped} skipped (fixtures absent)`});
   DB.save();
   return result;
+}
+
+/* Route defaults apply once per route entry, not after every local tab click.
+   Otherwise an old deep-link tab/filter silently overwrites the new state. */
+const ROUTE_STATE_APPLIED=new WeakMap();
+function applyRouteState(state,params={}){
+  const signature=JSON.stringify(params),prior=ROUTE_STATE_APPLIED.get(state);
+  if(prior?.params===params&&prior.signature===signature)return false;
+  for(const key of Object.keys(params))if(Object.prototype.hasOwnProperty.call(state,key)&&params[key]!==undefined)state[key]=params[key];
+  ROUTE_STATE_APPLIED.set(state,{params,signature});
+  return true;
 }

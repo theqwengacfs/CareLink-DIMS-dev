@@ -52,12 +52,52 @@ function hosted() {
     assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.state'),'error');
     assert.match(c.run('SYNC.message'),/bandwidth quota/);assert.equal(c.run('SYNC.kvBlocked()'),true);
   });
-  await check('a cached-delta quota refusal stops all fast-pack/page fallbacks and retains the session',async()=>{
+  await check('a full pull ignores old host-wide snapshots and obtains the current account scope',async()=>{
     const c=hosted();
-    c.run(`SYNC.server={cloud:true};SYNC._idbReadSnapshot=async()=>({db:DB.db,rev:12,saved:null});SYNC._canDecompressGzip=()=>true;`);
+    c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>false;
+      SYNC._idbReadSnapshot=async()=>{throw Error('old host-wide snapshot must never be read');};`);
+    const scoped=JSON.parse(c.run(`JSON.stringify(Object.assign(DB.blank(),{patients:[{id:'allowed',name:'Synthetic',countyId:'kisumu',areaId:'ombeyi'}]}))`));
+    c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer({ok:true,rev:12,saved:'current',db:scoped});};
+    assert.equal(await c.run('SYNC.pullFull()'),true);
+    assert.equal(c.requests.length,1);assert.equal(c.requests[0].url,'api/state');
+    assert.equal(c.run('DB.db.patients[0].id'),'allowed');
+  });
+  await check('stale or incomplete snapshots are not adopted after retries',async()=>{
+    const c=hosted();
+    c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;SYNC._sleep=async()=>{};`);
+    const old=JSON.parse(c.run('JSON.stringify(DB.db)'));
+    old.patients=[];
+    c.ctx.fetch=async(url,init)=>{
+      c.requests.push({url,init});
+      return url==='api/state?fast=1'
+        ? answer({ok:true,fastPack:true,rev:11,totalParts:1,part0:'old'})
+        : answer({ok:true,rev:11,db:old});
+    };
+    assert.equal(await c.run('SYNC.pullFull({minRev:12})'),false);
+    assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1','a stale state cannot replace the visible snapshot');
+    assert.match(c.run('SYNC.message'),/not yet up to date/);
+    c.requests.length=0;
+    c.run('SYNC._canDecompressGzip=()=>false;');
+    c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer({ok:true,rev:12,db:old});};
+    assert.equal(await c.run('SYNC.pullFull({requireReferenceMaster:true})'),false);
+    assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1');
+  });
+  await check('compressed pieces from different revisions are never combined',async()=>{
+    const c=hosted();
+    c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;SYNC._sleep=async()=>{};
+      SYNC._gunzipBase64Json=async()=>{throw Error('incompatible parts must not be decoded');};`);
+    c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return url==='api/state?fast=1'
+      ? answer({ok:true,fastPack:true,rev:12,totalParts:2,part0:'a'})
+      : answer({ok:true,fastPack:true,rev:13,totalParts:2,part:1,data:'b'});};
+    assert.equal(await c.run('SYNC._tryFastPackPull(12,false)'),null);
+    assert.equal(c.run('DB.db.patients[0].id'),'synthetic-p1');
+  });
+  await check('a full-pull quota refusal retains the session and stops later network attempts',async()=>{
+    const c=hosted();
+    c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;`);
     c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer(quota,503);};
     assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(c.requests.length,1);
-    assert.match(c.requests[0].url,/deltaOnly=1/);
+    assert.equal(c.requests[0].url,'api/state?fast=1');
     assert.equal(c.run('SYNC.kvBlocked()'),true);assert.equal(c.run('SYNC._pulling'),false);
     assert.equal(c.run('SYNC.state'),'error');assert.match(c.run('SYNC.message'),/bandwidth quota/);
     assert.equal(c.run('SYNC.sessionToken'),'synthetic-session');
@@ -90,7 +130,7 @@ function hosted() {
     assert.match(c.requests[1].url,/state\/collection/);assert.equal(c.run('SYNC._pulling'),false);
     assert.equal(c.run('DB.db.patients.length'),1,'a failed partial pull cannot replace the current document');
   });
-  await check('quota-refused saves and edits made during cooldown stay durable without recursive or queued uploads',async()=>{
+  await check('quota-refused saves and edits made during cooldown remain in test storage without recursive or queued uploads',async()=>{
     const c=hosted();
     c.run(`DB.db.visits.push({id:'synthetic-visit-1',patientId:'synthetic-p1',notes:'Synthetic held visit'});APPX.dirty=true;`);
     c.ctx.fetch=async(url,init)=>{
@@ -104,17 +144,25 @@ function hosted() {
     assert.match(c.run('SYNC.message'),/1 change is held/);
     c.run(`DB.db.visits.push({id:'synthetic-visit-2',patientId:'synthetic-p1',notes:'Synthetic second visit'});SYNC.queue();`);
     await c.run('SYNC.push()');assert.equal(await c.run('SYNC.attemptOutbox()'),false);
-    assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),2);
+    assert.equal(c.requests.length,1);assert.equal(c.run('SYNC.heldOutbox()'),1,'the original frozen attempt is not replaced');
+    assert.equal(c.run('SYNC._unretainedAttempt.patches.length'),2,'newer edits are separately retained only in the page');
+    assert.equal(c.run('SYNC._outboxBlocked'),true);
     assert.equal(c.run('SYNC.sessionToken'),'synthetic-session');
     const reloaded=hosted();
     reloaded.ctx.localStorage.setItem('carelink.sync.outbox',c.ctx.localStorage.getItem('carelink.sync.outbox'));
     reloaded.ctx.fetch=async(url,init)=>{
-      reloaded.requests.push({url,init});return answer({ok:true,rev:13});
+      reloaded.requests.push({url,init});
+      const request=JSON.parse(init.body||'{}');
+      return answer({ok:true,known:false,opId:request.opId,unchangedSinceBase:true});
     };
-    assert.equal(await reloaded.run('SYNC.attemptOutbox()'),true);
-    const sent=JSON.parse(reloaded.requests[0].init.body);
-    assert.equal(sent.patches.length,2);assert.equal(sent.patches[0].set.notes,'Synthetic held visit');
-    assert.equal(reloaded.run('SYNC.heldOutbox()'),0);
+    const original=reloaded.ctx.localStorage.getItem('carelink.sync.outbox');
+    /* A provider error may follow a commit. A missing receipt, even at the
+       same revision, does not prove that the attempted write was never applied. */
+    assert.equal(await reloaded.run('SYNC.attemptOutbox()'),false);
+    assert.equal(reloaded.requests.filter(r=>r.init&&r.init.method==='PUT').length,0,'no ambiguous replay or upload cascade');
+    assert.equal(reloaded.ctx.localStorage.getItem('carelink.sync.outbox'),original);
+    assert.equal(reloaded.run('SYNC.heldOutbox()'),1);
+    assert.match(reloaded.run('SYNC.message'),/cannot prove/i);
   });
   await check('an explicit KV retry can probe recovery; cooldown expiry alone never claims the provider quota reset',async()=>{
     const c=hosted();
@@ -129,6 +177,19 @@ function hosted() {
     assert.equal(c.requests.length,4,'one explicit diagnostic plus one verified health read');
     assert.equal(c.run('SYNC.kvBlocked()'),false);
     assert.match(c.run('LOGIN6.notice'),/online and healthy/);
+  });
+  await check('entry diagnostic excludes delayed background startup and duplicate clicks',async()=>{
+    const c=hosted();c.run(`AUTH.user=null;SYNC.storeToken(null);APPX.host=null;APPX.screen='login';`);
+    let resolve;c.ctx.fetch=(url,init)=>{c.requests.push({url,init});return new Promise(r=>{resolve=r;});};
+    const retry=c.run(`ACTIONS['login-retry-kv']()`);await c.run(`ACTIONS['login-retry-kv']()`);await c.run('SYNC.start()');
+    assert.equal(c.requests.length,1);assert.match(c.requests[0].url,/kv-diagnostics/);
+    resolve(answer(quota,503));await retry;assert.equal(c.run('SYNC._entryRetryInProgress'),false);assert.match(c.run('LOGIN6.error'),/bandwidth quota/);
+  });
+  await check('delayed startup cannot load a workspace during a first-password gate',async()=>{
+    const c=hosted();let resolve;c.ctx.fetch=(url,init)=>{c.requests.push({url,init});return new Promise(r=>{resolve=r;});};
+    const starting=c.run('SYNC.start()');c.run('SYNC._passwordBeforeWorkspace=true');resolve(answer({ok:true,setup:true,rev:12}));await starting;
+    assert.equal(c.requests.length,1);assert.equal(await c.run('SYNC.pullFull()'),false);await c.run('SYNC.start()');
+    assert.equal(c.requests.length,1);assert.equal(c.run('Boolean(SYNC._pulling)'),false);
   });
   await check('heartbeats keep local call reconciliation but send no idle/hidden renewals and at most one active renewal per minute',async()=>{
     const c=hosted();c.ctx.__beats=0;c.ctx.__calls=0;

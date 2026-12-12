@@ -1,7 +1,7 @@
 # LOMAMO LOMAMO C-DIMS — LOMAMO C-DIMS
 
 **Data & Information Management System for LOMAMO Foundation Kenya** (Love Matters Most)
-Kisumu & Homa Bay County Offices · version 6.9.6 · schema 6
+Kisumu & Homa Bay County Offices · version 6.9.7 · schema 6
 
 One operating system for the whole Foundation: patient registration and the
 assessment pipeline, home visits and PDCA follow-up, hospital coordination,
@@ -17,6 +17,9 @@ stop boot on the retired Pages host, even if a redirect is blocked. Existing
 browser-local records are not silently deleted or uploaded.
 
 **Vercel project:** <https://vercel.com/dandante01-2639/care-link-dims-dev>
+
+The [cross-system improvements work-in-progress](docs/CROSS_SYSTEM_IMPROVEMENTS_WORK_IN_PROGRESS.md) records delivered changes, outstanding clinical and operational work, and safety limitations; it is not a release certification.
+**Outstanding work and release gates:** [Delivery tracker](docs/OUTSTANDING-DELIVERY-TRACKER.md) · [Reconstructed request traceability](docs/REQUEST-TRACEABILITY.md). A draft or preview is not evidence of production readiness.
 
 An address change alone does **not** migrate the database, browser-local records,
 held work or device-approval cookies. Preserve any unsynced work at its original
@@ -51,7 +54,7 @@ An npm-only Linux binary is also supported by installing
 its platform shared libraries must be available. Browser binaries are test-only,
 not deployment dependencies. The browser check measures rendered text contrast
 on both entry themes and exercises preview/apply, responsive controls,
-rail-expand/hold/collapse, pending-device approval/revocation, mandatory private
+first-click workspace navigation, automatic browser enrollment and revocation, mandatory private
 password replacement, confidential download and the retired-host redirect.
 
 Privacy is a **separate gate**. `npm run privacy:check` is the default full
@@ -71,7 +74,7 @@ v6/LOMAMO-CareLink-DIMS-v6.0.html
 ```
 
 The downloaded file is an isolated evaluation/offline tool, not an alternative
-production installation and not a way around hosted device approval. Use only
+production installation and does not connect to the hosted shared database. Use only
 the official host for the shared staff/patient register. A fresh hosted
 installation offers first-run commissioning once; an already commissioned
 installation must never be reset or populated with demo data to regain access.
@@ -143,7 +146,8 @@ from workspace palettes, which are unchanged.
 Staff sign-in is enforced by the API, not a browser fingerprint or a local flag:
 
 1. A correct password on an unknown browser creates a **pending** device entry
-   (label, type, first seen, verified requesting account), not a staff session.
+   (generic browser label/type, first seen, verified requesting account), not a staff session.
+   The sign-in form does not ask for a device label or type.
 2. The Chief opens **System → Devices**, confirms the device code with its user
    through a trusted channel, and approves or rejects it after reauthentication.
 3. An approved browser can sign in; every authenticated API operation rechecks
@@ -185,6 +189,16 @@ A full hierarchy rebuild remains a separate, deliberately destructive account
 operation. Its procedure and 24-hour encrypted-pack recovery are documented in
 [`docs/REBUILD_AND_REBOOT_FROM_CHIEF_ADMIN.md`](docs/REBUILD_AND_REBOOT_FROM_CHIEF_ADMIN.md).
 Use the smallest per-account/device action rather than rebuilding everyone.
+
+### Separate shared team trial
+
+The opt-in isolated team trial provides shared editing with 4,000 synthetic
+patients and synthetic role accounts, without changing production sign-in. It
+requires a **separate Vercel project and separate KV database**, explicit setup
+and an owner-approved initialization. Never enter real or confidential data.
+See [the isolated trial runbook](tools/ISOLATED-TEAM-TRIAL.md) for deployment,
+limitations and credential handling. Device labels/types are not requested at
+sign-in on either site; browser admission and role-scoped access remain enforced.
 
 ### Runtime synthetic evaluation register (never production data)
 
@@ -238,6 +252,54 @@ are offered on the installed icon: Home, Patients, Monday meeting and Report
 centre. When a new build reaches a device that has the app open, a strip says a
 newer version is ready and offers **Reload**; nothing reloads under a half-typed
 form without being asked.
+
+### What the planning year is, on every document
+
+The Foundation plans in a **52-week year of Monday–Friday working days**, so
+reports are labelled the way the Monday meeting reads them: *"Week 48 of 2026 ·
+Monday 16 Nov 2026 – Friday 20 Nov 2026 · Africa/Nairobi"*. Weekly reports
+(`Weekly Planning Indicators`, `Patient Figures`, `Patient-Days`, `Home Visits`)
+carry that label; expenditure, referral, quality, hospital-operations and
+condition reports are filed by month; the executive and donor summaries by
+quarter. Every printed report also names the person **and the department** that
+issued it. The label stays marked *(provisional)* until the Foundation confirms
+its official 52-week boundary rule. `v6/test/report-period-labels.js` covers it.
+
+### What the audit said was missing, and what was built
+
+The six requirements the verbatim prompt audit recorded as *not captured* are now
+built, each with its own suite; four carry a limitation that is stated in the same
+place as the claim, because an over-claim would be the same defect as a gap.
+
+| Requirement | What was built | Limitation stated plainly |
+|---|---|---|
+| **B5** public statistics from the central database, governed | `GET /api/public/statistics` with a basis, a named reviewer, a disclosure state and a **suppression floor of 5** per figure; the portal prints only released figures | none — a figure without a reviewer cannot reach the portal |
+| **D21** scoped announcements | audiences of everyone / county / department / area / role / people, resolved on read, with seen and acknowledged receipts | none |
+| **D19** stylus handwriting | pressure-aware `[x,y,pressure]` strokes, printed as SVG, always `verification:'unverified'` and captioned as a captured stroke | **recognition and grammar proofing are not built** |
+| **C1** offline sign-in | opt-in per account, PBKDF2-SHA256 ×210,000 over its own salt, expiring in 14 days, refused for locked/revoked accounts, `deviceOnlyOverride` so nothing is claimed as saved centrally | **no encrypted offline copy of the register** |
+| **D17** PDCA review engine | learns the fill pattern of the register's closed cycles, names the field, reason and basis for each finding, refuses below 40 cycles, never approves | **corpus is the demonstration register, not 120 real MCM-reviewed cycles** |
+| **A6** Bible verses in seven translations | `SCRIPTURE` reference parser and canonicaliser, seven translations with their licence state, translation stored with the devotion minutes | **copyrighted text is not reproduced**; references open at the publisher |
+
+New suites: `public-statistics-governance` (20), `scoped-announcements` (37),
+`stylus-handwriting` (38), `offline-signin` (30), `pdca-review-engine` (26),
+`scripture-registry` (36), `devotion-fairness` (12), `workspace-tab-reveal` (14) —
+all in `npm run test:all`.
+
+### What is pending on your side
+
+A single running list lives in [docs/PENDING-ON-YOUR-SIDE.md](docs/PENDING-ON-YOUR-SIDE.md):
+the three decisions only the Foundation can make (52-week rule, 4,444-patient
+reconciliation, 16→11 departments), the physical and account acceptance that only a
+person can perform (real devices, a real printer, a real stylus, a real network going
+down), the licences and suppliers still to be engaged, and the checks that must run
+through an approved private process. Each line names the requirement it blocks.
+
+### Where the prompt audit lives
+
+The Foundation's verbatim prompt set, and the per-line verdicts against the code,
+are kept in [`docs/audit/`](docs/audit/): `PROMPT-SOURCE-OF-TRUTH.md` records what
+was actually asked, and `PROMPT-AUDIT-001.md` records what is captured, partial,
+not captured or blocked, with the evidence for each.
 
 ### The weekly planning page
 

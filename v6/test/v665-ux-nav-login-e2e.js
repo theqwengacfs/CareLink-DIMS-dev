@@ -303,10 +303,13 @@ function ok(name, cond, detail = '') {
   ok('Chief auto-feed populates all 4,000 patients across sharded Upstash KV',
     pcAdmin.run('DB.db.patients.length') === 4000 && kv.size >= 2, `kvKeys=${[...kv.keys()].join(',')}`);
 
-  const actPack = await pcAdmin.run('PROD_SETUP.activateSystemGlobally(AUTH.user)');
-  const cgCred = actPack.rows.find(e => e.username === 'caregiver.ombeyi');
-  ok('Global activation issues staff credentials across all active accounts', Boolean(cgCred && cgCred.tempPassword));
+  // Capture the synthetic scope before activation refreshes the Chief's
+  // non-clinical projection.
   const expectedNyalendaPatientIds = JSON.parse(pcAdmin.run(`JSON.stringify(DB.db.patients.filter(p=>p.countyId==='kisumu' && p.areaId==='ombeyi').map(p=>p.id))`));
+  const actPack = await pcAdmin.run('PROD_SETUP.activateSystemGlobally(AUTH.user)');
+  const cgCred = actPack && actPack.rows.find(e => e.username === 'caregiver.ombeyi');
+  ok('Global activation issues staff credentials across all active accounts', Boolean(cgCred && cgCred.tempPassword));
+  ok('Chief activation refresh withholds clinical records', pcAdmin.run('DB.db.patients.length') === 0);
 
   /* 4a. Verify /api/auth/login reads ONLY manifest head (0 shard GETs!) */
   shardGets = 0;
@@ -339,7 +342,14 @@ function ok(name, cond, detail = '') {
   ok('Fresh client login loads only assigned-area patients via fastPack with zero collection-page walk and zero onlineWarning',
     fastLoginRes.ok === true && fastLoginRes.warn === '' && fastLoginRes.patients === expectedNyalendaPatientIds.length && pageWalkCalls.length === 0,
     JSON.stringify({ fastLoginRes, fastRequests }));
-  await fastTablet.run('(async()=>{ await SYNC.logout(); AUTH.logout(); })()');
+  /* Sign-out is the app's own two-step path: record the acknowledged save
+     control, then release the session. Calling logout() alone is refused by
+     design, and a refused release would leave this account's lease held. */
+  const fastSignOut = JSON.parse(await fastTablet.run(`(async()=>{ const settled=await settleThenLeave();
+    const released=await SYNC.logout(); AUTH.logout();
+    return JSON.stringify({settled:settled.ok,released,token:SYNC.sessionToken}); })()`));
+  ok('Fast client records its save control and releases the account lease before the next sign-in',
+    fastSignOut.settled === true && fastSignOut.released === true && fastSignOut.token === null, JSON.stringify(fastSignOut));
 
   /* 4c. Verify an authorized write made after a snapshot is returned by the
      revision-delta endpoint, preserving the concurrent-update recovery contract. */
@@ -383,7 +393,7 @@ function ok(name, cond, detail = '') {
   /* Push a small delta and verify GET /api/state?since=<prevRev> serves incremental patches with ZERO shard reads */
   const prevRevBeforePatch = serverRevAfterConcurrent;
   pcAdmin.run(`
-    DB.db.concerns.push({ id: 'conc-head-delta', patientId: DB.db.patients[2].id, status: 'open', note: 'Head delta check' });
+    DB.db.personalPrefs[AUTH.user.id] = Object.assign({}, DB.db.personalPrefs[AUTH.user.id] || {}, {fontScale:1.1});
     DB.save();
   `);
   await pcAdmin.run('SYNC.push()');
