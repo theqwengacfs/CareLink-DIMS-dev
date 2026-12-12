@@ -56,7 +56,9 @@ const SYNC = {
       if(/\.github\.io$/i.test(String(location.hostname||''))) return false;
       const isNative = location.protocol === 'capacitor:' ||
         location.protocol === 'file:' ||
-        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform));
+        (location.hostname === 'localhost' && (!location.port || location.port === '' || location.port === '80' || location.port === '443')) ||
+        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform)) ||
+        (typeof navigator !== 'undefined' && /Capacitor|AndroidContainer/i.test(navigator.userAgent));
       if(!isNative && !/^https?:$/.test(location.protocol)) return false;
       return true;
     }
@@ -68,14 +70,12 @@ const SYNC = {
       let s = String(url || '');
       if(s.startsWith('/api/')) s = s.slice(1);
       const origin = (typeof CANONICAL_HOST !== 'undefined' && CANONICAL_HOST.origin) ? CANONICAL_HOST.origin : 'https://care-link-dims-dev-three.vercel.app';
-      /* A loopback host is this machine, never a phone. The old check sent every
-         local development server other than :3000/:5173 straight to the official
-         hosted backend, so signing in on 127.0.0.1 contacted production. Only a
-         packaged shell (capacitor:/file:) has no same-origin API to use. */
       const isNative = typeof location !== 'undefined' && (
         location.protocol === 'capacitor:' ||
         location.protocol === 'file:' ||
-        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform))
+        (location.hostname === 'localhost' && (!location.port || location.port === '' || location.port === '80' || location.port === '443')) ||
+        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform)) ||
+        (typeof navigator !== 'undefined' && /Capacitor|AndroidContainer/i.test(navigator.userAgent))
       );
       if(isNative && /^api\//.test(s)){
         return origin + '/' + s;
@@ -624,9 +624,12 @@ const SYNC = {
     inSetup = false;
     let r;
     try{
-      const reqInit = Object.assign({cache:'no-store',credentials:'same-origin'}, fetchOpts, {headers});
+      const resolvedUrl = this.resolveApiUrl(url);
+      const isCrossOrigin = typeof location !== 'undefined' && /^https?:\/\//i.test(resolvedUrl) && !resolvedUrl.startsWith(location.origin);
+      const credMode = isCrossOrigin ? 'omit' : 'same-origin';
+      const reqInit = Object.assign({cache:'no-store',credentials:credMode}, fetchOpts, {headers});
       if(controller && !reqInit.signal) reqInit.signal = controller.signal;
-      r = await fetch(this.resolveApiUrl(url), reqInit);
+      r = await fetch(resolvedUrl, reqInit);
     }catch(err){
       if(timedOut) throw new Error('The shared online service timed out while responding. Check your connection and try again.');
       throw err;
