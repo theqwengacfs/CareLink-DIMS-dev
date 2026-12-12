@@ -400,9 +400,56 @@ function handleNativeBack(){
 }
 
 let _booted = false;
+/* A stale ?v= in the address bar is corrected before anything is drawn.
+
+   ?v= exists only to bust a cached shell: the page it names is served from
+   whatever the host currently has. Nothing in the application read it, so a
+   bookmark, a chat thread or a link from months ago kept showing an old version
+   in the address bar while the console above it correctly said 6.11.53. Two
+   versions on one screen is exactly the kind of disagreement that makes a person
+   stop trusting the number.
+
+   The link is the stale thing, and the link is what gets repaired: the param is
+   rewritten in place with replaceState, so no history entry is created and the
+   back button still goes where it went before. Anything else in the query and
+   the whole fragment are preserved. A page opened from disk (file://) is left
+   alone, because rewriting a local path is not this function's business.
+
+   This runs before the first render and cannot throw into boot: a browser that
+   refuses replaceState still gets a working application, just with the old
+   param still visible. */
+function alignVersionParam(){
+  try{
+    if(typeof APP==='undefined' || !APP.version) return;
+    if(typeof location==='undefined' || !location.search) return;
+    if(location.protocol && location.protocol==='file:') return;
+    /* Split and rebuild by hand rather than reaching for URLSearchParams.
+       The simpler the dependency, the fewer environments can leave this silently
+       doing nothing - a try/catch around a missing global is indistinguishable
+       from a working version check, and "it looks fine" is how this class of bug
+       survives. Position is preserved so a shared link keeps its shape. */
+    const parts=location.search.replace(/^\?/,'').split('&').filter(Boolean);
+    let found=false, changed=false;
+    const out=parts.map(pair=>{
+      const eq=pair.indexOf('=');
+      const key=eq<0?pair:pair.slice(0,eq);
+      if(key!=='v') return pair;
+      found=true;
+      const value=eq<0?'':pair.slice(eq+1);
+      if(decodeURIComponent(value)===APP.version) return 'v='+APP.version;
+      changed=true;
+      return 'v='+APP.version;
+    });
+    if(!found || !changed) return;
+    const next=location.pathname+'?'+out.join('&')+(location.hash||'');
+    if(typeof history!=='undefined' && history.replaceState) history.replaceState(history.state,'',next);
+  }catch(_e){ /* an unrewritable address is not a reason to fail to start */ }
+}
+
 async function boot(){
   if(_booted) return;
   _booted = true;
+  alignVersionParam();
   if(typeof CANONICAL_HOST!=='undefined' && CANONICAL_HOST.enforce()) return;
   if(DEVELOPMENT_WORKSPACE){
     try{await DEV_WORKSPACE.open();}catch(e){document.querySelector('#root').textContent='Could not open the development workspace. Check that the development server is running.';return;}
