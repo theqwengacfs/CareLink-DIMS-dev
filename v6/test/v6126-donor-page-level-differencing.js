@@ -38,6 +38,22 @@ run(`AUTH.logout(); AUTH.login('director','LOMAMO2026');`);
 
 const textOf = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 
+/* A count of 42, matched as a number and not as a fragment of one.
+
+   \b42\b is not that test. The printable donor report contains the finance line
+   "Paid and reconciled KES 42,186", and a comma is a word boundary, so the plain
+   regex reported the register total as published when what it had found was a
+   shilling figure. The same false positive, from the same cause, was hit on the
+   public portal in the batch before this one: a space is a boundary too, and
+   staff names swallowed patient names. Both were found by looking at what
+   matched rather than at the check that fired.
+
+   This matches 42 only when it is not part of a longer number, with or without
+   thousands separators, and not a percentage or a decimal. */
+const countOf = (text, n) => new RegExp(
+  `(?<![\\d.,])${n}(?![\\d.,]*\\d)(?![.,]\\d)(?!\\s?%)`
+).test(text);
+
 /* The case that discloses: one care state under the floor, every area above it. */
 const setup = run(`(() => {
   const areas = COUNTIES[0].areas;
@@ -60,9 +76,9 @@ ok('the active count is published, because 40 is above the floor', /Currently re
 console.log('\nThe area breakdown must not hand that withheld state back');
 
 ok('the screen no longer publishes the register total through area cells',
-  !/\b42\b/.test(screen), 'a bare 42 appeared on the donor screen');
+  !countOf(screen, 42), 'a bare 42 appeared on the donor screen');
 ok('the printable report no longer publishes the register total through area cells',
-  !/\b42\b/.test(doc), 'a bare 42 appeared in the printable donor report');
+  !countOf(doc, 42), 'a bare 42 appeared in the printable donor report');
 ok("the area chart's own share column cannot imply the total either",
   !/52\.4%/.test(screen) && !/47\.6%/.test(screen), 'a share derived from the full area sum was published');
 ok('the printable report publishes no such share',
