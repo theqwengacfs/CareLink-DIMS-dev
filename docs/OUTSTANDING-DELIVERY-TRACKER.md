@@ -237,6 +237,30 @@ Both numbers came from the same database and the same signed-in person. The repl
 
 The status is now anchored on the cover, not the window — `overdue` and `missed` both claim the patient has no tablets left, so they may not be used while any remain — and the window only decides the wording. `v6/test/tb-refill-status.mjs` (18 checks) pins eight boundary days from freshness to past the grace period, cross-checks every `overdue`/`missed` row against its own `daysToExhaust`, refuses any panel that dates a run-out in the future, and requires an open window with cover remaining to be described in terms of the cover it still has. Reverting the ternary fails two checks.
 
+## Role preferences — eighteen switches, none of them connected
+
+Settings → role preferences offered eighteen toggles across seven role groups, each rendered as **Enabled** beside a specific promise. Three of them:
+
+- **Mandatory Signed Consent Verification Gate** — "Block publication if beneficiary consent has expired or lacks guardian co-signature for minors." (media head, PR; on by default)
+- **Strict Receipt & Voucher Reference Check** — "Highlight disbursements and hospital reconciliations awaiting supporting voucher numbers." (finance, procurement)
+- **Auto-Compile Full Discharge Summary on Approval** — "Generate the printable Patient Programme Discharge Summary and Referral Handover sheet upon discharge." (nurse, MCM, dept head)
+
+**Not one of the eighteen keys is read anywhere outside the file that draws the switch.** The button stores a value in `personalPrefs` that no other code consults. A media officer was shown a consent gate switched on, and the application would publish without one.
+
+Wiring eighteen behaviours is eighteen design decisions, and several would change clinical or financial behaviour that is deliberately paused. Saying a safeguard is active is not a design decision. Every row now reads **not yet applied** with "This setting is recorded but does not yet change what the system does", and each card carries a banner that also states what remains true: *the clinical, finance and consent rules that do run are enforced regardless of these switches*. Stored preferences are preserved, so wiring a key later honours the choices people have already made, and `ROLE_PREF_WIRED` is the one place a key is declared connected.
+
+`v6/test/role-preference-honesty.mjs` renders every role's card and fails if any switch is presented as an active safeguard while nothing consults it. Pretending the switches are wired fails 8 checks.
+
+## Announcement reach — the rule was right, the silence was not
+
+Publishing to the Nyalenda ministry area showed the author *"Current audience: 2 · One ministry area · Nyalenda"*. The area rule selects four accounts. The two that were left out are unconfirmed seats — including **the caregiver who holds all 286 of Nyalenda's patients** — and `resolve()` excludes unconfirmed seats on purpose, because a notice must not be addressed to an account nobody can sign into yet.
+
+The exclusion is correct. The silence around it was not: the author saw a count with no hint that the rule had found anyone else, so a clinic-day notice read as sent while the person who would have brought the patients never received it. It is systemic — of 93 accounts in this register, **57 are unconfirmed, and every caregiver is among them**. "One role · caregiver" names 10 people and reaches 2; a Kisumu county letter names 70 and reaches 29.
+
+`addressed()` now returns what the rule selects before the eligibility gate, with the reason for each exclusion. `publish()` records `namedCount`, `excludedCount`, `excludedWhy` and an `exclusionNote` — *"2 of the 4 accounts this audience names can be reached. 2 cannot sign in yet (2 not yet confirmed) and will not see it."* — the audit entry records reached-of-named, and the confirmation says so in the error tone rather than the warning tone. An audience whose holders all exist but none can sign in is no longer refused as "includes nobody". Reach itself is unchanged: an unconfirmed seat is still never counted, which the suite enforces.
+
+`v6/test/announcement-reach.mjs` — 24 checks. Muting the note fails 3; disabling the exclusion rule fails 7.
+
 ## Record integrity — measured once, as a regression guard
 
 Nothing in a browser store enforces that a visit belongs to a patient that
