@@ -5,11 +5,18 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.10** (PR #157, Vercel production `dpl_CVU3ZBBL6NXn5WGSzrL5PhS8vGYn`,
-> READY/PROMOTED). Preferred host `care-link-dims-dev-three.vercel.app`; `/api/health`
-> on this build reports `version 6.11.10`. The **rev 505 / 36 accounts** figures below
-> were last observed at v6.11.5 and have **not** been re-read since — do not treat them
-> as current.
+> Deployed through **v6.11.55** (PR #188), Vercel production
+> `dpl_HxE5dYjbfERod12E8synwfx7uDvg` at commit `b36cb38`, READY/PROMOTED, alias
+> `care-link-dims-dev-three.vercel.app`. Read from the Vercel API on 2026-12-12, not
+> recalled. The **rev 505 / 36 accounts** figures below were last observed at v6.11.5
+> and have **not** been re-read since — do not treat them as current.
+>
+> **What changed in the list below:** the small-count and differencing disclosure work
+> (audit A4) is closed, tested and deployed. The document-storage exposure (#173) is
+> verified as unable to reach production — every document route on the deployed API
+> returns 503 — though the legacy `v6/server.py` store still has no per-document
+> authority and storage is still blocked on item 14. Neither of those closes anything
+> in this file: every item here still needs a person.
 
 ---
 

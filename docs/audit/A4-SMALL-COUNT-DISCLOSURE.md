@@ -159,28 +159,51 @@ Honestly:
 
 ## 7. Is any of this live?
 
-**No — and that is a property of the repository, not an oversight.**
+**Yes — since 2026-12-12 14:33Z.** PR #170 merged to `main` as `678cb0f`, and
+`main` deploys automatically, so this is the first version of the audit trail
+whose claims are also true of the running site.
 
-`vercel.json` disables automatic deployment for this branch by name:
-
-```json
-"deploymentEnabled": { "main": true, "arena/0087b7a0-carelink-dims-dev": false, "*": false }
-```
-
-So pushing to this branch cannot promote anything. Verified against the Vercel
-API on 2026-12-12, production is:
+This section previously said "No", and that was correct when it was written an
+hour earlier. It is corrected here rather than deleted: a status document that
+is only ever right is a status document nobody verified.
 
 | | |
 |---|---|
-| deployment | `dpl_68z68fTC3b9nG9CJEdLLtxbuTLTb` |
-| state | `READY` / `PROMOTED` |
-| commit | `ce98fad` — *"Close the six remaining items that code could settle, by measuring them"* |
-| meaning | main's own work, **not** the A4 line |
+| merge | PR #170 → `678cb0f`, 2026-12-12T14:33:15Z |
+| deployment | `dpl_85apRVywg1CWrBhWqypAHKqCJUV4` — `READY` / `PROMOTED` |
+| then superseded by | `dpl_HxE5dYjbfERod12E8synwfx7uDvg` (main `b36cb38`, PR #187) |
+| version | v6.11.53 |
 
-**What that means for A4.** Everything in this document is verified in the built
-artefact and in the test suite on this branch. None of it is serving traffic. It
-becomes live when PR #170 is merged to `main`, which is the user's decision and
-has not been taken.
+Verified in the **deployed artefact**, not in `src/`: the bundle main serves
+contains `rpt-differencing-note`, `withheld, not zero`, and
+`can still recover a figure withheld here`. The in-document disclosure added in
+v6.11.52 is therefore in front of real readers, not only in the source tree.
 
-**A green suite and a READY deployment are not acceptance.** The deployment that
-is READY is main's, running a tree that does not contain a single A4 change.
+This is the acceptance condition A4 was held to — *a disclosure fix is only
+accepted when verified in the built artefact* — met for the last time, in the
+artefact that is actually being served.
+
+**A READY deployment is still not acceptance.** Items in
+[PENDING-ON-YOUR-SIDE.md](../../PENDING-ON-YOUR-SIDE.md) are untouched by any of
+this, and §6 lists what A4 itself still cannot claim.
+
+---
+
+## 8. Where this sits in the wider list, as of the merge
+
+A4 is closed. The rest of the open list is **not**, and merging #170 moved none of
+it. Recorded here so the audit is not read as a clean bill of health.
+
+| Item | State | Why it is not closed by this work |
+|---|---|---|
+| **1 — sync and safety foundations** | Hardened, explicitly unfinished | still says *do not rely on it for durable or confidential clinical work*; durable encrypted recovery, the vault, and multi-client conflict proof are open |
+| **3 — document evidence** | Open, and now **tracked as issue #173** | legacy `/api/files` routes have no per-document authorization and no malware scanning. A4 governs *counts of people*; it does not touch a document somebody can fetch |
+| **6, 8, 17 — clinical review** | Open | BMI and paediatric thresholds, hospital episode status, PDCA engine. All need qualified Kenyan clinical review, not code |
+| **20 — public statistics** | Open | the 4,000-record register is synthetic and contractual; the 4,444 reconciliation is a decision for you |
+| **22 — release assurance** | Open | security, privacy, clinical, legal and accessibility sign-off are all still outstanding |
+| **21 items in `PENDING-ON-YOUR-SIDE.md`** | Open | calendar, department mapping, storage supplier, named statistic reviewers, APK signing |
+
+**The honest one-line summary:** the small-count and differencing class is closed
+in code, tested, and now deployed. That is one audit item out of roughly
+twenty-two, and the ones that remain are mostly blocked on a person, a supplier,
+or a clinical judgement rather than on a commit.
