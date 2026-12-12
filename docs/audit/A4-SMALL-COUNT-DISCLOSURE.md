@@ -1,6 +1,6 @@
 # A4 — Small-count and differencing disclosure
 
-**Status:** closed, in stages, across v6.11.23 → v6.11.49.
+**Status:** closed, in stages, across v6.11.23 → v6.11.51.
 **Running total:** 42 disclosures closed · 1 claim withdrawn after its own fault
 injection passed.
 
