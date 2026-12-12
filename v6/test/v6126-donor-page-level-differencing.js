@@ -38,6 +38,22 @@ run(`AUTH.logout(); AUTH.login('director','LOMAMO2026');`);
 
 const textOf = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 
+/* A count of 42, matched as a number and not as a fragment of one.
+
+   \b42\b is not that test. The printable donor report contains the finance line
+   "Paid and reconciled KES 42,186", and a comma is a word boundary, so the plain
+   regex reported the register total as published when what it had found was a
+   shilling figure. The same false positive, from the same cause, was hit on the
+   public portal in the batch before this one: a space is a boundary too, and
+   staff names swallowed patient names. Both were found by looking at what
+   matched rather than at the check that fired.
+
+   This matches 42 only when it is not part of a longer number, with or without
+   thousands separators, and not a percentage or a decimal. */
+const countOf = (text, n) => new RegExp(
+  `(?<![\\d.,])${n}(?![\\d.,]*\\d)(?![.,]\\d)(?!\\s?%)`
+).test(text);
+
 /* The case that discloses: one care state under the floor, every area above it. */
 const setup = run(`(() => {
   const areas = COUNTIES[0].areas;
@@ -80,53 +96,54 @@ ok('the timestamp scrub actually removes the generation time, so the check below
   /Generated/.test(String(doc)) && !/\d{1,2}:\d{2}/.test(withoutTimestamps(doc)),
   'the header no longer prints a clock time - the guard above needs rewording');
 ok('the screen no longer publishes the register total through area cells',
-  !/\b42\b/.test(withoutTimestamps(screen)), 'a bare 42 appeared on the donor screen');
-/* This assertion used to look for the literal 42, because 42 was the register
-   total when it was written. The demonstration register has since grown to 50,
-   so the check was passing or failing on a number that no longer meant anything
-   - it failed for a year's worth of unrelated reasons the moment any count of 42
-   appeared anywhere in the document. It now asks the question it always meant:
-   is the ACTUAL register total printed inside the printable donor report, which
-   withholds that total and its area breakdown together?
+  !countOf(screen, 42), 'a bare 42 appeared on the donor screen');
 
-   Why it matters: "Care plans on file 42" was a standalone count that happened
-   to equal the register total, printed beside the withheld programme total. That
-   is Leak 42 - the number the report declined to publish, handed back by the
-   next row down, and with it the area breakdown recoverable by subtraction.
-   donorStandalone() now refuses to print a standalone figure equal to the
-   register total. The assertion below is what holds that closed. */
-/* The false positive this assertion has been producing is instructive, and it
-   is not the register total at all: the donor report's resources section prints
-   "Paid and reconciled KES 42,186", and a bare \b42\b matches the leading digits
-   of a SHILLING FIGURE. The test has been failing on a money amount - the same
-   class of defect as banding a cost, in the opposite direction.
+/* THIS ASSERTION HAS BEEN REWRITTEN TWICE, AND BOTH REWRITES ARE KEPT HERE
+   because the reasons compound and the second one is not obvious.
 
-   The question the assertion means to ask is about COUNTS OF PEOPLE, so the
-   money must be removed before a number is read as one: currency figures with
-   thousands separators, and anything preceded by KES/KSh/USD/EUR. */
-const withoutMoney = (t) => String(t)
-  .replace(/\b(?:KES|KSh|USD|EUR)\s*[\d,]+(?:\.\d+)?/g, ' ')
-  .replace(/\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g, ' ');
+   First rewrite - the instrument was wrong. A bare \b42\b is not a test for a
+   count of 42. The printable donor report contains the finance line "Paid and
+   reconciled KES 42,186", and a comma is a word boundary, so the regex reported
+   the register total as published when what it had found was a shilling figure.
+   Main fixed this with countOf() below, which matches 42 only when it is not
+   part of a longer number, with or without thousands separators, and not a
+   percentage or a decimal. That fix is adopted here unchanged; duplicating it
+   with a second, weaker stripper would leave two ways to read the same number.
+
+   Second rewrite - the scope was too narrow. "Care plans on file 42" was a
+   standalone measure that happened to equal the register total. Printing it
+   beside the WITHHELD programme total hands the reader back the exact number the
+   document declined to publish, and the area breakdown beside it is then
+   recoverable by subtraction. donorStandalone() now refuses any standalone
+   figure equal to the register total, and the assertion below asks the question
+   of EVERY measure in the document rather than of the row somebody happened to
+   notice. A check naming one row cannot see the row added tomorrow.
+
+   The register total is read from the fixture, not written as a literal. It was
+   the literal 42 when this test was written; a check tied to a fixture constant
+   means something different the moment the fixture changes, and this one spent
+   months failing for a reason nobody could name. */
 const registerTotal = Number(run('DB.db.patients.length'));
-const docNumbers = withoutMoney(withoutTimestamps(doc)).match(/\b\d+\b/g) || [];
 ok('the register total is known and above the reporting floor',
   registerTotal >= 5, 'register total=' + registerTotal);
-ok('the printable report no longer publishes the register total as a count of people',
-  (withoutMoney(withoutTimestamps(doc)).match(/\b\d+\b/g) || []).indexOf(String(registerTotal)) < 0,
+ok('the printable report publishes no count equal to the register total',
+  !countOf(withoutTimestamps(doc), registerTotal),
   'the register total (' + registerTotal + ') appears as a count in the printable donor report');
-/* Any standalone measure, not just the one that was noticed. "Care plans on
-   file" was the row that happened to equal the total when this was written; the
-   next measure added could equal it tomorrow, and an assertion naming one label
-   would not notice. Every row whose label is followed by the register total
-   fails here. */
-const standaloneLeaks = (withoutMoney(withoutTimestamps(doc)).match(/[A-Z][A-Za-z ,\-]{3,60}?\s+42\b/g) || [])
+
+const standaloneLeaks = (withoutTimestamps(doc)
+  .match(new RegExp('[A-Z][A-Za-z ,\\-]{3,60}?\\s+' + registerTotal + '(?![\\d,]*\\d)', 'g')) || [])
   .filter(t => !/Period|Report|Version|page/i.test(t));
 ok('no standalone measure hands the register total back',
-  standaloneLeaks.length === 0, 'measure(s) printing the total: ' + standaloneLeaks.slice(0,3).join(' | '));
-/* The check must be able to fail. Stated as a negative control so a future
-   edit cannot quietly turn it into a tautology. */
-ok('negative control: a figure of 42 in the report body is still detected',
-  /\b42\b/.test(withoutTimestamps('Care plans on file 42')));
+  standaloneLeaks.length === 0,
+  'measure(s) printing the total: ' + standaloneLeaks.slice(0, 3).join(' | '));
+
+/* The check must be able to fail. A negative control stops a future edit from
+   quietly turning the two assertions above into tautologies. */
+ok('negative control: a count of the register total in a measure is still detected',
+  new RegExp('[A-Z][A-Za-z ,\\-]{3,60}?\\s+' + registerTotal + '(?![\\d,]*\\d)')
+    .test('Care plans on file ' + registerTotal));
+ok('negative control: a shilling figure is not mistaken for a count of people',
+  !countOf('Paid and reconciled KES 42,186', 42) && !countOf('KES 142,186', 42));
 ok("the area chart's own share column cannot imply the total either",
   !/52\.4%/.test(screen) && !/47\.6%/.test(screen), 'a share derived from the full area sum was published');
 ok('the printable report publishes no such share',

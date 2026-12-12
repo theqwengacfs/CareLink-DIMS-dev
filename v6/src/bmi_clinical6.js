@@ -247,16 +247,16 @@ const BMI_CLINICAL = {
           {label:'MUAC',render:p=>show(this.patientBmiInfo(p).muacMm,'mm')}
         ],shown,{emptyMsg:'No patients in scope match this search.'})
         + `<div class="row" style="gap:8px;align-items:center;margin-top:12px">
-          <button class="btn btn-sm btn-ghost" data-act="go" data-v="bmiboard" data-q="${esc(q)}" data-page="${page-1}" ${page===1?'disabled':''}>Previous</button>
+          <button class="btn btn-sm btn-ghost" data-act="go" data-v="bmiboard" data-q="${esc(q)}" data-page="${page-1}" ${page===1?'disabled title="This is the first page of the register"':''}>Previous</button>
           <span class="small">Page ${page} of ${pages} · ${num(matched.length)} patients</span>
-          <button class="btn btn-sm btn-ghost" data-act="go" data-v="bmiboard" data-q="${esc(q)}" data-page="${page+1}" ${page===pages?'disabled':''}>Next</button>
+          <button class="btn btn-sm btn-ghost" data-act="go" data-v="bmiboard" data-q="${esc(q)}" data-page="${page+1}" ${page===pages?'disabled title="This is the last page of the register"':''}>Next</button>
         </div>`,
         {sub:'Measurements may be incomplete or historical; verify their dates, provenance and units in the source record. No malnutrition classification or foodbag is inferred.'});
   },
 
   /* ---------------- 2. OVERHAULED MEDICAL CASE MANAGER CASELOAD REGISTER & CLINICAL CONSOLE ---------------- */
   clinicalAlertsFor(user){
-    const ps = repo.patientList(user).filter(p=>p.status==='active'||p.status==='discharge_recommended'||p.status==='extension');
+    const ps = repo.patientList(user).filter(p=>CARE_STATUS.inCare(p.status));
     const alerts = [];
     ps.forEach(p=>{
       const days = PAT.days(p);
@@ -443,9 +443,9 @@ const BMI_CLINICAL = {
         <div class="reg-pager-bar">
           <span class="xs muted">${ic('activity',13)} Grouped by limited follow-up rules; not clinical acuity · Showing <b>${filteredRows.length?((curPage-1)*perPage+1):0}-${Math.min(curPage*perPage, filteredRows.length)}</b> of <b>${num(filteredRows.length)}</b> patients</span>
           ${pageCount > 1 ? `<div class="row" style="gap:6px">
-            <button class="btn btn-xs btn-ghost" ${curPage<=1?'disabled data-skip="1"':''} data-act="go" data-v="clinicalmcm" data-tab="triage" data-acuity="${esc(acuityFilter)}" data-area="${esc(areaFilter)}" data-setting="${esc(settingFilter)}" data-q="${esc(params.q||'')}" data-page="${curPage-1}">Previous</button>
+            <button class="btn btn-xs btn-ghost" ${curPage<=1?'disabled data-skip="1" title="This is the first page"':''} data-act="go" data-v="clinicalmcm" data-tab="triage" data-acuity="${esc(acuityFilter)}" data-area="${esc(areaFilter)}" data-setting="${esc(settingFilter)}" data-q="${esc(params.q||'')}" data-page="${curPage-1}">Previous</button>
             <span class="xs mono bold" style="padding:0 6px">Page ${curPage} / ${pageCount}</span>
-            <button class="btn btn-xs btn-ghost" ${curPage>=pageCount?'disabled data-skip="1"':''} data-act="go" data-v="clinicalmcm" data-tab="triage" data-acuity="${esc(acuityFilter)}" data-area="${esc(areaFilter)}" data-setting="${esc(settingFilter)}" data-q="${esc(params.q||'')}" data-page="${curPage+1}">Next</button>
+            <button class="btn btn-xs btn-ghost" ${curPage>=pageCount?'disabled data-skip="1" title="This is the last page"':''} data-act="go" data-v="clinicalmcm" data-tab="triage" data-acuity="${esc(acuityFilter)}" data-area="${esc(areaFilter)}" data-setting="${esc(settingFilter)}" data-q="${esc(params.q||'')}" data-page="${curPage+1}">Next</button>
           </div>` : ''}
         </div>`,
         { sub:'Groups recorded adherence and programme duration only; this does not establish clinical acuity or nutritional status.' });

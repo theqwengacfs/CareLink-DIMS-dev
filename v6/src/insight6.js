@@ -392,7 +392,7 @@ const PLAN6 = {
   due(user){
     if(typeof SCHED==='undefined') return [];
     return repo.patientList(user)
-      .filter(p=>['active','extension','discharge_recommended'].includes(p.status))
+      .filter(p=>CARE_STATUS.inCare(p.status))
       .map(p=>({ p, due:SCHED.nextDue(p) }));
   },
 
@@ -456,16 +456,22 @@ const PLAN6 = {
       return { ok:false, error:'Your role does not schedule field visits.' };
     const p = (DB.db.patients||[]).find(x=>x.id===patientId);
     if(!p) return { ok:false, error:'That patient is not in the register.' };
-    /* The capability gate above asks whether the account may schedule visits;
-       it never asked which patients. Any id in the register was accepted, and
-       the caller is told the patient's code in the confirmation - so an account
-       could enumerate the whole register a code at a time, and put a patient
-       from another ministry area on its own plan. Leak 38. */
+    /* Two independent questions, both asked, in this order.
+       First the scope gate (Leak 38): the capability gate above asks whether the
+       account may schedule visits; it never asked which patients. Any id in the
+       register was accepted, and the caller is told the patient's code in the
+       confirmation - so an account could enumerate the whole register a code at a
+       time, and put a patient from another ministry area on its own plan.
+       Then whether the patient is under active care, via the single definition
+       CARE_STATUS.inCare - main's fix, which replaced a hard-coded status list
+       that had drifted away from the one every other surface uses. Keeping both
+       is the only correct merge: they guard different things, and dropping
+       either would reopen what the other closed. */
     if(!donorMayNamePatient(user, p)){
       AUDIT.deny(user, 'visitplan.add', { patientId:p.id }, 'patient outside scope');
       return { ok:false, error:'That patient is outside the area you are responsible for.' };
     }
-    if(!['active','extension','discharge_recommended'].includes(p.status))
+    if(!CARE_STATUS.inCare(p.status))
       return { ok:false, error:`${p.code} is ${String(p.status).replace(/_/g,' ')}; the planner only proposes patients under active care.` };
     const at = String(date || todayISO()).slice(0,10);
     DB.db.calendarEvents = DB.db.calendarEvents||[];

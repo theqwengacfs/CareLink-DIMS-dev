@@ -72,6 +72,55 @@ const ANNOUNCEMENTS = (() => {
     }
   }
 
+  /* Who the rule *names*, before the eligibility filter is applied.
+
+     resolve() deliberately leaves out seats that are unconfirmed, inactive or
+     awaiting a surname, because a notice must not be addressed to an account
+     nobody may use yet. The effect of that is quieter than it looks: of 93
+     accounts in this register, 57 are unconfirmed, so a single letter of the
+     rule reaches 36 people and the other 57 are told nothing.
+
+     That is a defensible rule and a bad silence. Selecting the Nyalenda ministry
+     area reached the coordinator and the MCM, and not the caregiver who holds
+     all 286 of that area's patients - all 8 caregivers in the register are
+     unconfirmed - and the author was shown "2 people" with no indication that
+     the rule had found anybody else at all. A notice about a clinic day reads as
+     sent, and one of the two people it was really for never receives it.
+
+     This returns the same shape as resolve() so the difference can be stated:
+     named - reached. */
+  const BLOCKED = user => user.unconfirmed ? 'unconfirmed'
+    : (user.active === false || user.status !== 'active') ? 'inactive' : '';
+
+  function addressed(db, audience) {
+    const a = normalise(audience);
+    const body = user => BLOCKED(user) ? '' : 'usable';
+    /* Everything the rule selects, usable or not. The audience predicates are
+       the same ones resolve() applies; only the eligibility gate differs. */
+    const all = (db.users || []).filter(u => u && u.username);
+    const keep = u => {
+      switch (a.audience) {
+        case 'county': return u.countyId === a.countyId;
+        case 'department': return (u.departmentId || u.dept) === a.departmentId;
+        case 'role': return u.roleId === a.roleId;
+        case 'people': return a.userIds.includes(u.id) || a.userIds.includes(u.username);
+        case 'everyone': return true;
+        case 'area': return false;   /* handled below, it needs the register */
+        default: return false;
+      }
+    };
+    if (a.audience === 'area') {
+      /* Caregiver association is the patient register's, not the account's. */
+      const ids = new Set();
+      (db.patients || []).forEach(p => { if (p && p.areaId === a.areaId && p.caregiverId) ids.add(p.caregiverId); });
+      return all.filter(u => ids.has(u.id) || ids.has(u.username)
+        || (u.roleId === 'coordinator' && (u.areaIds || []).includes(a.areaId))
+        || (u.roleId === 'mcm' && (db.patients || []).some(p => p && p.areaId === a.areaId && p.countyId === u.countyId)))
+        .map(u => ({ user:u, usable: !BLOCKED(u), why: BLOCKED(u) }));
+    }
+    return all.filter(keep).map(u => ({ user:u, usable: !!body(u), why: BLOCKED(u) }));
+  }
+
   /* The audience has to be one the author could actually be trusted to define.
      A county officer may address their own county or a subset of it; only a
      global role may address everybody or another county. */
@@ -104,7 +153,19 @@ const ANNOUNCEMENTS = (() => {
     const allowed = canAddress(user, audience);
     if (!allowed.ok) return { ok: false, msg: allowed.msg };
     const reached = resolve(db, audience);
-    if (!reached.length) return { ok: false, msg: 'That audience currently includes nobody, so nothing was published.' };
+    /* Who the rule named but could not reach. Recorded on the notice so the
+       author's confirmation can say "2 of 4", and so a later reader of the
+       record can see the notice was never as wide as its label. */
+    const namedRows = addressed(db, audience);
+    const named = namedRows.length;
+    const excluded = namedRows.filter(r => !r.usable)
+      .reduce((acc, r) => { acc[r.why] = (acc[r.why] || 0) + 1; return acc; }, {});
+    if (!reached.length) {
+      return { ok: false,
+        msg: named
+          ? `That audience names ${named} ${named === 1 ? 'account' : 'accounts'}, but none of them can sign in yet (${describeExcluded(excluded)}), so nothing was published.`
+          : 'That audience currently includes nobody, so nothing was published.' };
+    }
     const severity = SEVERITY[input.severity] ? input.severity : 'info';
     const now = opts.now || new Date().toISOString();
     const rec = {
@@ -113,6 +174,11 @@ const ANNOUNCEMENTS = (() => {
       audience,
       audienceLabel: label(db, audience),
       resolvedCount: reached.length,
+      /* How many the rule named, and why the rest cannot be reached yet. */
+      namedCount: named,
+      excludedCount: named - reached.length,
+      excludedWhy: excluded,
+      exclusionNote: exclusionNote(reached.length, named, excluded),
       needsAcknowledgement: NEEDS_ACK.includes(severity) || Boolean(input.needsAcknowledgement),
       authorId: user.id, authorName: String(user.name || '').replace(/^Demo - /, ''),
       authorRole: (() => { try { return (roleObj(user.roleId) || {}).name || ''; } catch (_e) { return ''; } })(),
@@ -123,6 +189,25 @@ const ANNOUNCEMENTS = (() => {
     };
     blank(db).unshift(rec);
     return { ok: true, rec };
+  }
+
+  const WHY = { unconfirmed: 'not yet confirmed', inactive: 'not active' };
+
+  function describeExcluded(excluded) {
+    return Object.keys(excluded)
+      .map(k => `${excluded[k]} ${WHY[k] || k}`)
+      .join(', ');
+  }
+
+  /* What an author is owed when part of the audience cannot be reached. Silence
+     was the fault: the label said "One ministry area \u00b7 Nyalenda" and the
+     count said 2, and nothing said that the caregiver holding 286 patients in
+     that area had been named and left out. */
+  function exclusionNote(reached, named, excluded) {
+    const left = named - reached;
+    if (!left) return '';
+    return `${reached} of the ${named} accounts this audience names can be reached. `
+      + `${left} cannot sign in yet (${describeExcluded(excluded)}) and will not see it.`;
   }
 
   function label(db, audience) {
@@ -294,7 +379,7 @@ const ANNOUNCEMENTS = (() => {
     return visibleTo(db, user).filter(a => !(a.seen && a.seen[user.id]));
   }
 
-  return { AUDIENCES, SEVERITY, NEEDS_ACK, resolve, canAddress, publish, label, visibleTo,
+  return { AUDIENCES, SEVERITY, NEEDS_ACK, resolve, addressed, canAddress, publish, label, visibleTo,
     markSeen, acknowledge, withdraw, receipt, unread, normalise, blank,
     carryReceipts, pendingFor, pendingQueue };
 })();

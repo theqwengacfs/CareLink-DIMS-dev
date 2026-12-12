@@ -192,7 +192,11 @@ function submitDelegationIssue(d){
     from:from.toISOString(), to:to.toISOString(), reason:d.get('reason') });
   if(!r.ok) return toast('Delegation not issued', r.msg, 'err');
   closeModal();
-  toast('Delegation issued', `${caps.length} responsibilities until ${to.toISOString().slice(0,10)}.`, 'ok');
+  /* The last day of a handover is a Nairobi date. Slicing the UTC instant told
+     the issuer the wrong final day for anything issued between midnight and
+     03:00 EAT — the same three hours that made the delegation window itself
+     run late. */
+  toast('Delegation issued', `${caps.length} responsibilities until ${dateOnly(to.toISOString())}.`, 'ok');
   render();
 }
 

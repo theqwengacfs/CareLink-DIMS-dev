@@ -318,7 +318,7 @@ function renderLanding6(){
           <div class="ld-assure">
             <span>${ic('database',14)} Shared live online database</span>
             <span>${ic('wifi',14)} Available across devices</span>
-            <span>${ic('shieldcheck',14)} SHA-256 tamper-evident audit</span>
+            <span title="Entries written by the shared source are SHA-256 chained. The browser&apos;s own copy is checked for internal consistency only, and that check cannot detect entries removed from the end of the log.">${ic('shieldcheck',14)} SHA-256 audit trail</span>
             <span>${ic('sparkles',14)} Role-scoped workflows &amp; QA</span>
           </div>
         </div>

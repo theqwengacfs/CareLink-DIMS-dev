@@ -2646,6 +2646,14 @@ const ACTIONS = {
   'open-patient':(d)=>{
     const p = repo.patient(AUTH.user,d.id);
     if(!p) return toast('Access denied','This patient is outside your authorised scope. The attempt was logged.','err');
+    /* Who read a clinical record, and when, is the question a record-access
+       inquiry asks. The denial path has always been recorded (AUDIT.deny);
+       the successful read was not, so the trail only ever showed people who
+       were turned away. Recorded here because this is the one funnel every
+       route into a patient record passes through, so a new view cannot
+       introduce an unrecorded read. */
+    AUDIT.append({actor:AUTH.user.id,action:'patient.view',entity:'patient',entityId:p.id,
+      detail:`Opened ${p.code}`,meta:{county:countyName(p.countyId),area:areaName(p.areaId),via:'open-patient'}});
     go('patient',{id:d.id});
   },
   'req-filter':(d)=>{ go('requests',{status:d.status}); },
@@ -3941,7 +3949,7 @@ function systemActions(){ return {
       <div class="alert ${v.ok?'ok':'crit'}">${ic(v.ok?'check':'alert',18)}<div><b>${v.ok?'Chain intact':'Chain integrity failure'}</b>
         <span class="small">${v.entries} entries verified against their predecessor hashes.</span></div></div>
       ${v.ok?'':`<p class="small" style="margin-top:10px">Broken at sequence: ${v.broken.join(', ')}</p>`}
-      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Each entry's hash covers the previous entry's hash, so inserting, editing or deleting an entry breaks the chain at that point.</span></div>`,
+      <div class="note" style="margin-top:12px">${ic('lock',14)}<span>Each entry's hash covers the previous entry's hash, so an entry edited or inserted without also rewriting every later entry breaks the chain at that point. <b>This is a check performed in this browser.</b> It cannot prove that entries were not removed from the end of the log, and anyone able to change the stored log can re-link it — that is why the shared source signs its own entries and why only its verification counts. A clean result here means this copy is internally consistent, not that the audit is complete.</span></div>`,
       footer:`<button class="btn btn-primary" data-act="close-modal">Close</button>`});
   },
   'run-security-test':()=>{
@@ -4013,14 +4021,30 @@ function systemActions(){ return {
     });
     if(!res.ok) return toast('Notice not published', res.msg, 'err');
     AUDIT.append({ actor:AUTH.user.id, action:'notice.published', entity:'announcement', entityId:res.rec.id,
-      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} people)` });
+      detail:`${res.rec.severity} notice to ${res.rec.audienceLabel} (${res.rec.resolvedCount} of ${res.rec.namedCount || res.rec.resolvedCount} named accounts reached)`
+        + (res.rec.exclusionNote ? ` - ${res.rec.exclusionNote}` : '') });
     DB.save(); closeModal(true); render();
-    toast('Notice entered', `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}. Shared save and delivery are not confirmed; this entry may not be retained.`, 'warn');
+    /* The count alone read as "sent". When part of the audience cannot be
+       reached the author is told which part, because a notice that quietly
+       misses the caregiver holding a whole ministry area is worse than no
+       notice: it is recorded as sent. */
+    toast(res.rec.exclusionNote ? 'Notice entered - not everyone named can see it' : 'Notice entered',
+      `Current audience: ${res.rec.resolvedCount} · ${res.rec.audienceLabel}.`
+        + (res.rec.exclusionNote ? ` ${res.rec.exclusionNote}` : '')
+        + ' Shared save and delivery are not confirmed; this entry may not be retained.',
+      res.rec.exclusionNote ? 'err' : 'warn');
   },
   'notice-open':(d)=>{
     const rec=(DB.db.announcements||[]).find(a=>a.id===d.id);
     if(!rec || !AUTH.user || !ANNOUNCEMENTS.visibleTo(DB.db,AUTH.user).some(a=>a.id===rec.id)) return toast('Not available','This notice is not available to your account.','warn');
-    ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    /* Opening a notice is the moment "was this person told" is decided, and it
+       was the one receipt that left no trace in the audit: the timestamp was
+       written into the notice with no entry to match it, while acknowledging
+       and withdrawing both recorded theirs. An inquiry asking who opened a
+       safeguarding notice, and when, could not answer from the audit alone. */
+    const seen=ANNOUNCEMENTS.markSeen(DB.db, AUTH.user, rec.id, new Date().toISOString(), { pending: hostedAnnouncements() });
+    if(seen) AUDIT.append({ actor:AUTH.user.id, action:'notice.opened', entity:'announcement', entityId:rec.id,
+      detail:`${rec.severity} notice opened: ${rec.title}` });
     const r=ANNOUNCEMENTS.receipt(DB.db, rec.id);
     const severity=ANNOUNCEMENTS.SEVERITY[rec.severity] || ANNOUNCEMENTS.SEVERITY.info;
     openModal({ title: rec.title, wide:true,
@@ -4759,13 +4783,23 @@ Object.assign(ACTIONS,{
     const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');
     if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId))return;
     const desks=DEV_REFERRALS.desks();if(desks[target.id]?.permittedBy)return;
-    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();DEV_REFERRALS.refresh();
+    desks[target.id]={permittedBy:AUTH.user.id,permittedAt:todayISO()};DB.save();
+    /* The desk chain carries a named patient's referral from one named person to
+       another. The record keeps who did what, but none of the three steps wrote
+       to the audit trail, so a referral could carry an approval that left no
+       ordered, hash-chained trace of how it became approved. */
+    AUDIT.append({actor:AUTH.user.id,action:'devdesk.permitted',entity:'user',entityId:target.id,
+      detail:`CCC desk permitted for ${target.username} (${target.countyId})`});
+    DEV_REFERRALS.refresh();
   },
   'dev-desk-authorize':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='countyadmin')return;
     const target=DB.db.users.find(u=>u.id===d.id&&u.roleId==='ccc.clinician');const desk=DEV_REFERRALS.desks()[d.id];
     if(!target||!DEV_REFERRALS.sameCounty(AUTH.user,target.countyId)||!desk?.permittedBy||desk.authorizedBy)return;
-    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();DEV_REFERRALS.refresh();
+    desk.authorizedBy=AUTH.user.id;desk.authorizedAt=todayISO();DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devdesk.authorized',entity:'user',entityId:target.id,
+      detail:`CCC desk authorised for ${target.username} (${target.countyId})`});
+    DEV_REFERRALS.refresh();
   },
   'dev-referral-new':()=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='ccc.clinician')return;
@@ -4782,12 +4816,18 @@ Object.assign(ACTIONS,{
     const f=document.querySelector('#devReferralForm');if(!f||!f.reportValidity())return;const data=new FormData(f);
     const p=DB.db.patients.find(x=>x.id===data.get('patientId')&&x.countyId===AUTH.user.countyId);if(!p)return;
     DEV_REFERRALS.rows().unshift({id:uid('dref'),patientId:p.id,countyId:p.countyId,areaId:p.areaId,facility:String(data.get('facility')),notes:String(data.get('notes')),createdBy:AUTH.user.id,createdAt:todayISO(),status:'submitted'});
-    DB.save();const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
+    DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devreferral.submitted',entity:'patient',entityId:p.id,
+      detail:`CCC referral submitted for ${p.code}`,meta:{county:p.countyId,area:p.areaId}});
+    const sheet=f.closest && f.closest('.modal-back');if(sheet)dismissModal(sheet);DEV_REFERRALS.open();toast('Referral submitted','Awaiting MCM review.','ok');
   },
   'dev-referral-approve':d=>{
     if(!DEVELOPMENT_WORKSPACE||AUTH.user.roleId!=='mcm')return;
     const r=DEV_REFERRALS.rows().find(x=>x.id===d.id);if(!r||r.status!=='submitted'||!DEV_REFERRALS.sameCounty(AUTH.user,r.countyId))return;
-    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
+    r.status='approved';r.approvedBy=AUTH.user.id;r.approvedAt=todayISO();DB.save();
+    AUDIT.append({actor:AUTH.user.id,action:'devreferral.approved',entity:'patient',entityId:r.patientId,
+      detail:`CCC referral approved (${r.id})`,meta:{county:r.countyId}});
+    DEV_REFERRALS.refresh();toast('MCM approval recorded','The referral is available to the appropriate field role.','ok');
   }
 });
 

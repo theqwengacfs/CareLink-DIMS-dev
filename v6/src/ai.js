@@ -325,7 +325,60 @@ const AI = {
     const q = String(qRaw||'').toLowerCase();
     const ctx = this.context(user);
     const prof = this.profileFor(user, (typeof APPX!=='undefined' && APPX.view) || '');
-    const out = (text, evidence=[], sources=[]) => ({text, evidence, sources, at:todayISO(), draft:true, specialist:prof.title});
+    /* How old is what this answer was computed from, and is it central at all?
+
+       The answer already carried an `at` field, but `at` is todayISO() - the
+       moment the question was asked. It says nothing about the records behind
+       the answer. A caseload figure read from a snapshot saved thirty days ago,
+       or from a browser that has lost the host entirely, came back looking
+       exactly like a figure read from the live database. The person asking has
+       no way to tell, and these are numbers they act on.
+
+       So the age is measured here, from what the sync layer knows, and stated
+       with the answer. The three cases are kept apart on purpose: a snapshot
+       saved days ago is late, a browser that never reached the host is not
+       central at all, and 'the connection is down' is a different statement
+       again. */
+    const dataFreshness = () => {
+      let saved = null, state = 'device';
+      try {
+        if (typeof SYNC !== 'undefined' && SYNC) {
+          state = SYNC.state || 'device';
+          saved = SYNC.saved || (DB.db.meta && (DB.db.meta.serverSaved || DB.db.meta.saved)) || null;
+        }
+      } catch (_e) { /* fall through to the device-only statement */ }
+      if (!saved) {
+        return {
+          central: false,
+          text: 'Records read: on this device only. Nothing has been confirmed against the central database, so this may be missing updates made elsewhere.'
+        };
+      }
+      const day = String(saved).slice(0, 10);
+      const today = dateOnly(todayISO());
+      let days = null;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && /^\d{4}-\d{2}-\d{2}$/.test(String(today))) {
+        days = Math.round((Date.parse(today) - Date.parse(day)) / 86400000);
+      }
+      if (days === 0) {
+        return { central:true, days:0, saved:day,
+          text: `Records read: central database, saved today (${day}).` };
+      }
+      if (days === null || days > 0) {
+        return { central:true, days:days, saved:day,
+          text: `Records read: central database, last saved ${day}${days ? ` - ${days} day${days===1?'':'s'} ago` : ''}. Anything recorded since then is not in this answer.` };
+      }
+      /* A save date in the future means the clock is wrong, not that the data is
+         early. Say that rather than printing a negative age. */
+      return { central:true, days, saved:day,
+        text: `Records read: central database, last saved ${day}. The device clock disagrees with that date, so the age cannot be stated.` };
+    };
+    const freshness = dataFreshness();
+
+    const out = (text, evidence=[], sources=[]) => ({
+      text: text + '\n\n_' + freshness.text + '_',
+      evidence, sources, at:todayISO(), draft:true, specialist:prof.title,
+      dataFresh:{ central:freshness.central, days:freshness.days ?? null, saved:freshness.saved || null, statement:freshness.text }
+    });
     const FACT='Recorded fact', CALC='Calculated value', TREND='Observed trend', AIX='AI interpretation', REC='Recommendation', DRAFT='Draft content';
 
     if(!RBAC.has(user,'ai.use')) return out('Your role does not include access to the assistant. Ask the Chief System Administrator if this is required for your duties.');
@@ -369,7 +422,10 @@ const AI = {
       const ceremonies = (DB.db.ceremonies||[]).length;
       const meetings = (DB.db.execMeetings||[]).length;
       const byCounty = COUNTIES.map(c=>{
-        const n = ctx.canPatients ? repo.patientList(user).filter(p=>p.countyId===c.id && ['active','extension'].includes(p.status)).length : null;
+        /* Counted the same way as the caseload answer above, so the two cannot
+           disagree in the same conversation. This list was hard-coded and had
+           already drifted from the register's definition of in-care. */
+        const n = ctx.canPatients ? repo.patientList(user).filter(p=>p.countyId===c.id && CARE_STATUS.inCare(p.status)).length : null;
         return `${c.name}: ${n!==null ? '**'+n+' active**' : 'restricted'}`;
       }).join(' · ');
       return out(`**Executive & Governance Snapshot**\n• County caseload distribution: ${byCounty}\n• Executive meetings recorded: **${meetings}**\n• Password recovery ceremonies on ledger: **${ceremonies}**\n• Open hospital requests in scope: **${ctx.requests.open}** (${ctx.requests.awaitingReview} awaiting review)\n• Audit history: **${DB.db.meta?.auditHistoryUnavailable?'unavailable':`${(DB.db.audit||[]).length} local entries`}**`, [FACT, CALC], ['executive console','governance ledger','audit log']);
@@ -505,6 +561,19 @@ const AI = {
     /* Patient-specific question */
     const named = ctx.canIdentify ? repo.patientList(user).find(p=>q.includes(p.name.toLowerCase())||q.includes(p.code.toLowerCase())) : null;
     if(named){
+      /* Asking the assistant about a patient returns that patient's clinical
+         detail — diagnosis, weight, adherence — so it is a read of the record
+         and is recorded as one. Opening the same record from the register has
+         written patient.view since it was added; without this the assistant was
+         the one way to read clinical detail and leave no trace of having asked.
+         The entry names the assistant as the route so an inquiry can tell the
+         two apart. */
+      try{
+        AUDIT.append({actor:user.id,action:'patient.view',entity:'patient',entityId:named.id,
+          detail:`Asked the assistant about ${named.code}`,
+          meta:{county:countyName(named.countyId),area:areaName(named.areaId),via:'assistant'}});
+        DB.save();
+      }catch(_e){}
       const days = daysBetween(named.intake);
       const v = [...DB.visitsFor(named.id)].sort((a,b)=>new Date(b.date)-new Date(a.date));
       const clinical = RBAC.can(user,'patient.view.clinical',{countyId:named.countyId,areaId:named.areaId}).ok;
