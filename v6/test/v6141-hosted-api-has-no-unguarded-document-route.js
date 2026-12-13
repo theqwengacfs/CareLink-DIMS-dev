@@ -220,7 +220,7 @@ const drive = async () => {
     !(r.unrelated.json && r.unrelated.json.code === 'document_storage_unavailable'),
     'route /api/state also returned document_storage_unavailable');
 
-  console.log('\nThe legacy exposure is still tracked, not silently deleted\n');
+  console.log('\nThe legacy server is tracked, and its document routes now carry authority\n');
   ok('the legacy python server still exists, so #173 still describes it',
     fs.existsSync(legacy));
   const legacySrc = fs.existsSync(legacy) ? fs.readFileSync(legacy, 'utf8') : '';
@@ -230,6 +230,32 @@ const drive = async () => {
   ok('the hosted handler does not import or execute the legacy server',
     !/(require\(|import).*server\.py|child_process[\s\S]{0,80}server\.py/.test(src),
     'the hosted handler reaches the legacy server');
+
+  /* SUPERSEDED IN PLACE. This suite used to stop at "the legacy routes still
+     exist", because asserting more about a server that was not being fixed would
+     have been describing intent rather than state.
+
+     The legacy routes are now gated. _files_authority() requires the capability
+     COLLECTION_CAPS already declared for documents ("files": "patient.list"),
+     rather than merely a session. The assertion below is that the gate is
+     present on ALL THREE document routes — listing, download and upload — because
+     gating one of them is the same defect one route over.
+
+     Still open and not claimed here: per-document scope (a patient-scoped reader
+     sees every patient's documents), an owned uploader, and a read audit. #173
+     stays open for those. Do not close it on this check passing. */
+  const legacyFileChecks = (legacySrc.match(/_files_authority\(\)/g) || []).length;
+  ok('the legacy document routes now require document authority, not just a session',
+    legacyFileChecks >= 3,
+    `only ${legacyFileChecks} of 3 document routes are gated (list, download, upload)`);
+
+  ok('the legacy gate fails closed rather than treating an unreadable directory as permission',
+    /authority_unavailable/.test(legacySrc),
+    'no fail-closed branch found in the legacy authority check');
+
+  ok('the legacy gate still reports absence of a session as 401, not as forbidden',
+    /session_required/.test(legacySrc),
+    'a lapsed session would be reported as a permissions problem');
 
   /* Report the failure count, not just the passes. This line used to print
      "N checks passed" while checks were failing, because `passed` only counted

@@ -82,7 +82,21 @@ def wait_health():
 
 def credentials_suite():
     """A host with a provisioned password must refuse an unverified sign-in,
-    and the file store must round-trip bytes with a matching digest."""
+    and the file store must round-trip bytes with a matching digest.
+
+    THE FILE-STORE HALF CHANGED, deliberately. Issue #173 said /api/files and
+    /api/files/<id> were gated on a session and nothing else, so any signed-in
+    account could list every document (including the `patient` column) and
+    download any of them by id. That is now fixed: both routes call
+    _files_authority(), which requires the capability COLLECTION_CAPS already
+    declared for documents ("files": "patient.list").
+
+    This suite previously signed in as a bare provisioned account with no role.
+    That account used to be sufficient, which was the defect; it is now refused.
+    So the fixture grants the account the capability it needs rather than the
+    assertion being relaxed — and the refusal itself is asserted below, because a
+    gate nobody fails is not a gate.
+    """
     import base64
     proc, data_dir, env = start()
     try:
@@ -104,6 +118,21 @@ def credentials_suite():
         TOKEN["t"] = body.get("token", "")
         health = call("/api/health")[1]
         check("Password suite: health now reports server-verified sign-in", health.get("auth") == "server-verified", str(health.get("auth")))
+
+        # The signed-in account needs document authority before the store will talk
+        # to it. Before #173 was fixed this setup was not needed — and not needing
+        # it was the vulnerability.
+        st, _ = call("/api/files")
+        check("Password suite: a session without document authority is refused (#173)",
+              st == 403, "status " + str(st))
+
+        st, _ = call("/api/setup", "POST", {"db": {"patients": [], "users": [
+            {"id": "u-tester", "username": "tester", "name": "Tester", "roleId": "mcm"}]},
+            "org": {"name": "LOMAMO"}, "admin": {"username": "tester", "password": "CorrectHorseBattery1", "name": "Tester"}})
+        check("Password suite: the fixture account can be given a role", st in (200, 409), str(st))
+        st, body = call("/api/auth/login", "POST", {"username": "tester", "password": "CorrectHorseBattery1"})
+        TOKEN["t"] = body.get("token", "")
+        check("Password suite: the role-carrying account signs in", st == 200 and bool(TOKEN["t"]), str(st))
 
         payload = b"%PDF-1.4 test document for the file store"
         st, up = call("/api/files", "POST", {"name": "consent-form.pdf", "mime": "application/pdf",

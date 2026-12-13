@@ -1,9 +1,11 @@
 # Documents — what issue #173 is, and what is actually exposed
 
-**Issue:** #173 · **Status:** the production path is closed; the legacy store is
-not · **Last verified:** v6.11.55, against deployed commit `2f39fd8`
-(READY/PROMOTED on `main`; the deployment id is not pinned here — see
-`A4-SMALL-COUNT-DISCLOSURE.md` §7 for why a pinned id goes stale).
+**Issue:** #173 · **Status:** the production path is closed, and the legacy
+store now requires document authority rather than a session — but per-document
+scope, an owned uploader and a read audit remain open · **Last verified:**
+v6.11.55, against deployed commit `2f39fd8` (READY/PROMOTED on `main`; the
+deployment id is not pinned here — see `A4-SMALL-COUNT-DISCLOSURE.md` §7 for why
+a pinned id goes stale).
 
 ---
 
@@ -11,15 +13,41 @@ not · **Last verified:** v6.11.55, against deployed commit `2f39fd8`
 
 `v6/server.py` serves a document store:
 
-| Route | Line | Gate |
+| Route | Gate before | Gate now |
 |---|---|---|
-| `GET /api/files` | `v6/server.py:780` | session only |
-| `GET /api/files/<id>` | `v6/server.py:764` | session only |
-| `POST /api/files` | `v6/server.py:967` | session only |
+| `GET /api/files` | session only | `_files_authority()` |
+| `GET /api/files/<id>` | session only | `_files_authority()` |
+| `POST /api/files` | session only | `_files_authority()` |
 
-"Session only" means **any signed-in account can list every stored document —
+"Session only" meant **any signed-in account could list every stored document —
 including the `patient` column — and download any of them by id.** No role, no
-patient scope, no recipient, no scan, no read audit. That is the finding.
+patient scope, no recipient, no scan, no read audit. That was the finding.
+
+### What was fixed, and why it was the right thing to fix first
+
+The requirement was never missing. `COLLECTION_CAPS` already declared
+
+```python
+"files": "patient.list",
+```
+
+for the state-document path. The document routes simply never consulted it — the
+gate was on the wrong thing, and a session is not an authority. They now call
+`_files_authority()`, which reuses the existing `user_caps()` / `has_cap()`
+model rather than inventing a second one, and fails closed (503
+`authority_unavailable`) if the directory cannot be read, because an unreadable
+permission store is not permission.
+
+**Still open, deliberately not guessed at:**
+
+| Missing | Why it needs a decision, not a commit |
+|---|---|
+| per-document scope | needs a patient-to-document model that does not exist; a scoped reader currently sees every patient's documents |
+| owned uploader | the uploader may be any account, so "uploader may read" is not a substitute for scope |
+| read audit | the chain records writes; adding read entries changes its shape |
+
+Issue #173 stays open for those three. What closed was the part that was purely
+a gate on the wrong thing.
 
 ## 2. What is deployed does not have it
 
