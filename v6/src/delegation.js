@@ -169,6 +169,11 @@ const DELEGATION = (() => {
   function approve(db, actor, id, opts = {}) {
     const rec = find(db, id);
     if (!rec) return { ok: false, msg: 'That delegation was not found.' };
+    /* A retained legacy row is history. It was written by the old packet model,
+       which had no dates, duties or areas, so approving it would manufacture
+       authority out of a row that never described any. */
+    if (!wellFormed(rec))
+      return { ok: false, msg: 'This retained record is not a dated delegation and cannot be approved; record a new handover.' };
     if (status(rec, opts.now) !== 'draft') return { ok: false, msg: 'Only a delegation awaiting approval can be approved.' };
     if (!actor) return { ok: false, msg: 'Approval needs a named approver.' };
     if (String(actor.username).toLowerCase() === String(rec.absentUsername).toLowerCase())
@@ -217,10 +222,22 @@ const DELEGATION = (() => {
 
   /* What the person at this keyboard may do because somebody handed it to them,
      right now. Nothing else. */
+  /* A record is well formed only if it carries the dates, duties and areas this
+     file says a delegation is. Without that test, `d.duties.includes` throws on
+     a bare `{id, from, to}` row, and more importantly a row missing its bounds
+     can compare as active: `d > undefined` is false, so a window with no end
+     reads as still running. Measured on the two retained rows in this
+     workspace, which carry only id/from/to and stamping an approval on one was
+     enough to make it compute as active. A malformed record is not a delegation
+     and grants nothing. */
+  const wellFormed = (d) => Boolean(d &&
+    typeof d.absentUsername === 'string' && typeof d.relieverUsername === 'string' &&
+    day(d.from) && day(d.to) && Array.isArray(d.duties) && Array.isArray(d.areas));
   function activeFor(db, user, now) {
     if (!db || !user || !user.username) return [];
-    return store(db).filter((d) => d && String(d.relieverUsername).toLowerCase() === String(user.username).toLowerCase() &&
-      status(d, now) === 'active');
+    const uname = String(user.username).toLowerCase();
+    return store(db).filter((d) => wellFormed(d) &&
+      String(d.relieverUsername).toLowerCase() === uname && status(d, now) === 'active');
   }
 
   function grantFor(db, user, need, ctx = {}, now) {
@@ -260,10 +277,17 @@ const DELEGATION = (() => {
   /* Every delegation this person can act on or must decide, for the view. */
   function list(db, user, now) {
     if (!db || !user) return [];
-    const uname = String(user.username).toLowerCase();
-    return store(db).filter((d) => d && (String(d.absentUsername).toLowerCase() === uname ||
-      String(d.relieverUsername).toLowerCase() === uname ||
-      String(d.supervisorUsername).toLowerCase() === uname)).map((d) => ({ ...d, computedStatus: status(d, now) }));
+    const uname = String(user.username || '').trim().toLowerCase();
+    if (!uname) return [];
+    /* A retained legacy row may carry none of the three names, and
+       String(undefined).toLowerCase() is the literal "undefined". Comparing
+       that against a username means an account actually called "undefined"
+       matches every such row - measured: it was shown both seeded handovers.
+       The comparison is therefore made only against names the row really has. */
+    const named = (v) => (v == null ? '' : String(v).trim().toLowerCase());
+    return store(db).filter((d) => d && (named(d.absentUsername) === uname ||
+      named(d.relieverUsername) === uname ||
+      named(d.supervisorUsername) === uname)).map((d) => ({ ...d, computedStatus: status(d, now) }));
   }
 
   /* ---- compatibility with the earlier, paused capability model ----------

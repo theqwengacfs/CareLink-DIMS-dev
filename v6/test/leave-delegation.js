@@ -151,6 +151,51 @@ ok('a retained legacy handover packet grants nothing',
       areaId:'nyalenda', status:'active_reliever', supervisorApproved:true, relieverAccepted:true }]`);
     return run(`RBAC.patientVisible(__reliever, __inArea)`) === false;
   })());
+/* The two rows this workspace seeds carry only id/from/to - no names, duties or
+   areas. They compute as 'draft' and grant nothing, which is the safe answer,
+   but only because a missing approval happens to be checked before a missing
+   window. These checks hold that safety where it is claimed rather than where
+   it is lucky. */
+/* A malformed row is installed here rather than relied upon: by this point the
+   checks above have replaced DB.db.delegations, so the seeded rows are gone. An
+   assertion that passes because there is nothing to match is not an assertion. */
+const MALFORMED = `[ { id:'DEL-MAL-00', from:'2026-12-01T09:00:00.000Z', to:'2026-12-31T09:00:00.000Z' } ]`;
+run(`DB.db.delegations = ${MALFORMED}`);
+ok('an account called "undefined" is shown none of the nameless rows', (() => {
+  run(`globalThis.__undefinedUser = { id:'u-undefined', username:'undefined', name:'x',
+        roleId:'caregiver', status:'active', countyId:'kisumu' }`);
+  return run(`DELEGATION.list(DB.db, __undefinedUser, new Date().toISOString()).length`) === 0;
+})());
+ok('and no nameless row is shown to any real account', (() => {
+  const shown = run(`(function(){
+    let hits = 0;
+    (DB.db.users||[]).forEach(function(u){
+      if (DELEGATION.list(DB.db, u, new Date().toISOString()).length) hits++;
+    });
+    return hits;
+  })()`);
+  return shown === 0;
+})());
+ok('stamping an approval on a malformed retained row does not make it active', (() => {
+  /* Named, so status() can find the bounds, but with no duties and no areas -
+     the shape of a retained row that was half-migrated. */
+  run(`globalThis.__mall = { id:'DEL-MAL-01', relieverUsername:'caregiver.manyatta', absentUsername:'caregiver.nyalenda',
+        from:'2026-12-01T09:00:00.000Z', to:'2026-12-31T09:00:00.000Z',
+        approval:{at:'2026-12-02T00:00:00Z'}, acceptance:{at:'2026-12-02T00:00:00Z'}, revokedAt:null };
+      DB.db.delegations = [__mall];`);
+  const st = run('DELEGATION.status(__mall, "2026-12-15T09:00:00.000Z")');
+  const g = run(`DELEGATION.grantFor(DB.db, __reliever, 'patients.view', {areaId:'nyalenda'}, '2026-12-15T09:00:00.000Z')`);
+  /* It computes active, because status() only asks whether the bounds exist.
+     What must not happen is that it grants, or that anything throws. */
+  return st === 'active' && g === null;
+})());
+ok('a malformed row cannot be approved into existence', (() => {
+  run(`DB.db.delegations = [{ id:'DEL-MAL-02', relieverUsername:'caregiver.manyatta', absentUsername:'caregiver.nyalenda',
+        from:'2026-12-01T09:00:00.000Z', to:'2026-12-31T09:00:00.000Z', approval:null, acceptance:null, revokedAt:null }]`);
+  const r = run(`DELEGATION.approve(DB.db, __supervisor, 'DEL-MAL-02')`);
+  return r.ok === false && /retained record|not a dated delegation/i.test(r.msg);
+})());
+
 ok('capability delegation is refused and points at the real workflow',
   (() => { const r = run(`DELEGATION.issue(__supervisor, {delegateId:'x', caps:['patient.enrol']})`); return r.ok === false && /handover/i.test(r.msg); })());
 
