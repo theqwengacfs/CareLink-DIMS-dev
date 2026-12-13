@@ -437,7 +437,43 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Closed: the `String(undefined)` name comparison, swept instead of patched
+### Closed: a guard that only existed in the browser
+
+`forms.js:702` refuses to edit a submitted form, and its message names the
+remedy: "Record an amendment or await its return for correction." That sentence
+was on the screen. The server did not implement it.
+
+`formAuthorityRefusal` has four branches — attesting a form, re-opening a
+verified one, deleting, and new-or-draft entry. `submitted` matched **none** of
+them, so the patch fell off the end of the function as allowed. Measured against
+the real handler: a caregiver changed a submitted form's recorded weight from
+40 kg to 99 kg. No refusal, no audit line, and the form still read as awaiting
+verification — while the entire purpose of that state is an attestation checked
+against the paper original.
+
+Content is now frozen on `submitted`, `verified`, `approved` and `completed`,
+and the check runs **before** any identity branch, because it is a statement
+about the payload rather than about who sent it. Decisions still pass: verifying,
+returning for correction, amending, superseding. A draft is untouched. Returning
+a form reopens it so the author can correct it — the workflow the client message
+had been promising.
+
+**Two things came out of writing the check, not out of writing the fix.** An
+authorised officer could attest *and* alter in the same patch, so a form read as
+verified against figures nobody had checked; my first placement sat after the
+attestation branch and left that open. And the guard is a catch-all rather than a
+list of known content fields — a list is a hole the next added field walks
+through. Removing the catch-all and sending a novel field proved it.
+
+A third correction was to my own test: `install()` re-seeded a *verified* record
+with content, which the new rule correctly refuses, so the helper was failing
+itself. It now creates a fresh record per scenario, and asserts its own seed was
+accepted.
+
+`v6/test/form-content-freeze.mjs`, 17 checks. Removing the freeze fails 8;
+keeping only named content fields fails 1.
+
+## Closed: the `String(undefined)` name comparison, swept instead of patched
 
 The previous change fixed one place where a record's unset name was compared as
 the string `"undefined"`. That is a class, not an instance, and `delegation.js`

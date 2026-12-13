@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.57' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.58' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -2217,6 +2217,17 @@ const FORM_VERIFY_ROLES = new Set(['assistant', 'chief', 'coordinator', 'countya
    one state is what let submitted -> verified skip every authority branch. */
 const FORM_VERIFIED_STATUSES = new Set(['verified']);
 const FORM_ATTEST_FIELDS = ['verifiedBy', 'verifiedAt', 'verification'];
+/* The only fields a write may touch once a form's content is frozen: the
+   attestation itself, and the bookkeeping that records a state change. Content
+   is everything else. */
+const FORM_WRITABLE_WHEN_FROZEN = ['status', 'updatedAt', 'returnedBy', 'returnedAt', 'returnReason',
+  'returnedTo', 'amendmentOf', 'amendmentReason', 'supersededBy', 'verifiedBy', 'verifiedAt',
+  'verification', 'submittedAt', 'submittedBy', 'version'];
+/* The complement: the fields that carry a form's recorded content. Named
+   explicitly so a patch that alters what a person wrote is recognised by field
+   rather than by the absence of a status change. */
+const CONTENT_FIELDS = new Set(['fields', 'data', 'formValues', 'answers', 'measurements', 'observations',
+  'visitDate', 'formDate', 'patientId', 'kind']);
 
 /* Volunteer authority is a registration record, not a role label. `chw` sits
    in FORM_CREATE_ROLES, so before this gate anyone could hand a `chw` seat to a
@@ -2386,6 +2397,29 @@ function formAuthorityRefusal(state, sess, patch) {
   const denies = (cap) => malformed || malformedDeny
     || deniedList.some((d) => d === cap || d === 'form.*' || d === '*');
 
+  /* Content is frozen the moment a form is submitted, and this is checked
+     before any identity branch. It is a statement about the payload, not about
+     who sent it: whatever authority somebody holds, altering what another person
+     recorded on a form that is awaiting attestation is not a thing the request
+     can mean. The client already refuses it (forms.js:702, "Record an amendment
+     or await its return for correction") but that is a browser guard, and a
+     browser guard is not an authority boundary.
+
+     Measured against the handler before this: a caregiver rewrote a submitted
+     form's weight from 40 kg to 99 kg with no refusal and no trace; and an
+     authorised officer could attest and alter in the same patch, so the form
+     read as verified against figures nobody had checked. Placing this after the
+     attestation branch left the second case open, which a check caught.
+
+     A decision - verify, return, amend, supersede - is still allowed; those are
+     named. A new or draft form is untouched. */
+  const FROZEN_CONTENT = new Set(['submitted', 'verified', 'approved', 'completed']);
+  if (current && FROZEN_CONTENT.has(String(current.status))) {
+    const altered = Object.keys(patch.set || {}).filter((k) => CONTENT_FIELDS.has(k)
+      || !(FORM_WRITABLE_WHEN_FROZEN.includes(k) || FORM_ATTEST_FIELDS.includes(k)));
+    if (altered.length) return 'form_content_frozen';
+  }
+
   /* A volunteer gate runs before the role-based branches: an unregistered or
      out-of-area volunteer needs no capability to be refused, and a registered
      one still cannot verify, reopen or delete outside the tasks it covers. */
@@ -2425,7 +2459,7 @@ function formAuthorityRefusal(state, sess, patch) {
   if (!current || ['draft', 'returned'].includes(String(current.status))) {
     if (denies('form.create') || !FORM_CREATE_ROLES.has(scope.roleId)) return 'form_create_denied';
   }
-  return '';
+
 }
 
 /* Who may countersign a dual-control operation, mirroring the client's
@@ -4958,7 +4992,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.57',
+      version: '6.11.58',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5043,7 +5077,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.57' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.58' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7130,7 +7164,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.57' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.58' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
