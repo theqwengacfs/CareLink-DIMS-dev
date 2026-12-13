@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.61 |
+| Application | CareLink DIMS v6.11.62 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
