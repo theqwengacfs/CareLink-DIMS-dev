@@ -3176,11 +3176,14 @@ const SYNC = {
   },
 
   /* ---- administrator operations --------------------------------------- */
+  /* The hosted service serves no `api/rollback` route - it answers 404 Unknown
+     CareLink API endpoint - so this method used to return a refusal that looked
+     like a policy decision about one revision. It could never have restored
+     anything. It now says so without making a request, so a caller gets the
+     truth immediately instead of after a round trip that cannot succeed. */
   async rollback(rev, reason){
-    const r = await this._json('api/rollback', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({toRev:rev, reason})});
-    if(r.ok){ await this.pullFull(); }
-    return {ok:r.ok, error:r.body.error, rev:r.body.rev};
+    return { ok:false, unavailable:true,
+      error:'The hosted service has no revision-restore route. Rolling back is a host operation; nothing was changed.' };
   },
   async credentialList(){
     const r = await this._json('api/credentials');

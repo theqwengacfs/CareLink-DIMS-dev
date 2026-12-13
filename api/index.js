@@ -6178,6 +6178,13 @@ async function handleRequest(req, res) {
       if(sess.roleId!=='chief' && (!currentUser || currentUser.roleId==='chief' ||
         (sess.roleId==='countyadmin' && currentUser.countyId!==sess.countyId))) continue;
       if(sess.roleId!=='chief' && ((acc.roleId && acc.roleId!==currentUser.roleId) || (acc.countyId && acc.countyId!==currentUser.countyId))) continue;
+      /* Always generated here, never taken from the caller: a callable route
+         that accepts a chosen password would let a caller set a reusable one,
+         and v6103-entry-security.mjs pins that. The client sent the password it
+         had already printed on the onboarding sheet and then discarded this
+         reply, so the sheet showed one password while the account held another.
+         The fault was the client's - it now reads `issued[].password` and prints
+         that - not this rule. */
       const tempPassword = generateStrongPassword();
       const { salt, digest } = hashPassword(tempPassword);
       const mustChangeFlag = true;
