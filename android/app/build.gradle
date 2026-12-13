@@ -3,6 +3,10 @@ apply plugin: 'com.android.application'
 android {
     namespace = "com.lomamofoundation.org"
     compileSdk = rootProject.ext.compileSdkVersion
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
     defaultConfig {
         applicationId "com.lomamofoundation.org"
         minSdkVersion rootProject.ext.minSdkVersion

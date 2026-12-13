@@ -69,19 +69,12 @@ const SYNC = {
     try{
       let s = String(url || '');
       if(s.startsWith('/api/')) s = s.slice(1);
-      const origin = (typeof CANONICAL_HOST !== 'undefined' && CANONICAL_HOST.origin) ? CANONICAL_HOST.origin : 'https://care-link-dims-dev-three.vercel.app';
-      const isNative = typeof location !== 'undefined' && (
-        location.protocol === 'capacitor:' ||
-        location.protocol === 'file:' ||
-        (location.hostname === 'localhost' && (!location.port || location.port === '' || location.port === '80' || location.port === '443')) ||
-        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform)) ||
-        (typeof navigator !== 'undefined' && /Capacitor|AndroidContainer/i.test(navigator.userAgent))
-      );
-      if(isNative && /^api\//.test(s)){
+      const isLocal = typeof location !== 'undefined' && (/^(localhost|127\.0\.0\.1|10\.0\.2\.2)$/i.test(location.hostname) || location.port === '8000' || location.port === '8765');
+      const origin = isLocal
+        ? `${location.protocol}//${location.host}`
+        : ((typeof CANONICAL_HOST !== 'undefined' && CANONICAL_HOST.origin) ? CANONICAL_HOST.origin : 'https://care-link-dims-dev-three.vercel.app');
+      if(/^api\//.test(s)){
         return origin + '/' + s;
-      }
-      if(/^api\//.test(s) && typeof location !== 'undefined' && typeof location.pathname === 'string' && /\/public\/[^/]*$/.test(location.pathname)){
-        return '../' + s;
       }
       return s;
     }catch(_e){ return url; }
