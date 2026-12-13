@@ -30,7 +30,7 @@ class CareLinkDesktopApp:
     def __init__(self, root):
         self.root = root
         self.root.title("CareLink C-DIMS — Native Windows Client")
-        self.root.geometry("1100\\times750")
+        self.root.geometry("1100x750")
         self.root.minsize(900, 600)
 
         self.session_token = None

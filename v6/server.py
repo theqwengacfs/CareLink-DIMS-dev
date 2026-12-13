@@ -404,7 +404,7 @@ def role_caps(payload, role_id):
 
 def user_caps(payload, username):
     for u in (payload or {}).get("users") or []:
-        if str(u.get("username", "")).lower() == username.lower():
+        if _same_name(u.get("username"), username):
             caps = role_caps(payload, u.get("roleId"))
             ov = u.get("permOverrides") or {}
             caps |= _cap_set(ov.get("grant"))
@@ -421,6 +421,27 @@ def has_cap(caps, cap):
         return True
     pre = cap.split(".")[0] + "."
     return pre in caps
+
+
+def _same_name(a, b) -> bool:
+    """One rule for comparing names, used everywhere a name is compared.
+
+    The client needed this at v6.11.58 and the server needs it for the same
+    reason: `str(None).lower()` is the string "none", and `str(undefined)` in
+    JavaScript is "undefined", so a record whose field was never set compares
+    equal to an account that happens to be named that. Measured on the client -
+    an account called `undefined` was shown two seeded handovers and could revoke
+    a record whose supervisor was missing.
+
+    A comparison only means anything when both sides are actually names, so an
+    empty side never matches, including against another empty side.
+    """
+    def clean(v):
+        if v is None:
+            return ""
+        return str(v).strip().lower()
+    left, right = clean(a), clean(b)
+    return bool(left) and left == right
 
 
 def _civic_day(d=None) -> str:
@@ -468,7 +489,7 @@ def _delegated_patient_areas(payload, username, day):
     """
     out = set()
     for d in (payload or {}).get("delegations") or []:
-        if str(d.get("relieverUsername", "")).lower() != username.lower():
+        if not _same_name(d.get("relieverUsername"), username):
             continue
         if not _delegation_active(d, day):
             continue
@@ -503,7 +524,11 @@ def patient_in_scope(payload, username, patient_id) -> bool:
     """
     if not username:
         return False
-    users = {str(u.get("username", "")).lower(): u for u in (payload or {}).get("users") or []}
+    users = {}
+    for u in (payload or {}).get("users") or []:
+        key = str(u.get("username") or "").strip().lower()
+        if key:
+            users[key] = u
     me = users.get(username.lower())
     if not me:
         return False
@@ -795,7 +820,7 @@ class Handler(BaseHTTPRequestHandler):
         known = any(str(p.get("id") or "") == str(patient_id)
                     for p in payload.get("patients") or [])
         if not known:
-            return str(uploader or "").lower() == str(s["user"]).lower()
+            return _same_name(uploader, s["user"])
         return patient_in_scope(payload, s["user"], patient_id)
 
     def _ip(self):

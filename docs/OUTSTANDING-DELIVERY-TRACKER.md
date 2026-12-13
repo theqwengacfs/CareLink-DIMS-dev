@@ -437,7 +437,71 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Closed: a handover could be issued with no leave behind it
+### Closed: the `String(undefined)` name comparison, swept instead of patched
+
+The previous change fixed one place where a record's unset name was compared as
+the string `"undefined"`. That is a class, not an instance, and `delegation.js`
+had eleven more: `approve()`, `accept()`, `revoke()`, `issuedBy()`, `forUser()`,
+`activeFor()` and `list()` each built their comparison by hand. They are now all
+routed through one `sameName()` that refuses to match when either side is empty.
+
+**One claim in my first attempt was wrong, and the probe is why I know.** I wrote
+a check asserting an account named `undefined` could not revoke a record with no
+supervisor. It failed, and the failure was correct for a reason I had not
+considered: my synthetic account carried `roleId:'chief'`, and a chief may revoke
+through `org.manage` whatever their username is. The revocation was authorised,
+not a name bug. The test now uses an account with no such capability and asserts
+that precondition first — a check that passes for the wrong reason is the same
+defect the check exists to catch.
+
+Mutating `sameName()` back to a bare string comparison fails the suite; the
+baseline passes.
+
+Also examined and **not** changed: `care_workflow.js` estimates the raw entered
+timestamp with `R.date()` alone, which is a shape test rather than a calendar
+test, so `2026-02-30T00:00:00Z` rolls to 2 March. The value it reads comes from
+stored records rather than the command payload, so I could not reach it with a
+request and did not invent a fix for an input I could not deliver.
+
+## Closed: the pause on retained handovers held by luck, not by check
+
+The `delegation.js` header says a legacy `handoverPackets` row "is not
+authority, and nothing here reads one as if it were." That is true, and it was
+worth checking rather than repeating. This workspace seeds two rows into
+`db.delegations` that carry only `id`, `from` and `to` — no names, no duties, no
+areas. They compute as `draft` and grant nothing.
+
+The reason they grant nothing, though, is that `status()` asks "is there an
+approval?" before it asks "is there a window?" A record with no approval is a
+draft whatever else is wrong with it. Measured: stamping an approval and an
+acceptance on one of those rows flips it to `active`, and it then sails through
+every later check because there is nothing left to fail. The safety was one
+`if` deep, not structural.
+
+Two things follow from that, and both are now closed:
+
+**A malformed row can no longer grant.** `activeFor()` requires the record to
+carry the fields this file says a delegation *is* — names, a parseable window,
+duties and areas — before it is considered at all. Without the bounds test the
+comparison is worse than useless: `d > undefined` is false, so a window with no
+end reads as still running. `approve()` likewise refuses any record this module
+did not create, so a retained row cannot be approved into existence.
+
+**A nameless row can no longer be listed to the wrong person.** `list()` built
+its comparison with `String(d.absentUsername).toLowerCase()`, and on a row with
+no such field that is the literal string "undefined". An account whose username
+actually is `undefined` was shown both seeded handovers — measured, not
+theorised. The comparison now uses only names the row really has, and an empty
+username matches nothing.
+
+Four checks were added and each was confirmed to fail when its guard is removed.
+That took two attempts: the first version of the listing check installed nothing
+to match, so it passed with the guard reverted, and it was rewritten to install a
+malformed row explicitly. An assertion that passes because there is nothing to
+match is not an assertion — which is the same defect class as the one it was
+written to catch.
+
+## Closed: a handover could be issued with no leave behind it
 
 `delegation.js` opens by describing what a delegation is, and line 13 of that
 header says the window runs "inside the absent person's own approved leave".

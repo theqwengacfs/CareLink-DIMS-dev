@@ -264,6 +264,36 @@ def run():
             ids[name] = fid
             check("upload of %s is stored" % name, st == 200 and bool(fid), "status " + str(st))
 
+        # ---- a name comparison must compare names
+        #
+        # The client found this at v6.11.58 and the server had the same shape:
+        # str(None).lower() is the literal "none", so a delegation whose
+        # relieverUsername was never set compared equal to an account whose
+        # username happened to be that word. On the client an account called
+        # `undefined` was shown two seeded handovers. These assert the server's
+        # own helper directly, because the rule is what is being tested.
+        check("an unset name never matches another unset name",
+              not server._same_name(None, None))
+        check("an unset name never matches an empty string",
+              not server._same_name(None, "") and not server._same_name("", None))
+        check("an unset name never matches a real account called 'none'",
+              not server._same_name(None, "none"))
+        check("names still match when both are real, ignoring case and padding",
+              server._same_name("Caregiver.Nyalenda", " caregiver.nyalenda "))
+        check("two different real names do not match",
+              not server._same_name("caregiver.nyalenda", "caregiver.railways"))
+
+        # And through the function the route calls, which is the one that decides
+        # whether a delegation widens a document's audience.
+        check("a handover with no reliever name grants nothing",
+              server._delegated_patient_areas(
+                  {"delegations": [dict(make_delegation(), relieverUsername=None)]},
+                  "", server._civic_day()) is None)
+        check("...and does not grant an account called 'none' either",
+              server._delegated_patient_areas(
+                  {"delegations": [dict(make_delegation(), relieverUsername=None)]},
+                  "none", server._civic_day()) is None)
+
         # ---- each scope: what it must see, and what it must not
         def seen(username, password="ScopeFixture123!"):
             TOKEN["t"] = login(username, password)
