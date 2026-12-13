@@ -26,8 +26,8 @@ const APP = {
   formerName: 'LOMAMO C-DIMS',
   full: 'CareLink — LOMAMO Foundation Unified Operating System (CareLink C-DIMS)',
   /* APP_VERSION - the single source of truth for the version number. */
-  version: '6.11.56',
-  build: '2026.11.56',
+  version: '6.11.57',
+  build: '2026.11.57',
   schema: 6,
   org: 'LOMAMO Foundation Kenya',
   motto: 'Love Matters Most',
