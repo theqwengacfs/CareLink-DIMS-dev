@@ -408,6 +408,51 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
+### Closed: a conflicted bundle that nothing was checking
+
+Asked to close whatever did not need a person, the honest answer was that most of
+the remaining 31 do need one. This one did not, and it was not on any list — the
+audit was already written and still missed it, because the deployed site looked
+healthy.
+
+`public/carelink-v6.html` and `v6/LOMAMO-CareLink-DIMS-v6.0.html` were committed
+to `main` with **six** unresolved Git conflict markers, inside a `<script>` block:
+
+```
+window.LOGO = "data:image/png;base64,...";
+<<<<<<< HEAD
+window.BUILD_STAMP = "2026-12-13 07:21";
+=======
+window.BUILD_STAMP = "2026-12-13 07:12";
+>>>>>>> ce7c853798780b9973a5ca7fd128248d58c95115
+</script>
+```
+
+`<<<<<<< HEAD` is a JavaScript syntax error, not decoration. Every statement
+after it in that block dies with the block.
+
+**Why production never showed it,** and why that is the point: `npm run prebuild`
+regenerates both files from `v6/src` before the Vercel build, so the deployment was
+always clean and the health endpoint was always green. The damage was confined to
+the artefacts a person downloads — the standalone
+`LOMAMO-CareLink-DIMS-v6.0.html`, the offline kit, and anyone reading the file in
+the repository. "It works on the deployment" and "the artefact is valid" had
+quietly diverged, and only one of them was being observed.
+
+Two fixes, at both ends:
+
+- `v6/build.py` now **refuses to write** a bundle containing a marker, and says
+  which one. The artefact cannot be produced in that state again.
+- `v6/test/no-conflict-markers.js` (10 checks) scans every file that can be served
+  or downloaded as HTML, asserts no `<script>` block contains a marker, and
+  requires both bundles to carry the same build stamp so a half-merged pair cannot
+  pass by having one clean side.
+
+Mutation-tested against the real thing: restored from `origin/main` the two broken
+files fail 4 of 10 checks and exit 1; the rebuilt pair passes 10/10 and exits 0.
+Injecting a marker into `v6/src/ui.js` makes the build refuse with
+*"refusing to write a bundle that will not parse"*.
+
 ### Closed: item 17's second half
 
 "An authorised alternative exists before hiding any destination" is a policy
