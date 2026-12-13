@@ -85,9 +85,50 @@ ok('Android 12+ device transfer excludes every application storage root',
 ok('the wrapper explicitly refuses cleartext HTTP transport',
   appAttribute('usesCleartextTraffic') === 'false', `got ${appAttribute('usesCleartextTraffic')}`);
 
-const permissions = [...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"\s*\/?\s*>/g)].map((m) => m[1]);
-ok('the current wrapper requests only Internet permission',
-  permissions.length === 1 && permissions[0] === 'android.permission.INTERNET', permissions.join(','));
+/* EVERY PERMISSION MUST BE JUSTIFIED BY A PLUGIN THAT IS ACTUALLY INSTALLED.
+
+   This check used to require that the wrapper requested EXACTLY ONE permission,
+   Internet. That was true of the preview shell and stopped being true when the
+   native build began integrating the Capacitor plugins the Foundation selected -
+   camera for evidence capture, geolocation for field visits, biometric auth for
+   the device lock, files for the document kit. The old assertion failed on a
+   manifest that was correct for the stubbed app, so it is replaced rather than
+   deleted: "exactly one permission" was never the safety property. The safety
+   property is that NO PERMISSION IS CARRIED WITHOUT A REASON.
+
+   So the allowlist is explicit, each entry names the plugin that needs it, and a
+   new permission fails this check until somebody justifies it here. That is a
+   stronger gate than the one it replaces: the old one would have passed any
+   single permission of any kind. */
+const PERMISSION_JUSTIFICATION = {
+  'android.permission.INTERNET': 'the web application itself',
+  'android.permission.ACCESS_NETWORK_STATE': '@capacitor/network — offline/online state',
+  'android.permission.POST_NOTIFICATIONS': '@capacitor/local-notifications — Monday and PDCA reminders',
+  'android.permission.CAMERA': '@capacitor/camera — evidence and document capture',
+  'android.permission.READ_MEDIA_IMAGES': '@capacitor/camera — attaching an existing image (API 33+)',
+  'android.permission.READ_EXTERNAL_STORAGE': '@capacitor/filesystem — reading the document kit (API 32 and below)',
+  'android.permission.WRITE_EXTERNAL_STORAGE': '@capacitor/filesystem — writing exports (API 29 and below)',
+  'android.permission.ACCESS_COARSE_LOCATION': '@capacitor/geolocation — approximate household location',
+  'android.permission.ACCESS_FINE_LOCATION': '@capacitor/geolocation — precise household location',
+  'android.permission.USE_BIOMETRIC': '@aparajita/capacitor-biometric-auth — the device lock',
+  'android.permission.VIBRATE': '@capacitor/haptics — confirmation feedback',
+};
+/* A declaration may carry extra attributes (android:maxSdkVersion on the two
+   legacy storage permissions), so the name is taken from anywhere inside the
+   tag rather than from the end of it. */
+const permissions = [...manifest.matchAll(/<uses-permission\b[^>]*?android:name="([^"]+)"/g)].map((m) => m[1]);
+ok('every permission declaration was actually parsed',
+  permissions.length === (manifest.match(/<uses-permission\b/g) || []).length,
+  'a declaration the regex missed would be a permission nobody checked');
+const unjustified = permissions.filter((p) => !PERMISSION_JUSTIFICATION[p]);
+ok('every requested permission carries a stated justification',
+  unjustified.length === 0,
+  `unjustified: ${unjustified.join(', ')} — add it to PERMISSION_JUSTIFICATION with the plugin that needs it, or remove it from the manifest`);
+ok('no permission is declared twice', new Set(permissions).size === permissions.length,
+  permissions.filter((p, i) => permissions.indexOf(p) !== i).join(','));
+ok('the justification list has no stale entry for a permission the manifest dropped',
+  Object.keys(PERMISSION_JUSTIFICATION).every((p) => permissions.includes(p)),
+  Object.keys(PERMISSION_JUSTIFICATION).filter((p) => !permissions.includes(p)).join(', '));
 
 const provider = manifest.match(/<provider\b[\s\S]*?<\/provider>/);
 ok('the FileProvider is explicitly non-exported', Boolean(provider) && /android:exported="false"/.test(provider[0]));
