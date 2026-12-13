@@ -5,11 +5,17 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.55**, on `main` at `d88d389`, Vercel production,
+> Deployed through **v6.11.56**, on `main` at `b9fc0d3`, Vercel production,
 > READY/PROMOTED, alias `care-link-dims-dev-three.vercel.app`. Read from the Vercel
-> API on 2026-12-13, not recalled. The **rev 505 / 36 accounts** figures below were
-> last observed at v6.11.5 and have **not** been re-read since — do not treat them
-> as current.
+> API and from `/api/health` on 2026-12-13, not recalled: `ok:true`, `rev 537`,
+> 36 accounts, `storageMode: cloud-kv-redis`, `commissioned:true`.
+>
+> **v6.11.56 exists because two different builds shipped as v6.11.55.** The
+> account-approval and budget-commitment fixes went out under the same version
+> string as the release before them, and the address bar would have agreed with a
+> console that was running different code. `rev 537` did not distinguish them
+> either — it is the data revision, not the code revision. A patch release number
+> is the only thing here that tells a tester which build they are holding.
 >
 > **`d88d389` carries an outage fix.** Between `ce2c57e` and `d88d389` the
 > deployed API answered `500 internal_error` to *every* request carrying an
