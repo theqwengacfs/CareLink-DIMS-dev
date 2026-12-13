@@ -3799,7 +3799,21 @@ function systemActions(){ return {
     DB.db.users.filter(u=>u.roleId==='countyadmin'&&u.countyId===a.countyId).forEach(u=>notify(u.id,'Account request',a.name+' - '+a.jobTitle,'info'));
     DB.save(); closeModal(); toast('Account request submitted','Awaiting County Office Administrator approval.','ok'); render();
   },
+  /* APPROVING AN ACCOUNT IS NOT A VIEW ACTION.
+
+     Both this and 'submit-account-decision' below were unguarded. The approval
+     screen is only *offered* to an administrator, but an action is not protected
+     by the button that draws it: any caller that can reach the action can run it,
+     and a caregiver - who holds neither `user.view` nor `user.approve` - could
+     open a request and approve it, minting an active account. Measured, not
+     assumed: 93 accounts before, 94 after, the request moved to approved.
+
+     The real approval path ('county-approve-req') was always guarded with
+     `user.approve`. These two now enforce the same bar, and the refusal is
+     recorded rather than silent. */
   'review-account':(d)=>{
+    const actor=AUTH.user;
+    if(!actor || !RBAC.has(actor,'user.approve')){ AUDIT.deny(actor,'user.approve',{requestId:d&&d.id},'account approval review'); return toast('Unauthorised','Recording an account decision needs approval authority.','err'); }
     const a=DB.db.accountRequests.find(x=>x.id===d.id); if(!a) return;
     openModal({title:'Review account request', sub:a.name, body:`
       <dl class="dl">
@@ -3820,8 +3834,15 @@ function systemActions(){ return {
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="submit-account-decision">Record decision</button>`});
   },
   'submit-account-decision':()=>{
+    const actor=AUTH.user;
+    if(!actor || !RBAC.has(actor,'user.approve')){ AUDIT.deny(actor,'user.approve',{},'account decision submission'); return toast('Unauthorised','Recording an account decision needs approval authority.','err'); }
     const d=new FormData($('#aaForm')); const a=DB.db.accountRequests.find(x=>x.id===d.get('id'));
     if(!a) return;
+    /* An approval that would create an account is refused unless the same
+       authority that guards the county path is held. Belt and braces: the check
+       above is the gate, this is the invariant at the point of creation. */
+    if(d.get('decision')==='approved' && !RBAC.has(actor,'user.approve')){
+      AUDIT.deny(actor,'user.approve',{requestId:a.id},'account creation'); return; }
     a.status=d.get('decision'); a.reviewedBy=AUTH.user.id; a.reviewedAt=todayISO(); a.note=d.get('note');
     if(d.get('decision')==='approved'){
       const username=(a.name||'user').toLowerCase().replace(/[^a-z ]/g,'').split(' ').filter(Boolean).slice(0,2).join('.')+'.'+a.roleId;
