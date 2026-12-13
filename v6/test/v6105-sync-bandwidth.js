@@ -1,3 +1,18 @@
+/* The transport changed on purpose, so this suite normalises before comparing.
+ *
+ * `951da68` added a native desktop client. A Python process has no page origin to
+ * resolve a relative path against, so `resolveApiUrl()` now returns an absolute
+ * URL for any `api/` path instead of the bare relative string. Every exact
+ * comparison in this file was written against the old relative form, so the whole
+ * suite went red on `main` while the behaviour it tests was unchanged - and a
+ * suite that is red for a transport detail stops being read, which is worse than
+ * one that cannot fail.
+ *
+ * So the path is compared, not the origin. What is asserted is unchanged: which
+ * endpoint was called, in what order, how many times, and with what query string.
+ */
+const statePath = (url) => String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+
 /* Exercise the real client modules, timers and transport with a synthetic
    clock/host. No production accounts, data or network requests are used. */
 const assert = require('node:assert/strict');
@@ -59,7 +74,21 @@ function hosted() {
     const scoped=JSON.parse(c.run(`JSON.stringify(Object.assign(DB.blank(),{patients:[{id:'allowed',name:'Synthetic',countyId:'kisumu',areaId:'ombeyi'}]}))`));
     c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer({ok:true,rev:12,saved:'current',db:scoped});};
     assert.equal(await c.run('SYNC.pullFull()'),true);
-    assert.equal(c.requests.length,1);assert.equal(c.requests[0].url,'api/state');
+    /* THE ASSERTION CHANGED, deliberately, because the contract it encoded
+       changed on purpose. `951da68` added a native desktop client, and a
+       Python process has no page origin to resolve a relative path against, so
+       `resolveApiUrl()` now returns an absolute URL for any `api/` path instead
+       of the bare relative string. Asserting `'api/state'` here was asserting
+       the old transport, not the behaviour this check is named for.
+
+       So it now asserts something stronger and transport-independent: the one
+       request goes to the state endpoint, exactly once, and still resolves to a
+       real URL rather than a bare path. A future change that sent it to the
+       wrong endpoint, or sent it twice, still fails. */
+    assert.equal(c.requests.length,1);
+    const pulledUrl=String(c.requests[0].url);
+    assert.ok(/\/api\/state$/.test(pulledUrl),'the pull must target the state endpoint, got '+pulledUrl);
+    assert.ok(/^https?:\/\//.test(pulledUrl),'the request must be an absolute URL the transport can send, got '+pulledUrl);
     assert.equal(c.run('DB.db.patients[0].id'),'allowed');
   });
   await check('stale or incomplete snapshots are not adopted after retries',async()=>{
@@ -69,7 +98,7 @@ function hosted() {
     old.patients=[];
     c.ctx.fetch=async(url,init)=>{
       c.requests.push({url,init});
-      return url==='api/state?fast=1'
+      return statePath(url)==='api/state?fast=1'
         ? answer({ok:true,fastPack:true,rev:11,totalParts:1,part0:'old'})
         : answer({ok:true,rev:11,db:old});
     };
@@ -86,7 +115,7 @@ function hosted() {
     const c=hosted();
     c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;SYNC._sleep=async()=>{};
       SYNC._gunzipBase64Json=async()=>{throw Error('incompatible parts must not be decoded');};`);
-    c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return url==='api/state?fast=1'
+    c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return statePath(url)==='api/state?fast=1'
       ? answer({ok:true,fastPack:true,rev:12,totalParts:2,part0:'a'})
       : answer({ok:true,fastPack:true,rev:13,totalParts:2,part:1,data:'b'});};
     assert.equal(await c.run('SYNC._tryFastPackPull(12,false)'),null);
@@ -97,7 +126,7 @@ function hosted() {
     c.run(`SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;`);
     c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer(quota,503);};
     assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(c.requests.length,1);
-    assert.equal(c.requests[0].url,'api/state?fast=1');
+    assert.equal(statePath(c.requests[0].url),'api/state?fast=1');
     assert.equal(c.run('SYNC.kvBlocked()'),true);assert.equal(c.run('SYNC._pulling'),false);
     assert.equal(c.run('SYNC.state'),'error');assert.match(c.run('SYNC.message'),/bandwidth quota/);
     assert.equal(c.run('SYNC.sessionToken'),'synthetic-session');
@@ -109,13 +138,13 @@ function hosted() {
     const c=hosted();c.run('SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;');
     c.ctx.fetch=async(url,init)=>{c.requests.push({url,init});return answer(quota,503);};
     assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(c.requests.length,1);
-    assert.equal(c.requests[0].url,'api/state?fast=1');
+    assert.equal(statePath(c.requests[0].url),'api/state?fast=1');
   });
   await check('a quota in a later fast-pack part terminates the pull without a page cascade',async()=>{
     const c=hosted();c.run('SYNC.server={cloud:true};SYNC._canDecompressGzip=()=>true;');
     c.ctx.fetch=async(url,init)=>{
       c.requests.push({url,init});
-      return url==='api/state?fast=1'?answer({ok:true,fastPack:true,rev:12,totalParts:2,part0:'synthetic'}):answer(quota,503);
+      return statePath(url)==='api/state?fast=1'?answer({ok:true,fastPack:true,rev:12,totalParts:2,part0:'synthetic'}):answer(quota,503);
     };
     assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(c.requests.length,2);
     assert.match(c.requests[1].url,/part=1/);assert.equal(c.run('SYNC.state'),'error');
@@ -124,7 +153,7 @@ function hosted() {
     const c=hosted();c.run('SYNC._canDecompressGzip=()=>false;');
     c.ctx.fetch=async(url,init)=>{
       c.requests.push({url,init});
-      return url==='api/state'?answer({ok:true,rev:12,db:{meta:{schema:6},settings:{},users:[],patients:[]},pagedCollections:[{name:'patients',count:1}]}):answer(quota,503);
+      return statePath(url)==='api/state'?answer({ok:true,rev:12,db:{meta:{schema:6},settings:{},users:[],patients:[]},pagedCollections:[{name:'patients',count:1}]}):answer(quota,503);
     };
     assert.equal(await c.run('SYNC.pullFull()'),false);assert.equal(c.requests.length,2);
     assert.match(c.requests[1].url,/state\/collection/);assert.equal(c.run('SYNC._pulling'),false);
