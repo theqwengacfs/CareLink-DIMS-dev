@@ -374,7 +374,7 @@ function buildDhis2Payload(user){
       warning:'Prepared in DHIS2 dataValueSets structure for authorised review. External KHIS/DHIS2 push requires configured credentials.'
     },
     dataSet:'LOMAMO_COMMUNITY_CARE_V6',
-    completeDate:dateOnly(),
+    completeDate:dateOnly(todayISO()),
     period,
     orgUnit,
     dataValues:Object.entries(vals)
