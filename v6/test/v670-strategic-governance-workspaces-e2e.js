@@ -300,7 +300,13 @@ function ok(name, cond, detail = '') {
   async function rawApiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [k, v] of Object.entries(opts.headers || {})) headers[k.toLowerCase()] = v;
-    const req = { url: url.startsWith('/') ? url : `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* Reduce an absolute URL to a path first. Since 951da68 resolveApiUrl()
+       returns an absolute URL for api/ paths, because the native desktop client
+       has no page origin to resolve a relative one against; the leading-slash
+       form below turned that into /https://.../api/setup, which routes nowhere.
+       Same fault and correction as hosted-e2e.js and reference-master-e2e.js. */
+    const relUrl = String(url || '').replace(/^https?:\/\/[^/]+/, '');
+    const req = { url: relUrl.startsWith('/') ? relUrl : `/${relUrl}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0;
     let rawResponse = '';
     const res = {

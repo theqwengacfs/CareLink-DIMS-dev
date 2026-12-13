@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.58 |
+| Application | CareLink DIMS v6.11.59 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
@@ -64,6 +64,25 @@ containment weakened → 4, gaps bridged → 1, pending accepted → 1.
 
 The version number also stopped moving: four behaviour changes were merged
 while every file still said 6.11.56.
+## v6.11.59 — a page nobody could sign in from
+
+Production serves `/public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)`
+and nothing under `/public/`, so from that page a relative `api/auth/login`
+requests `/public/api/auth/login`, which does not exist — **a person opening the
+deployed site could not sign in.**
+
+The rule that compensated (`'../' + s` at `/public/` depth) existed before
+`951da68` and was dropped when that commit made `api/` paths absolute for the
+native desktop client. An absolute path has no depth to lose; a relative one does.
+
+It went unnoticed for a release because **a red suite cannot report a second
+defect**: five suites were failing for the transport change, and this was the
+sixth, invisible until the other five were fixed and the chain could run further.
+
+Restored and gated on the absence of an absolute candidate, so the desktop client
+and a loopback server are untouched. Fault-injected both ways: removing the depth
+rule fails, and routing a loopback host to the hosted backend fails.
+
 ## v6.11.58 — a capability is not a scope
 
 *This release was first written as v6.11.57. Another branch independently

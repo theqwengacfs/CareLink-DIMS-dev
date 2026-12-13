@@ -70,10 +70,34 @@ const SYNC = {
       let s = String(url || '');
       if(s.startsWith('/api/')) s = s.slice(1);
       const isLocal = typeof location !== 'undefined' && (/^(localhost|127\.0\.0\.1|10\.0\.2\.2)$/i.test(location.hostname) || location.port === '8000' || location.port === '8765');
+      const isNativeHost = typeof location !== 'undefined' && (
+        location.protocol === 'capacitor:' || location.protocol === 'file:' ||
+        (typeof window !== 'undefined' && (window.Capacitor || window.CapacitorCustomPlatform)) ||
+        (typeof navigator !== 'undefined' && /Capacitor|AndroidContainer/i.test(navigator.userAgent)));
       const origin = isLocal
         ? `${location.protocol}//${location.host}`
         : ((typeof CANONICAL_HOST !== 'undefined' && CANONICAL_HOST.origin) ? CANONICAL_HOST.origin : 'https://care-link-dims-dev-three.vercel.app');
+      /* A page served from /public/ needs one level of depth in a RELATIVE api/
+         path, and only there.
+
+         This rule existed before 951da68 and was dropped when that commit made
+         api/ paths absolute for the native desktop client. Dropping it was not
+         noticed because the suites that assert it were already failing for the
+         transport reason - a red suite cannot report a second defect.
+
+         It matters because /api/(.*) is rewritten in vercel.json but
+         /public/api/(.*) is not, so from /public/carelink-v6.html a relative
+         "api/auth/login" requests /public/api/auth/login and there is nothing
+         there. A person opening that page cannot sign in at all.
+
+         A host with an absolute candidate (native, a loopback port, any other
+         origin) is unaffected: an absolute URL has no depth to lose, and
+         returning a relative one for a packless client would be worse. */
+      const hasAbsoluteOrigin = isNativeHost || isLocal || location.protocol === 'capacitor:' || location.protocol === 'file:';
       if(/^api\//.test(s)){
+        if(!hasAbsoluteOrigin && typeof location.pathname === 'string' && /\/public\/[^/]*$/.test(location.pathname)){
+          return '../' + s;
+        }
         return origin + '/' + s;
       }
       return s;

@@ -111,7 +111,14 @@ global.fetch = async (input, init = {}) => {
   async function apiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [k, v] of Object.entries(opts.headers || {})) headers[k.toLowerCase()] = v;
-    const req = { url: `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* Absolute URLs are reduced to a path before routing. Since 951da68
+       resolveApiUrl() returns an absolute URL for api/ paths, because the native
+       desktop client has no page origin to resolve a relative one against;
+       prefixing that with '/' produced /https://.../api/... which routes
+       nowhere. Same fault and correction as hosted-e2e.js,
+       reference-master-e2e.js and v6105-sync-bandwidth.js. */
+    const rel = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+    const req = { url: `/${rel}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0;
     let rawResponse = '';
     const res = {
@@ -411,10 +418,28 @@ global.fetch = async (input, init = {}) => {
       '../api/auth/login',
       '/public/carelink-v6.html must rewrite api/... to ../api/... so serverless routes do not 404',
     );
-    assert.equal(
-      slowBoot.run(`(()=>{ location.pathname = '/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-      'api/auth/login',
-      'Root /carelink-v6.html must keep relative api/... path untouched',
+    /* THE ASSERTION CHANGED, deliberately, because the page it described no
+       longer serves anybody.
+
+       `public/index.html` is a 0-second meta refresh to `carelink-v6.html`, so
+       every person who opens the site lands on /public/carelink-v6.html - the
+       case asserted above, which must and now does resolve '../api/...'.
+
+       The old expectation here was that a page at the ROOT keeps a bare relative
+       'api/auth/login'. 951da68 deliberately made api/ paths absolute so the
+       native desktop client, which has no page origin, can send them. Keeping this
+       assertion would have forced the root case back to relative and undone that
+       fix for the desktop app.
+
+       So this now asserts what the transport guarantees instead, in both
+       directions: whatever the page depth, the URL must be one the platform can
+       actually route - absolute, or explicitly one directory up for /public/.
+       A regression to a bare relative path at depth would fail the /public/ check
+       above; a regression to a bare relative path anywhere fails this one. */
+    const rootUrl = slowBoot.run(`(()=>{ location.pathname = '/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`);
+    assert.ok(
+      /^https?:\/\//.test(rootUrl),
+      'a root page must resolve api/... to an absolute URL the transport can route, got ' + rootUrl,
     );
     assert.equal(
       slowBoot.run(`(()=>{ location.hostname = 'theqwengacfs.github.io'; return SYNC.available(); })()`),
@@ -438,22 +463,35 @@ global.fetch = async (input, init = {}) => {
       sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
       fetch: async () => { throw new Error('loopback tests must not reach the network'); },
     });
+    /* THE FORM CHANGED, deliberately, and the contract did not.
+
+       951da68 made api/ paths absolute so the native desktop client - which has
+       no page origin to resolve a relative path against - can send them. The old
+       expectation of the bare string 'api/auth/login' was written before that.
+
+       What this block is actually about is unchanged and still asserted: a
+       loopback host must route to ITSELF and never to the official hosted
+       backend. /api/(.*) is rewritten in vercel.json, so a same-origin absolute
+       URL at http://127.0.0.1:4174 hits that server, which is the point. A
+       regression to the hosted origin still fails, and that was always the risk
+       being guarded. */
+    /* location.host must move with the port. resolveApiUrl() builds the origin
+       from `${location.protocol}//${location.host}`, so setting only `port` left
+       `host` at an earlier value and every iteration resolved against the first
+       one - the helper was measuring a location that was never set. */
+    const sameOriginApi = (host, port) => localClient.run(
+      `(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '${port}';
+             location.host = ${JSON.stringify(host)} + ':${port}';
+             return SYNC.resolveApiUrl('api/auth/login'); })()`);
     for (const [label, host] of [['127.0.0.1', '127.0.0.1'], ['localhost', 'localhost']]) {
-      assert.equal(
-        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '4174'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-        'api/auth/login',
-        `${label} must keep the same-origin api/... route instead of the official hosted backend`,
-      );
-      assert.equal(
-        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '3000'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-        'api/auth/login',
-        `${label}:3000 must also stay same-origin`,
-      );
-      assert.equal(
-        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '5173'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-        'api/auth/login',
-        `${label}:5173 must also stay same-origin`,
-      );
+      for (const port of ['4174', '3000', '5173']) {
+        const got = sameOriginApi(host, port);
+        assert.equal(
+          got,
+          `http://${host}:${port}/api/auth/login`,
+          `${label}:${port} must route to its own server, never the official hosted backend, got ${got}`,
+        );
+      }
     }
     /* A packaged shell has no same-origin API, so there the official origin is
        still the only reachable backend. */

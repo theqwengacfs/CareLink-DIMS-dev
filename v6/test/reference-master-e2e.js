@@ -95,7 +95,15 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   async function apiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [key, value] of Object.entries(opts.headers || {})) headers[key.toLowerCase()] = value;
-    const req = { url: `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* Reduce an absolute URL to a path first. Since 951da68 resolveApiUrl()
+       returns an absolute URL for api/ paths, because the native desktop client
+       has no page origin to resolve a relative one against. Gluing that onto a
+       leading slash produced /api//https://.../api/setup, which the handler
+       rejects as unknown - so the suite failed on main before reaching the
+       reference-master behaviour it exists to check. Same fault and same
+       correction as hosted-e2e.js and v6105-sync-bandwidth.js. */
+    const rel = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+    const req = { url: `/${rel}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0; let rawResponse = '';
     const res = {
       set statusCode(value) { status = value; }, get statusCode() { return status; },

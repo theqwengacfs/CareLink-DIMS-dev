@@ -145,7 +145,16 @@ The full list with the exact wording stays in
    repaired in this round (`v6105`, `hosted-e2e`, `v41`) and are green; this is the
    remaining real defect.
 
-5. **Android permissions have had no privacy review.** `381a9d7` added camera,
+5. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+   in the suite run.** `951da68` dropped the rule that made a relative `api/`
+   path one directory up from `/public/`, and production serves
+   `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
+   `/public/`, so the served page requested `/public/api/auth/login`, which does
+   not exist. A person opening the deployed site could not sign in. It was found
+   only because six suites were red and fixing five let the sixth run: **a red
+   suite cannot report a second defect.** Worth remembering the next time the
+   chain stops early and the count of known failures feels sufficient.
+6. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
