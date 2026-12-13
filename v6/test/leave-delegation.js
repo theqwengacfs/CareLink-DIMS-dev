@@ -196,6 +196,30 @@ ok('a malformed row cannot be approved into existence', (() => {
   return r.ok === false && /retained record|not a dated delegation/i.test(r.msg);
 })());
 
+/* A chief would be allowed to revoke through org.manage regardless of names,
+   so the account here must hold no such capability or this check would pass for
+   the wrong reason. */
+ok('an account called "undefined" with no authority cannot revoke on the strength of a missing name', (() => {
+  run(`DB.db.delegations = [{ id:'DEL-GHOST', absentUsername:'caregiver.nyalenda', relieverUsername:'caregiver.manyatta',
+        from:'2026-12-01', to:'2026-12-31', duties:['patients.view'], areas:['nyalenda'],
+        approval:{at:'2026-12-02T00:00:00Z'}, acceptance:{at:'2026-12-02T00:00:00Z'},
+        revokedAt:null, createdAt:'2026-12-01T00:00:00Z', history:[] }]`);
+  const ghost = { id:'u-g', username:'undefined', name:'g', roleId:'caregiver', status:'active', countyId:'kisumu',
+    areaIds:['nyalenda'] };
+  run(`globalThis.__ghost = ${JSON.stringify(ghost)}`);
+  ok('the account holds neither hr.leave.approve nor org.manage',
+    run(`!(RBAC.has(__ghost,'hr.leave.approve') || RBAC.has(__ghost,'org.manage'))`));
+  const r = run(`DELEGATION.revoke(DB.db, __ghost, 'DEL-GHOST', {reason:'not mine to end'})`);
+  return r.ok === false;
+})());
+ok('and it is not treated as the absent person or the reliever either', (() => {
+  run(`DB.db.delegations = [{ id:'DEL-GHOST2', from:'2026-12-01', to:'2026-12-31', duties:['patients.view'],
+        areas:['nyalenda'], approval:null, acceptance:null, revokedAt:null, createdAt:'2026-12-01T00:00:00Z', history:[] }]`);
+  const a = run(`DELEGATION.approve(DB.db, __ghost, 'DEL-GHOST2')`);
+  const l = run(`DELEGATION.list(DB.db, __ghost, new Date().toISOString()).length`);
+  return a.ok === false && l === 0;
+})());
+
 ok('capability delegation is refused and points at the real workflow',
   (() => { const r = run(`DELEGATION.issue(__supervisor, {delegateId:'x', caps:['patient.enrol']})`); return r.ok === false && /handover/i.test(r.msg); })());
 

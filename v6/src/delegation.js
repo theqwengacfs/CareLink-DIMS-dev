@@ -61,6 +61,17 @@ const DELEGATION = (() => {
     return db.delegations;
   };
   const find = (db, id) => store(db).find((d) => d && d.id === id) || null;
+  /* One rule for comparing names, used everywhere a name is compared.
+     String(undefined).toLowerCase() is the literal "undefined", so a record
+     with an unset field matched an account whose username really is
+     "undefined". Measured twice: such an account was shown both seeded
+     handovers, and it could revoke a record whose supervisorUsername was
+     missing. A comparison only means anything when both sides are names. */
+  const sameName = (a, b) => {
+    const clean = (v) => (v == null ? '' : String(v).trim().toLowerCase());
+    const left = clean(a), right = clean(b);
+    return Boolean(left) && left === right;
+  };
   const byUsername = (db, username) =>
     (db.users || []).find((u) => u && String(u.username).toLowerCase() === String(username || '').toLowerCase()) || null;
   /* The approved leave that belongs to a person, as merged civil-date ranges.
@@ -176,11 +187,11 @@ const DELEGATION = (() => {
       return { ok: false, msg: 'This retained record is not a dated delegation and cannot be approved; record a new handover.' };
     if (status(rec, opts.now) !== 'draft') return { ok: false, msg: 'Only a delegation awaiting approval can be approved.' };
     if (!actor) return { ok: false, msg: 'Approval needs a named approver.' };
-    if (String(actor.username).toLowerCase() === String(rec.absentUsername).toLowerCase())
+    if (sameName(actor.username, rec.absentUsername))
       return { ok: false, msg: 'The person going on leave cannot approve their own handover.' };
-    if (String(actor.username).toLowerCase() === String(rec.relieverUsername).toLowerCase())
+    if (sameName(actor.username, rec.relieverUsername))
       return { ok: false, msg: 'The reliever cannot approve the handover they would receive.' };
-    const named = String(actor.username).toLowerCase() === String(rec.supervisorUsername).toLowerCase();
+    const named = sameName(actor.username, rec.supervisorUsername);
     if (!named && !mayApprove(actor)) return { ok: false, msg: 'Only the named supervisor or an HR approver may approve this handover.' };
     rec.approval = { at: new Date(opts.at || Date.now()).toISOString(), by: actor.username,
       byName: actor.name || '', roleId: actor.roleId || '', note: String(opts.note || '').slice(0, 400) };
@@ -193,7 +204,7 @@ const DELEGATION = (() => {
     if (!rec) return { ok: false, msg: 'That delegation was not found.' };
     if (!rec.approval || !rec.approval.at) return { ok: false, msg: 'The handover must be approved before the reliever accepts it.' };
     if (rec.revokedAt) return { ok: false, msg: 'This handover has been revoked.' };
-    if (!actor || String(actor.username).toLowerCase() !== String(rec.relieverUsername).toLowerCase())
+    if (!actor || !sameName(actor.username, rec.relieverUsername))
       return { ok: false, msg: 'Only the named reliever can accept this handover.' };
     if (rec.acceptance && rec.acceptance.at) return { ok: false, msg: 'The handover has already been accepted; the first date stands.' };
     rec.acceptance = { at: new Date(opts.at || Date.now()).toISOString(), by: actor.username, byName: actor.name || '' };
@@ -209,7 +220,7 @@ const DELEGATION = (() => {
     if (!rec.createdAt || !Array.isArray(rec.history))
       return { ok: false, msg: 'This retained entry is not a dated delegation and grants nothing; it is kept as history.' };
     if (rec.revokedAt) return { ok: false, msg: 'This handover was already revoked; the first revocation stands.' };
-    const named = actor && (String(actor.username).toLowerCase() === String(rec.supervisorUsername).toLowerCase() ||
+    const named = actor && (sameName(actor.username, rec.supervisorUsername) ||
       (typeof RBAC !== 'undefined' && (RBAC.has(actor, 'hr.leave.approve') || RBAC.has(actor, 'org.manage'))));
     if (!named) return { ok: false, msg: 'Only the named supervisor, an HR approver or an organisation administrator may revoke this handover.' };
     const reason = String(opts.reason || '').trim();
@@ -237,7 +248,7 @@ const DELEGATION = (() => {
     if (!db || !user || !user.username) return [];
     const uname = String(user.username).toLowerCase();
     return store(db).filter((d) => wellFormed(d) &&
-      String(d.relieverUsername).toLowerCase() === uname && status(d, now) === 'active');
+      sameName(d.relieverUsername, user.username) && status(d, now) === 'active');
   }
 
   function grantFor(db, user, need, ctx = {}, now) {
@@ -284,18 +295,17 @@ const DELEGATION = (() => {
        that against a username means an account actually called "undefined"
        matches every such row - measured: it was shown both seeded handovers.
        The comparison is therefore made only against names the row really has. */
-    const named = (v) => (v == null ? '' : String(v).trim().toLowerCase());
-    return store(db).filter((d) => d && (named(d.absentUsername) === uname ||
-      named(d.relieverUsername) === uname ||
-      named(d.supervisorUsername) === uname)).map((d) => ({ ...d, computedStatus: status(d, now) }));
+    return store(db).filter((d) => d && (sameName(d.absentUsername, uname) ||
+      sameName(d.relieverUsername, uname) ||
+      sameName(d.supervisorUsername, uname))).map((d) => ({ ...d, computedStatus: status(d, now) }));
   }
 
   /* ---- compatibility with the earlier, paused capability model ----------
      The old console offered "delegate these capabilities"; a capability is a
      role-level power and delegating one is an escalation, so that door stays
      shut. These keep the old call sites honest rather than silently granting. */
-  const issuedBy = (user) => store(DB.db).filter((d) => d && String(d.absentUsername).toLowerCase() === String((user && user.username) || '').toLowerCase());
-  const forUser = (user) => store(DB.db).filter((d) => d && String(d.relieverUsername).toLowerCase() === String((user && user.username) || '').toLowerCase());
+  const issuedBy = (user) => store(DB.db).filter((d) => d && sameName(d.absentUsername, user && user.username));
+  const forUser = (user) => store(DB.db).filter((d) => d && sameName(d.relieverUsername, user && user.username));
   const issue = () => ({ ok: false, msg: 'Capabilities are not delegated. A handover grants named duties in named areas for a dated window; create one from Delegation & Role Handover.' });
   const revokeLegacy = (user, id, note = '') => {
     const rec = find(DB.db, id);
