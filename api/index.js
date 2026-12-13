@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.60' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.61' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -5050,7 +5050,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.60',
+      version: '6.11.61',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5135,7 +5135,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.60' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.61' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -6178,6 +6178,13 @@ async function handleRequest(req, res) {
       if(sess.roleId!=='chief' && (!currentUser || currentUser.roleId==='chief' ||
         (sess.roleId==='countyadmin' && currentUser.countyId!==sess.countyId))) continue;
       if(sess.roleId!=='chief' && ((acc.roleId && acc.roleId!==currentUser.roleId) || (acc.countyId && acc.countyId!==currentUser.countyId))) continue;
+      /* Always generated here, never taken from the caller: a callable route
+         that accepts a chosen password would let a caller set a reusable one,
+         and v6103-entry-security.mjs pins that. The client sent the password it
+         had already printed on the onboarding sheet and then discarded this
+         reply, so the sheet showed one password while the account held another.
+         The fault was the client's - it now reads `issued[].password` and prints
+         that - not this rule. */
       const tempPassword = generateStrongPassword();
       const { salt, digest } = hashPassword(tempPassword);
       const mustChangeFlag = true;
@@ -7222,7 +7229,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.60' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.61' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker

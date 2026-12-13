@@ -894,15 +894,22 @@ Object.assign(ACTIONS, {
     toast('Emergency code issued', `${r.username} · ${r.code} (valid 24 hours)`, 'ok');
     render();
   },
+  /* This modal used to say a rollback "restores the central host state to an
+     earlier revision snapshot while recording an immutable audit event", and the
+     button posted to `api/rollback`. The hosted service has no such endpoint -
+     it answers 404 Unknown CareLink API endpoint - so on the live deployment the
+     button made a request, got nothing, and reported a refusal for a capability
+     that was never there. Offering the form at all implied the capability
+     existed. It no longer does: the dialog names what is missing and sends the
+     person to the restore path that does exist, rather than collecting a target
+     revision that cannot be applied. */
   'gov-rollback-modal': () => {
-    openModal({ title:'Host Revision Rollback Protocol', narrow:true,
-      body:`<form data-form="gov-rollback">
-        <p class="small">Rolling back restores the central host state to an earlier revision snapshot while recording an immutable audit event. Enter the target revision number from the Merge Journal or System Health view.</p>
-        <div class="field"><label>Target revision number</label><input class="input mono" type="number" name="toRev" min="1" value="1" required></div>
-        <div class="field"><label>Reason for rollback</label><input class="input" name="reason" required minlength="8" placeholder="Documented operational reason"></div>
-      </form>`,
-      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-        <button class="btn btn-danger" data-act="submit" data-form="gov-rollback">Execute audited rollback</button>` });
+    openModal({ title:'Restoring an earlier revision', narrow:true,
+      body:`<div class="alert warn"><div><b>Not available on the hosted service</b>
+        <span class="small">This site has no route that restores the central database to an earlier revision. Rolling back is a server operation, and it is not exposed here.</span></div></div>
+        <p class="small">What exists instead: a copy of the database can be taken from the <b>Backup</b> workspace, and an administrator can run the office host server (<span class="mono">server.py</span>) where revision snapshots are held. Neither of those is this dialog, and a reason typed here would not reach either of them.</p>
+        <p class="small">If you need an earlier revision published, export the current state first, then contact whoever operates the host. Nothing on this page will change.</p>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button>` });
   }
 });
 
@@ -963,19 +970,16 @@ Object.assign(FORMS, {
     toast('Emergency code ready', `${r.username} · ${r.code} (valid 24 hours)`, 'ok');
     render();
   },
+  /* Kept reachable, and honest. Posting to a route the service does not serve
+     produced a refusal that read like a policy decision made about this
+     particular revision, when in fact no revision could ever have been applied. */
   'gov-rollback': async d => {
     const toRev = +d.get('toRev')||1;
     const reason = String(d.get('reason')||'');
-    if(typeof SYNC!=='undefined' && SYNC.sessionToken){
-      const r = await SYNC._json('api/rollback', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ toRev, reason }) });
-      closeModal(true);
-      if(r.ok){ await SYNC.pullNow(); toast('Host rolled back', `Restored host state from revision ${toRev}.`, 'ok'); render(); }
-      else toast('Rollback refused', (r.body && r.body.error) || 'Host refused rollback.', 'err');
-      return;
-    }
-    AUDIT.append({ actor:AUTH.user.id, action:'system.rollback_requested', entity:'system', entityId:String(toRev), detail:reason });
+    AUDIT.append({ actor:AUTH.user.id, action:'system.rollback_unavailable', entity:'system', entityId:String(toRev),
+      detail: reason ? reason.slice(0,200) : 'No reason given' });
     DB.save(); closeModal(true);
-    toast('Rollback logged', 'Start the office host server (server.py) to roll back shared central revisions.', 'warn');
+    toast('Nothing was rolled back', 'The hosted service has no revision-restore route. Your record of the request is in the audit trail; contact whoever operates the host.', 'warn');
     render();
   }
 });
