@@ -200,9 +200,27 @@ ok('cleartext transport is not enabled on a build pointed at https',
   !/cleartext\s*:\s*true/.test(serverBlock),
   'server.cleartext is true while server.url is https');
 
-ok('allowNavigation does not reach the whole public web',
-  !/allowNavigation\s*:\s*\['\*'\]/.test(serverBlock) &&
-  !/'\*\*'|\.\*/.test(serverBlock),
-  'allowNavigation grants a wildcard for every host');
+/* STRICTER THAN IT WAS, because the version above missed the case that shipped.
+
+   This check tested for `['*']` and `'**'`, and the allowlist actually carried
+   `*.vercel.app` - a wildcard in the middle of a hostname, which admits every
+   Vercel-hosted site on the internet. A list is only as good as the wildcard it
+   fails to notice, so the test is now "no entry contains a wildcard anywhere",
+   plus "every entry is the installation host", which is the property that
+   actually matters. */
+/* Read the allowNavigation ARRAY specifically. Scanning every quoted string in
+   the server block also picks up `url:` - an https origin - which is not a
+   navigation entry and would fail the host check for the wrong reason. */
+const navigationArray = (serverBlock.match(/allowNavigation\s*:\s*\[([\s\S]*?)\]/) || [])[1] || '';
+const navigationEntries = [...navigationArray.matchAll(/'([^']*)'/g)].map((m) => m[1]);
+ok('no navigation allowlist entry contains a wildcard, anywhere in the host',
+  !navigationEntries.some((h) => h.includes('*')),
+  `wildcard hosts: ${navigationEntries.filter((h) => h.includes('*')).join(', ')} — '*.example.com' admits every subdomain, which is the case this check used to miss`);
+ok('no navigation allowlist entry is a loopback or emulator host',
+  !navigationEntries.some((h) => ['localhost', '127.0.0.1', '10.0.2.2'].includes(h)),
+  `loopback in a shipped allowlist is a redirect target: ${navigationEntries.join(', ')}`);
+ok('every navigation allowlist entry is the installation host itself',
+  navigationEntries.length === 0 || navigationEntries.every((h) => h === 'care-link-dims-dev-three.vercel.app'),
+  navigationEntries.join(', '));
 
 console.log(`capacitor Android containment: ${passed} checks passed`);
