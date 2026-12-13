@@ -30,9 +30,11 @@
 > **What changed in the list below:** the small-count and differencing disclosure work
 > (audit A4) is closed, tested and deployed. The document-storage exposure (#173) is
 > verified as unable to reach production — every document route on the deployed API
-> returns 503 — though the legacy `v6/server.py` store still has no per-document
-> authority and storage is still blocked on item 14. Neither of those closes anything
-> in this file: every item here still needs a person.
+> returns 503 — and the legacy `v6/server.py` store now requires document authority
+> (`patient.list`) instead of merely a session. **Still open in #173:** per-document
+> scope, an owned uploader, and a read audit — each needs a patient-to-document model
+> and a decision, not a commit. Storage itself remains blocked on item 14. Neither of
+> those closes anything in this file: every item here still needs a person.
 
 ---
 
