@@ -27,6 +27,17 @@ const base = () => ({
   supervisorUsername: 'kisumu.admin', from: TODAY, to: day(14),
   duties: ['patients.view'], areas: ['nyalenda'], note: 'Synthetic annual leave cover',
 });
+/* A handover must sit inside the absent person's own approved leave, so the
+   fixture has to carry that leave. Until this line existed the fixture had
+   none - which was another way of saying the rule was not enforced: this file
+   was recording a full handover for somebody who had applied for nothing. The
+   range is wide enough to cover every window these checks ask for, and it runs
+   from a week ago so a window starting today is inside it. */
+run(`(DB.db.leaveRequests = DB.db.leaveRequests || []).push({
+     id: 'lv-handover-fixture', employeeId: 'emp10', type: 'annual',
+     from: ${JSON.stringify(day(-7))}, to: ${JSON.stringify(day(90))},
+     days: 60, status: 'approved', reason: 'Synthetic annual leave cover',
+     appliedAt: ${JSON.stringify(day(-14))}, decidedBy: 'u-hr', demo: true })`);
 const create = (over = {}) => run(`DELEGATION.create(DB.db, __supervisor, ${JSON.stringify({ ...base(), ...over })})`);
 
 /* ---- creating a bounded grant ------------------------------------------- */

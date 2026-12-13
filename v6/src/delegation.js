@@ -63,6 +63,31 @@ const DELEGATION = (() => {
   const find = (db, id) => store(db).find((d) => d && d.id === id) || null;
   const byUsername = (db, username) =>
     (db.users || []).find((u) => u && String(u.username).toLowerCase() === String(username || '').toLowerCase()) || null;
+  /* The approved leave that belongs to a person, as merged civil-date ranges.
+     A leave row names an employee; a delegation names a user, and the only link
+     between them is employees[].userId. Both sides are 'YYYY-MM-DD' strings, so
+     the comparison is lexical and cannot drift with a timezone. Contiguous
+     approved periods are merged, because applying for two back-to-back blocks
+     is not a reason to lose the handover. */
+  const addDay = (dayStr) => new Date(new Date(dayStr + 'T00:00:00Z').getTime() + 86400000)
+    .toISOString().slice(0, 10);
+  const approvedLeave = (db, user) => {
+    const ids = new Set((db.employees || [])
+      .filter((e) => e && e.userId && String(e.userId) === String(user.id)).map((e) => e.id));
+    const rows = (Array.isArray(db.leaveRequests) ? db.leaveRequests : [])
+      .filter((l) => l && l.status === 'approved' && ids.has(l.employeeId))
+      .map((l) => ({ from: day(l.from), to: day(l.to) }))
+      .filter((l) => l.from && l.to)
+      .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+    const merged = [];
+    for (const r of rows) {
+      const last = merged[merged.length - 1];
+      if (last && r.from <= addDay(last.to)) last.to = r.to > last.to ? r.to : last.to;
+      else merged.push({ ...r });
+    }
+    return merged;
+  };
+
   const note = (rec, action, by, at, extra = {}) => {
     rec.history = Array.isArray(rec.history) ? rec.history : [];
     rec.history.push({ action, at: at || new Date().toISOString(), by: by && by.username ? by.username : String(by || ''),
@@ -94,6 +119,20 @@ const DELEGATION = (() => {
     if (!from || !to) return { ok: false, msg: 'Give the first and last day of the handover.' };
     if (to < from) return { ok: false, msg: 'The handover ends before it starts.' };
     if (daysBetween(from, to) + 1 > MAX_DAYS) return { ok: false, msg: `A handover may not run longer than ${MAX_DAYS} days; re-issue it.` };
+    /* The window has to sit inside the absent person's own approved leave.
+       This file's header has claimed that since the rewrite, but nothing
+       enforced it: a handover could run its full ${MAX_DAYS} days for somebody
+       who was not on leave at all. The handover is the only thing that widens
+       patient visibility beyond a person's own role, so the widest grant in
+       the system was being issued without the HR decision meant to justify it. */
+    const leave = approvedLeave(db, absent);
+    if (!leave.length)
+      return { ok: false, msg: `No approved leave covers ${from} to ${to} for ${absent.name || absent.username}. A handover needs approved leave behind it.` };
+    const inside = leave.some((l) => l.from <= from && to <= l.to);
+    if (!inside) {
+      const spans = leave.map((l) => `${l.from} to ${l.to}`).join('; ');
+      return { ok: false, msg: `A handover must sit inside the absent person's own approved leave. Approved leave covers ${spans}.` };
+    }
     const duties = Array.isArray(input.duties) ? [...new Set(input.duties.filter((d) => DUTIES[d]))] : [];
     if (!duties.length) return { ok: false, msg: 'Choose at least one duty that is being handed over.' };
     const areas = Array.isArray(input.areas) ? [...new Set(input.areas.filter(Boolean))] : [];
