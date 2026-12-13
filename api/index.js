@@ -4649,6 +4649,13 @@ function credentialExportRow(state, seat) {
 }
 
 async function handleRequest(req, res) {
+  /* Hoisted above the CORS block below, which reads it. It used to be declared
+     after that block, so every request carrying an `Origin` header threw
+     `ReferenceError: Cannot access 'method' before initialization` and fell into
+     the handler's catch, answering 500 internal_error for every route. Browsers
+     and the Capacitor app always send Origin, so the deployed API failed for
+     exactly the clients it was meant to serve. */
+  const method = (req.method || 'GET').toUpperCase();
   const urlObj = new URL(req.url || '/api/health', `http://${req.headers.host || 'localhost'}`);
   const queryPath = req.query && typeof req.query.__path === 'string' ? req.query.__path : null;
   const rewritten = urlObj.searchParams.get('__path') || queryPath;
@@ -4675,7 +4682,6 @@ async function handleRequest(req, res) {
     }
   }
 
-  const method = (req.method || 'GET').toUpperCase();
   if (!['GET','HEAD','OPTIONS'].includes(method) && req.headers.origin) {
     let sameOrigin = false;
     try {
