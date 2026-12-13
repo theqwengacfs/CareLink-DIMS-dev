@@ -3847,7 +3847,7 @@ function systemActions(){ return {
       </form>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button><button class="btn btn-primary" data-act="submit-account-decision">Record decision</button>`});
   },
-  'submit-account-decision':()=>{
+  'submit-account-decision':async()=>{
     const actor=AUTH.user;
     if(!actor || !RBAC.has(actor,'user.approve')){ AUDIT.deny(actor,'user.approve',{},'account decision submission'); return toast('Unauthorised','Recording an account decision needs approval authority.','err'); }
     const d=new FormData($('#aaForm')); const a=DB.db.accountRequests.find(x=>x.id===d.get('id'));
@@ -3860,7 +3860,7 @@ function systemActions(){ return {
     a.status=d.get('decision'); a.reviewedBy=AUTH.user.id; a.reviewedAt=todayISO(); a.note=d.get('note');
     if(d.get('decision')==='approved'){
       const username=(a.name||'user').toLowerCase().replace(/[^a-z ]/g,'').split(' ').filter(Boolean).slice(0,2).join('.')+'.'+a.roleId;
-      const salt=newSalt(); const temp='DIMS-'+Math.random().toString(36).slice(2,8).toUpperCase()+'!9a';
+      const salt=newSalt(); let temp='DIMS-'+Math.random().toString(36).slice(2,8).toUpperCase()+'!9a';
       const newId=uid('u');
       const isDemoInstall = !(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
       DB.db.users.push({ id:newId, name:a.name, username, roleId:a.roleId, jobTitle:a.jobTitle, departmentId:a.departmentId,
@@ -3869,16 +3869,40 @@ function systemActions(){ return {
       a.generatedUsername=username;
       AUDIT.append({actor:AUTH.user.id,action:'account.created',entity:'user',entityId:username,detail:a.name+' · '+a.roleId});
       DB.save();
+      /* The sheet below says "the password is shown once, here, and is never
+         stored in readable form". That was only true of this browser: the server
+         minted its own temporary password and returned it, and the response was
+         discarded, so the person was given one password while the account held
+         another. The response is now read, and what it states is what is printed.
+         If the call fails the sheet says so rather than implying the account is
+         ready on the shared service. */
+      let sharedNote = '';
       if(typeof SYNC!=='undefined' && SYNC.available && SYNC.available() && SYNC.sessionToken){
-        SYNC._json('api/credentials/provision', {
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ id:newId, username, name:a.name, roleId:a.roleId, countyId:a.countyId, password:temp, mustChange:true })
-        }).catch(()=>{});
+        try{
+          const r = await SYNC._json('api/credentials/provision', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({ id:newId, username, name:a.name, roleId:a.roleId, countyId:a.countyId, password:temp, mustChange:true })
+          });
+          const issuedRow = r && r.body && Array.isArray(r.body.issued)
+            ? r.body.issued.find(x=>String(x.username||'').toLowerCase()===String(username).toLowerCase()) : null;
+          if(r && r.ok && issuedRow && issuedRow.password){
+            /* Prefer the server's answer: it is the password the account holds. */
+            if(issuedRow.password !== temp){
+              temp = issuedRow.password;
+              sharedNote = 'The shared service issued a different temporary password from the one this page proposed. The password below is the one the account holds and the one that works; it is shown here once.';
+            }
+          } else {
+            sharedNote = (r && r.body && r.body.error) || 'The shared service did not confirm this account. It exists on this device only until the service accepts it.';
+          }
+        }catch(_e){
+          sharedNote = 'The shared service could not be reached, so this account exists on this device only. Do not give this sheet to the staff member until it is confirmed online.';
+        }
       }
       closeModal();
       openModal({title:'Account approved - onboarding sheet', narrow:true, body:`
         <div class="alert ok">${ic('check',17)}<div><b>Account created</b><span class="small">The password is shown once, here, and is never stored in readable form.</span></div></div>
+        ${sharedNote?`<div class="alert warn">${ic('alert',17)}<div><b>Check this before printing</b><span class="small">${esc(sharedNote)}</span></div></div>`:''}
         <dl class="dl" style="margin-top:14px">
           <dt>Username</dt><dd class="mono">${esc(username)}</dd>
           <dt>Temporary password</dt><dd class="mono">${esc(temp)}</dd>
