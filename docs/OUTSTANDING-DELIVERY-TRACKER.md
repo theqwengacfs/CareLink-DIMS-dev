@@ -437,7 +437,53 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Closed: the civil-date fix I shipped was itself broken
+### Closed: staff borrowing persisted only on the device that created it
+
+The register said inventory borrowing was a "development-mode ledger only".
+That was accurate, and the cause was a one-word omission: `borrowRequests` sat
+in `COLLECTION_CAPABILITY` under `library.manage` — the *approver's* capability
+— but not in `SELF_SERVICE_COLLECTIONS`, so a caregiver opening a request for
+themselves was refused `collection_authority_required` and nothing was stored.
+
+Adding that collection exposed a second problem, one the first fix created:
+because a self-service row belongs to its author, a caregiver could open a
+request and then set its own `status` to `approved`. Measured against the real
+handler, the write was allowed and the stored status became `approved`. A
+decision must come from somebody else, so a self-service write may no longer
+move a row into a decided state.
+
+That rule is scoped per collection rather than applied to every self-service
+collection. `approvals` also refuses a person deciding their own item, but
+through its signature model, reporting `approval_duplicate_signer`; applying the
+blunter rule there replaced that specific refusal, which an existing suite
+caught. So a collection opts in by being listed in `SELF_DECISION_GUARDED`, and
+one carrying its own signer rule stays out. `library-loan-durability.mjs` fails
+if a self-service collection appears in neither place — the check that makes the
+next such addition safe rather than lucky.
+
+The client was changed in the same pass. `LIBRARY.decide()` refuses a request
+whose `requestedBy` is the current user, and the inbox query excludes those rows,
+so a person is never offered their own row to decide. A button that always fails
+is not a fix.
+
+Measured against the real handler, before and after:
+
+| Action | Before | After |
+|---|---|---|
+| caregiver creates own request | `collection_authority_required`, not stored | allowed, stored, `status:requested` |
+| caregiver creates for someone else | refused | refused |
+| caregiver sets own `status:'approved'` | **allowed — self-granted** | `self_decision_not_permitted`, stays `requested` |
+| caregiver sets own `status:'declined'` | allowed | `self_decision_not_permitted` |
+| `chief` (only fixture user holding `library.manage`) approves | — | allowed, `approved` |
+
+`v6/test/library-loan-durability.mjs` — 17 checks. Mutation-tested: removing the
+self-service entry fails 7, removing the self-decision refusal fails 3, removing
+the client guard fails 3, adding an unguarded collection fails 1 by name.
+
+Still open on this item: durable recovery and backups for the ledger, and
+validation against real accounts. Those need a person and a real seat.
+
+## Closed: the civil-date fix I shipped was itself broken
 
 The commit that fixed eleven UTC-sliced civil dates used `dateOnly()` where it
 meant "today". **A bare call returned the empty string.** Twelve call sites were in
