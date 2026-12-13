@@ -2,17 +2,48 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.56 |
+| Application | CareLink DIMS v6.11.57 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-15 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 302 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 227 steps, EXIT=0, 0 failures |
+| Test suites | 303 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 228 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.57 — a capability is not a scope
+
+Issue #173 was fixed in two halves. The first — a session is not an authority —
+shipped in v6.11.55. This release is the second, and it is the one that mattered.
+
+`patient.list` means *may open the register*. It does not mean *may open every
+patient in the register*. A reader whose role scope is one county holds that
+capability legitimately and could still list every document in the installation,
+including the `patient` column, and download any of them by id.
+
+`v6/server.py` now carries `patient_in_scope()`, its own copy of the client's
+`RBAC.patientVisible()` in the same order, because the two must not disagree:
+county, areas, assigned, global, and `shared` — the last checked *before*
+geography, since an international seat is legitimately global while having no
+claim to the register.
+
+Three cases decide a document. No patient named: an administrative document,
+capability alone. Patient in the register: that patient's scope, and only that,
+so the uploader gains nothing. Patient not in the register: the uploader alone,
+because a mistyped id must not bury a document permanently — *a gate that refuses
+the legitimate user is not a fix.*
+
+A refused download answers 404, not 403, so the refusal cannot confirm a patient
+exists. A delegation widens only its own areas, only inside its window, only for
+the `patients.view` duty. A download writes `file.read` to the audit chain before
+the body is sent; a refused one writes nothing.
+
+`v6147` — 51 checks, six role shapes, both directions. Permitting everybody fails
+ten; refusing everybody fails twelve; gating the list without the download fails
+four; removing the audit fails two.
 
 ## v6.11.56 — two different builds had shipped as v6.11.55
 

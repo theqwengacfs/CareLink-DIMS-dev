@@ -85,7 +85,7 @@ import ssl
 import sys
 import threading
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import token_urlsafe
@@ -423,6 +423,133 @@ def has_cap(caps, cap):
     return pre in caps
 
 
+def _civic_day(d=None) -> str:
+    return (d or date.today()).isoformat()
+
+
+def _delegation_active(rec, day: str) -> bool:
+    """A handover grants something only inside its approved, accepted, dated window.
+
+    Mirrors the client's delegation.js `status()` exactly, because a server that
+    disagrees with the screen about whether a window is open is a server that
+    grants access the reader cannot see, or refuses access the screen promised.
+    Order matters: revoked outranks dated, and an unapproved draft grants nothing
+    however wide its dates.
+    """
+    if not rec:
+        return False
+    if rec.get("revokedAt"):
+        return False
+    if not (rec.get("approval") or {}).get("at"):
+        return False
+    if not (rec.get("acceptance") or {}).get("at"):
+        return False
+    start, end = rec.get("from") or "", rec.get("to") or ""
+    if not start or not end:
+        return False
+    return start <= day <= end
+
+
+def _delegated_patient_areas(payload, username, day):
+    """The areas a relievever is covering for today, or None for 'not delegated'.
+
+    Narrow on purpose, matching delegation.patientInScope: the duty must be named
+    `patients.view` and the area must be one of the handed-over ones. A handover
+    grants named duties in named areas; it does not grant a county.
+    """
+    out = set()
+    for d in (payload or {}).get("delegations") or []:
+        if str(d.get("relieverUsername", "")).lower() != username.lower():
+            continue
+        if not _delegation_active(d, day):
+            continue
+        if "patients.view" not in (d.get("duties") or []):
+            continue
+        for a in d.get("areas") or []:
+            out.add(a)
+    return out or None
+
+
+def patient_in_scope(payload, username, patient_id) -> bool:
+    """Whether this account may see one patient's record, including its documents.
+
+    This is the server's own copy of the client's RBAC.patientVisible(), and it is
+    deliberately the same rules in the same order. The client version chooses what
+    to draw; a server version has to decide what to send, and the two drifting
+    apart is how a screen ends up refusing a link it printed.
+
+    Read from the stored document each time: scope is policy, not a literal, so it
+    must not be baked into a token issued earlier.
+
+    The order below is the client's, and each step is load-bearing:
+      1. no patient.list, or no account, sees nothing at all;
+      2. records:'assigned'  -> only requests assigned to them, or a covering area;
+      3. records:'shared'    -> only what an authorised dossier explicitly shared.
+         Before geography, because an international seat is legitimately
+         geo:'global' while having no claim to the register: checking geography
+         first is exactly how that team once read every patient;
+      4. geo:'global'/crossCounty -> everything;
+      5. records:'county' / 'areas' -> that county / those areas, or covering one;
+      6. anything else -> only a covering area.
+    """
+    if not username:
+        return False
+    users = {str(u.get("username", "")).lower(): u for u in (payload or {}).get("users") or []}
+    me = users.get(username.lower())
+    if not me:
+        return False
+    caps = user_caps(payload, username)
+    if not has_cap(caps, "patient.list"):
+        return False
+
+    roles = {r.get("id"): r for r in (payload or {}).get("roles") or []}
+    scope = (roles.get(me.get("roleId")) or {}).get("scope") or {}
+    day = _civic_day()
+    covering = _delegated_patient_areas(payload, username, day)
+
+    patient = next((p for p in (payload or {}).get("patients") or []
+                    if str(p.get("id") or "") == str(patient_id)), None)
+    if not patient:
+        # A document naming a patient who is not in the register. Nobody can show
+        # they are entitled to it, so nobody is.
+        return False
+
+    records = scope.get("records")
+    if records == "assigned":
+        assigned = any(str(r.get("patientId") or "") == str(patient_id)
+                       and str(r.get("assignedTo") or "") == str(me.get("id") or "")
+                       for r in (payload or {}).get("requests") or [])
+        return assigned or bool(covering and patient.get("areaId") in covering)
+
+    if records == "shared":
+        pid = patient.get("id")
+        if not isinstance(pid, str) or not pid:
+            return False
+        revisions = (payload or {}).get("careReviewRevisions") or []
+        for d in (payload or {}).get("intlPdcaDossiers") or []:
+            if not d or d.get("patientId") != pid:
+                continue
+            if not d.get("sharedAt") or not d.get("authorizedRevisionId"):
+                continue
+            for rev in revisions:
+                if (rev and rev.get("id") == d.get("authorizedRevisionId")
+                        and rev.get("event") == "authorized"
+                        and rev.get("patientId") == pid
+                        and rev.get("reviewId") == d.get("reviewId")):
+                    return True
+        return False
+
+    if scope.get("geo") == "global" or scope.get("crossCounty"):
+        return True
+    if records == "county":
+        return (patient.get("countyId") == me.get("countyId")
+                or bool(covering and patient.get("areaId") in covering))
+    if records == "areas":
+        return (patient.get("areaId") in (me.get("areaIds") or [])
+                or bool(covering and patient.get("areaId") in covering))
+    return bool(covering and patient.get("areaId") in covering)
+
+
 def apply_patch(payload: dict, patch: dict, actor: str, ts: str, journal: list) -> int:
     """Apply one patch. Returns the number of overlapping fields merged."""
     coll_name = patch.get("c")
@@ -588,17 +715,12 @@ class Handler(BaseHTTPRequestHandler):
         never consulted it. So the gate reuses the existing capability model
         rather than inventing one, and a sign-in is no longer sufficient.
 
-        DELIBERATELY NOT DONE, because each needs a decision that is not a
-        commit's to make:
-          - per-document scope (a patient-scoped reader seeing only their own
-            patients' documents) needs a patient-to-document model that does not
-            exist yet;
-          - the uploader may be any account, so "the uploader may read it" is not
-            a safe substitute for scope;
-          - no read audit is written here; the audit chain records writes, and
-            adding read entries changes its shape.
-        Issue #173 stays open for those. What closes here is the part that is
-        purely a gate on the wrong thing: a session is not an authority.
+        This is the *coarse* gate: it answers "may this account touch documents at
+        all". What it cannot answer is "may this account see this patient's
+        documents", which is per-document and lives in patient_in_scope(); see
+        _files_scope() below, and docs/audit/DOCUMENT-STORAGE-EXPOSURE.md. Both
+        are needed, and neither substitutes for the other - a sign-in was the
+        first wrong answer, and a capability was the second.
         """
         s = session_for(self)
         if not s:
@@ -621,6 +743,51 @@ class Handler(BaseHTTPRequestHandler):
                              "required": required})
             return None
         return s
+
+    def _files_scope(self, s, patient_id, uploader, payload=None):
+        """May this signed-in account see documents filed against that patient?
+
+        Issue #173's remaining half. A patient-scoped reader holds patient.list -
+        they are entitled to the register - but that entitlement is not the whole
+        register. Without this, a reader whose scope is one county could list and
+        download every document in the installation by id.
+
+        Three cases, and the third is the one that is easy to get wrong:
+
+          1. no patient named        -> shared/administrative document. Governed
+             by the capability alone: there is no patient whose scope it could
+             fall outside, and refusing it would break the register for the
+             people whose job is administering it.
+          2. patient in the register  -> the patient's scope decides, and only
+             that. The uploader gets no extra claim: data follows the patient,
+             not the person who filed it, so a nurse who files against the wrong
+             county's patient does not thereby acquire the right to read it.
+          3. patient NOT in the register -> the entitlement cannot be evaluated
+             at all. Falls back to the uploader alone, which is the narrowest
+             audience available and the only one that can show any claim.
+             Returning False here instead would lock a legitimate user out of
+             their own upload over a mistyped id, forever, with no way to fix it
+             - a gate that refuses the legitimate user is not a fix.
+
+        Fails closed on an unreadable state document: it cannot be read as
+        permission.
+        """
+        if not patient_id:
+            return True
+        if payload is None:
+            try:
+                with LOCK, connect() as con:
+                    cur = load_current(con)
+                payload = cur["payload"] or {}
+            except Exception:
+                self._json(503, {"ok": False, "code": "authority_unavailable",
+                                 "error": "Document authorisation could not be checked."})
+                return False
+        known = any(str(p.get("id") or "") == str(patient_id)
+                    for p in payload.get("patients") or [])
+        if not known:
+            return str(uploader or "").lower() == str(s["user"]).lower()
+        return patient_in_scope(payload, s["user"], patient_id)
 
     def _ip(self):
         return self.client_address[0] if self.client_address else "-"
@@ -810,12 +977,42 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"items": items})
             m = re.fullmatch(r"/api/files/([A-Za-z0-9_-]{6,60})", path)
             if m:
-                if not self._files_authority():
+                s = self._files_authority()
+                if not s:
                     return
                 with LOCK, connect() as con:
                     row = con.execute("SELECT * FROM doc_files WHERE id=?", (m.group(1),)).fetchone()
                 if not row:
                     return self._json(404, {"error": "File not found"})
+                if not self._files_scope(s, row["patient"], row["uploader"]):
+                    # 404, not 403. A 403 would confirm the document exists, and
+                    # so confirm that the patient it names exists - which is the
+                    # disclosure the scope check is there to prevent. To a reader
+                    # out of scope it must look exactly like an id that was never
+                    # filed.
+                    return self._json(404, {"error": "File not found"})
+                # The read audit #173 asked for. A download of a patient document
+                # is the moment the file leaves the server, and until now the audit
+                # chain recorded only writes, so the most consequential read in the
+                # system left no trace at all. Written before the body is sent: a
+                # chain that records only completed downloads cannot show an
+                # attempt, and an attempt is what an investigation needs.
+                #
+                # It cannot be written after, either: `self.wfile.write` has
+                # already committed the response by then, so a failure to audit
+                # would be unreportable.
+                try:
+                    with LOCK, connect() as con:
+                        server_audit(con, s["user"], "file.read",
+                                     f"{row['id']} · {row['name']} · {row['bytes']} bytes",
+                                     "doc_files", row["id"],
+                                     {"patient": row["patient"] or None,
+                                      "sha256": row["sha"]})
+                except Exception:
+                    # Fail closed on the audit, not just the download. A read that
+                    # cannot be recorded is not a read this system may serve.
+                    return self._json(503, {"ok": False, "code": "audit_unavailable",
+                                            "error": "This download could not be recorded."})
                 self.send_response(200)
                 self.send_header("Content-Type", row["mime"] or "application/octet-stream")
                 self.send_header("Content-Length", str(row["bytes"]))
@@ -825,12 +1022,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return self.wfile.write(row["payload"])
             if path == "/api/files":
-                if not self._files_authority():
+                s = self._files_authority()
+                if not s:
                     return
                 with LOCK, connect() as con:
                     rows = con.execute("SELECT id,name,mime,bytes,sha,patient,kind,retention,note,"
                                        "uploader,created FROM doc_files ORDER BY created DESC LIMIT 500").fetchall()
-                return self._json(200, {"files": [dict(r) for r in rows]})
+                    cur = load_current(con)
+                payload = cur["payload"] or {}
+                # Filter before sending, not in the client: a document the reader
+                # may not see must never leave the server, or "hidden" is only
+                # unrendered. The `patient` column itself is the disclosure here.
+                files = [dict(r) for r in rows
+                         if self._files_scope(s, r["patient"], r["uploader"], payload)]
+                # A boolean, never a count. "Some are withheld" tells a scoped
+                # reader something they already know about their own scope;
+                # "four are withheld" is a differencing leak that can confirm how
+                # many documents a patient outside their scope has, which is the
+                # defect class v6135 and v6139 exist for.
+                return self._json(200, {"files": files,
+                                        "withheld": len(files) < len(rows)})
+
             if path in ("/", "/index.html"):
                 return self._serve(ROOT / APP_FILE)
             return self._serve_static(path)

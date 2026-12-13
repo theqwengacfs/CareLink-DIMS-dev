@@ -114,10 +114,16 @@ The full list with the exact wording stays in
    a change that exists only in the bundle never reaches production, and two
    branches "synchronizing bundles" in parallel will conflict every time. It has
    happened twice in one session.
-3. **Issue #173 remains open for per-document scope, an owned uploader and a read
-   audit.** The "a session is not an authority" defect is fixed
-   (`_files_authority()`, `patient.list`, via `COLLECTION_CAPS`). The remaining
-   three need a patient-to-document model that does not exist yet.
+3. **Issue #173 is closed for the code.** Both halves are now fixed in the
+   legacy store: "a session is not an authority" (`_files_authority()`,
+   `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
+   (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
+   same order, including delegations). A download writes a `file.read` entry
+   before the body is sent, and a refused one answers 404 rather than 403 so the
+   refusal cannot confirm that a patient exists. `v6147` — 51 checks over six
+   role shapes, both directions. What remains is encryption at rest, malware
+   scanning and document sharing, which are purchasing and policy decisions, not
+   commits.
 4. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
