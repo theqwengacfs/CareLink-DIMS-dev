@@ -1,11 +1,15 @@
 # Documents — what issue #173 is, and what is actually exposed
 
-**Issue:** #173 · **Status:** the production path is closed, and the legacy
-store now requires document authority rather than a session — but per-document
-scope, an owned uploader and a read audit remain open · **Last verified:**
-v6.11.55, against deployed commit `2f39fd8` (READY/PROMOTED on `main`; the
+**Issue:** #173 · **Status:** closed in the legacy store — document authority
+replaces a bare session, documents now follow the patient's scope, an uploader
+owns what they file, and a download writes a read entry · **Last verified:**
+v6.11.56, against deployed commit `a55ee3c` (READY/PROMOTED on `main`; the
 deployment id is not pinned here — see `A4-SMALL-COUNT-DISCLOSURE.md` §7 for why
 a pinned id goes stale).
+
+The production path was never open. The legacy store was, in two stages, and both
+are now shut. What remains outside a commit's reach is listed at the end and is
+about *where documents are stored*, not who may read them.
 
 ---
 
@@ -38,16 +42,75 @@ model rather than inventing a second one, and fails closed (503
 `authority_unavailable`) if the directory cannot be read, because an unreadable
 permission store is not permission.
 
-**Still open, deliberately not guessed at:**
+### The second half: a capability is not a scope
 
-| Missing | Why it needs a decision, not a commit |
+`patient.list` means *may open the register*. It does not mean *may open every
+patient in it*. A reader whose role scope is one county holds `patient.list`
+legitimately, and until this was fixed they could list every document in the
+installation — including the `patient` column — and download any of them by id.
+The register was gated; the records inside it were not.
+
+`v6/server.py` now carries its own copy of the client's `RBAC.patientVisible()`,
+in the same order, because the two must not disagree:
+
+| Role scope | Sees |
 |---|---|
-| per-document scope | needs a patient-to-document model that does not exist; a scoped reader currently sees every patient's documents |
-| owned uploader | the uploader may be any account, so "uploader may read" is not a substitute for scope |
-| read audit | the chain records writes; adding read entries changes its shape |
+| `county` | its own county, not another |
+| `areas` | its own areas, not a sibling area |
+| `assigned` | only requests assigned to them, or a covering area |
+| global / `crossCounty` | everything |
+| `shared` | only what an authorised dossier explicitly shared |
 
-Issue #173 stays open for those three. What closed was the part that was purely
-a gate on the wrong thing.
+The order is load-bearing and matches the client: the `shared` rule is checked
+*before* geography, because an international seat is legitimately `geo:'global'`
+while having no claim to the register — checking geography first is exactly how
+that team once read every patient.
+
+Three cases decide a document, and the third is the one easy to get wrong:
+
+1. **No patient named** — a shared or administrative document. Governed by the
+   capability alone: there is no patient whose scope it could fall outside.
+2. **Patient in the register** — the patient's scope decides, and only that. The
+   uploader gets no extra claim: data follows the patient, not the person who
+   filed it, so a nurse who files against the wrong county's patient does not
+   thereby acquire the right to read it.
+3. **Patient not in the register** — the entitlement cannot be evaluated at all,
+   so it falls back to the uploader alone, the narrowest audience with any claim.
+   Returning "refused" instead would lock a legitimate user out of their own
+   upload over a mistyped id, permanently, with no way to repair it. *A gate that
+   refuses the legitimate user is not a fix.*
+
+A refused download answers **404, not 403**. A 403 would confirm the document
+exists and therefore that the patient exists, which is the disclosure the check
+is there to prevent; out of scope, an id must look like a file that was never
+filed.
+
+A delegation widens exactly its own areas, only while its window is open, and only
+when it names the `patients.view` duty. An expired, revoked, unapproved or
+unaccepted handover grants nothing.
+
+### The read audit
+
+A download now writes a `file.read` entry naming the document, its patient and its
+digest, **before the body is sent**. A chain that records only completed downloads
+cannot show an attempt, and an attempt is what an investigation needs. A refused
+download writes nothing: an audit that logged refusals would be an oracle for what
+exists. If the entry cannot be written the download answers `503` — a read that
+cannot be recorded is not a read this system may serve.
+
+`v6147` asserts 51 checks over six role shapes in both directions, and the audit
+chain still verifies with read entries in it.
+
+**Still open, and genuinely not a commit's to make:**
+
+| Missing | Why |
+|---|---|
+| encryption at rest | the store is a sqlite file; confidentiality depends on the host, not this code |
+| malware scanning | needs a supplier or a budget (person item 14) |
+| document sharing to outsiders | blocked until 1 and 2 exist, deliberately |
+
+Issue #173 is closed for the code that could be written. The three above are
+purchasing and policy decisions.
 
 ## 2. What is deployed does not have it
 
