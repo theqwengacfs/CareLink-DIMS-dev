@@ -437,7 +437,33 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Closed: the pause on retained handovers held by luck, not by check
+### Closed: the `String(undefined)` name comparison, swept instead of patched
+
+The previous change fixed one place where a record's unset name was compared as
+the string `"undefined"`. That is a class, not an instance, and `delegation.js`
+had eleven more: `approve()`, `accept()`, `revoke()`, `issuedBy()`, `forUser()`,
+`activeFor()` and `list()` each built their comparison by hand. They are now all
+routed through one `sameName()` that refuses to match when either side is empty.
+
+**One claim in my first attempt was wrong, and the probe is why I know.** I wrote
+a check asserting an account named `undefined` could not revoke a record with no
+supervisor. It failed, and the failure was correct for a reason I had not
+considered: my synthetic account carried `roleId:'chief'`, and a chief may revoke
+through `org.manage` whatever their username is. The revocation was authorised,
+not a name bug. The test now uses an account with no such capability and asserts
+that precondition first — a check that passes for the wrong reason is the same
+defect the check exists to catch.
+
+Mutating `sameName()` back to a bare string comparison fails the suite; the
+baseline passes.
+
+Also examined and **not** changed: `care_workflow.js` estimates the raw entered
+timestamp with `R.date()` alone, which is a shape test rather than a calendar
+test, so `2026-02-30T00:00:00Z` rolls to 2 March. The value it reads comes from
+stored records rather than the command payload, so I could not reach it with a
+request and did not invent a fix for an input I could not deliver.
+
+## Closed: the pause on retained handovers held by luck, not by check
 
 The `delegation.js` header says a legacy `handoverPackets` row "is not
 authority, and nothing here reads one as if it were." That is true, and it was
