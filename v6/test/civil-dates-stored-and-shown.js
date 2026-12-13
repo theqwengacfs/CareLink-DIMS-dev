@@ -73,6 +73,26 @@ console.log('\nThe helper returns the Kenyan civil day, not the UTC one\n');
   /* A bare civil date is already a day and must pass through untouched. */
   ok('a bare YYYY-MM-DD passes through unchanged', run(`dateOnly('2026-03-15')`) === '2026-03-15');
   ok('an empty value stays empty rather than becoming today', run(`dateOnly('')`) === '');
+
+  /* The blind spot that let a regression through.
+
+     This suite originally tested only dateOnly(<explicit instant>) and never
+     dateOnly(), because the helper looked obviously correct. It was not: a bare
+     call returned the empty string, so `dateOnly()` written where "today" was
+     meant stored a blank date and nothing threw. Twelve call sites were in that
+     state - six pre-existing and six introduced by the commit that was supposed
+     to fix this very defect.
+
+     A no-argument call now means the current Kenyan day, and that is asserted
+     here so the reading cannot drift back. */
+  const bare = run('dateOnly()');
+  ok('a no-argument call returns today, not an empty string', /^\d{4}-\d{2}-\d{2}$/.test(bare),
+    `dateOnly() returned ${JSON.stringify(bare)}`);
+  ok('a no-argument call agrees with todayISO()', bare === run('dateOnly(todayISO())'),
+    `dateOnly()=${bare} dateOnly(todayISO())=${run('dateOnly(todayISO())')}`);
+  ok('a null value stays empty rather than becoming today', run('dateOnly(null)') === '');
+  ok('unparseable input returns empty rather than an invalid date',
+    run(`dateOnly('not-a-date')`) === '', run(`dateOnly('not-a-date')`));
 }
 
 console.log('\nNo source derives a stored or displayed civil date from a UTC slice\n');
@@ -116,17 +136,43 @@ console.log('\nThe inventory writes that were wrong now use the helper\n');
 
 {
   const wp = fs.readFileSync(path.join(root, 'workplace.js'), 'utf8');
-  ok('inventory `added` uses dateOnly()', /added:\s*dateOnly\(\)/.test(wp), 'still a UTC slice');
-  ok('inventory `date` uses dateOnly()', /date:\s*dateOnly\(\)/.test(wp), 'still a UTC slice');
-  ok('stock count `lastCount` uses dateOnly()', /lastCount\s*=\s*dateOnly\(\)/.test(wp), 'still a UTC slice');
-  ok('the date input defaults to dateOnly()', /value="\$\{dateOnly\(\)\}"/.test(wp), 'the input still defaults to the UTC day');
+  ok('inventory `added` uses dateOnly()', /added:\s*dateOnly\(/.test(wp), 'still a UTC slice');
+  ok('inventory `date` uses dateOnly()', /date:\s*dateOnly\(/.test(wp), 'still a UTC slice');
+  ok('stock count `lastCount` uses dateOnly()', /lastCount\s*=\s*dateOnly\(/.test(wp), 'still a UTC slice');
+  ok('the date input defaults to dateOnly()', /value="\$\{dateOnly\(/.test(wp), 'the input still defaults to the UTC day');
 
   const hub = fs.readFileSync(path.join(root, 'hub6.js'), 'utf8');
-  ok('`completeDate` uses dateOnly()', /completeDate:\s*dateOnly\(\)/.test(hub), 'still a UTC slice');
+  ok('`completeDate` uses dateOnly()', /completeDate:\s*dateOnly\(/.test(hub), 'still a UTC slice');
 
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   ok('the report "Current data at" basis uses dateOnly()',
-    /Current data at '\+dateOnly\(\)/.test(app), 'the export still dates itself in UTC');
+    /Current data at '\+dateOnly\(/.test(app), 'the export still dates itself in UTC');
+}
+
+console.log('\nA loan is not overdue during its own due date\n');
+
+{
+  const { run } = makeCtx({ setTimeout: () => 0 });
+  run('DB.load(); DB.seedDemo();');
+  /* The original comparison was `new Date(r.to) < new Date()`. A bare civil date
+     parses as UTC midnight, and "now" is later that same day, so every loan
+     flagged itself overdue for the whole of its due date - the one day it is
+     still allowed to be out. */
+  const r = run(`
+    (function(){
+      const u = (DB.db.users||[]).find(x => x.roleId === 'caregiver');
+      const today = dateOnly(todayISO());
+      const base = new Date(today + 'T00:00:00Z').getTime();
+      const mk = (id, to) => ({ id, itemId:'i', item:'M', owner:'Field Care',
+        requestedBy:u.id, status:'approved', from:'2026-01-01', to });
+      const y = new Date(base - 86400000).toISOString().slice(0,10);
+      const t = new Date(base + 86400000).toISOString().slice(0,10);
+      DB.db.borrowRequests = [mk('due-today', today), mk('due-yesterday', y), mk('due-tomorrow', t)];
+      return { overdue: LIBRARY.overdue().map(x => x.id), today, y, t };
+    })()`);
+  ok('a loan due today is not overdue', !r.overdue.includes('due-today'), JSON.stringify(r.overdue));
+  ok('a loan due yesterday is overdue', r.overdue.includes('due-yesterday'), JSON.stringify(r.overdue));
+  ok('a loan due tomorrow is not overdue', !r.overdue.includes('due-tomorrow'), JSON.stringify(r.overdue));
 }
 
 console.log(`\n${passed}/${passed + failed} civil-date checks passed\n`);
