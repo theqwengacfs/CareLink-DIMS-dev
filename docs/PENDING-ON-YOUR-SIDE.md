@@ -5,7 +5,7 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.56**, on `main` at `b9fc0d3`, Vercel production,
+> Deployed through **v6.11.57**, on `main` at `404249f`, Vercel production,
 > READY/PROMOTED, alias `care-link-dims-dev-three.vercel.app`. Read from the Vercel
 > API and from `/api/health` on 2026-12-13, not recalled: `ok:true`, `rev 537`,
 > 36 accounts, `storageMode: cloud-kv-redis`, `commissioned:true`.
