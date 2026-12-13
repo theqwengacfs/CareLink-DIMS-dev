@@ -63,6 +63,31 @@ ok('The scope check still refuses the capability', T(`RBAC.can(AUTH.user,'patien
 as('kisumu.admin');
 const noDuty = T(`DELEGATION.create(DB.db,AUTH.user,{absentUsername:'caregiver.nyalenda',relieverUsername:'caregiver.nyalenda'})`);
 ok('A handover needs a different reliever', noDuty.ok===false, noDuty.msg||'');
+/* THE FIXTURE CHANGED, deliberately, and the contract it asserts did not.
+   v6.11.57 made create() refuse any handover whose window does not sit inside
+   the absent person's own approved leave - the module had claimed that rule
+   since its rewrite and never applied it. The absent person in this fixture has
+   no leave at all, so create() now stops at the leave check and never reaches
+   the area check this assertion is about, and the assertion failed on a message
+   it was not written to read.
+
+   The tempting repair was to relax the assertion to match whatever message came
+   back. That would have deleted the only test that a handover cannot widen an
+   area beyond the absent person's own - the contract is the point, the fixture
+   is scaffolding. So the absent person is given approved leave covering the
+   window, which is what a real handover now requires, and the assertion is
+   left exactly as it was. */
+const nyalendaEmployee = T(`(()=>{const u=DB.db.users.find(x=>x.username==='caregiver.nyalenda');
+  const emp=(DB.db.employees||[]).find(e=>e&&String(e.userId)===String(u.id));
+  if(emp) return emp.id;
+  const id='emp-handover-fixture';
+  (DB.db.employees=DB.db.employees||[]).push({id:id,name:u.name||'Caregiver',userId:u.id,demo:true});
+  return id;})()`);
+T(`(DB.db.leaveRequests=DB.db.leaveRequests||[]).push({id:'lv-handover-fixture',employeeId:${JSON.stringify(nyalendaEmployee)},
+  type:'annual',from:${JSON.stringify(new Date().toISOString().slice(0,10))},
+  to:${JSON.stringify(new Date(Date.now()+30*864e5).toISOString().slice(0,10))},
+  days:30,status:'approved',reason:'Synthetic cover for the handover fixture',
+  appliedAt:${JSON.stringify(new Date().toISOString().slice(0,10))},decidedBy:'u-hr',demo:true})`);
 const outsideArea = T(`(()=>{const absent=DB.db.users.find(u=>u.username==='caregiver.nyalenda');
   const sup=DB.db.users.find(u=>u.username==='mcm.kisumu');
   const somewhereNotTheirs=(absent.areaIds||[]).includes('kisumu-central')?'homabay-central':'kisumu-central';
