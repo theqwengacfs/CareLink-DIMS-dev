@@ -4683,20 +4683,25 @@ function credentialExportRow(state, seat) {
 }
 
 async function handleRequest(req, res) {
+  /* Hoisted above the CORS block below, which reads it. It used to be declared
+     after that block, so every request carrying an `Origin` header threw
+     `ReferenceError: Cannot access 'method' before initialization` and fell into
+     the handler's catch, answering 500 internal_error for every route. Browsers
+     and the Capacitor app always send Origin, so the deployed API failed for
+     exactly the clients it was meant to serve. */
+  const method = (req.method || 'GET').toUpperCase();
   const urlObj = new URL(req.url || '/api/health', `http://${req.headers.host || 'localhost'}`);
   const queryPath = req.query && typeof req.query.__path === 'string' ? req.query.__path : null;
   const rewritten = urlObj.searchParams.get('__path') || queryPath;
   let route = rewritten
     ? rewritten.replace(/^\/+|\/+$/g, '')
     : urlObj.pathname.replace(/^\/?api\/?/, '').replace(/\/+$/, '');
-  /* METHOD FIRST. This block answers a preflight below, so it needs the method
-     before the same-origin check that follows - declaring it afterwards left
-     `method` in its temporal dead zone, and every OPTIONS request threw. */
-  const method = (req.method || 'GET').toUpperCase();
+  /* `method` is already read above, and must stay above this block: it answers
+     the preflight below. Declaring it twice is a SyntaxError, which is how the
+     merge of the two independent fixes to this bug was caught - the second copy
+     is the one that went. */
   if (req.headers.origin) {
-    const originUrl = req.headers.origin;
-    const allowed = sameOriginHost(req.headers.origin, req.headers.host);
-    const isAllowedOrigin = allowed;
+    const isAllowedOrigin = sameOriginHost(req.headers.origin, req.headers.host);
 
     if (isAllowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);

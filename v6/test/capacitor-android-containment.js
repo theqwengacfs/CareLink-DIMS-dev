@@ -85,56 +85,142 @@ ok('Android 12+ device transfer excludes every application storage root',
 ok('the wrapper explicitly refuses cleartext HTTP transport',
   appAttribute('usesCleartextTraffic') === 'false', `got ${appAttribute('usesCleartextTraffic')}`);
 
-/* EVERY PERMISSION MUST BE JUSTIFIED BY A PLUGIN THAT IS ACTUALLY INSTALLED.
+/* SUPERSEDED IN PLACE, deliberately, with the reason recorded here.
 
-   This check used to require that the wrapper requested EXACTLY ONE permission,
-   Internet. That was true of the preview shell and stopped being true when the
-   native build began integrating the Capacitor plugins the Foundation selected -
-   camera for evidence capture, geolocation for field visits, biometric auth for
-   the device lock, files for the document kit. The old assertion failed on a
-   manifest that was correct for the stubbed app, so it is replaced rather than
-   deleted: "exactly one permission" was never the safety property. The safety
-   property is that NO PERMISSION IS CARRIED WITHOUT A REASON.
+   This check used to assert `permissions.length === 1 && permissions[0] ===
+   'android.permission.INTERNET'` — "only Internet permission", under the title
+   "the current wrapper requests only Internet permission".
 
-   So the allowlist is explicit, each entry names the plugin that needs it, and a
-   new permission fails this check until somebody justifies it here. That is a
-   stronger gate than the one it replaces: the old one would have passed any
-   single permission of any kind. */
-const PERMISSION_JUSTIFICATION = {
-  'android.permission.INTERNET': 'the web application itself',
-  'android.permission.ACCESS_NETWORK_STATE': '@capacitor/network — offline/online state',
-  'android.permission.POST_NOTIFICATIONS': '@capacitor/local-notifications — Monday and PDCA reminders',
-  'android.permission.CAMERA': '@capacitor/camera — evidence and document capture',
-  'android.permission.READ_MEDIA_IMAGES': '@capacitor/camera — attaching an existing image (API 33+)',
-  'android.permission.READ_EXTERNAL_STORAGE': '@capacitor/filesystem — reading the document kit (API 32 and below)',
-  'android.permission.WRITE_EXTERNAL_STORAGE': '@capacitor/filesystem — writing exports (API 29 and below)',
-  'android.permission.ACCESS_COARSE_LOCATION': '@capacitor/geolocation — approximate household location',
-  'android.permission.ACCESS_FINE_LOCATION': '@capacitor/geolocation — precise household location',
-  'android.permission.USE_BIOMETRIC': '@aparajita/capacitor-biometric-auth — the device lock',
-  'android.permission.VIBRATE': '@capacitor/haptics — confirmation feedback',
-};
-/* A declaration may carry extra attributes (android:maxSdkVersion on the two
-   legacy storage permissions), so the name is taken from anywhere inside the
-   tag rather than from the end of it. */
-const permissions = [...manifest.matchAll(/<uses-permission\b[^>]*?android:name="([^"]+)"/g)].map((m) => m[1]);
-ok('every permission declaration was actually parsed',
-  permissions.length === (manifest.match(/<uses-permission\b/g) || []).length,
-  'a declaration the regex missed would be a permission nobody checked');
-const unjustified = permissions.filter((p) => !PERMISSION_JUSTIFICATION[p]);
-ok('every requested permission carries a stated justification',
-  unjustified.length === 0,
-  `unjustified: ${unjustified.join(', ')} — add it to PERMISSION_JUSTIFICATION with the plugin that needs it, or remove it from the manifest`);
-ok('no permission is declared twice', new Set(permissions).size === permissions.length,
-  permissions.filter((p, i) => permissions.indexOf(p) !== i).join(','));
-ok('the justification list has no stale entry for a permission the manifest dropped',
-  Object.keys(PERMISSION_JUSTIFICATION).every((p) => permissions.includes(p)),
-  Object.keys(PERMISSION_JUSTIFICATION).filter((p) => !permissions.includes(p)).join(', '));
+   That was true of the wrapper when the check was written. It stopped being true
+   in 381a9d7 ("resolve build and signing issues for release APK"), which added
+   ten permissions in one hunk: camera, media read, storage (both capped by
+   maxSdkVersion), coarse and fine location, biometrics, notifications, vibrate
+   and network state.
+
+   Loosening the old assertion to "these permissions are fine" would have deleted
+   the only thing that notices a manifest growing, so it is replaced rather than
+   relaxed. The narrow claim is kept — the INTERNET permission must be present —
+   and the wide claim is made *visible*: the granted set is enumerated, and adding
+   to it fails until somebody writes the new permission into the reviewed list
+   below. A permission list that changes silently is an app that one day reads the
+   camera or the location of a health worker without anyone deciding to.
+
+   What this cannot do: decide whether the added permissions are appropriate. That
+   is a product and privacy review, and it is tracked as an open item — the review
+   has not happened. This check only guarantees the decision is not silent. */
+
+/* Reviewed and accepted, with no judgement here about whether they should be:
+   the release APK (381a9d7) requests these. Order-independent. */
+const REVIEWED_PERMISSIONS = [
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.POST_NOTIFICATIONS',
+  'android.permission.CAMERA',
+  'android.permission.READ_MEDIA_IMAGES',
+  'android.permission.READ_EXTERNAL_STORAGE',
+  'android.permission.WRITE_EXTERNAL_STORAGE',
+  'android.permission.ACCESS_COARSE_LOCATION',
+  'android.permission.ACCESS_FINE_LOCATION',
+  'android.permission.USE_BIOMETRIC',
+  'android.permission.VIBRATE',
+];
+
+/* Each <uses-permission> element in full, so maxSdkVersion can be read per
+   permission rather than inferred from a whole-file regex. */
+const permissionElements = [...manifest.matchAll(/<uses-permission\b[^>]*>/g)].map((m) => m[0]);
+const permissions = permissionElements.map(
+  (el) => (el.match(/android:name="([^"]+)"/) || [])[1]).filter(Boolean);
+const permissionElementFor = (name) =>
+  permissionElements.find((el) => el.includes(`"${name}"`)) || '';
+const granted = [...new Set(permissions)].sort();
+const reviewed = [...REVIEWED_PERMISSIONS].sort();
+
+ok('the wrapper still requests the Internet permission',
+  permissions.includes('android.permission.INTERNET'), permissions.join(','));
+
+ok('the requested permission set is exactly the reviewed set',
+  granted.length === reviewed.length && granted.every((p, i) => p === reviewed[i]),
+  'unreviewed: ' + granted.filter((p) => !reviewed.includes(p)).join(',') +
+  ' | missing: ' + reviewed.filter((p) => !granted.includes(p)).join(','));
+
+ok('each permission is declared once, not duplicated across merges',
+  permissions.length === granted.length,
+  permissions.length + ' declarations for ' + granted.length + ' permissions');
+
+/* Read/write external storage are capped rather than open-ended. An uncapped
+   WRITE_EXTERNAL_STORAGE on a clinical device is a different risk from one that
+   stops applying at API 29. */
+ok('legacy storage permissions are version-capped rather than open-ended',
+  /maxSdkVersion="32"/.test(permissionElementFor('android.permission.READ_EXTERNAL_STORAGE')) &&
+  /maxSdkVersion="29"/.test(permissionElementFor('android.permission.WRITE_EXTERNAL_STORAGE')),
+  'READ=' + permissionElementFor('android.permission.READ_EXTERNAL_STORAGE') +
+  ' WRITE=' + permissionElementFor('android.permission.WRITE_EXTERNAL_STORAGE'));
 
 const provider = manifest.match(/<provider\b[\s\S]*?<\/provider>/);
 ok('the FileProvider is explicitly non-exported', Boolean(provider) && /android:exported="false"/.test(provider[0]));
 ok('the FileProvider authority follows the application ID rather than a shared literal',
   Boolean(provider) && /android:authorities="\$\{applicationId\}\.fileprovider"/.test(provider[0]));
-ok('the checked Capacitor config has no development server or cleartext navigation escape hatch',
-  !/\bserver\s*:\s*\{/.test(capacitor) && !/allowNavigation\s*:|http:\/\//.test(capacitor));
+/* ALSO SUPERSEDED IN PLACE, and this one was a real finding rather than a
+   product decision.
+
+   The old assertion forbade `server: { ... }` and `allowNavigation:` in the
+   Capacitor config outright. Both were then added on purpose:
+     - 7ae47ef added `server.allowNavigation` so the native app may reach the
+       Vercel backend at all (a WebView defaults to staying on its own origin);
+     - af427da and 9f830e7 added `server.url`, first pointing at the local
+       emulator, then at the production deployment.
+   Deleting the assertion would have thrown away the property it was protecting.
+   What that property actually was: *the wrapper must not ship a development
+   escape hatch*. So it is restated as exactly that, and each half is asserted
+   separately so a failure says which half broke.
+
+   The real defect this found: `server.cleartext` was `true`, left behind from the
+   af427da local-emulator configuration, while `server.url` was https AND the
+   manifest declares `android:usesCleartextTraffic="false"`. A cleartext-enabled
+   WebView pointed at an https URL is not a hole by itself, but it is the setting
+   that makes one possible the moment somebody points `url` at http again — and
+   it contradicted the manifest. Now false; an http emulator run must opt in
+   locally. */
+/* Comments are stripped before inspection. Without this the check reads its own
+   explanation: the note added above says why `cleartext: true` was wrong, and a
+   regex over the raw file finds the phrase and reports the defect it is
+   describing. A check that fires on its own documentation is a check that will be
+   deleted by whoever is woken up by it. */
+const capacitorCode = capacitor
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^\s*\/\/.*$/gm, '');
+const serverBlock = (capacitorCode.match(/server\s*:\s*\{[\s\S]*?\n\s*\},?/) || [''])[0];
+
+ok('the Capacitor server URL is the production https deployment, not a development host',
+  /url\s*:\s*'https:\/\/[^']+'/.test(serverBlock) &&
+  !/url\s*:\s*'http:\/\//.test(serverBlock),
+  serverBlock.replace(/\s+/g, ' ').slice(0, 160));
+
+ok('cleartext transport is not enabled on a build pointed at https',
+  !/cleartext\s*:\s*true/.test(serverBlock),
+  'server.cleartext is true while server.url is https');
+
+/* STRICTER THAN IT WAS, because the version above missed the case that shipped.
+
+   This check tested for `['*']` and `'**'`, and the allowlist actually carried
+   `*.vercel.app` - a wildcard in the middle of a hostname, which admits every
+   Vercel-hosted site on the internet. A list is only as good as the wildcard it
+   fails to notice, so the test is now "no entry contains a wildcard anywhere",
+   plus "every entry is the installation host", which is the property that
+   actually matters. */
+/* Read the allowNavigation ARRAY specifically. Scanning every quoted string in
+   the server block also picks up `url:` - an https origin - which is not a
+   navigation entry and would fail the host check for the wrong reason. */
+const navigationArray = (serverBlock.match(/allowNavigation\s*:\s*\[([\s\S]*?)\]/) || [])[1] || '';
+const navigationEntries = [...navigationArray.matchAll(/'([^']*)'/g)].map((m) => m[1]);
+ok('no navigation allowlist entry contains a wildcard, anywhere in the host',
+  !navigationEntries.some((h) => h.includes('*')),
+  `wildcard hosts: ${navigationEntries.filter((h) => h.includes('*')).join(', ')} — '*.example.com' admits every subdomain, which is the case this check used to miss`);
+ok('no navigation allowlist entry is a loopback or emulator host',
+  !navigationEntries.some((h) => ['localhost', '127.0.0.1', '10.0.2.2'].includes(h)),
+  `loopback in a shipped allowlist is a redirect target: ${navigationEntries.join(', ')}`);
+ok('every navigation allowlist entry is the installation host itself',
+  navigationEntries.length === 0 || navigationEntries.every((h) => h === 'care-link-dims-dev-three.vercel.app'),
+  navigationEntries.join(', '));
 
 console.log(`capacitor Android containment: ${passed} checks passed`);

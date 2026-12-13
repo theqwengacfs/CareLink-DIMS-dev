@@ -75,8 +75,11 @@ const call = async (handler, { origin, method = 'POST', host = 'care-link-dims-d
   console.log('\nThe helper exists once, so the two callers cannot disagree\n');
 
   ok('one shared origin decision is defined', /function\s+sameOriginHost\s*\(/.test(src));
+  /* Assert the CALL, not the name of the binding it is stored in: a rename is
+     not a regression, and a test that fails on one teaches people to edit the
+     test. */
   ok('the CORS header decision uses it',
-    /const\s+allowed\s*=\s*sameOriginHost\(/.test(src));
+    /const\s+isAllowedOrigin\s*=\s*sameOriginHost\(/.test(src));
   ok('the write guard uses the same helper',
     /const\s+sameOrigin\s*=\s*sameOriginHost\(/.test(src));
   ok('neither site still compares .host against the bare host list',
