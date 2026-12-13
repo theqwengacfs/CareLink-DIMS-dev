@@ -13,6 +13,25 @@ function context(extra={}){
     SYNC.storeToken('synthetic-token');SYNC.rev=12;SYNC.state='connected';SYNC.rebase();APPX.dirty=false;`);
   return c;
 }
+/* The transport now hands an ABSOLUTE url, so this suite must compare paths.
+ *
+ * 951da68 made resolveApiUrl() return an absolute URL for api/ paths, because the
+ * native desktop client has no page origin to resolve a relative one against.
+ * This fixture compared `url === 'api/state'`, which stopped matching, so its
+ * fetch fell through to `throw Error('Unexpected synthetic route ...')`.
+ *
+ * That throw is why the assertion below failed, and the chain of consequences is
+ * the interesting part: a thrown fetch is indistinguishable to SYNC from a lost
+ * response, so the attempt was correctly marked as an unknown outcome and
+ * `definitelyUnsent` correctly became false. The suite was not finding a bug in
+ * the sync path - it was finding its own stale URL comparison, and reporting it
+ * as a durability defect in the most alarming way possible.
+ *
+ * Same fault and same correction as hosted-e2e.js, v6105-sync-bandwidth.js and
+ * four others in this round. A red suite cannot report a second defect, and here
+ * it could not even report its own first one honestly.
+ */
+const apiPath = (url) => String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
 const add=`DB.db.visits.push({id:'synthetic-visit',patientId:'synthetic-patient',notes:'Synthetic note'});APPX.dirty=true;`;
 function changeContext(c,kind){
   c.ctx.__kind=kind;c.run(`if(__kind==='account')AUTH.user={id:'other',username:'synthetic.other',roleId:'caregiver'};
@@ -183,6 +202,7 @@ function changeContext(c,kind){
     const response=(status,body)=>({ok:status>=200&&status<300,status,json:async()=>body});
     c=context({fetch:async(url,opts={})=>{
       const b=JSON.parse(opts.body||'{}');
+      url=apiPath(url);
       if(url==='api/state'&&opts.method==='PUT'){
         if(first){first=false;return response(401,{ok:false,code:'session_expired',error:'Synthetic expiry'});}
         saved=true;return response(200,{ok:true,opId:b.opId,rev:13,rejected:[],results:b.patches.map((_,index)=>({index,status:'processed'}))});
