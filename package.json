@@ -1,7 +1,7 @@
 {
   "name": "lomamo-carelink-dims-v6",
   "private": true,
-  "version": "6.11.62",
+  "version": "6.11.63",
   "description": "CareLink C-DIMS v6.11.11 \u00b7 LOMAMO Foundation Unified Operating System",
   "type": "module",
   "scripts": {
