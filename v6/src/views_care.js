@@ -15,7 +15,7 @@ function renderCare(user){
   const logs = CARE.logs(user).slice(0,8);
   const incidents = CARE.incidents(user);
   const openIncidents = incidents.filter(i=>i.status==='open');
-  const today = new Date().toISOString().slice(0,10);
+  const today = dateOnly();
   const todayLogs = CARE.logs(user).filter(l=>l.at.slice(0,10)===today);
 
   const shifts = ['Morning','Afternoon','Evening'].map(s=>{

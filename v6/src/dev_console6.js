@@ -579,7 +579,7 @@ const PROD_SETUP = {
       `*==================================================*`,
       `Portal Login URL: ${portalUrl}`,
       `Activated By: ${actor.name} (${actor.username})`,
-      `Date: ${new Date().toISOString().slice(0, 10)}`,
+      `Date: ${dateOnly()}`,
       ``,
       `*HOW EACH STAFF MEMBER ACTIVATES THEIR ACCOUNT:*`,
       `1. Open ${portalUrl} and sign in with your *Username* (or a confirmed work email, if listed) and *Temporary Password* below.`,
