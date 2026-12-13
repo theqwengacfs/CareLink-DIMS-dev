@@ -2100,8 +2100,24 @@ const OWNER_ONLY = 'owner.only';
    governing capability is what lets someone touch another person's. Dual
    control is initiated by any person and countersigned by an authorised
    approver, so requiring the approver capability to open a request would lock
-   out the very people the process is for. */
-const SELF_SERVICE_COLLECTIONS = new Set(['approvals']);
+   out the very people the process is for.
+
+   `borrowRequests` belongs here for the same reason and was missing, which made
+   the library's own workflow local-only. A caregiver opening a request against a
+   book was refused `collection_authority_required`, because the governing
+   capability for the whole collection is `library.manage` - the approver's
+   capability, not the requester's. Measured against the real handler: a
+   caregiver's request returned 200 with that refusal and was not stored, so the
+   row existed on the device that created it and vanished on the next sync. That
+   is the "development-mode ledger only" the tracker has been recording.
+
+   Deciding a loan (`lib-decide`) is a different write and still needs
+   `library.manage` or ownership of the owning department, because the row being
+   patched then belongs to the requester, not the decider. */
+const SELF_SERVICE_COLLECTIONS = new Set(['approvals', 'borrowRequests']);
+/* Self-service collections whose rows carry a decision but no second signature.
+   A collection in neither this set nor a dedicated signer rule is unguarded. */
+const SELF_DECISION_GUARDED = new Set(['borrowRequests']);
 const COLLECTION_CAPABILITY = new Map([
   ['libraryItems', 'library.manage'], ['libraryBorrows', 'library.manage'], ['borrowRequests', 'library.manage'],
   ['interns', 'intern.manage'],
@@ -2745,8 +2761,27 @@ function collectionWriteRefusal(state, sess, collection, patch = null) {
      approver still needs the capability to countersign it. */
   if (SELF_SERVICE_COLLECTIONS.has(collection) && patch) {
     const row = patch.set || patch.before || {};
-    if ([row.requestedBy, row.userId, row.ownerId]
-      .some(v => v != null && String(v) === scope.userId)) return '';
+    const mine = [row.requestedBy, row.userId, row.ownerId]
+      .some(v => v != null && String(v) === scope.userId);
+    /* Self-service means creating and maintaining your own row - not granting
+       it. Without this, extending self-service to `borrowRequests` let a
+       caregiver open a request and then set its own status to `approved`,
+       because the row still belonged to them. Measured: the approve patch
+       returned no refusal and the stored status became `approved`. A decision
+       must come from somebody else, so a self-service write may not move the
+       row into a decided state.
+
+       Scoped per collection on purpose. `approvals` also refuses a person
+       deciding their own item, but through its signature model, reporting
+       `approval_duplicate_signer`. Applying this rule there would replace that
+       specific, already-tested refusal with a blunter one - a regression in
+       what the caller is told. So a collection opts in by being listed, and
+       one carrying its own signer rule stays out. `library-loan-durability.mjs`
+       fails if a self-service collection is in neither place. */
+    if (mine && SELF_DECISION_GUARDED.has(collection)
+        && (row.status === 'approved' || row.status === 'declined'))
+      return 'self_decision_not_permitted';
+    if (mine) return '';
   }
   return 'collection_authority_required';
 }
