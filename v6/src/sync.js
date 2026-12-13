@@ -271,19 +271,34 @@ const SYNC = {
       <span class="xs muted sync-detail">${esc(this.detail())}</span></button>`;
   },
 
+  /* This used to post to a route that did not exist. `_json()` returns ok:false
+     for a 404, and the whole body of this function ran only `if(r.ok)`, so the
+     button did nothing at all and said nothing - the worst of both. The route
+     exists now, and every outcome is reported: a refusal is shown with the
+     server's own reason rather than looking like a dead control. */
   async resolveKeepLocal(){
     if(!this.conflict) return;
-    const note = 'This device kept its copy after a revision conflict. The other revision is preserved on the host.';
+    const note = 'This device kept its copy after a revision conflict. The superseded revision is retained on the host.';
     try{
       const r = await this._json('api/state/resolve',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({db:DB.db, actor:AUTH.user?.username||'device', note})});
-      if(r.ok){
-        this.baseRev=r.body.rev; this.rev=r.body.rev; this.saved=r.body.saved;
-        DB.db.meta.serverRev=r.body.rev; DB.db.meta.serverSaved=r.body.saved; Store.set(DB.KEY, JSON.stringify(DB.db));
-        AUDIT.append({actor:AUTH.user?.id||'system',action:'sync.kept_local',entity:'system',entityId:'central',
-          detail:`Kept this device's copy as central revision ${r.body.rev}; the superseded revision is stored on the host`});
-        this.conflict=null; this.state='connected'; this.message='This device copy is now central'; this.bump(); render();
+        body:JSON.stringify({db:DB.db, note, device:(navigator&&navigator.userAgent||'this device').slice(0,120)})});
+      if(!r.ok){
+        const why = (r.body && r.body.error) || 'The central database did not accept this copy.';
+        toast('This device copy was not kept', why, 'err');
+        return;
       }
+      const carried = Array.isArray(r.body.carried) ? r.body.carried : [];
+      const added = carried.reduce((n,c)=>n+(Number(c.added)||0),0);
+      const skipped = Array.isArray(r.body.skipped) ? r.body.skipped : [];
+      this.baseRev=r.body.rev; this.rev=r.body.rev; this.saved=r.body.saved;
+      DB.db.meta.serverRev=r.body.rev; DB.db.meta.serverSaved=r.body.saved; Store.set(DB.KEY, JSON.stringify(DB.db));
+      AUDIT.append({actor:AUTH.user?.id||'system',action:'sync.kept_local',entity:'system',entityId:'central',
+        detail:`Kept this device's records: ${added} carried over as central revision ${r.body.rev}; ${skipped.length} left behind; the superseded revision is retained on the host`});
+      this.conflict=null; this.state='connected'; this.message='This device copy is now central'; this.bump(); render();
+      toast('This device copy was kept', added
+        ? `${added} record${added===1?'':'s'} carried over; nothing was deleted. ${skipped.length} could not be carried because they are outside your authority.`
+        : `Nothing new could be carried over. ${skipped.length} record${skipped.length===1?'':'s'} are outside your authority. The central copy is unchanged apart from the recorded resolution.`,
+        skipped.length ? 'warn' : 'ok');
     }catch(e){ toast('Could not reach the central database','Nothing on this device has changed.','err'); }
   },
 

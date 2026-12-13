@@ -194,6 +194,10 @@ const HANDOVER_PARTNERS = {
           if(st==='draft') acts.push(`<button class="btn btn-xs btn-primary" data-act="delegation-approve" data-id="${esc(d.id)}">Approve</button>`);
           if((st==='approved'||st==='awaiting_reliever') && d.acceptance===null && String(d.relieverUsername).toLowerCase()===String(user.username).toLowerCase())
             acts.push(`<button class="btn btn-xs btn-primary" data-act="delegation-accept" data-id="${esc(d.id)}">Accept duties</button>`);
+          /* The paper copy is what a supervisor is shown months later, so it is
+             reachable from the row itself rather than only from the record. */
+          if(Array.isArray(d.history)&&d.history.length&&typeof DELEGATION.printable==='function')
+            acts.push(`<button class="btn btn-xs btn-ghost" data-act="delegation-print" data-id="${esc(d.id)}">${ic('printer',14)} Print</button>`);
           if(st!=='revoked' && st!=='expired' && (RBAC.has(user,'hr.leave.approve')||String(d.supervisorUsername).toLowerCase()===String(user.username).toLowerCase()||RBAC.has(user,'org.manage')))
             acts.push(`<button class="btn btn-xs btn-ghost" data-act="delegation-revoke" data-id="${esc(d.id)}">Revoke</button>`);
           return acts.join(' ')||'—';
