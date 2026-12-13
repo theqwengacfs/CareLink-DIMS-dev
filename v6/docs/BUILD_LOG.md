@@ -2,17 +2,33 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.55 |
+| Application | CareLink DIMS v6.11.56 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-15 |
 | Database schema | 6 |
-| Artefact | `LOMAMO-CareLink-DIMS-v5.0.html` (one file, no dependencies) |
+| Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 116 test files in `v6/test/`; `npm run test:all` → EXIT=0, 0 failures |
+| Test suites | 300 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 225 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.56 — two different builds had shipped as v6.11.55
+
+`/api/health` answered `6.11.55` before and after the account-approval and
+budget-commitment fixes, so the one figure a tester reads to know what they are
+holding could not tell the two builds apart. `rev 537` does not distinguish them
+either: it is the data revision, and the register did not change. That is exactly
+why the patch number has to move.
+
+**This record was missed by that bump.** It still said 6.11.55 while fourteen
+other files said 6.11.56, so `tools/audit-version.cjs` failed 1 of 23 checks on
+`main` — the version audit, whose whole job is to catch exactly this, caught it
+and nothing acted on the result. Two more figures in the table above were stale by
+the same neglect: the artefact was still named `v5.0`, and the test-suite count
+said 116 against a measured 288. Corrected here, with the counts taken from the
+tree rather than assumed.
 
 ## v6.11.53+ — the address bar kept a version nobody was reading
 
