@@ -5,11 +5,19 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.55**, merged to `main` as `2f39fd8`, Vercel production,
+> Deployed through **v6.11.55**, on `main` at `d88d389`, Vercel production,
 > READY/PROMOTED, alias `care-link-dims-dev-three.vercel.app`. Read from the Vercel
-> API on 2026-12-12, not recalled. The **rev 505 / 36 accounts** figures below were
+> API on 2026-12-13, not recalled. The **rev 505 / 36 accounts** figures below were
 > last observed at v6.11.5 and have **not** been re-read since — do not treat them
 > as current.
+>
+> **`d88d389` carries an outage fix.** Between `ce2c57e` and `d88d389` the
+> deployed API answered `500 internal_error` to *every* request carrying an
+> `Origin` header — every browser request, and every request from the Capacitor
+> app. It was live and it was total; see
+> [the incident record](audit/INCIDENT-ORIGIN-HEADER-500.md). Corrected here
+> because anyone reading the deployment status during that window was reading a
+> service that was failing for its actual clients.
 >
 > **Why the commit and not the deployment id — the id is not pinned:** a `dpl_…` id belongs to one build.
 > Correcting a document produces a new commit, which produces a new deployment, so
