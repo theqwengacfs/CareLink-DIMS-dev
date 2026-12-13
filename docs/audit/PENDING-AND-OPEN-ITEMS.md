@@ -124,7 +124,28 @@ The full list with the exact wording stays in
    role shapes, both directions. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-4. **Android permissions have had no privacy review.** `381a9d7` added camera,
+4. **`main` is red: `sync-recovery-safety.js` fails 1 assertion, and it is not a
+   flaky test.** `node v6/test/sync-recovery-safety.js` fails at line 206 on
+   `origin/main` — verified by running it against main's own tree — so
+   `npm run test:all` exits 1 for everyone and every later step in the chain is
+   skipped. The assertion is that a first-chunk 401 which was certainly never sent
+   leaves the held work marked `definitelyUnsent`.
+
+   Established by measurement, not inference: exactly one 401 reaches `_json`, for
+   `api/state` with method `PUT`, with the token still set; the top-of-`_json`
+   block therefore runs and sets `_unknownPushOutcome=true` because it reads
+   `_activePush.sentChunks > 0`; and at the moment `_runPush` creates the attempt,
+   `sentChunks` is 0 and `_unknownPushOutcome` is unset.
+
+   NOT established: how `sentChunks` reaches 1 before the first response is
+   examined. The increment at `sync6.js:2602` only runs after a *successful* chunk,
+   which cannot precede the 401. That contradiction is unresolved and is written
+   down rather than guessed at, because this is the sync durability path and a
+   confident wrong answer loses clinical work. Three neighbouring suites were
+   repaired in this round (`v6105`, `hosted-e2e`, `v41`) and are green; this is the
+   remaining real defect.
+
+5. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
