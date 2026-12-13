@@ -575,6 +575,53 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return s
 
+    def _files_authority(self):
+        """Session plus the capability that COLLECTION_CAPS already declares for
+        documents.
+
+        Issue #173: /api/files and /api/files/<id> were gated on *a session* and
+        nothing else, so any signed-in account could list every stored document,
+        including the `patient` column, and download any of them by id.
+
+        The requirement was never missing. COLLECTION_CAPS already maps
+        "files": "patient.list" for the state-document path; this route simply
+        never consulted it. So the gate reuses the existing capability model
+        rather than inventing one, and a sign-in is no longer sufficient.
+
+        DELIBERATELY NOT DONE, because each needs a decision that is not a
+        commit's to make:
+          - per-document scope (a patient-scoped reader seeing only their own
+            patients' documents) needs a patient-to-document model that does not
+            exist yet;
+          - the uploader may be any account, so "the uploader may read it" is not
+            a safe substitute for scope;
+          - no read audit is written here; the audit chain records writes, and
+            adding read entries changes its shape.
+        Issue #173 stays open for those. What closes here is the part that is
+        purely a gate on the wrong thing: a session is not an authority.
+        """
+        s = session_for(self)
+        if not s:
+            self._json(401, {"ok": False, "code": "session_required",
+                             "error": "Sign in again to reach the central database."})
+            return None
+        try:
+            with LOCK, connect() as con:
+                cur = load_current(con)
+            caps = user_caps(cur["payload"] or {}, s["user"])
+        except Exception:
+            # Fail closed. An unreadable directory cannot be treated as permission.
+            self._json(503, {"ok": False, "code": "authority_unavailable",
+                             "error": "Document authorisation could not be checked."})
+            return None
+        required = COLLECTION_CAPS.get("files", "patient.list")
+        if not has_cap(caps, required):
+            self._json(403, {"ok": False, "code": "forbidden",
+                             "error": "This account may not open the document register.",
+                             "required": required})
+            return None
+        return s
+
     def _ip(self):
         return self.client_address[0] if self.client_address else "-"
 
@@ -763,7 +810,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"items": items})
             m = re.fullmatch(r"/api/files/([A-Za-z0-9_-]{6,60})", path)
             if m:
-                if not self._session_or_401():
+                if not self._files_authority():
                     return
                 with LOCK, connect() as con:
                     row = con.execute("SELECT * FROM doc_files WHERE id=?", (m.group(1),)).fetchone()
@@ -778,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return self.wfile.write(row["payload"])
             if path == "/api/files":
-                if not self._session_or_401():
+                if not self._files_authority():
                     return
                 with LOCK, connect() as con:
                     rows = con.execute("SELECT id,name,mime,bytes,sha,patient,kind,retention,note,"
@@ -965,6 +1012,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/account-requests/handle":
                 return self.api_handle_account_request(body)
             if path == "/api/files":
+                if not self._files_authority():
+                    return
                 return self.api_file_upload(body)
             if path == "/api/session/beat":
                 s = session_for(self, touch=bool(body.get("active", True)))
