@@ -437,6 +437,40 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
+### Closed: the civil-date fix I shipped was itself broken
+
+The commit that fixed eleven UTC-sliced civil dates used `dateOnly()` where it
+meant "today". **A bare call returned the empty string.** Twelve call sites were in
+that state - six of them introduced by that very commit - and nothing threw,
+because an empty string is a legal value everywhere it landed.
+
+That is worth stating plainly rather than folding into "fixed a bug": a change
+made to stop silent wrong dates introduced a silent empty date, in the same
+module, and the suite written alongside it tested only
+`dateOnly(<explicit instant>)` and never `dateOnly()`. The test was shaped around
+what the author believed the helper did.
+
+Two things were then measured that had not been:
+
+**A loan was overdue for the whole of its own due date.** `LIBRARY.overdue()`
+compared `new Date(r.to) < new Date()`. A bare civil date parses as UTC midnight,
+and "now" is later that same day, so every loan flagged itself overdue on the one
+day it was still allowed to be out. Compared as civil dates now: due today is not
+overdue, due yesterday is, due tomorrow is not.
+
+**And `dateOnly()` no longer means empty.** A no-argument call returns the current
+Kenyan day, because that is the only reading of a bare call that cannot quietly
+lose data. `dateOnly(null)` and `dateOnly('')` still return empty, and
+unparseable input still returns empty rather than an invalid date.
+
+`v6/test/civil-dates-stored-and-shown.js` is now 22 checks and includes the
+no-argument case that was missing, the agreement between `dateOnly()` and
+`dateOnly(todayISO())`, and the three loan states around their due date.
+
+Mutation-tested: restoring the empty-string bare call fails 2 checks; restoring
+the UTC comparison for `overdue()` fails with
+`["due-today","due-yesterday"]` where only yesterday should appear.
+
 ### Closed: a conflicted bundle that nothing was checking
 
 Asked to close whatever did not need a person, the honest answer was that most of

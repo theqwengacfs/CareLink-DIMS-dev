@@ -155,7 +155,7 @@ const PERFORMANCE_INDEX = (() => {
   function cycleCompletion(user) {
     const scope = scopeOf(user);
     const cycles = (DB.db.programAdmissions || []).filter(c => inScope({ countyId: c.countyId, areaId: c.areaId }, scope));
-    const today = dateOnly();
+    const today = dateOnly(todayISO());
     const expected = cycles.filter(c => Number(c.plannedDays) > 0 && c.admittedAt);
     const past = expected.filter(c => {
       const due = Date.parse(c.admittedAt) + Number(c.plannedDays) * DAY;

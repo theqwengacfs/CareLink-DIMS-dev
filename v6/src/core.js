@@ -41,7 +41,13 @@ const todayISO = () => new Date().toISOString();
    from), so slicing a UTC instant stored yesterday's date for anything entered
    between midnight and 03:00 EAT. */
 const dateOnly = v => {
-  if(!v) return '';
+  /* A call with no argument means "today". It used to mean "empty string", which
+     is silently wrong in every direction: `dateOnly()` written where `dateOnly(todayISO())`
+     was meant stored a blank date instead of a day, and nothing threw. Twelve call
+     sites were in that state. Defaulting to the current instant is the only reading
+     of a bare call that cannot quietly lose data. */
+  if(v === undefined) v = new Date().toISOString();
+  if(v === null || v === '') return '';
   if(_isDateOnly(v)) return v;
   const d = new Date(v); if(isNaN(d)) return '';
   const p = {}; new Intl.DateTimeFormat('en-CA',{timeZone:CARE_TZ,year:'numeric',month:'2-digit',day:'2-digit'})

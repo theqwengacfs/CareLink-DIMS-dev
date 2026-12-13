@@ -19,7 +19,13 @@
 const LIBRARY = {
   MAX_ACTIVE:3, DEFAULT_DAYS:14,
   active(user){ return (DB.db.borrowRequests||[]).filter(r=>r.requestedBy===user.id && ['approved','requested'].includes(r.status)); },
-  overdue(){ return (DB.db.borrowRequests||[]).filter(r=>r.status==='approved' && r.to && new Date(r.to) < new Date()); },
+  /* A loan is overdue the day AFTER its due date, not during it.
+     `new Date('2026-12-13')` parses as UTC midnight, and `new Date()` is later
+     that same day, so the original comparison flagged every loan overdue for the
+     whole of its own due date. Compared as civil dates instead: the due date is
+     a day on a calendar, and the question is whether that day has passed. */
+  overdue(){ const t=dateOnly(todayISO());
+    return (DB.db.borrowRequests||[]).filter(r=>r.status==='approved' && r.to && dateOnly(r.to) < t); },
   canBorrow(user, item){
     if(!RBAC.has(user,'library.borrow')) return { ok:false, why:'Your role may read the library but not borrow from it.' };
     if(item.borrowable === false) return { ok:false, why:'This item is reference-only.' };
@@ -508,7 +514,7 @@ Object.assign(ACTIONS, {
     if(!item) return;
     const gate = LIBRARY.canBorrow(AUTH.user, item);
     if(!gate.ok) return toast('Cannot borrow', gate.why, 'err');
-    const today = dateOnly();
+    const today = dateOnly(todayISO());
     const due = dateOnly(new Date(Date.now()+LIBRARY.DEFAULT_DAYS*86400000).toISOString());
     openModal({title:'Borrow from the library', narrow:true, body:`
       <div class="lib-ask"><b>${esc(item.title)}</b><div class="small muted">${esc(item.department)} · ${esc(item.version)}</div></div>
@@ -675,7 +681,7 @@ Object.assign(ACTIONS, {
       <button class="btn btn-primary" data-act="submit" data-form="intern-log">Record</button>`}),
   'ohs-form': () => openModal({title:'Report an incident or hazard', narrow:true, body:`<form data-form="ohs-add">
       <div class="grid g2" style="gap:10px">
-        <div class="field"><label>Date</label><input class="input" type="date" name="date" value="${dateOnly()}" required></div>
+        <div class="field"><label>Date</label><input class="input" type="date" name="date" value="${dateOnly(todayISO())}" required></div>
         <div class="field"><label>Type</label><select class="input" name="type"><option>Injury</option><option>Near miss</option><option>Hazard</option><option>Illness</option><option>Security</option></select></div>
       </div>
       <div class="grid g2" style="gap:10px">
@@ -712,7 +718,7 @@ Object.assign(FORMS, {
     DB.db.libraryItems.unshift({ id:'lib-'+Date.now().toString(36), title:String(d.get('title')),
       department:String(d.get('department')), type:String(d.get('type')), version:String(d.get('version')||'v1'),
       summary:String(d.get('summary')||''), classification:'internal', public:false, ownerId:AUTH.user.id,
-      added:dateOnly(), size:' - ', borrowable: d.get('borrowable')==='on', downloads:0 });
+      added:dateOnly(todayISO()), size:' - ', borrowable: d.get('borrowable')==='on', downloads:0 });
     AUDIT.append({actor:AUTH.user.id, action:'library.added', entity:'library', entityId:String(d.get('title')),
       detail:'Added to the department library'});
     DB.save(); closeModal(); toast('Added','The item is in the catalogue.','ok'); render();
@@ -720,11 +726,11 @@ Object.assign(FORMS, {
   'inv-filter': d => go('inventory', {q:String(d.get('q')||''), cat:String(d.get('cat')||''), page:1}),
   'inv-add': d => {
     DB.db.inventoryItems = DB.db.inventoryItems || [];
-    DB.db.inventoryItems.unshift({ id:'inv-'+Date.now().toString(36), cat:String(d.get('cat')), date:dateOnly(),
+    DB.db.inventoryItems.unshift({ id:'inv-'+Date.now().toString(36), cat:String(d.get('cat')), date:dateOnly(todayISO()),
       item:String(d.get('item')), qty:+(d.get('qty')||1), unit:'unit', desc:String(d.get('desc')||''),
       loc:String(d.get('loc')||''), serial:String(d.get('serial')||''), value:String(d.get('value')||''),
       cond:String(d.get('cond')), exist:String(d.get('exist')), src:'', ownedBy:'media',
-      added:dateOnly(), lastCount:dateOnly(), verified:true, notes:'' });
+      added:dateOnly(todayISO()), lastCount:dateOnly(todayISO()), verified:true, notes:'' });
     AUDIT.append({actor:AUTH.user.id, action:'inventory.added', entity:'inventory', entityId:String(d.get('item')), detail:'Added to the register'});
     DB.save(); closeModal(); toast('Added','The item is in the equipment register.','ok'); render();
   },
@@ -736,7 +742,7 @@ Object.assign(FORMS, {
       from:it.loc, to:String(d.get('loc')||''), note:String(d.get('note')||''),
       qtyBefore:it.qty, qtyAfter:+(d.get('qty')||it.qty), condBefore:it.cond, condAfter:String(d.get('cond')) });
     it.loc = String(d.get('loc')||''); it.qty = +(d.get('qty')||it.qty); it.cond = String(d.get('cond'));
-    it.lastCount = dateOnly();
+    it.lastCount = dateOnly(todayISO());
     AUDIT.append({actor:AUTH.user.id, action:'inventory.moved', entity:'inventory', entityId:it.id, detail:it.item});
     DB.save(); closeModal(); toast('Movement recorded',it.item,'ok'); render();
   },
