@@ -4271,6 +4271,40 @@ async function readJsonBody(req) {
   });
 }
 
+/* Is this Origin header one this installation may accept?
+
+   There are two callers - the CORS header decision and the write guard - and
+   they were written separately, which is how the first one shipped a defect:
+   it compared `new URL(origin).host` against `['localhost','127.0.0.1']`, and
+   `host` CARRIES THE PORT. `'localhost:8000'` is not in that list, so the
+   allowlist could never match the very development origin it was added for,
+   and an install serving on any port was silently refused. One definition now,
+   so the two callers cannot disagree again.
+
+   The Android emulator's host loopback is 10.0.2.2 and is deliberately
+   included: the Capacitor development config points at it, so leaving it out
+   would refuse the app it was written for.
+
+   Unknown or unparseable origins fail closed. */
+const LOCAL_APP_HOSTS = ['localhost', '127.0.0.1', '[::1]', '10.0.2.2'];
+function sameOriginHost(originHeader, hostHeader) {
+  if (!originHeader) return false;
+  try {
+    const url = new URL(originHeader);
+    const hostname = String(url.hostname || '').toLowerCase();
+    if (hostname && LOCAL_APP_HOSTS.includes(hostname)) return true;
+    if (url.protocol === 'capacitor:' || url.protocol === 'ionic:') return true;
+    if (url.protocol === 'file:') return true;
+    /* The installation's own origin, port included on both sides. */
+    return String(url.host || '').toLowerCase() === String(hostHeader || '').toLowerCase();
+  } catch {
+    /* Non-URL origins such as "capacitor://localhost" are handled above by
+       prefix only when they parse; anything else fails closed. */
+    const lower = String(originHeader).toLowerCase();
+    return lower.startsWith('capacitor://') || lower.startsWith('ionic://') || lower.startsWith('file://');
+  }
+}
+
 function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -4662,13 +4696,12 @@ async function handleRequest(req, res) {
   let route = rewritten
     ? rewritten.replace(/^\/+|\/+$/g, '')
     : urlObj.pathname.replace(/^\/?api\/?/, '').replace(/\/+$/, '');
+  /* `method` is already read above, and must stay above this block: it answers
+     the preflight below. Declaring it twice is a SyntaxError, which is how the
+     merge of the two independent fixes to this bug was caught - the second copy
+     is the one that went. */
   if (req.headers.origin) {
-    const originUrl = req.headers.origin;
-    const originHost = (() => { try { return new URL(originUrl).host; } catch { return ''; } })();
-    const isAllowedOrigin = originHost === req.headers.host ||
-      ['localhost', '127.0.0.1'].includes(originHost) ||
-      originUrl.startsWith('capacitor://') ||
-      originUrl.startsWith('file://');
+    const isAllowedOrigin = sameOriginHost(req.headers.origin, req.headers.host);
 
     if (isAllowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
@@ -4683,12 +4716,7 @@ async function handleRequest(req, res) {
   }
 
   if (!['GET','HEAD','OPTIONS'].includes(method) && req.headers.origin) {
-    let sameOrigin = false;
-    try {
-      const origHost = new URL(req.headers.origin).host;
-      const isLocalhostApp = ['localhost', '127.0.0.1'].includes(origHost) || req.headers.origin.startsWith('capacitor://') || req.headers.origin.startsWith('file://');
-      sameOrigin = origHost === req.headers.host || isLocalhostApp;
-    } catch { /* fail closed */ }
+    const sameOrigin = sameOriginHost(req.headers.origin, req.headers.host);
     if (!sameOrigin) return sendJson(res, 403, {ok:false,code:'origin_denied',error:'Use this installation’s own origin for account and data changes.'});
   }
   if ((route === '' || route === 'index') && method === 'GET') route = 'health';
