@@ -96,6 +96,35 @@ The full list with the exact wording stays in
 20. **Real-patient completeness verification** through the approved private process — never in this repository.
 21. **Android APK signing and store submission** — the keystore and store listing are yours.
 
+### Open technical items found by this round, not on the person list
+
+1. **A localhost page is granted credentialed CORS on the production host.**
+   `sameOriginHost()` accepts `localhost`, `127.0.0.1`, `[::1]` and `10.0.2.2` as
+   origins without checking that the *request* was addressed to a local host, so
+   the deployed domain grants `Access-Control-Allow-Origin` plus
+   `Allow-Credentials` to a page served from the victim's own machine. Measured
+   by driving the handler. Needs a lured victim, and HSTS
+   (`max-age=63072000`) breaks the chain after one visit — mitigation, not a fix.
+   Not repaired blind because the same allowlist is what the Android client
+   depends on, and no device or emulator is reachable from here. Full write-up and
+   the shape of the fix: [HOSTED-CORS-LOCAL-ORIGIN.md](HOSTED-CORS-LOCAL-ORIGIN.md).
+2. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
+   runs `tools/sync-lovable.mjs` at prebuild, so a hand-edited bundle is discarded
+   on deploy and the artefact always reflects `src/`. Correct, and worth knowing:
+   a change that exists only in the bundle never reaches production, and two
+   branches "synchronizing bundles" in parallel will conflict every time. It has
+   happened twice in one session.
+3. **Issue #173 remains open for per-document scope, an owned uploader and a read
+   audit.** The "a session is not an authority" defect is fixed
+   (`_files_authority()`, `patient.list`, via `COLLECTION_CAPS`). The remaining
+   three need a patient-to-document model that does not exist yet.
+4. **Android permissions have had no privacy review.** `381a9d7` added camera,
+   coarse and fine location, media read, capped storage, biometric, notifications,
+   vibrate and network state. They are now an enumerated reviewed set in
+   `capacitor-android-containment.js`, so a change fails until it is written down —
+   but nobody has decided whether they belong. For a health-worker app, location
+   and camera deserve a deliberate answer.
+
 ## D. Standing rules while this list is worked through
 
 - The **4,000-patient** register is contractual. Do not reseed it to 4,444.

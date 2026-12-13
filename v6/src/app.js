@@ -4197,7 +4197,7 @@ function reportActions(){ return {
        its own rows and in its name: a file carrying the issued report's period
        in its name must not be mistaken for the figures that were issued, which
        are in the preserved document only. */
-    const basis='Current data at '+new Date().toISOString().slice(0,10)+' — not the issued report (v'+r.version+', '+(r.periodKey||'')+')';
+    const basis='Current data at '+dateOnly(todayISO())+' — not the issued report (v'+r.version+', '+(r.periodKey||'')+')';
     if(r.type==='patient_figures'){
       const f=REPORTS.patientFigures(AUTH.user,{countyId:r.countyId==='all'?'all':r.countyId});
       /* The export is the same report in a different container, so it carries

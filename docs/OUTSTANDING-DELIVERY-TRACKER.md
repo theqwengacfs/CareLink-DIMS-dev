@@ -191,10 +191,39 @@ it read the clock, which is the trap this whole section is about; the suite now
 records that. A source sweep also fails if a new civil date is taken by slicing
 an instant.
 
+**Server-side date handling has now been read, and it is clean.** The server
+builds no civil dates at all: every timestamp it emits is a full ISO instant from
+`nowISO()`, and `api/index.js` contains no `toISOString().slice(0,10)`. A civil
+date is derived only in the client, which is where `dateOnly()` lives.
+
+**And the client sweep found eleven more.** The earlier batches fixed three
+instances of this defect and pinned those three, but did not sweep, so the same
+defect survived everywhere nobody had looked:
+
+| Where | What it stored or showed | Effect |
+|---|---|---|
+| `workplace.js` ×4 | `added`, `date`, `lastCount` on inventory items | a stock count taken at 01:00 filed on the previous day, and a reconciliation compares that date |
+| `workplace.js` | the `type="date"` input default | the value a person then edited was already a day old |
+| `workplace.js` | library loan `today` and `due` | a loan taken at 01:00 showed the wrong start day |
+| `hub6.js` | `completeDate` | completion filed a day early |
+| `views_care.js` | `today`, for counting today's care logs | **an 01:00 entry disappeared from the day's count** - logged in Nairobi, compared against a UTC day |
+| `performance_index.js` | `today`, in the overdue-cycle comparison | a cycle due today read as overdue for three hours |
+| `app.js` | "Current data at <date>" on an exported report | the report dated itself a day early |
+| `dev_console6.js` | the activation sheet's `Date:` line | the sheet carried the wrong day |
+
+For the 01:30 EAT entry on 15 March 2026 the slice returns `2026-03-14`;
+`dateOnly()` returns `2026-03-15`. The helper was already correct and already
+existed - the defect was twenty call sites going around it. Filenames are
+deliberately still allowed the UTC day: a file named for the day it was produced
+is not a clinical record, and the check states that exemption rather than hiding it.
+
+`v6/test/civil-dates-stored-and-shown.js` - 15 checks. Reverting any one site to
+the slice fails it; making `dateOnly()` itself resolve in UTC fails four of the
+six boundary cases.
+
 **Still open:** the sweep excludes `v6/src/sync.js`, which is outside the build
 and asserted to stay out, and it judges lines rather than data flow, so a date
-computed indirectly still needs a reviewer. Server-side date handling in
-`api/index.js` was not audited by this pass.
+computed indirectly still needs a reviewer.
 
 ## Additional outstanding items
 
@@ -407,6 +436,85 @@ mutation-tested in both directions — breaking the fix must break the suite.
 
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
+
+### Closed: the civil-date fix I shipped was itself broken
+
+The commit that fixed eleven UTC-sliced civil dates used `dateOnly()` where it
+meant "today". **A bare call returned the empty string.** Twelve call sites were in
+that state - six of them introduced by that very commit - and nothing threw,
+because an empty string is a legal value everywhere it landed.
+
+That is worth stating plainly rather than folding into "fixed a bug": a change
+made to stop silent wrong dates introduced a silent empty date, in the same
+module, and the suite written alongside it tested only
+`dateOnly(<explicit instant>)` and never `dateOnly()`. The test was shaped around
+what the author believed the helper did.
+
+Two things were then measured that had not been:
+
+**A loan was overdue for the whole of its own due date.** `LIBRARY.overdue()`
+compared `new Date(r.to) < new Date()`. A bare civil date parses as UTC midnight,
+and "now" is later that same day, so every loan flagged itself overdue on the one
+day it was still allowed to be out. Compared as civil dates now: due today is not
+overdue, due yesterday is, due tomorrow is not.
+
+**And `dateOnly()` no longer means empty.** A no-argument call returns the current
+Kenyan day, because that is the only reading of a bare call that cannot quietly
+lose data. `dateOnly(null)` and `dateOnly('')` still return empty, and
+unparseable input still returns empty rather than an invalid date.
+
+`v6/test/civil-dates-stored-and-shown.js` is now 22 checks and includes the
+no-argument case that was missing, the agreement between `dateOnly()` and
+`dateOnly(todayISO())`, and the three loan states around their due date.
+
+Mutation-tested: restoring the empty-string bare call fails 2 checks; restoring
+the UTC comparison for `overdue()` fails with
+`["due-today","due-yesterday"]` where only yesterday should appear.
+
+### Closed: a conflicted bundle that nothing was checking
+
+Asked to close whatever did not need a person, the honest answer was that most of
+the remaining 31 do need one. This one did not, and it was not on any list — the
+audit was already written and still missed it, because the deployed site looked
+healthy.
+
+`public/carelink-v6.html` and `v6/LOMAMO-CareLink-DIMS-v6.0.html` were committed
+to `main` with **six** unresolved Git conflict markers, inside a `<script>` block:
+
+```
+window.LOGO = "data:image/png;base64,...";
+<<<<<<< HEAD
+window.BUILD_STAMP = "2026-12-13 07:21";
+=======
+window.BUILD_STAMP = "2026-12-13 07:12";
+>>>>>>> ce7c853798780b9973a5ca7fd128248d58c95115
+</script>
+```
+
+`<<<<<<< HEAD` is a JavaScript syntax error, not decoration. Every statement
+after it in that block dies with the block.
+
+**Why production never showed it,** and why that is the point: `npm run prebuild`
+regenerates both files from `v6/src` before the Vercel build, so the deployment was
+always clean and the health endpoint was always green. The damage was confined to
+the artefacts a person downloads — the standalone
+`LOMAMO-CareLink-DIMS-v6.0.html`, the offline kit, and anyone reading the file in
+the repository. "It works on the deployment" and "the artefact is valid" had
+quietly diverged, and only one of them was being observed.
+
+Two fixes, at both ends:
+
+- `v6/build.py` now **refuses to write** a bundle containing a marker, and says
+  which one. The artefact cannot be produced in that state again.
+- `v6/test/no-conflict-markers.js` (10 checks) scans every file that can be served
+  or downloaded as HTML, asserts no `<script>` block contains a marker, and
+  requires both bundles to carry the same build stamp so a half-merged pair cannot
+  pass by having one clean side.
+
+Mutation-tested against the real thing: restored from `origin/main` the two broken
+files fail 4 of 10 checks and exit 1; the rebuilt pair passes 10/10 and exits 0.
+Injecting a marker into `v6/src/ui.js` makes the build refuse with
+*"refusing to write a bundle that will not parse"*.
 
 ### Closed: item 17's second half
 
