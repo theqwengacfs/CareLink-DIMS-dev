@@ -363,10 +363,26 @@ Recorded in full in [the build log](../v6/docs/BUILD_LOG.md).
 
 ## Part B — the twelve items that could be closed here
 
-Part A (35 items) needs a person: Foundation decisions, devices, licences and
-private processes. Part B (12 items) was the remainder that source code could
-actually settle. Six were closed by measuring them and finding real faults; six
-were confirmed as genuinely blocked and are stated as such rather than claimed.
+Part A needs a person: Foundation decisions, devices, licences and private
+processes. Part B (12 items) was the remainder that source code could actually
+settle. Six were closed by measuring them and finding real faults; none of the
+remaining six can be closed from a repository, and they are stated as such
+rather than claimed.
+
+**Part A is counted in two places, and they disagree — this paragraph used to say
+"35".** The condensed tables above (lines 35–63) carry **14** rows. The expanded
+list the Foundation actually works from,
+[`docs/PENDING-ON-YOUR-SIDE.md`](PENDING-ON-YOUR-SIDE.md), carries **31** rows:
+the same 14, plus the acceptance checks (banner height, animation, role chips,
+metric cards, the install pill, table scrolling, sign-in time), the foodbag
+contents and Bag 1/Bag 2 split, the deployed-host confirmations, and the
+reviewer for public statistics. The "~20 design decisions" row in
+[what cannot be closed from this repository](#what-cannot-be-closed-from-this-repository)
+overlaps both and is not added to either figure.
+
+A count that appears once and is wrong is worse than no count: it invites a
+reader to believe 21 items were closed that nobody closed. The expanded list is
+the authority; the condensed table is an index into it.
 
 Every closure below is a suite that fails when the fault returns, and each was
 mutation-tested in both directions — breaking the fix must break the suite.
