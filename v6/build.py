@@ -67,6 +67,24 @@ window.BUILD_STAMP = "{stamp}";
 </body>
 </html>
 """
+    # A conflict marker here is a JavaScript syntax error, not untidiness: the
+    # marker lands inside a <script> block, and every statement after it dies
+    # with the block. Two bundles were once committed in exactly that state and
+    # only the Vercel prebuild hid it, so the download and the deployment
+    # disagreed. Refuse to write an artefact that cannot run.
+    _markers = [
+        ("<<<<<<<", re.compile(r"^<{7}(\s|$)", re.M)),
+        (">>>>>>>", re.compile(r"^>{7}(\s|$)", re.M)),
+        ("=======", re.compile(r"^={7}$", re.M)),
+        ("|||||||", re.compile(r"^\|{7}(\s|$)", re.M)),
+    ]
+    _found = [name for name, rx in _markers if rx.search(html)]
+    if _found:
+        raise SystemExit(
+            "refusing to write a bundle that will not parse: unresolved conflict "
+            f"marker(s) {', '.join(_found)}. Resolve the conflict in v6/src and rebuild."
+        )
+
     OUT.write_text(html, encoding="utf-8")
     OUT_PUBLIC.parent.mkdir(parents=True, exist_ok=True)
     OUT_PUBLIC.write_text(html, encoding="utf-8")
