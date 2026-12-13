@@ -437,7 +437,56 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Examined and not changed: the other two items I had called code-solvable
+### Closed: a handover could be issued with no leave behind it
+
+`delegation.js` opens by describing what a delegation is, and line 13 of that
+header says the window runs "inside the absent person's own approved leave".
+Nothing enforced it. There was no reference to `leaveRequests` anywhere in the
+file — the only occurrences of "leave" were in refusal messages about the person
+going on leave, two of which are about who may *approve*. So `create()` accepted
+a full 60-day handover for somebody who had applied for no leave at all.
+
+That matters more here than it would elsewhere. The header states that a
+delegation "is the only thing that widens patient visibility beyond a person's
+own role", which makes its window an authorization boundary. The widest grant in
+the system was being issued without the HR decision meant to justify it.
+
+`create()` now merges the absent person's approved leave — reached through
+`employees[].userId`, the only link between a leave row and a user — and refuses
+a window unless one merged range contains it. Both sides are `YYYY-MM-DD`
+strings, so the comparison is lexical and cannot drift with a timezone, which is
+the failure this file already had once. Contiguous approved blocks are merged,
+because applying for two back-to-back periods is not a reason to lose the
+handover; a real gap is not bridged. Pending leave is not leave.
+
+Refusals say what is missing and which dates would work:
+
+> A handover must sit inside the absent person's own approved leave. Approved
+> leave covers 2027-03-01 to 2027-03-05.
+
+The form is unchanged: `delegation-create` shows `res.msg` verbatim in its
+toast, so the person sees that sentence rather than a bare refusal.
+
+**Two test fixtures were themselves the defect.** `delegation-window.mjs` built
+records directly and never called `create()`. `leave-delegation.js` called it —
+for `caregiver.nyalenda`, who has an employee record (`emp10`) and *no leave at
+all*, and asserted `ok === true`. It was recording exactly what the rule now
+refuses. Both were corrected: the window suite gained 22 checks for the rule and
+its edges (no leave, exact match, inside, before, after, pending-only, merged
+blocks, gapped blocks, another employee's leave, and that a refusal stores
+nothing), and the delegation fixture now carries the approved leave it always
+should have.
+
+Mutation-tested: removing the rule fails 9 checks, weakening containment to "any
+leave at all" fails 4, bridging every gap fails 1, and accepting pending leave
+fails 1.
+
+Still open on this item: the form chooses a user, not an approved leave row, so
+somebody whose employee record is not yet linked to their user cannot be given a
+handover — the refusal is honest but the workflow needs the link. The printable
+signed handover is also still open.
+
+## Examined and not changed: the other two items I had called code-solvable
 
 I told you C9 (immutable report snapshots) and C11 (Monday selection) were
 fixable on my side without a person. I checked both before touching them, and
