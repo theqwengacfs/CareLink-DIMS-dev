@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.61' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.64' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3231,6 +3231,51 @@ function serverMessageTextAllowed(text, state) {
   )));
 }
 
+/* Safeguarding is the one care record where "who closed it" is the whole point.
+
+   Measured against the handler before this: a caregiver with neither
+   `care.incident` nor `care.view` created a MAJOR incident and set its status to
+   closed in the same request, with no refusal and no other person involved. The
+   client keeps these apart - a nurse may report (care.incident) but only an MCM
+   or a county administrator may close (care.manage) - and closure is exactly the
+   claim an incident register exists to record honestly.
+
+   Care centre records sit outside careWorkflow.OWNED, so they reach the generic
+   write path; this is the rule for them. */
+const CARE_INCIDENT_ROLES = new Set(['mcm', 'nurse', 'countyadmin', 'chief']);
+const CARE_INCIDENT_MANAGE_ROLES = new Set(['mcm', 'countyadmin', 'chief']);
+function careIncidentRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'careIncidents') return '';
+  const scope = principalScope(state, sess);
+  const current = (Array.isArray(state.db?.careIncidents) ? state.db.careIncidents : [])
+    .find((r) => r && String(r.id) === String(patch.id));
+  const next = { ...(current || {}), ...(patch.set || {}) };
+  if (patch.del) return 'care_incident_retained';
+  /* The resident must be in the caller's own county; an incident is not a record
+     a person can file about a county they cannot see. */
+  const residents = Array.isArray(state.db?.careResidents) ? state.db.careResidents : [];
+  const resident = residents.find((r) => r && String(r.id) === String(next.residentId || ''));
+  if (resident && String(resident.countyId || '') !== String(scope.countyId || '')) return 'care_incident_scope_denied';
+  const mayManage = capabilityAllowed(capabilityAccount(state, sess), 'care.manage', CARE_INCIDENT_MANAGE_ROLES);
+  const becomingClosed = String(next.status || '') === 'closed';
+  const isNew = !current;
+  /* A new record must be an open one: recording an incident and closing it in
+     the same breath leaves nobody accountable for the closure. */
+  if (isNew && becomingClosed) return 'care_incident_open_it_first';
+  const closing = !isNew && becomingClosed && String(current.status || '') !== 'closed';
+  if (closing) {
+    if (!mayManage) return 'care_incident_closure_denied';
+    /* A closure with no account of what was done is not a closure. */
+    if (String(next.resolution || '').trim().length < 10) return 'care_incident_resolution_required';
+    return '';
+  }
+  if (!capabilityAllowed(capabilityAccount(state, sess), 'care.incident', CARE_INCIDENT_ROLES)) return 'care_incident_authority_required';
+  /* An existing, already-closed incident may not be quietly reopened or edited
+     into a different outcome by somebody who could not have closed it. */
+  if (current && String(current.status || '') === 'closed' && !mayManage) return 'care_incident_closure_denied';
+  return '';
+}
+
 function messagePatchAllowed(patch, state, sess) {
   const messages = state.db && Array.isArray(state.db.messages) ? state.db.messages : [];
   const current = messages.find((message) => message && String(message.id) === String(patch.id));
@@ -5050,7 +5095,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.61',
+      version: '6.11.64',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5135,7 +5180,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.61' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.64' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7229,7 +7274,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.61' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.64' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7322,7 +7367,8 @@ async function handleRequest(req, res) {
            body is built further down from this same patch - a rule placed
            inside the patient-linked branch below never ran for this collection,
            and one placed after the body was built could not rewrite it. */
-        || budgetLineRefusal(state,sess,p);
+        || budgetLineRefusal(state,sess,p)
+        || careIncidentRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
