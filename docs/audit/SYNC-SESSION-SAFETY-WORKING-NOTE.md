@@ -35,7 +35,7 @@ Status: released as v6.11.10 on 2026-12-09. This note supersedes conflicting des
 ## Correction: a defect I reported in the wrong file, and what was done about it
 
 I previously reported here that the conflict dialog offered "keep this device's
-copy" and that the button was dead because `api/state/resolve` did not exist.
+copy" and that the button was dead because the route it posts to did not exist.
 
 **That was wrong.** The button belongs to `v6/src/sync.js`, the retired pre-v6
 client: it is in no build input, `action-registration.mjs:55` records it as kept
