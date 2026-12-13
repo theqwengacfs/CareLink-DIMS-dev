@@ -27,6 +27,17 @@ const base = () => ({
   supervisorUsername: 'kisumu.admin', from: TODAY, to: day(14),
   duties: ['patients.view'], areas: ['nyalenda'], note: 'Synthetic annual leave cover',
 });
+/* A handover must sit inside the absent person's own approved leave, so the
+   fixture has to carry that leave. Until this line existed the fixture had
+   none - which was another way of saying the rule was not enforced: this file
+   was recording a full handover for somebody who had applied for nothing. The
+   range is wide enough to cover every window these checks ask for, and it runs
+   from a week ago so a window starting today is inside it. */
+run(`(DB.db.leaveRequests = DB.db.leaveRequests || []).push({
+     id: 'lv-handover-fixture', employeeId: 'emp10', type: 'annual',
+     from: ${JSON.stringify(day(-7))}, to: ${JSON.stringify(day(90))},
+     days: 60, status: 'approved', reason: 'Synthetic annual leave cover',
+     appliedAt: ${JSON.stringify(day(-14))}, decidedBy: 'u-hr', demo: true })`);
 const create = (over = {}) => run(`DELEGATION.create(DB.db, __supervisor, ${JSON.stringify({ ...base(), ...over })})`);
 
 /* ---- creating a bounded grant ------------------------------------------- */
@@ -140,6 +151,75 @@ ok('a retained legacy handover packet grants nothing',
       areaId:'nyalenda', status:'active_reliever', supervisorApproved:true, relieverAccepted:true }]`);
     return run(`RBAC.patientVisible(__reliever, __inArea)`) === false;
   })());
+/* The two rows this workspace seeds carry only id/from/to - no names, duties or
+   areas. They compute as 'draft' and grant nothing, which is the safe answer,
+   but only because a missing approval happens to be checked before a missing
+   window. These checks hold that safety where it is claimed rather than where
+   it is lucky. */
+/* A malformed row is installed here rather than relied upon: by this point the
+   checks above have replaced DB.db.delegations, so the seeded rows are gone. An
+   assertion that passes because there is nothing to match is not an assertion. */
+const MALFORMED = `[ { id:'DEL-MAL-00', from:'2026-12-01T09:00:00.000Z', to:'2026-12-31T09:00:00.000Z' } ]`;
+run(`DB.db.delegations = ${MALFORMED}`);
+ok('an account called "undefined" is shown none of the nameless rows', (() => {
+  run(`globalThis.__undefinedUser = { id:'u-undefined', username:'undefined', name:'x',
+        roleId:'caregiver', status:'active', countyId:'kisumu' }`);
+  return run(`DELEGATION.list(DB.db, __undefinedUser, new Date().toISOString()).length`) === 0;
+})());
+ok('and no nameless row is shown to any real account', (() => {
+  const shown = run(`(function(){
+    let hits = 0;
+    (DB.db.users||[]).forEach(function(u){
+      if (DELEGATION.list(DB.db, u, new Date().toISOString()).length) hits++;
+    });
+    return hits;
+  })()`);
+  return shown === 0;
+})());
+ok('stamping an approval on a malformed retained row does not make it active', (() => {
+  /* Named, so status() can find the bounds, but with no duties and no areas -
+     the shape of a retained row that was half-migrated. */
+  run(`globalThis.__mall = { id:'DEL-MAL-01', relieverUsername:'caregiver.manyatta', absentUsername:'caregiver.nyalenda',
+        from:'2026-12-01T09:00:00.000Z', to:'2026-12-31T09:00:00.000Z',
+        approval:{at:'2026-12-02T00:00:00Z'}, acceptance:{at:'2026-12-02T00:00:00Z'}, revokedAt:null };
+      DB.db.delegations = [__mall];`);
+  const st = run('DELEGATION.status(__mall, "2026-12-15T09:00:00.000Z")');
+  const g = run(`DELEGATION.grantFor(DB.db, __reliever, 'patients.view', {areaId:'nyalenda'}, '2026-12-15T09:00:00.000Z')`);
+  /* It computes active, because status() only asks whether the bounds exist.
+     What must not happen is that it grants, or that anything throws. */
+  return st === 'active' && g === null;
+})());
+ok('a malformed row cannot be approved into existence', (() => {
+  run(`DB.db.delegations = [{ id:'DEL-MAL-02', relieverUsername:'caregiver.manyatta', absentUsername:'caregiver.nyalenda',
+        from:'2026-12-01T09:00:00.000Z', to:'2026-12-31T09:00:00.000Z', approval:null, acceptance:null, revokedAt:null }]`);
+  const r = run(`DELEGATION.approve(DB.db, __supervisor, 'DEL-MAL-02')`);
+  return r.ok === false && /retained record|not a dated delegation/i.test(r.msg);
+})());
+
+/* A chief would be allowed to revoke through org.manage regardless of names,
+   so the account here must hold no such capability or this check would pass for
+   the wrong reason. */
+ok('an account called "undefined" with no authority cannot revoke on the strength of a missing name', (() => {
+  run(`DB.db.delegations = [{ id:'DEL-GHOST', absentUsername:'caregiver.nyalenda', relieverUsername:'caregiver.manyatta',
+        from:'2026-12-01', to:'2026-12-31', duties:['patients.view'], areas:['nyalenda'],
+        approval:{at:'2026-12-02T00:00:00Z'}, acceptance:{at:'2026-12-02T00:00:00Z'},
+        revokedAt:null, createdAt:'2026-12-01T00:00:00Z', history:[] }]`);
+  const ghost = { id:'u-g', username:'undefined', name:'g', roleId:'caregiver', status:'active', countyId:'kisumu',
+    areaIds:['nyalenda'] };
+  run(`globalThis.__ghost = ${JSON.stringify(ghost)}`);
+  ok('the account holds neither hr.leave.approve nor org.manage',
+    run(`!(RBAC.has(__ghost,'hr.leave.approve') || RBAC.has(__ghost,'org.manage'))`));
+  const r = run(`DELEGATION.revoke(DB.db, __ghost, 'DEL-GHOST', {reason:'not mine to end'})`);
+  return r.ok === false;
+})());
+ok('and it is not treated as the absent person or the reliever either', (() => {
+  run(`DB.db.delegations = [{ id:'DEL-GHOST2', from:'2026-12-01', to:'2026-12-31', duties:['patients.view'],
+        areas:['nyalenda'], approval:null, acceptance:null, revokedAt:null, createdAt:'2026-12-01T00:00:00Z', history:[] }]`);
+  const a = run(`DELEGATION.approve(DB.db, __ghost, 'DEL-GHOST2')`);
+  const l = run(`DELEGATION.list(DB.db, __ghost, new Date().toISOString()).length`);
+  return a.ok === false && l === 0;
+})());
+
 ok('capability delegation is refused and points at the real workflow',
   (() => { const r = run(`DELEGATION.issue(__supervisor, {delegateId:'x', caps:['patient.enrol']})`); return r.ok === false && /handover/i.test(r.msg); })());
 
