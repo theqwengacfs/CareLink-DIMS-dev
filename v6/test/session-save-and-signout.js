@@ -186,7 +186,16 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
     const respond = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
     const c = mk({
       fetch: async (url, opts = {}) => {
-        const u = String(url), b=JSON.parse(opts.body||'{}');
+        /* Reduce the absolute URL to a path first: since 951da68 resolveApiUrl()
+           returns an absolute URL for api/ paths, because the native desktop
+           client has no page origin to resolve a relative one against. The exact
+           comparisons below stopped matching, the fixture fell through to the
+           generic 200 branch, no 401 was ever delivered, and the suite reported
+           that the held box failed to record an ended session - a durability
+           claim, from a URL mismatch. Same fault and correction as
+           sync-recovery-safety.js and seven others in this round. */
+        const u = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+        const b=JSON.parse(opts.body||'{}');
         calls.push(u);
         if (u === 'api/state' && opts.method === 'PUT') {
           if (sessionExpired) { sessionExpired = false; return respond(401, { ok: false, code: 'session_expired', error: 'The session ended.' }); }
