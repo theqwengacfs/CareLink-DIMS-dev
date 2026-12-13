@@ -59,7 +59,14 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   async function apiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [key, value] of Object.entries(opts.headers || {})) headers[key.toLowerCase()] = value;
-    const req = { url: `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* The transport now hands an absolute URL, so reduce it to a path before
+       building the request. `resolveApiUrl()` returns an absolute URL since the
+       native desktop client landed (951da68): a Python process has no page
+       origin to resolve a relative path against. Prefixing that with '/' built
+       '/https://.../api/health', which matched no route, so the probe returned
+       null and this suite failed on main for a transport detail. */
+    const rel = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+    const req = { url: `/${rel}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0; let raw = '';
     const res = {
       set statusCode(value) { status = value; }, get statusCode() { return status; },
