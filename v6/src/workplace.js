@@ -49,6 +49,8 @@ const LIBRARY = {
   decide(user, id, action){
     const req = (DB.db.borrowRequests||[]).find(r=>r.id===id);
     if(!req) return { ok:false, error:'That request no longer exists.' };
+    /* Dual control: the person who asked cannot be the person who agrees. */
+    if(req.requestedBy === user.id) return { ok:false, error:'You cannot decide your own loan request. Another person in the owning department must approve it.' };
     const ownDept = (deptObj(user.departmentId)||{}).name === req.owner;
     if(!RBAC.has(user,'library.manage') && !ownDept) return { ok:false, error:'Only the owning department may decide on a loan.' };
     req.status = action==='approve' ? 'approved' : 'declined';
@@ -81,7 +83,14 @@ function renderLibrary(user){
   const items = allItems.filter(i=>(!deptFilter || i.department===deptFilter) && (!q || (i.title+' '+i.summary+' '+i.department+' '+(i.type||'')).toLowerCase().includes(q)));
   const mine = (DB.db.borrowRequests||[]).filter(r=>r.requestedBy===user.id);
   const myActive = mine.filter(r=>['approved','requested'].includes(r.status));
+  /* Never show a person their own request in the inbox they decide from.
+     A department head who borrows from their own department created the row
+     already `approved` (canBorrow sets own-department loans approved on
+     creation); a head who borrows from another department does not, and would
+     otherwise be offered Approve on their own row and could clear it without a
+     second person ever seeing it. Approval by the requester is not approval. */
   const inbox = (DB.db.borrowRequests||[]).filter(r=>r.status==='requested' &&
+    r.requestedBy !== user.id &&
     ((deptObj(user.departmentId)||{}).name===r.owner || RBAC.has(user,'library.manage')));
   const activeLoans = (DB.db.borrowRequests||[]).filter(r=>r.status==='approved');
   const over = LIBRARY.overdue();

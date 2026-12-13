@@ -435,6 +435,15 @@ def _delegation_active(rec, day: str) -> bool:
     grants access the reader cannot see, or refuses access the screen promised.
     Order matters: revoked outranks dated, and an unapproved draft grants nothing
     however wide its dates.
+
+    One thing this deliberately does NOT re-check: v6.11.57 makes `create()`
+    refuse a handover whose window runs outside the absent person's own approved
+    leave. That is a constraint at the moment of writing, not a condition of the
+    window being open, and re-deriving it here would mean two implementations of
+    a leave-overlap rule that must agree forever. A delegation already written is
+    validated by what it says; a delegation about to be written is refused by
+    create(). If leave is later cancelled, an existing handover keeps its dates -
+    which is why revoking one is possible and is audited.
     """
     if not rec:
         return False

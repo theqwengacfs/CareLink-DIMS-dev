@@ -437,7 +437,132 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Closed: the civil-date fix I shipped was itself broken
+### Closed: a handover could be issued with no leave behind it
+
+`delegation.js` opens by describing what a delegation is, and line 13 of that
+header says the window runs "inside the absent person's own approved leave".
+Nothing enforced it. There was no reference to `leaveRequests` anywhere in the
+file — the only occurrences of "leave" were in refusal messages about the person
+going on leave, two of which are about who may *approve*. So `create()` accepted
+a full 60-day handover for somebody who had applied for no leave at all.
+
+That matters more here than it would elsewhere. The header states that a
+delegation "is the only thing that widens patient visibility beyond a person's
+own role", which makes its window an authorization boundary. The widest grant in
+the system was being issued without the HR decision meant to justify it.
+
+`create()` now merges the absent person's approved leave — reached through
+`employees[].userId`, the only link between a leave row and a user — and refuses
+a window unless one merged range contains it. Both sides are `YYYY-MM-DD`
+strings, so the comparison is lexical and cannot drift with a timezone, which is
+the failure this file already had once. Contiguous approved blocks are merged,
+because applying for two back-to-back periods is not a reason to lose the
+handover; a real gap is not bridged. Pending leave is not leave.
+
+Refusals say what is missing and which dates would work:
+
+> A handover must sit inside the absent person's own approved leave. Approved
+> leave covers 2027-03-01 to 2027-03-05.
+
+The form is unchanged: `delegation-create` shows `res.msg` verbatim in its
+toast, so the person sees that sentence rather than a bare refusal.
+
+**Two test fixtures were themselves the defect.** `delegation-window.mjs` built
+records directly and never called `create()`. `leave-delegation.js` called it —
+for `caregiver.nyalenda`, who has an employee record (`emp10`) and *no leave at
+all*, and asserted `ok === true`. It was recording exactly what the rule now
+refuses. Both were corrected: the window suite gained 22 checks for the rule and
+its edges (no leave, exact match, inside, before, after, pending-only, merged
+blocks, gapped blocks, another employee's leave, and that a refusal stores
+nothing), and the delegation fixture now carries the approved leave it always
+should have.
+
+Mutation-tested: removing the rule fails 9 checks, weakening containment to "any
+leave at all" fails 4, bridging every gap fails 1, and accepting pending leave
+fails 1.
+
+Still open on this item: the form chooses a user, not an approved leave row, so
+somebody whose employee record is not yet linked to their user cannot be given a
+handover — the refusal is honest but the workflow needs the link. The printable
+signed handover is also still open.
+
+## Examined and not changed: the other two items I had called code-solvable
+
+I told you C9 (immutable report snapshots) and C11 (Monday selection) were
+fixable on my side without a person. I checked both before touching them, and
+I was partly wrong. Neither is a defect.
+
+**C9 is already implemented and already tested.** The preserved-copy machinery
+does what the item asked: `REPORTS.preserved()` recomputes a SHA-256 over the
+stored document and refuses it if the digest no longer matches, reporting
+`report_snapshot_integrity_failed`; a report whose copy is missing is rendered
+as a live reconstruction, labelled as such on the page. The CSV export computes
+from current records and says so in its own rows and in its filename. The one
+thing that is genuinely unfinished is archive *publication*, and
+`REPORTS.archivePaused()` deliberately blocks it pending privacy review — a
+policy decision, not an omission. Covered by 69 passing checks across
+`report-snapshot-and-blank-forms.js` (24), `report-export-integrity.js` (25) and
+`report-certification.mjs` (20). Nothing to fix; writing new code here would
+have been inventing work.
+
+**C11 is genuinely blocked.** The item says the random-selection source is
+incomplete "and must not be guessed", and the selection logic being pure does
+not help: choosing which departmental updates are drawn for review is an
+eligibility policy, and the register says so. Implementing a plausible rule and
+calling the item closed would replace a known gap with an invented one.
+
+This is worth recording because it is the opposite failure to the last three
+rounds. Those were fixes applied where someone remembered rather than
+everywhere the rule applies. This one would have been a fix applied where
+nothing was broken.
+
+## Closed: staff borrowing persisted only on the device that created it
+
+The register said inventory borrowing was a "development-mode ledger only".
+That was accurate, and the cause was a one-word omission: `borrowRequests` sat
+in `COLLECTION_CAPABILITY` under `library.manage` — the *approver's* capability
+— but not in `SELF_SERVICE_COLLECTIONS`, so a caregiver opening a request for
+themselves was refused `collection_authority_required` and nothing was stored.
+
+Adding that collection exposed a second problem, one the first fix created:
+because a self-service row belongs to its author, a caregiver could open a
+request and then set its own `status` to `approved`. Measured against the real
+handler, the write was allowed and the stored status became `approved`. A
+decision must come from somebody else, so a self-service write may no longer
+move a row into a decided state.
+
+That rule is scoped per collection rather than applied to every self-service
+collection. `approvals` also refuses a person deciding their own item, but
+through its signature model, reporting `approval_duplicate_signer`; applying the
+blunter rule there replaced that specific refusal, which an existing suite
+caught. So a collection opts in by being listed in `SELF_DECISION_GUARDED`, and
+one carrying its own signer rule stays out. `library-loan-durability.mjs` fails
+if a self-service collection appears in neither place — the check that makes the
+next such addition safe rather than lucky.
+
+The client was changed in the same pass. `LIBRARY.decide()` refuses a request
+whose `requestedBy` is the current user, and the inbox query excludes those rows,
+so a person is never offered their own row to decide. A button that always fails
+is not a fix.
+
+Measured against the real handler, before and after:
+
+| Action | Before | After |
+|---|---|---|
+| caregiver creates own request | `collection_authority_required`, not stored | allowed, stored, `status:requested` |
+| caregiver creates for someone else | refused | refused |
+| caregiver sets own `status:'approved'` | **allowed — self-granted** | `self_decision_not_permitted`, stays `requested` |
+| caregiver sets own `status:'declined'` | allowed | `self_decision_not_permitted` |
+| `chief` (only fixture user holding `library.manage`) approves | — | allowed, `approved` |
+
+`v6/test/library-loan-durability.mjs` — 17 checks. Mutation-tested: removing the
+self-service entry fails 7, removing the self-decision refusal fails 3, removing
+the client guard fails 3, adding an unguarded collection fails 1 by name.
+
+Still open on this item: durable recovery and backups for the ledger, and
+validation against real accounts. Those need a person and a real seat.
+
+## Closed: the civil-date fix I shipped was itself broken
 
 The commit that fixed eleven UTC-sliced civil dates used `dateOnly()` where it
 meant "today". **A bare call returned the empty string.** Twelve call sites were in

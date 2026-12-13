@@ -2,19 +2,47 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.57 |
+| Application | CareLink DIMS v6.11.58 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-15 |
+| Build date | 2027-01-16 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 303 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 228 steps, EXIT=0, 0 failures |
+| Test suites | 304 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 229 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
 
-## v6.11.57 — a capability is not a scope
+## v6.11.57 — a rule the file claimed and never applied
+
+`delegation.js` has said since its rewrite that a handover window runs inside
+the absent person's own approved leave. Nothing enforced it: the module never
+read `leaveRequests`, and every occurrence of "leave" was in a refusal message.
+A sixty-day handover could be recorded for somebody who had applied for
+nothing — and the same header calls a delegation the only thing that widens
+patient visibility beyond a person's own role, so its window is an
+authorization boundary.
+
+`create()` now merges the absent person's approved leave, reached through
+`employees[].userId`, and refuses unless one merged range contains the window.
+Contiguous approved blocks merge; a real gap does not bridge; pending leave is
+not leave.
+
+Two fixtures were themselves the defect. `delegation-window.mjs` never called
+`create()`, and `leave-delegation.js` called it for a caregiver with an
+employee record and no leave at all, asserting that it worked. Both corrected;
+the window suite gained 22 checks. Mutation-tested: rule removed → 9 fail,
+containment weakened → 4, gaps bridged → 1, pending accepted → 1.
+
+The version number also stopped moving: four behaviour changes were merged
+while every file still said 6.11.56.
+## v6.11.58 — a capability is not a scope
+
+*This release was first written as v6.11.57. Another branch independently
+used that number for the handover-leave fix below, so this one moves to
+6.11.58. Two different builds answering to one version is the exact defect
+v6.11.56 was released to repair.*
 
 Issue #173 was fixed in two halves. The first — a session is not an authority —
 shipped in v6.11.55. This release is the second, and it is the one that mattered.
@@ -44,7 +72,6 @@ the body is sent; a refused one writes nothing.
 `v6147` — 51 checks, six role shapes, both directions. Permitting everybody fails
 ten; refusing everybody fails twelve; gating the list without the download fails
 four; removing the audit fails two.
-
 ## v6.11.56 — two different builds had shipped as v6.11.55
 
 `/api/health` answered `6.11.55` before and after the account-approval and

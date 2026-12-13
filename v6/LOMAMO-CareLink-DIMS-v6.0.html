@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#202020">
-<meta name="description" content="CareLink Operating System (CareLink C-DIMS v6.11.57) - LOMAMO Foundation Kenya Data & Information Management System">
+<meta name="description" content="CareLink Operating System (CareLink C-DIMS v6.11.58) - LOMAMO Foundation Kenya Data & Information Management System">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -9400,8 +9400,8 @@ const APP = {
   formerName: 'LOMAMO C-DIMS',
   full: 'CareLink — LOMAMO Foundation Unified Operating System (CareLink C-DIMS)',
   /* APP_VERSION - the single source of truth for the version number. */
-  version: '6.11.57',
-  build: '2026.11.57',
+  version: '6.11.58',
+  build: '2026.11.58',
   schema: 6,
   org: 'LOMAMO Foundation Kenya',
   motto: 'Love Matters Most',
@@ -14385,6 +14385,31 @@ const DELEGATION = (() => {
   const find = (db, id) => store(db).find((d) => d && d.id === id) || null;
   const byUsername = (db, username) =>
     (db.users || []).find((u) => u && String(u.username).toLowerCase() === String(username || '').toLowerCase()) || null;
+  /* The approved leave that belongs to a person, as merged civil-date ranges.
+     A leave row names an employee; a delegation names a user, and the only link
+     between them is employees[].userId. Both sides are 'YYYY-MM-DD' strings, so
+     the comparison is lexical and cannot drift with a timezone. Contiguous
+     approved periods are merged, because applying for two back-to-back blocks
+     is not a reason to lose the handover. */
+  const addDay = (dayStr) => new Date(new Date(dayStr + 'T00:00:00Z').getTime() + 86400000)
+    .toISOString().slice(0, 10);
+  const approvedLeave = (db, user) => {
+    const ids = new Set((db.employees || [])
+      .filter((e) => e && e.userId && String(e.userId) === String(user.id)).map((e) => e.id));
+    const rows = (Array.isArray(db.leaveRequests) ? db.leaveRequests : [])
+      .filter((l) => l && l.status === 'approved' && ids.has(l.employeeId))
+      .map((l) => ({ from: day(l.from), to: day(l.to) }))
+      .filter((l) => l.from && l.to)
+      .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+    const merged = [];
+    for (const r of rows) {
+      const last = merged[merged.length - 1];
+      if (last && r.from <= addDay(last.to)) last.to = r.to > last.to ? r.to : last.to;
+      else merged.push({ ...r });
+    }
+    return merged;
+  };
+
   const note = (rec, action, by, at, extra = {}) => {
     rec.history = Array.isArray(rec.history) ? rec.history : [];
     rec.history.push({ action, at: at || new Date().toISOString(), by: by && by.username ? by.username : String(by || ''),
@@ -14416,6 +14441,20 @@ const DELEGATION = (() => {
     if (!from || !to) return { ok: false, msg: 'Give the first and last day of the handover.' };
     if (to < from) return { ok: false, msg: 'The handover ends before it starts.' };
     if (daysBetween(from, to) + 1 > MAX_DAYS) return { ok: false, msg: `A handover may not run longer than ${MAX_DAYS} days; re-issue it.` };
+    /* The window has to sit inside the absent person's own approved leave.
+       This file's header has claimed that since the rewrite, but nothing
+       enforced it: a handover could run its full ${MAX_DAYS} days for somebody
+       who was not on leave at all. The handover is the only thing that widens
+       patient visibility beyond a person's own role, so the widest grant in
+       the system was being issued without the HR decision meant to justify it. */
+    const leave = approvedLeave(db, absent);
+    if (!leave.length)
+      return { ok: false, msg: `No approved leave covers ${from} to ${to} for ${absent.name || absent.username}. A handover needs approved leave behind it.` };
+    const inside = leave.some((l) => l.from <= from && to <= l.to);
+    if (!inside) {
+      const spans = leave.map((l) => `${l.from} to ${l.to}`).join('; ');
+      return { ok: false, msg: `A handover must sit inside the absent person's own approved leave. Approved leave covers ${spans}.` };
+    }
     const duties = Array.isArray(input.duties) ? [...new Set(input.duties.filter((d) => DUTIES[d]))] : [];
     if (!duties.length) return { ok: false, msg: 'Choose at least one duty that is being handed over.' };
     const areas = Array.isArray(input.areas) ? [...new Set(input.areas.filter(Boolean))] : [];
@@ -47014,6 +47053,8 @@ const LIBRARY = {
   decide(user, id, action){
     const req = (DB.db.borrowRequests||[]).find(r=>r.id===id);
     if(!req) return { ok:false, error:'That request no longer exists.' };
+    /* Dual control: the person who asked cannot be the person who agrees. */
+    if(req.requestedBy === user.id) return { ok:false, error:'You cannot decide your own loan request. Another person in the owning department must approve it.' };
     const ownDept = (deptObj(user.departmentId)||{}).name === req.owner;
     if(!RBAC.has(user,'library.manage') && !ownDept) return { ok:false, error:'Only the owning department may decide on a loan.' };
     req.status = action==='approve' ? 'approved' : 'declined';
@@ -47046,7 +47087,14 @@ function renderLibrary(user){
   const items = allItems.filter(i=>(!deptFilter || i.department===deptFilter) && (!q || (i.title+' '+i.summary+' '+i.department+' '+(i.type||'')).toLowerCase().includes(q)));
   const mine = (DB.db.borrowRequests||[]).filter(r=>r.requestedBy===user.id);
   const myActive = mine.filter(r=>['approved','requested'].includes(r.status));
+  /* Never show a person their own request in the inbox they decide from.
+     A department head who borrows from their own department created the row
+     already `approved` (canBorrow sets own-department loans approved on
+     creation); a head who borrows from another department does not, and would
+     otherwise be offered Approve on their own row and could clear it without a
+     second person ever seeing it. Approval by the requester is not approval. */
   const inbox = (DB.db.borrowRequests||[]).filter(r=>r.status==='requested' &&
+    r.requestedBy !== user.id &&
     ((deptObj(user.departmentId)||{}).name===r.owner || RBAC.has(user,'library.manage')));
   const activeLoans = (DB.db.borrowRequests||[]).filter(r=>r.status==='approved');
   const over = LIBRARY.overdue();
@@ -63153,10 +63201,12 @@ const PROMPT_RECORD = [
 /* ---------------- 2b. System Administrator Version Control Engine ---------------- */
 const VERSION_CONTROL = {
   RELEASES: [
-    { tag:'v6.11.57', date:'2027-01-15', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+    { tag:'v6.11.58', date:'2027-01-15', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       title:'A capability is not a scope',
       notes:'Issue 173 was fixed in two halves and the second half is the one that mattered. The first half said a session is not an authority: the legacy document routes required a signed-in account and nothing else, so any account could list every document - including the patient each one named - and download any of them by id. Requiring the capability the collection map already declared closed that. It was not enough. patient.list means may open the register; it does not mean may open every patient in it. A reader whose role scope is one county holds that capability legitimately, and until now could still list and download every document in the installation. So the server now carries its own copy of the client patient-visibility rule, in the same order, because the two must not disagree: a county reader sees its county, an area reader its areas, an assigned worker only what is assigned to them, a national seat everything, and an external seat only what an authorised dossier explicitly shared. That last rule is checked before geography, because an international seat is legitimately global while having no claim to the register - checking geography first is exactly how that team once read every patient. Three cases decide a document and the third is easy to get wrong: no patient named is an administrative document governed by the capability alone; a patient in the register is decided by that patient and only that patient, so the uploader gets no extra claim; and a patient not in the register falls back to the uploader alone, because a mistyped id would otherwise bury a document permanently - a gate that refuses the legitimate user is not a fix. A refused download answers 404 rather than 403, so the refusal cannot confirm that a document or a patient exists. A delegation widens exactly its own areas, only inside its window, and only when it names the patients-view duty. And a download now writes a read entry to the audit chain before the body is sent, because a chain that records only completed reads cannot show an attempt, and a refused download writes nothing because an audit of refusals would be an oracle for what exists. Fifty-one checks over six role shapes in both directions; permitting everybody fails ten, refusing everybody fails twelve, gating the list without the download fails four, and removing the audit fails two. What stays open is encryption at rest, malware scanning and sharing to outsiders, and those are purchasing and policy decisions rather than omissions.'},
-    { tag:'v6.11.56', date:'2027-01-15', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+    { tag:'v6.11.57', date:'2027-01-16', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
+      title:'A rule the file claimed and never applied',
+      notes:'delegation.js opens by describing what a delegation is, and one line of that header says the window runs inside the absent person\u2019s own approved leave. Nothing enforced it. The file never read leaveRequests at all, so a full sixty-day handover could be recorded for somebody who had applied for no leave whatsoever. That is not a small gap: the same header says a delegation is the only thing that widens patient visibility beyond a person\u2019s own role, so its window is an authorization boundary, and the widest grant in the system was being issued without the HR decision meant to justify it. Creating a handover now merges the absent person\u2019s approved leave, reached through employees[].userId, and refuses unless one merged range contains the window. Two test fixtures turned out to be the defect themselves: one never called create at all, and the other called it for a caregiver who has an employee record and no leave, and asserted that it worked. Both are corrected, and removing the new rule fails nine checks.\n\nThe same day produced a second correction of a different kind. Four behaviour changes were merged while the version number stayed at 6.11.56, so the one figure a tester reads to know what is deployed had stopped moving. It is 6.11.57 now, and this build also clears up something the version audit was right about: the release history had no entry for 6.11.55, only a reference to it in the note below, which is why two builds once shipped under one number without anybody noticing.'},    { tag:'v6.11.56', date:'2027-01-15', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
       title:'The panel a tester actually reads',
       notes:'A document in docs/ can go stale quietly. The Open Work tab inside the development console is what a person testing the deployment actually reads, so it has to be right. It had one real defect and one I thought was a defect and was wrong about. The real one is not false, only incomplete: the document ceiling said documents were blocked on a supplier and that legacy file routes lack per-document authority, which a tester reasonably reads as the documents feature is exposed. What is deployed refuses every document route with a 503 and always has. Both statements are now in the panel, each naming the server it belongs to, and a check requires the panel to distinguish them - so the reassurance cannot be dropped silently, and neither can the exposure. The public-health item now says the disclosure half is closed and deployed, which it is, while the case definitions remain open, which they do. The one I got wrong: I decided the badge was miscounting, because it read Open Work (4) above eleven rows, and changed it to count every row. That broke an existing suite, which asserts the badge equals the open decision count - twice. The tempting repair was to relax that suite, and the second tempting repair was worse: redefining the count to include all eleven rows would classify three permanent ceilings and three built-as-far-as-allowed items as open work, inflating the list with things that will never leave it. The badge counts open decisions because that is what the number honestly is, and a new suite now holds the contract that the panel cannot lie about the other tables instead - every row classified, nothing counted and hidden, no ceiling presented as closable.'},
     { tag:'v6.11.54', date:'2027-01-14', channel:'Development', schema:6, author:'CareLink OS Core Engineering',
@@ -68113,6 +68163,6 @@ if (typeof module !== 'undefined' && module.exports) module.exports = AUTOSAVE;
   });
 })();
 </script>
-<!-- Build 2026-12-13 10:39 · CareLink C-DIMS v6.11.57 (formerly LOMAMO C-DIMS) · LOMAMO Foundation Kenya -->
+<!-- Build 2026-12-13 10:39 · CareLink C-DIMS v6.11.58 (formerly LOMAMO C-DIMS) · LOMAMO Foundation Kenya -->
 </body>
 </html>
