@@ -2,17 +2,44 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.57 |
+| Application | CareLink DIMS v6.11.58 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-16 |
+| Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 303 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 228 steps, EXIT=0, 0 failures |
+| Test suites | 304 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); `npm run test:all` → 229 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.58 — a guard that only existed in the browser
+
+`forms.js` refuses to edit a submitted form and prints the remedy: record an
+amendment, or await its return for correction. That message was on the screen and
+the server did not implement it. `formAuthorityRefusal` had four branches —
+attesting, re-opening, deleting, new or draft entry — and `submitted` matched
+none, so it fell off the end as allowed.
+
+Measured against the handler: a caregiver changed a submitted form's recorded
+weight from 40 kg to 99 kg. No refusal, no audit line, while the form awaited an
+attestation checked against the paper original.
+
+Content is now frozen on `submitted`, `verified`, `approved` and `completed`,
+checked before any identity branch — it is a statement about the payload, not
+about who sent it. Decisions (verify, return, amend, supersede) still pass; a
+draft is untouched; returning a form reopens it for correction.
+
+Two things came out of writing the check rather than out of the fix itself. An
+authorised officer could attest and alter in the same patch, so a form read as
+verified against figures nobody had checked — my first placement sat after the
+attestation branch and left that open. And the guard is a catch-all rather than a
+list of known content fields, because a list is a hole the next added field walks
+through.
+
+`v6/test/form-content-freeze.mjs`, 17 checks. Removing the freeze fails 8;
+keeping only named content fields lets a novel field pass and fails 1.
 
 ## v6.11.57 — a rule the file claimed and never applied
 
