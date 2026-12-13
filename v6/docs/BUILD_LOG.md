@@ -2,19 +2,19 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.60 |
+| Application | CareLink DIMS v6.11.61 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 309 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); four added this build, all passing. `npm run test:all` → 230 steps, EXIT=0, 0 failures |
+| Test suites | 308 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); three added this build, all passing. `npm run test:all` → 233 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
 
-## v6.11.60 — a page nobody could sign in from
+## v6.11.61 — a page nobody could sign in from
 Production serves `/public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)`
 and nothing under `/public/`, so from that page a relative `api/auth/login`
 requests `/public/api/auth/login`, which does not exist — **a person opening the
@@ -83,9 +83,9 @@ containment weakened → 4, gaps bridged → 1, pending accepted → 1.
 The version number also stopped moving: four behaviour changes were merged
 while every file still said 6.11.56.
 
-## v6.11.59 — a capability is not a scope
+## v6.11.60 — a capability is not a scope
 
-*This release was first written as v6.11.57, then 6.11.58, and is now 6.11.59.
+*This release was first written as v6.11.57, then 6.11.58, 6.11.59, 6.11.60, and is now 6.11.61.
 Each time, another branch independently used the number I had just taken - for
 the handover-leave fix, then for the forms guard. Two different builds answering
 to one version is the exact defect v6.11.56 was released to repair, so the number

@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.60' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.61' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -1994,125 +1994,6 @@ function appendServerAudit(state, actor, action, entity, entityId, detail, meta 
   state.audit.push(entry);
   if (state.db && Array.isArray(state.db.audit)) state.db.audit.push(entry);
   return entry;
-}
-
-/* A revision conflict has two legitimate answers: take the central copy, or
-   keep this device's. The client has offered both for a long time, but only the
-   first had a route - `resolveKeepLocal()` posts to `api/state/resolve`, which
-   did not exist, and `_json()` returns ok:false on a 404, so the button did
-   nothing and said nothing.
-
-   Keeping the device copy is a server write, and a server write that accepts a
-   whole database from a browser is how authority is manufactured. So the body is
-   not adopted as-is. It is compared with the current state and only *records*
-   may be carried over: nothing is deleted, no identity, credential or session
-   table is accepted, and every carried record is re-checked against the scope of
-   the person doing it. The body that was superseded is not thrown away either -
-   it goes into the audit trail as an inert entry, so the other revision is
-   retrievable by a person rather than merely described as preserved. */
-const RESOLVE_ACCEPTED = new Set(['patients', 'visits', 'pdcas', 'pdcaDiscussions', 'patientConditions',
-  'support', 'supportIssues', 'documents', 'requests', 'transactions', 'adminOpsPayg', 'concerns',
-  'encounters', 'referrals', 'clinicalRx', 'omahaPlans', 'hardcopyBatches', 'homestays', 'careResidents',
-  'formRecords', 'mcmNotes', 'tbRequests', 'tbDispenses', 'intlPdcaDossiers', 'urgentCases',
-  'workspaceDrafts', 'approvals', 'borrowRequests', 'delegations', 'leaveRequests', 'welfareActs',
-  'contributions', 'reports', 'equipmentLedger', 'personalPrefs']);
-/* Accepted as inert history only. Identity, credentials, sessions and recovery
-   tables are never taken from a device, whatever it claims. */
-const RESOLVE_REFUSED = new Set(['users', 'roles', 'creds', 'sessions', 'devices', 'devicesPending',
-  'passwordVault', 'credentialExports', 'reactivationPack', 'referralSeatPacks', 'mailboxes',
-  'stateDeleteTombstones', 'audit', 'meta', 'system', 'config', 'backups', 'settings', 'org']);
-/* 256 KB: enough for a working day of records, small enough that the audit
-   record stays readable. A larger body is refused, not truncated. */
-const RESOLVE_PRESERVE_LIMIT = 256 * 1024;
-
-/* Whether one carried record is inside the authority of the person resolving the
-   conflict. Deliberately conservative: a record is accepted only if it names a
-   patient this principal can already see, or if it is the person's own row in a
-   self-service collection. Anything else is refused rather than guessed at. */
-function recordInPrincipalScope(state, sess, scope, collection, row) {
-  if (collection === 'personalPrefs') return String(row.userId || '') === String(scope.userId || '');
-  if (SELF_SERVICE_COLLECTIONS.has(collection)) {
-    return [row.requestedBy, row.userId, row.ownerId].some((v) => v != null && String(v) === String(scope.userId));
-  }
-  const patientId = row.patientId ? String(row.patientId) : '';
-  if (!patientId) return false;
-  const patient = (Array.isArray(state.db?.patients) ? state.db.patients : [])
-    .find((p) => p && String(p.id) === patientId);
-  if (!patient) return false;
-  if (String(patient.countyId || '') !== String(scope.countyId || '')) return false;
-  const areas = Array.isArray(scope.areaIds) ? scope.areaIds : [];
-  return areas.length === 0 || areas.includes(String(patient.areaId || ''));
-}
-
-async function resolveConflictState(state, sess, body) {
-  const incoming = body && body.db;
-  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
-    return { ok: false, status: 400, code: 'resolve_body_invalid',
-      error: 'That request carried no database to compare. Nothing was changed.' };
-  }
-  const current = state.db && typeof state.db === 'object' ? state.db : {};
-  const scope = principalScope(state, sess);
-  const acting = (Array.isArray(current.users) ? current.users : [])
-    .find((u) => u && String(u.username || '').toLowerCase() === scope.username) || {};
-  const carried = [];
-  const skipped = [];
-  const next = { ...current };
-
-  for (const key of Object.keys(incoming)) {
-    if (RESOLVE_REFUSED.has(key)) { skipped.push({ collection: key, reason: 'server_owned' }); continue; }
-    if (!RESOLVE_ACCEPTED.has(key) || !SAFE_COLLECTION.test(key) || FORBIDDEN_KEYS.has(key)) {
-      skipped.push({ collection: key, reason: 'collection_not_accepted' }); continue;
-    }
-    if (!Array.isArray(incoming[key])) { skipped.push({ collection: key, reason: 'not_a_collection' }); continue; }
-    const mine = Array.isArray(current[key]) ? current[key] : [];
-    const mineById = new Map(mine.map((r) => [String(r && r.id), r]));
-    const candidate = [];
-    for (const row of incoming[key]) {
-      if (!row || typeof row !== 'object' || row.id == null) continue;
-      const id = String(row.id);
-      /* A record already central is not replaced: taking the device's older
-         body over a newer central row is the loss this route exists to avoid. */
-      if (mineById.has(id)) continue;
-      if (!recordInPrincipalScope(state, sess, scope, key, row)) { skipped.push({ collection: key, id, reason: 'out_of_scope' }); continue; }
-      candidate.push(row);
-    }
-    if (candidate.length) { next[key] = [...mine, ...candidate]; carried.push({ collection: key, added: candidate.length }); }
-  }
-
-  const superseded = { at: nowISO(), byDevice: clipString(body.device || 'this device', 120),
-    reason: clipString(body.note || '', 400), collections: Object.keys(incoming).length,
-    revBefore: Number(state.rev) || 0 };
-  /* The superseded body itself, kept inert. Bounded so one conflict cannot grow
-     the audit record without limit; a larger body is refused rather than
-     truncated, because half a preserved revision is a false claim. */
-  const payload = JSON.stringify({ db: incoming });
-  if (payload.length > RESOLVE_PRESERVE_LIMIT) {
-    return { ok: false, status: 413, code: 'resolve_preserve_too_large',
-      error: 'The superseded copy is too large to preserve with the conflict. Nothing was changed; export the device copy and ask an administrator to reconcile it.' };
-  }
-
-  state.db = next;
-  state.rev = (Number(state.rev) || 0) + 1;
-  state.saved = nowISO();
-  /* Nothing is claimed until the store has it. Reporting a revision the host
-     never received would leave the device believing it had resolved a conflict
-     that is still open, which is the failure mode this whole route exists to
-     remove. A commit failure is rolled back and reported. */
-  const priorDb = current, priorRev = superseded.revBefore;
-  try {
-    await saveCloudState(state);
-  } catch (e) {
-    state.db = priorDb; state.rev = priorRev;
-    return { ok: false, status: 503, code: 'resolve_not_saved',
-      error: 'The central database did not accept this resolution. Nothing on this device has changed; try again.' };
-  }
-  const entry = appendServerAudit(state, scope.userId || scope.username, 'sync.conflict_kept_local', 'system',
-    'central', `A device kept its copy after a revision conflict (rev ${superseded.revBefore}); ${carried.reduce((n, c) => n + c.added, 0)} record(s) carried over, nothing deleted. The superseded revision is retained with this entry.`,
-    { superseded, carried, skipped: skipped.slice(0, 40) });
-  /* The audit entry is part of the resolution, so it is committed as well; a
-     failure here is not fatal to the records, which are already stored. */
-  try { await saveCloudState(state); } catch (e) { /* records stand; audit retried on next write */ }
-  return { ok: true, rev: state.rev, saved: state.saved, carried, skipped: skipped.slice(0, 40), auditSeq: entry.seq };
 }
 
 const PATIENT_LINKED_COLLECTIONS = new Set([
@@ -5169,7 +5050,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.60',
+      version: '6.11.61',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5254,7 +5135,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.60' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.61' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7328,15 +7209,6 @@ async function handleRequest(req, res) {
       ...(query ? {matches:receipt.digest === sha256Hex(JSON.stringify(query.patches))} : {}) });
   }
 
-  if (route === 'state/resolve' && method === 'POST') {
-    const sess = await getSession(state, req);
-    if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to resolve a revision conflict.' });
-    const body = await readJsonBody(req);
-    const outcome = await resolveConflictState(state, sess, body);
-    if (!outcome.ok) return sendJson(res, outcome.status, { ok: false, code: outcome.code, error: outcome.error });
-    return sendJson(res, 200, outcome);
-  }
-
   if (route === 'state' && method === 'PUT') {
     const sess = await getSession(state, req);
     if (!sess) return sendJson(res, 401, { ok: false, error: 'Sign in required to write to the online database.' });
@@ -7350,7 +7222,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.60' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.61' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker

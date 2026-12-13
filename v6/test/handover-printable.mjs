@@ -174,4 +174,46 @@ ok('the duty list carries no patient names', !/patient/i.test(byReliever.html.re
 ok('the sheet carries no patient code or identifier',
   !/\bKSM-\d|\bpatientId\b/.test(byReliever.html), 'patient identifiers found');
 
+/* ---- the button is reachable and does what it says --------------------- */
+
+/* The document is only useful if the row's button reaches it. This drives the
+   real action handler with a stubbed print window, so the check fails if the
+   handler is unwired, the audit line is missing, or the window is opened empty. */
+run(`(function(){
+  const us=DB.db.users;
+  const absent=us.find(u=>u.username==='caregiver.nyalenda');
+  const rel=us.find(u=>u.username==='caregiver.manyatta');
+  const sup=us.find(u=>u.username==='kisumu.admin');
+  DB.db.delegations=[{id:'DEL-ACT-1',absentUsername:absent.username,absentName:absent.name,
+    relieverUsername:rel.username,relieverName:rel.name,supervisorUsername:sup.username,supervisorName:sup.name,
+    from:'2027-03-01',to:'2027-03-10',countyName:'Kisumu',duties:['patients.view'],areas:['nyalenda'],
+    createdAt:'2027-02-20T09:00:00.000Z',createdBy:absent.username,
+    approval:{at:'2027-02-21T09:00:00.000Z',by:sup.username,byName:sup.name},
+    acceptance:{at:'2027-02-22T09:00:00.000Z',by:rel.username,byName:rel.name},
+    revokedAt:null,history:[{action:'created',at:'2027-02-20T09:00:00.000Z',by:absent.username,byName:absent.name}]}];
+  AUTH.user=sup;
+})()`);
+ok('the print action exists', run("typeof ACTIONS['delegation-print']") === 'function');
+const printed = run(`(function(){
+  const w=[]; globalThis.__w={document:{write:h=>w.push(h),close(){}}};
+  const orig=window.open; window.open=()=>__w;
+  try { ACTIONS['delegation-print']({id:'DEL-ACT-1'}); } finally { window.open=orig; }
+  return w.length ? w[0] : '';
+})()`);
+ok('clicking it writes a complete document into the print window',
+  /^<!doctype html>/i.test(printed) && /Handover of duties/.test(printed));
+ok('and it records who printed it, for the audit trail',
+  run("(DB.db.audit||[]).some(a=>a.action==='delegation.printed')"));
+
+/* A refusal must be reported, not silently produce a blank sheet. */
+const refused = run(`(function(){
+  const w=[]; globalThis.__w={document:{write:h=>w.push(h),close(){}}};
+  const orig=window.open; window.open=()=>__w;
+  AUTH.user={id:'u-nb',username:'stranger.localtest',name:'Synthetic Stranger',roleId:'caregiver',
+    countyId:'kisumu',areaId:'nyalenda',areaIds:['nyalenda'],status:'active'};
+  try { ACTIONS['delegation-print']({id:'DEL-ACT-1'}); } finally { window.open=orig; }
+  return w.length;
+})()`);
+ok('an unauthorised print writes nothing rather than a blank sheet', refused === 0, String(refused));
+
 console.log(`\n${passed} printable handover checks passed\n`);
