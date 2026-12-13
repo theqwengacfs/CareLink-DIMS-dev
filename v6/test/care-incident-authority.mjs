@@ -135,4 +135,42 @@ const deleteIt = await put(f.tokens['mcm.kisumu'], { c: 'careIncidents', id: 'ci
 ok('and it cannot be deleted', deleteIt.includes('care_incident_retained'), JSON.stringify(deleteIt));
 ok('it is still there', incidents().some((i) => i.id === 'ci-probe-3'));
 
+/* ---- daily care notes: same shape, one authority down -------------------
+   The client requires `care.log` and writes `by:user.id`. The generic write path
+   required neither, and a caregiver wrote a night-shift note whose `by` named
+   somebody else - a record saying that person attended to a resident. */
+
+/* The resident has to exist in the store for the scope check to be about
+   scope rather than about a missing row. Added through the generic path as a
+   clinical officer, which is how a care centre admits one. */
+const residentForLog = resident.id;
+await put(f.tokens['mcm.kisumu'], { c: 'careResidents', id: residentForLog,
+  set: { id: residentForLog, patientId: 'long', name: 'Synthetic Resident', countyId: 'kisumu', areaId: 'nairobird',
+    bedId: 'bed-probe', status: 'resident' } });
+const forgedBy = await put(f.tokens['caregiver.nairobird'], {
+  c: 'careLogs', id: 'cl-probe-1',
+  set: { id: 'cl-probe-1', residentId: residentForLog, shift: 'night', note: 'Synthetic: settled well',
+    by: 'somebody-else', at: '2020-01-01T00:00:00.000Z' } });
+ok('a care note is accepted from a role that may record one',
+  forgedBy.length === 0, JSON.stringify(forgedBy));
+const logged = (f.state().db.careLogs || []).find((l) => l.id === 'cl-probe-1') || {};
+ok('but the author is the session\u2019s, not the payload\u2019s',
+  logged.by && logged.by !== 'somebody-else', String(logged.by));
+ok('and the time is the server\u2019s, not a date the client chose',
+  String(logged.at || '').slice(0, 4) !== '2020', String(logged.at));
+
+const noCareLog = await put(f.tokens['synthetic-assistant.localtest'], {
+  c: 'careLogs', id: 'cl-probe-2',
+  set: { id: 'cl-probe-2', residentId: residentForLog, shift: 'day', note: 'Synthetic: no authority' } });
+ok('an account without care.log cannot write a care note',
+  noCareLog.includes('care_log_authority_required'), JSON.stringify(noCareLog));
+
+const rewrite = await put(f.tokens['caregiver.nairobird'], {
+  c: 'careLogs', id: 'cl-probe-1', set: { note: 'Synthetic: changed my mind about the shift' } });
+ok('a recorded care note cannot be rewritten afterwards',
+  rewrite.includes('care_log_immutable'), JSON.stringify(rewrite));
+
+const delLog = await put(f.tokens['caregiver.nairobird'], { c: 'careLogs', id: 'cl-probe-1', del: true });
+ok('nor deleted', delLog.includes('care_log_immutable'), JSON.stringify(delLog));
+
 console.log(`\n${passed} care incident authority checks passed\n`);
