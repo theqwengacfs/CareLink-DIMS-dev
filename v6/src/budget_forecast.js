@@ -81,16 +81,55 @@ const BUDGET_FORECAST = (() => {
       elapsedDays: el, daysInMonth: total, remainingDays,
       dailyRate: Math.round(dailyRate * 100) / 100,
       projected,
+      /* Month end if nothing further is committed AND the recorded orders are
+         honoured at their recorded value. Where nothing is committed it is the
+         same number as before. */
+      projectedWithCommitted: closed ? base.paid + base.committed : Math.round(dailyRate * total) + base.committed,
       projectionAvailable: true,
       final: closed,
-      variance: projected - base.budget,
-      overBudget: projected > base.budget,
+      /* Variance and the over-budget flag use the position a reader is asked to
+         act on, which includes money already committed. Reporting a 594,000
+         underspend beside a 10,476/day allowance would be two answers to the
+         same question on one line. */
+      variance: (closed ? base.paid + base.committed : Math.round(dailyRate * total) + base.committed) - base.budget,
+      varianceOnPaidOnly: projected - base.budget,
+      overBudget: (closed ? base.paid + base.committed : Math.round(dailyRate * total) + base.committed) > base.budget,
       /* What is left to spend per remaining day to land exactly on budget.
-         This is arithmetic, not advice. */
-      allowancePerRemainingDay: remainingDays > 0 ? Math.round((base.budget - base.paid) / remainingDays) : null,
-      basis: closed
+         This is arithmetic, not advice.
+
+         COMMITTED MONEY IS MONEY ALREADY PROMISED. It was read from the spend
+         register (the outstanding orders) and shown in a column, but it never
+         entered the arithmetic - so a line with 500,000 committed against a
+         780,000 budget was reported as 594,000 under, and the allowance told the
+         reader to spend 34,286 a day. That is not an underestimate, it is advice
+         to spend money that is already owed.
+
+         A commitment is not a payment: it may be cancelled, and it may settle for
+         a different figure. So it is applied at its recorded value and the two
+         positions are stated separately rather than blended into one number that
+         hides which part is certain. */
+      committed: base.committed,
+      committedPerDay: remainingDays > 0 ? Math.round(base.committed / remainingDays) : null,
+      /* Spend left per remaining day once the agreed orders are honoured. Never
+         negative: an over-committed line says so in `committedOverBudget` rather
+         than proposing a negative allowance, which would read as a refund. */
+      allowancePerRemainingDay: remainingDays > 0
+        ? Math.max(0, Math.round((base.budget - base.paid - base.committed) / remainingDays))
+        : null,
+      allowanceIfCommittedHonoured: remainingDays > 0
+        ? Math.max(0, Math.round((base.budget - base.paid - base.committed) / remainingDays))
+        : null,
+      allowanceIfCommittedDropped: remainingDays > 0
+        ? Math.max(0, Math.round((base.budget - base.paid) / remainingDays))
+        : null,
+      committedOverBudget: base.paid + base.committed > base.budget,
+      committedNote: base.committed > 0
+        ? `${round(base.committed)} KES is recorded as ordered but not yet paid. It is applied to the allowance and to the projection, because money promised cannot be spent twice; it may still be cancelled or settled for a different figure.`
+        : '',
+      basis: (closed
         ? `the period has closed, so this is the recorded total (${round(base.paid)} KES across ${total} days), not a projection`
-        : `projected from ${el} elapsed day${el === 1 ? '' : 's'} of recorded payments (${round(base.paid)} KES) at ${Math.round(dailyRate * 100) / 100} KES per day across ${total} days`,
+        : `projected from ${el} elapsed day${el === 1 ? '' : 's'} of recorded payments (${round(base.paid)} KES) at ${Math.round(dailyRate * 100) / 100} KES per day across ${total} days`)
+        + (base.committed > 0 ? `, plus ${round(base.committed)} KES already recorded as ordered` : ''),
       caveat: 'A projection from recorded history. It is not a commitment, an approval, or a statement about what will actually be spent.'
       };
   }
@@ -151,6 +190,13 @@ const BUDGET_FORECAST = (() => {
     const projectedTotal = rows.filter(r => r.projectionAvailable).reduce((n, r) => n + r.projected, 0);
     const budgetTotal = rows.reduce((n, r) => n + (r.budget || 0), 0);
     const paidTotal = rows.reduce((n, r) => n + (r.paid || 0), 0);
+    /* Committed money is counted in the county position too. A total that omits
+       money already ordered is the same defect as a line that omits it, one
+       level up - and this is the number a director reads. */
+    const committedTotal = rows.reduce((n, r) => n + (r.committed || 0), 0);
+    const projectedWithCommittedTotal = rows.filter(r => r.projectionAvailable)
+      .reduce((n, r) => n + r.projectedWithCommitted, 0);
+    const overCommittedLines = rows.filter(r => r.committedOverBudget).map(r => r.line);
     const projectable = rows.filter(r => r.projectionAvailable);
 
     return {
@@ -161,6 +207,7 @@ const BUDGET_FORECAST = (() => {
          silently mixed projectable and non-projectable lines would overstate
          how much of the budget the projection actually covers. */
       projectedTotal, budgetTotal, paidTotal,
+      committedTotal, projectedWithCommittedTotal, overCommittedLines,
       projectableLines: projectable.length, unprojectableLines: rows.length - projectable.length,
       coversBudget: budgetTotal ? projectable.reduce((n, r) => n + (r.budget || 0), 0) : 0,
       overBudget: projectedTotal > budgetTotal,
@@ -193,10 +240,13 @@ const BUDGET_FORECAST = (() => {
   /* --- presentation ----------------------------------------------------- */
   const kes = n => (n === null || n === undefined) ? '—' : 'KES ' + Number(n).toLocaleString('en-KE', { maximumFractionDigits: 0 });
 
-  function panel(user, { countyId, period } = {}) {
+  function panel(user, { countyId, period, asOf } = {}) {
     const cid = countyId || (user && user.countyId);
-    const p = periodOf(period || new Date().toISOString());
-    const f = build(user, { countyId: cid, period: p });
+    const p = periodOf(period || asOf || new Date().toISOString());
+    /* `asOf` is passed through so the figure can be reproduced. Without it the
+       panel projects from the wall clock, which is right in the console and
+       untestable at a month boundary. */
+    const f = build(user, { countyId: cid, period: p, asOf });
     if (!f.ok) {
       return card('Budget projection', emptyState('No projection can be shown', esc(f.msg), 'alert'), { sub: 'Nothing is estimated when the register is unavailable' });
     }
@@ -214,16 +264,24 @@ const BUDGET_FORECAST = (() => {
       <div class="kpi"><div class="lb">Registered this month</div><div class="vl" style="font-size:19px">${kes(f.budgetTotal)}</div><div class="dt">the versions in force</div></div>
       <div class="kpi"><div class="lb">Paid so far</div><div class="vl" style="font-size:19px">${kes(f.paidTotal)}</div><div class="dt">from recorded transactions only</div></div>
       <div class="kpi"><div class="lb">${f.closed ? 'Month total, recorded' : 'Projected month end'}</div><div class="vl" style="font-size:19px">${f.projectableLines ? kes(f.projectedTotal) : '<span class="muted" style="font-size:15px">not computable</span>'}</div><div class="dt">${f.projectableLines} of ${f.rows.length} line${f.rows.length === 1 ? '' : 's'} projected</div></div>
-      <div class="kpi" style="${f.overBudget ? 'border-color:#fecaca;background:#fef2f2' : ''}"><div class="lb">Month-end position</div><div class="vl" style="font-size:19px">${f.projectableLines ? (f.overBudget ? kes(f.projectedTotal - f.budgetTotal) + ' over' : kes(f.budgetTotal - f.projectedTotal) + ' under') : '—'}</div><div class="dt">${f.daysRemaining === null ? '' : f.daysRemaining + ' days remaining'}</div></div>
+      <div class="kpi" style="${f.overBudget ? 'border-color:#fecaca;background:#fef2f2' : ''}"><div class="lb">Month-end position</div><div class="vl" style="font-size:19px">${f.projectableLines ? (f.overBudget ? kes(f.projectedWithCommittedTotal - f.budgetTotal) + ' over' : kes(f.budgetTotal - f.projectedWithCommittedTotal) + ' under') : '—'}</div><div class="dt">${f.daysRemaining === null ? '' : f.daysRemaining + ' days remaining'}${(f.committedTotal || 0) > 0 ? ' · includes committed' : ''}</div></div>
     </div>`;
 
     const rows = table([
       { label: 'Line', render: r => `<b class="small">${esc(r.line)}</b>` },
       { label: 'Registered', cls: 'num', render: r => r.budget === null ? `<span class="xs muted">none</span>` : `<span class="mono small">${kes(r.budget)}</span>` },
       { label: 'Paid', cls: 'num', render: r => `<span class="mono small">${kes(r.paid)}</span>` },
+      { label: 'Committed', cls: 'num', render: r => (r.committed || 0) === 0
+          ? `<span class="xs muted">none</span>`
+          : `<span class="mono small">${kes(r.committed)}</span><span class="xs muted" style="display:block">ordered, unpaid</span>` },
       { label: 'Rate / day', cls: 'num', render: r => r.dailyRate === undefined ? `<span class="xs muted">—</span>` : `<span class="mono small">${kes(r.dailyRate)}</span>` },
       { label: 'Projected', cls: 'num', render: r => r.projectionAvailable ? `<span class="mono small bold" style="${r.overBudget ? 'color:#991b1b' : ''}">${kes(r.projected)}</span>${r.overBudget ? `<span class="xs" style="display:block;color:#991b1b">over by ${kes(r.variance)}</span>` : `<span class="xs muted" style="display:block">${kes(-r.variance)} headroom</span>`}` : `<span class="xs muted">not projectable</span><span class="xs muted" style="display:block">${esc(r.reason)}</span>` },
-      { label: 'Left per day', cls: 'num', render: r => r.allowancePerRemainingDay === null ? `<span class="xs muted">—</span>` : `<span class="mono small">${kes(r.allowancePerRemainingDay)}</span>` }
+      { label: 'Left per day', cls: 'num', render: r => r.allowancePerRemainingDay === null
+          ? `<span class="xs muted">—</span>`
+          : `<span class="mono small">${kes(r.allowancePerRemainingDay)}</span>`
+            + ((r.committed || 0) > 0
+              ? `<span class="xs muted" style="display:block">after committed</span>`
+              : '') }
     ], f.rows, { compact: true, emptyMsg: 'No budget line is registered for this month in your county.' });
 
     const detail = f.rows.filter(r => r.projectionAvailable).map(r => `<div class="note">
