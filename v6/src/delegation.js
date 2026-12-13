@@ -125,6 +125,15 @@ const DELEGATION = (() => {
     const reliever = byUsername(db, input.relieverUsername);
     if (!absent) return { ok: false, msg: 'The person going on leave was not found.' };
     if (!reliever) return { ok: false, msg: 'The reliever was not found.' };
+    /* A handover needs approved leave, and leave is held against an employee
+       record. Without the employees[].userId link the refusal used to read "no
+       approved leave covers these dates", which is true but sends a person to
+       look for leave they may already have applied for. The two are different
+       problems and are now distinguished. */
+    const linkedEmployee = (Array.isArray(db.employees) ? db.employees : [])
+      .some((e) => e && String(e.userId || '') === String(absent.id));
+    if (!linkedEmployee)
+      return { ok: false, msg: `${absent.name || absent.username} has no staff record linked to this login, so leave cannot be checked. An HR officer must link the account to the employee record first.` };
     if (absent.id === reliever.id) return { ok: false, msg: 'A person cannot relieve themselves.' };
     const from = day(input.from), to = day(input.to);
     if (!from || !to) return { ok: false, msg: 'Give the first and last day of the handover.' };
@@ -312,10 +321,140 @@ const DELEGATION = (() => {
     if (!rec || !rec.createdAt || !rec.history) return { ok: false, msg: 'This retained entry is not a dated delegation and cannot be revoked here; it grants nothing.' };
     return revoke(DB.db, user, id, { reason: note || 'Revoked' });
   };
+  /* ---- the printable signed handover -----------------------------------
+     A handover is the one clinical authority document that leaves the screen:
+     the person going on leave and the reliever both initial a paper copy, and
+     that copy is what a supervisor is shown months later if access is
+     questioned. So the printable form has to state what was actually granted,
+     who decided it, and whether it was in force on the day it was printed -
+     and it must refuse to print for somebody with no authority to see it.
+
+     The rule is the same one FORMS.printable() applies to a paper form: the
+     document is produced under the reader's own authority. `stamp` is the
+     instant the document is printed, not the instant it was created, because a
+     reprint of an expired handover must say expired. */
+  const PRINT_ROLES = new Set(['chief', 'hr', 'coordinator', 'countyadmin', 'mcm', 'assistant', 'admin', 'director']);
+  function printAuthority(db, user) {
+    if (!user) return 'Sign in to print a handover.';
+    const mine = list(db, user, new Date().toISOString());
+    if (mine.length) return '';
+    if (PRINT_ROLES.has(String(user.roleId || ''))) return '';
+    if (typeof RBAC !== 'undefined' && RBAC.has(user, 'hr.leave.approve')) return '';
+    return 'You may print only a handover you are part of, or one you supervise.';
+  }
+
+  /* The signer of a decision, or an explicit statement that there is none.
+     Never a blank: a printed form with an empty approver line invites somebody
+     to fill it in later and call the result signed. */
+  const signerOf = (rec) => {
+    if (rec && rec.approval && rec.approval.at)
+      return { at: String(rec.approval.at).slice(0, 10), by: rec.approval.byName || rec.approval.by || '(not recorded)' };
+    return { at: null, by: null };
+  };
+
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function printable(db, user, id, opts = {}) {
+    const refusal = printAuthority(db, user);
+    if (refusal) return { ok: false, reason: refusal, html: '' };
+    const rec = find(db, id);
+    if (!rec) return { ok: false, reason: 'That handover does not exist.', html: '' };
+    if (!wellFormed(rec)) return { ok: false, reason: 'This retained record is not a dated delegation, so there is nothing to sign.', html: '' };
+
+    const stamp = opts.at || new Date().toISOString();
+    const state = status(rec, stamp);
+    const approval = signerOf(rec);
+    const acceptance = rec.acceptance && rec.acceptance.at
+      ? { at: String(rec.acceptance.at).slice(0, 10), by: rec.acceptance.byName || rec.acceptance.by }
+      : { at: null, by: null };
+    const duties = (rec.duties || []).map((d) => `<li>${esc(DUTIES[d] || d)} <span class="code">${esc(d)}</span></li>`).join('');
+    const areas = (rec.areas || []).map((a) => `<li>${esc(a)}</li>`).join('');
+    const history = (rec.history || []).map((h) => `<tr><td>${esc(String(h.at).slice(0, 16).replace('T', ' '))}</td>` +
+      `<td>${esc(h.action)}</td><td>${esc(h.byName || h.by)}</td><td>${esc(h.note || '')}</td></tr>`).join('');
+    /* A status that grants access and a status that does not must not look the
+       same on paper. Only 'active' and 'approved' are stated without a warning;
+       everything else carries one in the heading band. */
+    /* Only 'active' grants. 'approved' is a real status in the lifecycle, but it
+       means approved-and-not-yet-accepted, and printing the bare word on a
+       signature sheet reads as though the transfer is live. The word is kept
+       because it is the record's true state, and the sentence beside it says
+       what the word does not. */
+    const STATE_IN_WORDS = {
+      active: 'in force',
+      approved: 'approved but not yet accepted by the reliever, so it is not in force',
+      awaiting_reliever: 'approved but not yet accepted by the reliever, so it is not in force',
+      expired: 'past its end date and no longer in force',
+      revoked: 'revoked',
+      draft: 'still a draft: no supervisor has approved it, so it grants nothing',
+      missing: 'not found',
+    };
+    const warning = state === 'active' ? ''
+      : `<p class="warn"><strong>This handover was ${esc(state)} when printed${stamp.slice(0, 10) ? ` on ${esc(String(stamp).slice(0, 10))}` : ''} \u2014 ${esc(STATE_IN_WORDS[state] || 'it grants nothing in this state')}.</strong> ` +
+        `${state === 'revoked' && rec.revocation ? `Revoked by ${esc(rec.revocation.byName || rec.revocation.by)}: ${esc(rec.revocation.reason)}` : ''}</p>`;
+
+    /* The sheet is opened in a blank window, so it cannot borrow the app's
+       stylesheet: without its own it prints as unformatted text, and a signature
+       sheet that prints as unformatted text is a signature sheet somebody signs
+       without reading the status line. It carries its own page setup instead. */
+    const css = `
+@page { size: A4; margin: 18mm 16mm; }
+body { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 10.5pt; color: #14181d; line-height: 1.45; }
+h1 { font-size: 17pt; margin: 0 0 2mm; letter-spacing: .01em; }
+h2 { font-size: 11pt; margin: 6mm 0 2mm; padding-bottom: 1mm; border-bottom: 1px solid #c8cdd3; }
+p { margin: 0 0 2mm; }
+.sub { color: #5a646f; font-size: 9.5pt; }
+.warn { border: 1.5px solid #a8442a; background: #fdf3f0; padding: 3mm; margin: 3mm 0; }
+table.grid { width: 100%; border-collapse: collapse; margin: 1mm 0 3mm; }
+table.grid th, table.grid td { border: 1px solid #c8cdd3; padding: 1.8mm 2.2mm; text-align: left; vertical-align: top; }
+table.grid th { background: #f1f3f5; font-weight: 600; width: 22%; }
+table.sigs td.line { height: 11mm; border-bottom: 1px solid #14181d; }
+ul { margin: 0 0 3mm; padding-left: 5mm; }
+.foot { margin-top: 8mm; padding-top: 2mm; border-top: 1px solid #c8cdd3; color: #5a646f; font-size: 9pt; }
+@media print { body { font-size: 10.5pt; } h2 { break-after: avoid; } table.grid { break-inside: avoid; } }
+`;
+    const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Handover of duties · ${esc(rec.id)}</title>
+<style>${css}</style></head>
+<body><div class="handover-doc" data-handover="${esc(rec.id)}" data-status="${esc(state)}">
+  <h1>Handover of duties</h1>
+  <p class="sub">LOMAMO Foundation Kenya · ${esc(rec.countyName || '')} · ${esc(rec.id)}</p>
+  ${warning}
+  <table class="grid">
+    <tr><th>Person going on leave</th><td>${esc(rec.absentName || rec.absentUsername)}</td>
+        <th>Reliever</th><td>${esc(rec.relieverName || rec.relieverUsername)}</td></tr>
+    <tr><th>From</th><td>${esc(rec.from)}</td><th>To</th><td>${esc(rec.to)}</td></tr>
+    <tr><th>Supervisor named</th><td>${esc(rec.supervisorName || rec.supervisorUsername)}</td>
+        <th>Status when printed</th><td>${esc(state)}</td></tr>
+    <tr><th>Approved</th><td>${approval.by ? `${esc(approval.by)}, ${esc(approval.at)}` : '<em>no approval recorded</em>'}</td>
+        <th>Accepted by reliever</th><td>${acceptance.by ? `${esc(acceptance.by)}, ${esc(acceptance.at)}` : '<em>not accepted</em>'}</td></tr>
+  </table>
+  <h2>Duties handed over</h2><ul class="duties">${duties || '<li><em>none recorded</em></li>'}</ul>
+  <h2>Records in these areas</h2><ul class="areas">${areas || '<li><em>none recorded</em></li>'}</ul>
+  ${rec.note ? `<h2>Note</h2><p>${esc(rec.note)}</p>` : ''}
+  <h2>History</h2>
+  <table class="grid"><tr><th>At</th><th>Action</th><th>By</th><th>Note</th></tr>${history || '<tr><td colspan="4"><em>none recorded</em></td></tr>'}</table>
+  <h2>Signatures</h2>
+  <table class="grid sigs">
+    <tr><th>Person going on leave</th><td class="line"></td><th>Date</th><td class="line"></td></tr>
+    <tr><th>Reliever</th><td class="line"></td><th>Date</th><td class="line"></td></tr>
+    <tr><th>Supervisor</th><td class="line"></td><th>Date</th><td class="line"></td></tr>
+  </table>
+  <p class="foot">Printed ${esc(String(stamp).slice(0, 16).replace('T', ' '))} by ${esc(user.name || user.username)}. ` +
+      `The signatures above are written on paper; this document records the authority granted, not a captured signature.</p>
+</div></body></html>`;
+    /* The caller can say, in one line, that the copy it just made does not
+       grant what the record's dates suggest. */
+    const warn = state === 'active' ? ''
+      : `This handover was ${state} when printed, so this copy is history, not authority.`;
+    return { ok: true, html, rec, state, warn, reason: '' };
+  }
+
   /* Expiry needs no sweep: status() is computed from today. Kept for callers. */
   const sweep = () => 0;
 
   return { DUTIES, STATUSES, MAX_DAYS, create, approve, accept, revoke, status, activeFor, grantFor,
-    patientInScope, banner, list, find, store, issuedBy, forUser, issue, revokeLegacy, sweep };
+    patientInScope, banner, list, find, store, issuedBy, forUser, issue, revokeLegacy, sweep,
+    printable, printAuthority };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DELEGATION;

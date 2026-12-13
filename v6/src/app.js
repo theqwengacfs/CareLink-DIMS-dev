@@ -2232,6 +2232,20 @@ const ACTIONS = {
       detail:`Reliever accepted duties until ${res.rec.to}`});
     DB.save(); render(); toast('Duties accepted',`The handover is active for its dates only, and can be revoked at any time.`,'ok');
   },
+  /* Printing a handover is producing an authority document under the reader's
+     own name, so a refusal is reported rather than swallowed: the person needs
+     to know why they cannot print it before they go looking for a reason. */
+  'delegation-print':(d)=>{
+    const doc=DELEGATION.printable(DB.db, AUTH.user, d && d.id, {});
+    if(!doc.ok) return toast('Not printed', doc.reason, 'err');
+    const w=window.open('','_blank');
+    if(!w) return toast('Not printed','Your browser blocked the print window. Allow pop-ups for CareLink and try again.','err');
+    w.document.write(doc.html); w.document.close();
+    if(doc.warn) toast('Printed with a warning', doc.warn, 'warn');
+    AUDIT.append({actor:AUTH.user.id, action:'delegation.printed', entity:'delegation', entityId:(d&&d.id)||'',
+      detail:`Printed handover ${doc.state||''} at ${new Date().toISOString().slice(0,16)}`});
+    DB.save();
+  },
   'delegation-revoke':(d)=>{
     const rec=(DB.db.delegations||[]).find(x=>x && x.id===(d&&d.id));
     if(!rec) return toast('Delegation unavailable','That record was not found.','err');
