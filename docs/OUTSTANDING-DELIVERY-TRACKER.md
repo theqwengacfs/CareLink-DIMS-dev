@@ -90,7 +90,9 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
     **Still open:** per-record authorized evidence attachments, validation, malware scanning, retention, redaction, deletion, and replacement of the remaining legacy free-text waivers with scoped, versioned, server-owned decisions. The waiver path as it stands is fail-closed and is pinned by the same suite: hosted refuses outright, `dq.manage` is required, blocks cannot be waived, a reason of at least twelve characters is demanded, waivers expire, and every one is audited. Review and replace legacy free-text waivers with scoped, versioned, server-owned decisions; review other free-text and historical audit records. In draft PR #75 shared legacy waivers are deliberately withheld, not migrated or deleted.
 2. **Monday decisions — open.** Record acceptance/on hold/not accepted, MCM-confirmed individual period and decision date, assignment and conditional progression; enforce existing enrollment authority, versioning, history, notifications and scope.
 3. **Caregiver plan — open.** Add structured plan items, item details, assignment, escalation and MCM-confirmed duration. Fixed reflection prompts in the draft are not trained clinical AI. A model trained on clinical records needs approved sources, lawful processing and independent clinical/privacy/security review.
-4. **Month boundaries — partial in draft.** Confirm rules and implement properly authorized monthly commitments and forecasts; current guidance/segmentation is not a purchase or automatic allocation.
+4. **Month boundaries — arithmetic fixed; the policy rule is still yours.** Confirm rules and implement properly authorized monthly commitments and forecasts; current guidance/segmentation is not a purchase or automatic allocation.
+    **Fixed in source (this change):** the forecast collected money already ordered — `SPECIAL_BUDGETS.spend().open` — displayed it in a column, and then excluded it from every calculation. On a 780,000 KES line with 60,000 paid and 500,000 committed it reported "594,000 under" and authorised **34,286 a day** of money already owed. With commitments subtracted the allowance is **10,476**, and the variance a reader acts on is the committed-aware -94,000 rather than the paid-only -594,000. Committed money now reaches the projection, the county totals, the month-end position and the allowance; the paid-only figures are still shown beside them so the difference between the two is inspectable rather than hidden. An over-committed line reports zero allowance and never a negative one, which would read as a refund. Pinned by 23 checks in `v6/test/budget-commitments.mjs`; reverting the allowance to `budget - paid` or the variance to paid-only fails the suite.
+    **Still yours to decide:** what a monthly commitment *means* — which orders count as committed, whether a commitment may be cancelled after the month closes, who may authorise one, and what a forecast is permitted to imply. The arithmetic above computes whatever rule you set; it does not choose it. The clearance figures remain guidance and are still not an automatic allocation.
 5. **Handwriting — open.** Design stylus input, approved recognition, proofing and original-stroke provenance; do not represent typing or pasted images as verified signatures.
 6. **Performance — measured here, device acceptance still open.** Defined metrics and benchmarked nine authorised workloads against stated ceilings, and the benchmark found three quadratic scans. `SCHED.lastContact` filtered all 48,785 visits for every patient it was asked about; `PLAN6.fieldDays` ran an `Array.find` over 4,000 patients for every visit; `PLAN6.week` recomputed every due date once per day of the week. The visit planner drew in 2,627 ms. With the scans indexed and `due()` hoisted out of the loop it drew in 592 ms, and `lastContact` was verified to return an identical answer for 400 patients, so the change is cost and not behaviour.
 
@@ -155,7 +157,9 @@ Numbers follow the draft PR audit, not an assertion that the original prompts ha
 
     It found a real second case. **`depthead` holds `user.view` and `user.create` but has never been offered the Users page** — the reviewed navigation baseline confirms this predates the change. It is now recorded rather than guessed at: the Department Head uses the staff register, which is where a department looks up its own people, and whether a clinical department head should hold `user.create` at all belongs to the approved role list.
 
-    **Still open:** that approved account/role list, which is an organizational document the code cannot supply.
+    It found a worse third case, and this one was exploitable. **Two account-approval actions had no capability check at all.** `review-account` and `submit-account-decision` only ever *appeared* for an administrator, and an action is not protected by the button that draws it. Driving the action directly as a caregiver — who holds neither `user.view` nor `user.approve` — measured 93 accounts before and 94 after, the request moved from `open` to `approved`, and the new account was `beatrice.akinyi.caregiver`, role `caregiver`, status **active**, with no denial recorded anywhere. A role with no approval authority could approve an account and mint an active one. The county path (`county-approve-req`) was always guarded with `user.approve`, so this was an omission rather than a design position. Both actions now enforce the same capability as the path that always worked, refuse without throwing, and write the refusal to the audit. Pinned by 16 checks in `v6/test/account-approval-authority.js`, including that each guard is the *first* thing the action does — removing only the entry guard initially left the suite passing, because a second check further down still refused the caregiver. That gap is closed too.
+
+    **Still open:** that approved account/role list, which is an organizational document the code cannot supply. In particular, whether a clinical department head should hold `user.create` (currently yes, through 32 expanded capabilities) is still your decision; the code now refuses the *approval* step for anyone without `user.approve`, but it does not decide who should be able to *request* an account.
 18. **Policy-card overlap — partial.** The policy-card metadata wrapping fix and synthetic browser checks are described in [chart and policy layout](CHART_AND_POLICY_LAYOUT.md). Complete global rendered visual audit and physical-device acceptance, beyond the tested template.
 
 ## Civil dates — a defect class, not three accidents
@@ -359,10 +363,26 @@ Recorded in full in [the build log](../v6/docs/BUILD_LOG.md).
 
 ## Part B — the twelve items that could be closed here
 
-Part A (35 items) needs a person: Foundation decisions, devices, licences and
-private processes. Part B (12 items) was the remainder that source code could
-actually settle. Six were closed by measuring them and finding real faults; six
-were confirmed as genuinely blocked and are stated as such rather than claimed.
+Part A needs a person: Foundation decisions, devices, licences and private
+processes. Part B (12 items) was the remainder that source code could actually
+settle. Six were closed by measuring them and finding real faults; none of the
+remaining six can be closed from a repository, and they are stated as such
+rather than claimed.
+
+**Part A is counted in two places, and they disagree — this paragraph used to say
+"35".** The condensed tables above (lines 35–63) carry **14** rows. The expanded
+list the Foundation actually works from,
+[`docs/PENDING-ON-YOUR-SIDE.md`](PENDING-ON-YOUR-SIDE.md), carries **31** rows:
+the same 14, plus the acceptance checks (banner height, animation, role chips,
+metric cards, the install pill, table scrolling, sign-in time), the foodbag
+contents and Bag 1/Bag 2 split, the deployed-host confirmations, and the
+reviewer for public statistics. The "~20 design decisions" row in
+[what cannot be closed from this repository](#what-cannot-be-closed-from-this-repository)
+overlaps both and is not added to either figure.
+
+A count that appears once and is wrong is worse than no count: it invites a
+reader to believe 21 items were closed that nobody closed. The expanded list is
+the authority; the condensed table is an index into it.
 
 Every closure below is a suite that fails when the fault returns, and each was
 mutation-tested in both directions — breaking the fix must break the suite.
