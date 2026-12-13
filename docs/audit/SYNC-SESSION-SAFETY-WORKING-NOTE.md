@@ -32,6 +32,41 @@ Status: released as v6.11.10 on 2026-12-09. This note supersedes conflicting des
 - Session-save controls are authenticated reports by a browser, not independent evidence that all work in all tabs exists on the host. Rechecking a referral marker before release is not an atomic cross-tab transaction. Session ID and username reuse, physical device compromise and unmanaged-device access remain outside these checks.
 - Standalone file routes still lack per-document authorization and malware scanning. Every form handler, device/browser combination, rollback path and real account has not been examined. No real patient data, live account, production provider, physical Android device or printer was used for these tests.
 
+## The conflict dialog now has two working answers (6.11.59)
+
+Found and fixed: the conflict dialog offered "keep this device's copy" and
+"adopt the other device's copy". The second worked. The first posted to
+`api/state/resolve`, **which did not exist** - so the button did nothing, and
+because the handler ran entirely inside `if (r.ok)`, it also said nothing. The
+dialog stayed on screen and read as a network fault.
+
+`state/resolve` now exists, and the rule it enforces is narrow on purpose: a
+device's copy may be **added to** the centre, never substituted for it.
+
+- Only the collections listed in `RESOLVE_ACCEPTED` are carried. `RESOLVE_REFUSED`
+  (users, roles, creds, sessions, devices, passwordVault, mailboxes, tombstones,
+  audit, meta, system, config, backups, settings, org) is never written.
+- A row that already exists centrally is skipped, not overwritten. The centre
+  wins any disagreement; this endpoint cannot change a record somebody else
+  already has.
+- Each carried row is re-checked against the caller's `principalScope`, so a
+  device copy cannot push a patient into a county the caller cannot see.
+- Deletion cannot occur: an empty collection yields no candidates. Absence on a
+  device is not evidence of deletion at the centre.
+- The body being superseded is retained as an inert audit entry, so what the
+  device held is still readable afterwards.
+- Above 256 KB the request is refused with 413 rather than truncated.
+- Every skip is returned in `skipped[]` with a reason, and the client reports
+  all of it - including the server's reason - instead of no-oping.
+
+Measured: 25 synthetic checks, three of them load-bearing (removing the refusal
+list, the scope re-check or the "already central" skip each makes the suite exit
+non-zero). Verified against the live deployment: the route answers 401 for an
+unauthenticated request where an unknown route answers 404.
+
+This does not make recovery durable. It makes one button do what it says, and it
+does so without letting a device overwrite the centre.
+
 ## Verification and rollout
 
 Focused synthetic checks are registered as `npm run test:safety`; actual Chromium checks are registered as `npm run test:browser:safety`. The optional `test:browser:all` runner can skip when unconfigured; set `REQUIRE_BROWSER=1` to make a missing browser a failure. Full-suite and build outcomes must be recorded for the exact final patch, not inferred from an earlier deployment. Before release, independently review the current branch against the latest `main`, scope and retry compatibility with older clients, data migration, recovery, authorization and real-device acceptance. Shipping this branch does not make the rollout, migration or recovery questions above answered.
