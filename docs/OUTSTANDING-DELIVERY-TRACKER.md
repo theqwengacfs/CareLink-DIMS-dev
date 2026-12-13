@@ -191,10 +191,39 @@ it read the clock, which is the trap this whole section is about; the suite now
 records that. A source sweep also fails if a new civil date is taken by slicing
 an instant.
 
+**Server-side date handling has now been read, and it is clean.** The server
+builds no civil dates at all: every timestamp it emits is a full ISO instant from
+`nowISO()`, and `api/index.js` contains no `toISOString().slice(0,10)`. A civil
+date is derived only in the client, which is where `dateOnly()` lives.
+
+**And the client sweep found eleven more.** The earlier batches fixed three
+instances of this defect and pinned those three, but did not sweep, so the same
+defect survived everywhere nobody had looked:
+
+| Where | What it stored or showed | Effect |
+|---|---|---|
+| `workplace.js` ×4 | `added`, `date`, `lastCount` on inventory items | a stock count taken at 01:00 filed on the previous day, and a reconciliation compares that date |
+| `workplace.js` | the `type="date"` input default | the value a person then edited was already a day old |
+| `workplace.js` | library loan `today` and `due` | a loan taken at 01:00 showed the wrong start day |
+| `hub6.js` | `completeDate` | completion filed a day early |
+| `views_care.js` | `today`, for counting today's care logs | **an 01:00 entry disappeared from the day's count** - logged in Nairobi, compared against a UTC day |
+| `performance_index.js` | `today`, in the overdue-cycle comparison | a cycle due today read as overdue for three hours |
+| `app.js` | "Current data at <date>" on an exported report | the report dated itself a day early |
+| `dev_console6.js` | the activation sheet's `Date:` line | the sheet carried the wrong day |
+
+For the 01:30 EAT entry on 15 March 2026 the slice returns `2026-03-14`;
+`dateOnly()` returns `2026-03-15`. The helper was already correct and already
+existed - the defect was twenty call sites going around it. Filenames are
+deliberately still allowed the UTC day: a file named for the day it was produced
+is not a clinical record, and the check states that exemption rather than hiding it.
+
+`v6/test/civil-dates-stored-and-shown.js` - 15 checks. Reverting any one site to
+the slice fails it; making `dateOnly()` itself resolve in UTC fails four of the
+six boundary cases.
+
 **Still open:** the sweep excludes `v6/src/sync.js`, which is outside the build
 and asserted to stay out, and it judges lines rather than data flow, so a date
-computed indirectly still needs a reviewer. Server-side date handling in
-`api/index.js` was not audited by this pass.
+computed indirectly still needs a reviewer.
 
 ## Additional outstanding items
 
