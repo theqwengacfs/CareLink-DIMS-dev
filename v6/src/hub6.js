@@ -607,7 +607,11 @@ const GOV6 = {
     return { ok:true, ceremony:c };
   },
 
-  countySetPassword(actor, ceremonyId, newPassword){
+  /* Async because the shared service is the authority on the credential that
+     results. This used to set the local hash, fire the provisioning call and
+     discard the reply, telling the officer "password reset complete" - so the
+     password they were told to hand over was not the one the account held. */
+  async countySetPassword(actor, ceremonyId, newPassword){
     this.ensureStore();
     const c = DB.db.passwordCeremonies.find(x=>x.id===ceremonyId);
     if(!c) return { ok:false, error:'Recovery ceremony not found.' };
@@ -626,14 +630,33 @@ const GOV6 = {
     AUDIT.append({ actor:actor.id, action:'credential.county_reset', entity:'user', entityId:target.id,
       detail:`Replacement password set by County Administrator for ${target.username}; forced change on next login enabled.` });
     DB.save();
+    /* The shared service always generates its own temporary password; it never
+       accepts the one typed here, so the typed one is used for this device only.
+       What the account on the service will hold is in the reply, and that is
+       what the officer has to be given. */
     if(typeof SYNC!=='undefined' && SYNC.available && SYNC.available() && SYNC.sessionToken){
-      SYNC._json('api/credentials/provision', {
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ id:target.id, username:target.username, email:target.email, name:target.name, roleId:target.roleId, countyId:target.countyId, password:newPassword, mustChange:true })
-      }).catch(()=>{});
+      try{
+        const r = await SYNC._json('api/credentials/provision', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ id:target.id, username:target.username, email:target.email, name:target.name, roleId:target.roleId, countyId:target.countyId, password:newPassword, mustChange:true })
+        });
+        const row = r && r.body && Array.isArray(r.body.issued)
+          ? r.body.issued.find(x=>String(x.username||'').toLowerCase()===String(target.username).toLowerCase()) : null;
+        if(!r || !r.ok || !row || !row.password){
+          return { ok:false, localOnly:true,
+            error:(r && r.body && r.body.error) || 'The shared service did not confirm the reset. The password was changed on this device only; the account on the service still holds its previous credential.' };
+        }
+        return { ok:true, ceremony:c, issuedPassword:row.password, proposedPassword:newPassword,
+          differs: row.password !== newPassword,
+          deviceOnly: !SYNC.available() };
+      }catch(_e){
+        return { ok:false, localOnly:true,
+          error:'The shared service could not be reached. The password was changed on this device only; do not tell the staff member a password until it is confirmed online.' };
+      }
     }
-    return { ok:true, ceremony:c };
+    return { ok:true, ceremony:c, issuedPassword:newPassword, proposedPassword:newPassword,
+      differs:false, deviceOnly:true };
   },
 
   issueActivation(actor, reqId, username, roleId){
@@ -951,11 +974,25 @@ Object.assign(FORMS, {
     toast('Ceremony opened', `Four-office recovery initiated for ${r.ceremony.username}.`, 'ok');
     render();
   },
-  'gov-county-reset': d => {
-    const r = GOV6.countySetPassword(AUTH.user, String(d.get('id')||''), String(d.get('password')||''));
-    if(!r.ok) return toast('Reset refused', r.error, 'err');
+  'gov-county-reset': async d => {
+    const r = await GOV6.countySetPassword(AUTH.user, String(d.get('id')||''), String(d.get('password')||''));
+    if(!r.ok) return toast('Reset not confirmed', r.error, 'err');
     closeModal(true);
-    toast('Password reset complete', `${r.ceremony.username} may sign in once and will be prompted to set a personal password.`, 'ok');
+    /* The password the service issued is the one that works. Showing the one
+       that was typed, when they differ, is how an officer ends up reading out a
+       password that answers 401. */
+    openModal({ title:'Replacement password', narrow:true,
+      body:`${r.differs
+        ? `<div class="alert warn"><div><b>The shared service issued a different password</b><span class="small">It does not accept a password chosen here. The one below is what ${esc(r.ceremony.username)} must use; it is shown once.</span></div></div>`
+        : r.deviceOnly
+        ? `<div class="alert warn"><div><b>This device only</b><span class="small">The shared service was not reachable, so nothing was changed online. Do not hand this over until it is confirmed.</span></div></div>`
+        : ''}
+        <dl class="dl" style="margin-top:10px">
+          <dt>Account</dt><dd class="mono">${esc(r.ceremony.username)}</dd>
+          <dt>Temporary password</dt><dd class="mono">${esc(r.issuedPassword)}</dd>
+        </dl>
+        <div class="note" style="margin-top:12px">${ic('info',14)}<span>They must set a personal password at first sign-in. This is shown once.</span></div>`,
+      footer:`<button class="btn btn-primary" data-act="print">Print</button><button class="btn btn-ghost" data-act="close-modal">Done</button>` });
     render();
   },
   'gov-issue-act': d => {

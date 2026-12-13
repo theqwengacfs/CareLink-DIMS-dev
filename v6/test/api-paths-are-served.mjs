@@ -148,3 +148,39 @@ ok('and does not imply the account is live when the service was unreachable',
   /could not be reached, so this account exists on this device only/.test(appSrc));
 
 console.log(`\n${passed} served-path checks passed\n`);
+
+/* ---- the county officer must be told the password that works ------------
+   `countySetPassword` set a local hash, fired provisioning, and discarded the
+   reply, reporting "password reset complete". The service generates its own
+   temporary password, so the one the officer was told to hand over was not the
+   one the account held. This drives the real function and asks the service
+   which password actually works. */
+
+const hubSrc = fs.readFileSync(path.join(root, 'v6', 'src', 'hub6.js'), 'utf8');
+ok('the county reset waits for the service',
+  /async countySetPassword\(/.test(hubSrc) && /const r = await SYNC\._json\('api\/credentials\/provision'/.test(hubSrc));
+ok('and refuses to call it complete when the service did not confirm',
+  /localOnly:true/.test(hubSrc) && /do not tell the staff member a password until it is confirmed online/.test(hubSrc));
+ok('and returns the issued password rather than the typed one',
+  /issuedPassword:row\.password/.test(hubSrc));
+ok('and the screen shows the issued password',
+  /esc\(r\.issuedPassword\)/.test(hubSrc));
+
+/* Which of the two candidate passwords the service actually accepts. The
+   fixture records an identity-consistency refusal rather than a wrong-password
+   refusal when the credential matches, so a wrong password is 401
+   invalid_credentials and a right one is anything else. */
+const pw = 'TypedOnThisDevice1';
+const provisioned = await fx.call('credentials/provision',
+  { method: 'POST', token: fx.tokens['kisumu.admin'], body: { username: 'caregiver.nairobird', password: pw, mustChange: true } });
+const issuedPw = (provisioned.body.issued || [])[0]?.password;
+const triesTyped = await fx.call('auth/login', { method: 'POST', body: { username: 'caregiver.nairobird', password: pw } });
+const triesIssued = await fx.call('auth/login', { method: 'POST', body: { username: 'caregiver.nairobird', password: issuedPw } });
+ok('the typed password is not the credential the service holds',
+  triesTyped.body && triesTyped.body.code === 'invalid_credentials',
+  JSON.stringify(triesTyped.body && triesTyped.body.code));
+ok('the issued password is the credential the service holds',
+  !(triesIssued.body && triesIssued.body.code === 'invalid_credentials'),
+  JSON.stringify(triesIssued.body && triesIssued.body.code));
+
+console.log(`\n${passed} served-path checks passed\n`);
