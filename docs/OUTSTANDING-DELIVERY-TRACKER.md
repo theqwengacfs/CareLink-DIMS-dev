@@ -437,7 +437,37 @@ mutation-tested in both directions — breaking the fix must break the suite.
 `lastContact` was verified to return an identical answer for 400 patients
 (0 mismatches) after the rewrite: the change is cost, not behaviour.
 
-### Closed: staff borrowing persisted only on the device that created it
+### Examined and not changed: the other two items I had called code-solvable
+
+I told you C9 (immutable report snapshots) and C11 (Monday selection) were
+fixable on my side without a person. I checked both before touching them, and
+I was partly wrong. Neither is a defect.
+
+**C9 is already implemented and already tested.** The preserved-copy machinery
+does what the item asked: `REPORTS.preserved()` recomputes a SHA-256 over the
+stored document and refuses it if the digest no longer matches, reporting
+`report_snapshot_integrity_failed`; a report whose copy is missing is rendered
+as a live reconstruction, labelled as such on the page. The CSV export computes
+from current records and says so in its own rows and in its filename. The one
+thing that is genuinely unfinished is archive *publication*, and
+`REPORTS.archivePaused()` deliberately blocks it pending privacy review — a
+policy decision, not an omission. Covered by 69 passing checks across
+`report-snapshot-and-blank-forms.js` (24), `report-export-integrity.js` (25) and
+`report-certification.mjs` (20). Nothing to fix; writing new code here would
+have been inventing work.
+
+**C11 is genuinely blocked.** The item says the random-selection source is
+incomplete "and must not be guessed", and the selection logic being pure does
+not help: choosing which departmental updates are drawn for review is an
+eligibility policy, and the register says so. Implementing a plausible rule and
+calling the item closed would replace a known gap with an invented one.
+
+This is worth recording because it is the opposite failure to the last three
+rounds. Those were fixes applied where someone remembered rather than
+everywhere the rule applies. This one would have been a fix applied where
+nothing was broken.
+
+## Closed: staff borrowing persisted only on the device that created it
 
 The register said inventory borrowing was a "development-mode ledger only".
 That was accurate, and the cause was a one-word omission: `borrowRequests` sat
