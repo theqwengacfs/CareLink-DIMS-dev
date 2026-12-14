@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.74' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.75' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -2231,12 +2231,37 @@ const FORM_VERIFIED_STATUSES = new Set(['verified']);
    a record into it is the attestation and needs the attestation's authority. */
 const FORM_ATTESTED_STATUSES = new Set(['verified', 'approved', 'completed']);
 const FORM_ATTEST_FIELDS = ['verifiedBy', 'verifiedAt', 'verification'];
+/* Every actor/time field on a form record is stamped from the session, never
+   taken from the patch. Measured before this existed: a caregiver submitting a
+   form could name `submittedBy:'somebody-else'` with `submittedAt:'2001-01-01'`
+   and both were stored verbatim, so the register showed the form as submitted
+   by one person in a year it was not. The same was true of `verifiedBy`.
+   Deleted from the incoming set, then re-stamped - the pattern the episode
+   ledger already uses. */
+const FORM_SERVER_STAMP_FIELDS = ['submittedBy', 'submittedAt', 'verifiedBy', 'verifiedAt',
+  'returnedBy', 'returnedAt', 'publishedBy', 'publishedAt'];
 /* The only fields a write may touch once a form's content is frozen: the
    attestation itself, and the bookkeeping that records a state change. Content
-   is everything else. */
+   is everything else.
+
+   `verifyNote`, `publishedAt`, `publishedBy` and `history` were missing from
+   this list and the omission was a REGRESSION against the shipped client: the
+   browser's own verify() writes all three of the first (forms.js:774-775) and
+   its returnForCorrection() writes `history` (forms.js:829). Measured through
+   the real handler: the ordinary enter-submit-verify path, sent in the exact
+   shape the client produces, came back `["form_content_frozen"]` and the form
+   stayed `submitted` - a clinician could not attest a paper form at all. The
+   test suites did not catch it because they send the minimal `{status,
+   verifiedBy, verifiedAt}` shape instead of the client's.
+
+   The rule the freeze exists for is unchanged: `CONTENT_FIELDS` is still
+   refused whatever its name, and any field not named here or in
+   `FORM_ATTEST_FIELDS` is still refused. Only the client's own lifecycle
+   bookkeeping is admitted. */
 const FORM_WRITABLE_WHEN_FROZEN = ['status', 'updatedAt', 'returnedBy', 'returnedAt', 'returnReason',
   'returnedTo', 'amendmentOf', 'amendmentReason', 'supersededBy', 'verifiedBy', 'verifiedAt',
-  'verification', 'submittedAt', 'submittedBy', 'version'];
+  'verification', 'submittedAt', 'submittedBy', 'version',
+  'verifyNote', 'publishedAt', 'publishedBy', 'history'];
 /* The complement: the fields that carry a form's recorded content. Named
    explicitly so a patch that alters what a person wrote is recognised by field
    rather than by the absence of a status change. */
@@ -2482,6 +2507,30 @@ function formAuthorityRefusal(state, sess, patch) {
   /* Touching an attestation field is the attestation, whatever the status says
      in the same patch. */
   const writesAttestation = Object.keys(patch.set || {}).some((k) => FORM_ATTEST_FIELDS.includes(k));
+  /* Returning a form for correction, and re-opening one, are both verification
+     decisions - and neither was gated. Measured through this handler before
+     the rule: a caregiver set `status:'returned'` with their own
+     `returnReason` on a form awaiting attestation and the write was accepted;
+     and the same caregiver moved a submitted form back to `draft`, after which
+     the content freeze no longer applied and the recorded weight was theirs to
+     rewrite - the exact edit the freeze exists to refuse, reached by changing
+     the status first. The client refuses both: returnForCorrection()
+     (forms.js:824) requires form.verify, and the editor refuses any record not
+     in draft/returned (forms.js:702).
+
+     A returned form is editable again - that is the purpose of returning it -
+     and only an officer who may verify can send it back. The same authority
+     is what lets a submitted record return to draft, because the draft state
+     is the editable one. */
+  if (current && !patch.del) {
+    const curStatus = String(current.status || '');
+    const nextStatus = String(next.status || curStatus);
+    const returning = nextStatus === 'returned' && curStatus !== 'returned';
+    const reopening = curStatus === 'submitted' && nextStatus === 'draft';
+    if (returning || reopening) {
+      if (denies('form.verify') || !FORM_VERIFY_ROLES.has(scope.roleId)) return 'form_verify_required';
+    }
+  }
   if (patch.del) {
     /* Only an account that may verify may remove an already-verified record.
        Discarding an unverified one is still an act of entering paper forms, so
@@ -2780,6 +2829,63 @@ const SERVER_STATE_ONLY = new Set([
   'sessions', 'revokedSessions', 'loginFailures', 'deltas', 'mergeJournal',
   'presence', 'weatherCache', 'activations', 'emergencies', 'masterImports',
 ]);
+/* The collections a browser may write through the generic patch path at all.
+
+   `collectionWriteRefusal` looked the collection up in the capability table and
+   returned '' when it was absent - so a collection nobody had thought to name
+   was ALLOWED, and a patch could invent any collection name it liked. Measured:
+   a caregiver wrote `totallyNewCollection` and it was stored, and the same
+   omission is how `delegations`, `mondayDepartmentUpdates` and `meta` were
+   writable by any signed-in account (each now has its own rule beside this).
+
+   The entry gate is therefore an allow-list, not a deny-list: a patch naming a
+   collection outside this set is refused as `collection_not_governed`. The set
+   is derived from the tree - every collection `blank()` creates and every one
+   the shipped modules touch - so a new collection is admitted here,
+   deliberately.
+
+   Stated plainly, because the set is wide: this closes the door to invented and
+   mistyped collection names and to anything a future change forgets to govern.
+   It does NOT by itself govern the client collections already in the set. A
+   probe of the twelve §A rows found 23 of those with no server rule at all -
+   `counties`, `areas`, `consents`, `householdLinks`, `handoverPackets`,
+   `procurementRequisitions`, `mondayProposals`, `mondayAgendas`,
+   `passwordCeremonies`, `securityTests` among them - each accepted from a
+   caregiver seat. They are in the register as open, not closed here: giving
+   each one a governing rule is its own change, and a capability invented to
+   fill the gap would be a guess about who should hold it. */
+const CLIENT_WRITABLE_COLLECTIONS = new Set([
+  'accountRequests', 'adminOpsAnnualBudgets', 'adminOpsMonthlyReports', 'adminOpsOpEx',
+  'adminOpsPayg', 'adminOpsSocieties', 'adminOpsStatutory', 'adminOpsSuppliers',
+  'adminOpsTransport', 'adminOpsUtilities', 'announcements', 'approvals', 'areas', 'audit',
+  'backups', 'borrowRequests', 'budgets', 'calendarEvents', 'careBeds', 'careCommandReceipts',
+  'careCycles', 'careEvidence', 'careIncidents', 'careLogs', 'careNotes', 'careReferrals',
+  'careResidents', 'careReviewRevisions', 'careReviews', 'cccReferrals', 'ceremonies',
+  'clinicAppointments', 'clinicalRx', 'coWorkBatches', 'concerns', 'consents', 'contributions',
+  'costStandards', 'counties', 'credits', 'customRoles', 'dataElements', 'delegations',
+  'developmentDesks', 'developmentReferrals', 'developmentReports', 'devices', 'devicesPending',
+  'devotionCommandReceipts', 'devotionMeetings', 'devotionRosters', 'documents', 'dqIssues',
+  'drafts', 'emergencyCodes', 'employees', 'encounters', 'enquiries', 'equipmentLoanLedger',
+  'execIssues', 'execMeetings', 'formRecords', 'handoverPackets', 'handoverPartners',
+  'hardcopyBatches', 'homestays', 'hospitalEpisodes', 'householdLinks', 'imports', 'indicators',
+  'interns', 'intlPdcaDossiers', 'inventoryItems', 'inventoryMoves', 'kbDocs', 'leaveCover',
+  'leaveRequests', 'libraryBorrows', 'libraryItems', 'mcmNotes', 'mediaProjects', 'meetings',
+  'mergeJournal', 'messages', 'meta', 'ministryTeams', 'mondayAgendas',
+  'mondayAssessmentReceipts', 'mondayDepartmentUpdates', 'mondayMinutesTemplates', 'mondayNotes',
+  'mondayProcessedPlans', 'mondayProposals', 'mondaySittingMinutes', 'notifications',
+  'ohsChecks', 'ohsIncidents', 'omahaPlans', 'oversightSummary', 'passwordCeremonies',
+  'passwordVault', 'patientConditions', 'patients', 'pdcaDiscussions', 'pdcas',
+  'pendingActivations', 'personalPrefs', 'presence', 'procRequisitions', 'programAdmissions',
+  'publicFeed', 'publications', 'recoveryRequests', 'referralEntities', 'referrals', 'reports',
+  'requests', 'reviewQueueReleases', 'rewardEvents', 'roles', 'scheduleDrafts', 'securityTests',
+  'settings', 'soapCommandReceipts', 'specialBudgetLines', 'stakeholders',
+  'stateDeleteTombstones', 'stateWriteReceiptWindow', 'stateWriteReceipts', 'stockLots',
+  'stockMoves', 'support', 'supportIssues', 'syncBatchTrial', 'syncDeviceBatchTrial',
+  'syncReceiptTrial', 'targets', 'tbDispenses', 'tbFindings', 'tbRequests', 'tbStockCounts',
+  'teamCalls', 'transactions', 'trips', 'urgentCases', 'users', 'vehicles', 'versionControl',
+  'visits', 'waitingList', 'weatherCache', 'welfareActivities', 'welfareActs', 'workPlans',
+  'workflowActionsLog', 'workspaceDrafts',
+]);
 /* The queues and credentials an administrator *does* write through the generic
    patch path - accountRequests, recoveryRequests, credentialExports,
    devices, mailboxes - are already refused by collectionWriteRefusal or the
@@ -2811,6 +2917,217 @@ function roleCatalogueRefusal(state, sess, collection) {
   return '';
 }
 
+/* ---- delegations: a dated, bounded grant, decided by named other people ---- */
+const DELEGATION_DUTIES = new Set(['patients.view', 'visits.record', 'support.issue', 'reports.view', 'care.command']);
+const DELEGATION_APPROVER_ROLES = new Set(['chief', 'director', 'hr', 'countyadmin', 'program.admin']);
+const DELEGATION_TERMS = ['absentUsername', 'relieverUsername', 'supervisorUsername', 'from', 'to'];
+
+/* The absent person's own approved leave, read the way delegation.js reads it:
+   a leave row names an employee and a delegation names a user, and the only
+   link between them is employees[].userId. Contiguous approved blocks are
+   merged, because two back-to-back applications are one absence. */
+function approvedLeaveCovers(db, user, from, to) {
+  const ids = new Set((Array.isArray(db?.employees) ? db.employees : [])
+    .filter((e) => e && e.userId && String(e.userId) === String(user.id)).map((e) => String(e.id)));
+  if (!ids.size) return false;
+  const day = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').slice(0, 10)) ? String(v).slice(0, 10) : '';
+  const ranges = (Array.isArray(db?.leaveRequests) ? db.leaveRequests : [])
+    .filter((l) => l && l.status === 'approved' && ids.has(String(l.employeeId)))
+    .map((l) => ({ from: day(l.from), to: day(l.to) }))
+    .filter((l) => l.from && l.to)
+    .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  const merged = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    const tomorrow = last ? new Date(new Date(last.to + 'T00:00:00Z').getTime() + 86400000).toISOString().slice(0, 10) : '';
+    if (last && r.from <= tomorrow) last.to = r.to > last.to ? r.to : last.to;
+    else merged.push({ ...r });
+  }
+  return merged.some((l) => l.from <= from && to <= l.to);
+}
+
+function delegationWriteRefusal(state, sess, patch, scope) {
+  if (!patch || patch.c !== 'delegations') return '';
+  const rows = Array.isArray(state.db?.delegations) ? state.db.delegations : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id)) || null;
+  const set = safeObject(patch.set);
+  const next = { ...(current || {}), ...set };
+  const users = Array.isArray(state.db?.users) ? state.db.users : [];
+  const byName = (u) => users.find((x) => x && String(x.username || '').toLowerCase() === String(u || '').toLowerCase()) || null;
+  const role = String(scope.roleId || '');
+  const me = String(scope.username || '');
+  const same = (a, b) => Boolean(a) && String(a).trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  const day = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').slice(0, 10)) ? String(v).slice(0, 10) : '';
+  const isApprover = role === 'hr' || role === 'chief' || DELEGATION_APPROVER_ROLES.has(role);
+  if (patch.del) return 'delegation_history_retained';
+  const stamp = nowISO();
+  /* Read the intent before the server-owned fields are stripped: a patch that
+     carries `approval` is asking to approve, whatever the value says. */
+  const wantsApproval = Object.hasOwn(set, 'approval') && Boolean(set.approval);
+  const wantsAcceptance = Object.hasOwn(set, 'acceptance') && Boolean(set.acceptance);
+  const wantsRevoke = (Object.hasOwn(set, 'revokedAt') && Boolean(set.revokedAt))
+    || (Object.hasOwn(set, 'revocation') && Boolean(set.revocation));
+  const approvalNote = clipString((set.approval && set.approval.note) || '', 400);
+  const revokeReason = clipString((set.revocation && set.revocation.reason) || set.revocationReason || '', 400);
+  /* The parties' names, the decisions, the revocation and the history are the
+     server's, on every write. */
+  for (const key of ['absentName', 'relieverName', 'supervisorName', 'createdAt', 'createdBy',
+    'approval', 'acceptance', 'revokedAt', 'revocation', 'revocationReason', 'history']) delete set[key];
+
+  if (!current) {
+    /* Only a draft can be created: approval and acceptance are decisions by
+       other people, taken later against a row that already exists. */
+    const absent = byName(next.absentUsername);
+    const reliever = byName(next.relieverUsername);
+    if (!absent || !reliever) return 'delegation_party_unknown';
+    if (String(absent.id) === String(reliever.id) || same(absent.username, reliever.username))
+      return 'delegation_self_relief_denied';
+    const from = day(next.from), to = day(next.to);
+    if (!from || !to) return 'delegation_window_required';
+    if (to < from) return 'delegation_window_inverted';
+    if (Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000) + 1 > 60)
+      return 'delegation_window_too_long';
+    const duties = Array.isArray(next.duties) ? next.duties.map(String) : [];
+    const areas = Array.isArray(next.areas) ? next.areas.map(String) : [];
+    if (!duties.length || duties.some((d) => !DELEGATION_DUTIES.has(d))) return 'delegation_duties_invalid';
+    if (!areas.length) return 'delegation_areas_required';
+    /* A handover carries only the absent person's own areas, and only inside
+       their own approved leave: without these two the window is the widest
+       grant in the system, unbacked by the HR decision meant to justify it. */
+    const absentAreas = new Set((Array.isArray(absent.areaIds) ? absent.areaIds : []).map(String));
+    if (absentAreas.size && areas.some((a) => !absentAreas.has(a))) return 'delegation_area_outside_absentee';
+    if (!approvedLeaveCovers(state.db, absent, from, to)) return 'delegation_leave_not_approved';
+    const supervisor = byName(next.supervisorUsername);
+    if (!supervisor) return 'delegation_supervisor_required';
+    if (String(supervisor.id) === String(absent.id) || String(supervisor.id) === String(reliever.id))
+      return 'delegation_supervisor_conflict';
+    set.createdAt = stamp;
+    set.createdBy = me;
+    set.absentName = clipString(absent.name || absent.username, 120);
+    set.relieverName = clipString(reliever.name || reliever.username, 120);
+    set.supervisorName = clipString(supervisor.name || supervisor.username, 120);
+    set.approval = null; set.acceptance = null; set.revokedAt = null; set.revocation = null;
+    set.history = [{ action: 'created', at: stamp, by: me, byName: clipString(sess.name || me, 120),
+      note: `${from} to ${to}` }];
+    patch.set = { ...set, id: patch.id };
+    return '';
+  }
+
+  /* The window and the parties are fixed once recorded: changing either
+     rewrites what somebody approved, after the approval was given. */
+  for (const k of DELEGATION_TERMS) {
+    if (Object.hasOwn(set, k) && JSON.stringify(set[k]) !== JSON.stringify(current[k])) {
+      return 'delegation_terms_immutable';
+    }
+  }
+  const history = Array.isArray(current.history) ? current.history.slice() : [];
+  const note = (action, extra) => history.push({ action, at: stamp, by: me,
+    byName: clipString(sess.name || me, 120), note: clipString(extra || '', 400) });
+
+  if (wantsApproval) {
+    if (current.approval && current.approval.at) return 'delegation_already_approved';
+    if (same(me, current.absentUsername) || same(me, current.relieverUsername)) return 'delegation_self_approval_denied';
+    if (!same(me, current.supervisorUsername) && !isApprover) return 'delegation_approval_authority_required';
+    set.approval = { at: stamp, by: me, byName: clipString(sess.name || me, 120), roleId: role,
+      note: approvalNote };
+    note('approved');
+  }
+  if (wantsAcceptance) {
+    if (!current.approval || !current.approval.at) return 'delegation_approval_required';
+    if (current.acceptance && current.acceptance.at) return 'delegation_already_accepted';
+    if (current.revokedAt) return 'delegation_revoked';
+    if (!same(me, current.relieverUsername)) return 'delegation_acceptance_authority_required';
+    set.acceptance = { at: stamp, by: me, byName: clipString(sess.name || me, 120) };
+    note('accepted');
+  }
+  if (wantsRevoke) {
+    if (current.revokedAt) return 'delegation_already_revoked';
+    if (revokeReason.trim().length < 3) return 'delegation_revocation_reason_required';
+    if (!same(me, current.supervisorUsername) && !isApprover) return 'delegation_revocation_authority_required';
+    set.revokedAt = stamp;
+    set.revocation = { at: stamp, by: me, byName: clipString(sess.name || me, 120), reason: revokeReason };
+    note('revoked', revokeReason);
+  }
+  set.history = history;
+  patch.set = { ...set, id: patch.id };
+  return '';
+}
+
+/* ---- Monday departmental updates ---------------------------------------
+   A department's report to the sitting, and the chair's decision on it. The
+   client's MONDAY_UPDATES.command is the only writer
+   (monday_procurement6.js:1001-1034) and it enforces who may submit for which
+   department and who may decide. The collection was unnamed in the capability
+   table, so the generic path accepted a row already marked `status:'accepted'`
+   with `submittedBy` naming another officer - measured, a caregiver stored
+   exactly that. */
+const MONDAY_UPDATE_STATUSES = new Set(['submitted', 'accepted', 'held', 'not_accepted']);
+const MONDAY_UPDATE_CHAIRS = new Set(['chief', 'president', 'director', 'program.admin', 'countyadmin', 'mcm', 'assistant']);
+const MONDAY_UPDATE_GLOBAL = new Set(['chief', 'president', 'director', 'program.admin']);
+function mondayDepartmentUpdateRefusal(state, sess, patch, scope) {
+  if (!patch || patch.c !== 'mondayDepartmentUpdates') return '';
+  const rows = Array.isArray(state.db?.mondayDepartmentUpdates) ? state.db.mondayDepartmentUpdates : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id)) || null;
+  const set = safeObject(patch.set);
+  const next = { ...(current || {}), ...set };
+  const role = String(scope.roleId || '');
+  const me = String(scope.username || '');
+  if (patch.del) return 'monday_update_history_retained';
+  if (!MONDAY_UPDATE_GLOBAL.has(role) && String(next.countyId || '') !== String(scope.countyId || ''))
+    return 'monday_update_scope_denied';
+  const stamp = nowISO();
+  /* Read the decision reason before the server-owned fields are stripped. */
+  const decisionReason = clipString((set.decision && set.decision.reason) || '', 400);
+  /* The submitter, the decisions, the corrections and the bookkeeping are the
+     server's. A correction keeps the wording it replaced. */
+  for (const key of ['submittedBy', 'submittedByName', 'submittedAt', 'decision', 'decisions', 'corrections',
+    'createdAt', 'createdBy', 'updatedAt', 'updatedBy']) delete set[key];
+  /* A new row is a submission; anything else is the caller asking to be
+     believed about an outcome they did not decide. */
+  const status = String(Object.hasOwn(set, 'status') ? set.status
+    : (current && current.status) || 'submitted');
+  if (!MONDAY_UPDATE_STATUSES.has(status)) return 'monday_update_status_invalid';
+  if (!current && status !== 'submitted') return 'monday_update_chair_required';
+  if (current && status !== String(current.status || '')) {
+    if (!MONDAY_UPDATE_CHAIRS.has(role)) return 'monday_update_chair_required';
+    if (current.status !== 'submitted' && current.status !== 'held') return 'monday_update_already_decided';
+    const prior = Array.isArray(current.decisions) ? current.decisions.slice() : [];
+    const reason = decisionReason;
+    if (status !== 'accepted' && reason.trim().length < 5) return 'monday_update_reason_required';
+    const decision = { outcome: status, at: stamp, by: scope.userId, byName: clipString(sess.name || me, 120),
+      roleId: role, reason, version: current.version || 1 };
+    prior.push(decision);
+    set.decisions = prior;
+    set.decision = { outcome: status, at: stamp, by: decision.by, byName: decision.byName, roleId: role, reason };
+  }
+  if (!current) {
+    set.submittedBy = scope.userId;
+    set.submittedByName = clipString(sess.name || me, 120);
+    set.submittedAt = stamp; set.createdAt = stamp; set.createdBy = scope.userId;
+    set.decision = null; set.decisions = []; set.corrections = [];
+    set.status = 'submitted';
+  } else if (Object.hasOwn(set, 'summary') && String(set.summary || '') !== String(current.summary || '')) {
+    const corrections = Array.isArray(current.corrections) ? current.corrections.slice() : [];
+    corrections.push({ by: scope.userId, byName: clipString(sess.name || me, 120), at: stamp,
+      note: clipString(set.correctionNote || 'Correction recorded', 400), previousSummary: current.summary });
+    set.corrections = corrections;
+    delete set.correctionNote;
+  }
+  set.updatedAt = stamp; set.updatedBy = scope.userId;
+  patch.set = { ...set, id: patch.id };
+  return '';
+}
+
+/* `meta` is the envelope the whole client reads its version, label and
+   reference-master digest from - not application data, and not a list. The
+   generic path replaced it with an array: measured, one patch from a caregiver
+   turned `db.meta` into `[{id:'meta', evil:'yes'}]`, destroying the label, the
+   schema version and the reference-master digest for every other console. */
+function metaWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'meta') return '';
+  return SYSTEM_ADMIN_ROLES.has(principalScope(state, sess).roleId) ? '' : 'meta_server_owned';
+}
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
   /* The hosted service deliberately has no document-byte store, document-level
      authorisation, malware scanning, provenance workflow or correction trail.
@@ -2821,6 +3138,10 @@ function collectionWriteRefusal(state, sess, collection, patch = null) {
   if (SERVER_STATE_ONLY.has(collection)) return 'server_state_not_client_owned';
   const catalogueRefusal = roleCatalogueRefusal(state, sess, collection);
   if (catalogueRefusal) return catalogueRefusal;
+  /* An invented or mistyped collection name is refused before anything is
+     created. Previously the absent lookup returned '' and the name was
+     stored - measured, a caregiver wrote `totallyNewCollection`. */
+  if (!CLIENT_WRITABLE_COLLECTIONS.has(collection)) return 'collection_not_governed';
   const cap = COLLECTION_CAPABILITY.get(collection);
   if (!cap) return '';
   if (cap === OWNER_ONLY) {
@@ -5416,7 +5737,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.74',
+      version: '6.11.75',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5501,7 +5822,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.74' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.75' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7595,7 +7916,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.74' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.75' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7695,7 +8016,12 @@ async function handleRequest(req, res) {
         || reviewQueueReleaseRefusal(state,sess,p)
         || ministryTeamRefusal(state,sess,p)
         || careNoteRefusal(state,sess,p)
-        || pdcaDiscussionRefusal(state,sess,p);
+        || pdcaDiscussionRefusal(state,sess,p)
+        /* Named and governed collections that the capability table did not
+           carry, so the generic path allowed them through. */
+        || metaWriteRefusal(state,sess,p)
+        || delegationWriteRefusal(state,sess,p,principalScope(state,sess))
+        || mondayDepartmentUpdateRefusal(state,sess,p,principalScope(state,sess));
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
@@ -7861,6 +8187,40 @@ async function handleRequest(req, res) {
         if (formRefusal) {
           rejected.push({index, c:p.c, id:p.id, reason:formRefusal});
           continue;
+        }
+        /* Who submitted, verified, returned or published a form, and when, is
+           the server's to say. Measured before this: a caregiver submitting a
+           form could name `submittedBy:'somebody-else'` and `submittedAt:
+           '2001-01-01'` and both were stored verbatim; the same was true of
+           `verifiedBy`, so the register attributed an attestation to a person
+           who did not make it, on a date it was not made. The pattern is the
+           episode ledger's: strip the incoming fields, then stamp them from
+           the session and the server clock. */
+        if (p.c === 'formRecords') {
+          const current = idx >= 0 ? col[idx] : null;
+          const curStatus = String(current && current.status || '');
+          for (const key of FORM_SERVER_STAMP_FIELDS) delete set[key];
+          const nextStatus = String(Object.hasOwn(set, 'status') ? set.status : curStatus);
+          const stamp = nowISO();
+          const actor = scopeForReceipt.userId || scopeForReceipt.username;
+          if (nextStatus !== curStatus) {
+            if (nextStatus === 'submitted') { set.submittedBy = actor; set.submittedAt = stamp; }
+            if (FORM_VERIFIED_STATUSES.has(nextStatus) || nextStatus === 'approved' || nextStatus === 'completed') {
+              set.verifiedBy = actor; set.verifiedAt = stamp;
+              if (nextStatus === 'verified') { set.publishedBy = actor; set.publishedAt = stamp; }
+            }
+            if (nextStatus === 'returned') { set.returnedBy = actor; set.returnedAt = stamp; }
+          }
+          /* A record created already in one of those states - the ordinary
+             enter-submit-verify path for a new record - gets the same stamp. */
+          if (!current) {
+            if (nextStatus === 'submitted') { set.submittedBy = actor; set.submittedAt = stamp; }
+            if (FORM_VERIFIED_STATUSES.has(nextStatus)) {
+              set.verifiedBy = actor; set.verifiedAt = stamp;
+              set.publishedBy = actor; set.publishedAt = stamp;
+            }
+          }
+          p.set = { ...p.set, ...set };
         }
         const financialWrite = ['transactions', 'adminOpsPayg'].includes(p.c) && financialPatchInScope(p, state, sess);
         const clinicalWrite = CLINICAL_WRITE_ROLES.has(sess.roleId) && patchInPrincipalScope(p, state, sess);

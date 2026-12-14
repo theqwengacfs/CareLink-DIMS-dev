@@ -2,19 +2,19 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.74 |
+| Application | CareLink DIMS v6.11.75 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-17 |
+| Build date | 2026-11-22 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 319 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); eleven added this build, all passing. `npm run test:all` → 244 steps, 0 failures |
+| Test suites | 321 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); all passing. `npm run test:all` → 246 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
 
-## v6.11.74 — a target could be rewritten after the report read it
+## v6.11.75 — a target could be rewritten after the report read it
 
 A target is a versioned, dated statement of what a programme set out to achieve.
 `reports.js` `targetsFor()` picks the **highest** version and states attainment
@@ -45,6 +45,65 @@ faults injected, seven caught; the eighth removes only the `patch.del` check and
 is still refused by the existing-row rule. That is defence in depth, and the test
 says so where it happens rather than leaving a passing fault to be misread.
 
+## v6.11.74 — the list was read one way only
+
+**A regression was live in production, and it is fixed first.** The v6.11.65
+content freeze refused any field on a submitted or verified form that was neither
+content nor named in `FORM_WRITABLE_WHEN_FROZEN`. The shipped client's `verify()`
+writes `verifyNote`, `publishedAt` and `publishedBy` (forms.js:774-775) and its
+`returnForCorrection()` writes `history` (forms.js:829) — none of the four was
+named. Measured against the real handler, the ordinary enter-submit-verify path
+in the exact shape the browser produces:
+
+| Sent | Result before | Result now |
+|---|---|---|
+| `{status:'verified', verifiedBy, verifiedAt, verifyNote, publishedAt, publishedBy}` | `form_content_frozen`, form stays `submitted` | accepted, form verified |
+| `{status:'returned', returnedBy, returnedAt, returnReason, history}` | `form_content_frozen` | accepted, form returned |
+
+The existing suites did not see it because they send the minimal
+`{status, verifiedBy, verifiedAt}` patch instead of the client's.
+
+Three further holes in the same file, all measured:
+
+| Attempted | Before | Now |
+|---|---|---|
+| a caregiver sets `status:'returned'` with their own reason | accepted | `form_verify_required` |
+| a caregiver moves a submitted form back to `draft` | accepted; content then editable | `form_verify_required` |
+| `submittedBy:'somebody-else'`, `submittedAt:'2001-01-01'` | stored verbatim | stamped from the session |
+
+Then the structural cause. `collectionWriteRefusal` looked the collection up in
+`COLLECTION_CAPABILITY` and returned `''` when it was absent — so a collection
+nobody had named was ALLOWED:
+
+| Collection | Forged write accepted before | Refusal now |
+|---|---|---|
+| `delegations` | caregiver self-reliever, window to 2099, self-approved, self-accepted | `delegation_self_relief_denied` and ten further rules |
+| `mondayDepartmentUpdates` | `status:'accepted'`, `submittedBy` naming another officer | `monday_update_chair_required` |
+| `meta` | `db.meta` replaced by `[{evil:'yes'}]` | `meta_server_owned` |
+| `totallyNewCollection` | stored | `collection_not_governed` |
+
+`delegations` and `mondayDepartmentUpdates` now carry server rules mirroring
+`delegation.js` and `monday_updates.js`; `meta` is the system administrator's.
+An allow-list (`CLIENT_WRITABLE_COLLECTIONS`) is derived from the tree so an
+invented name cannot be stored and a new collection is admitted deliberately.
+
+**Stated plainly, not hidden:** 23 client collections inside that allow-list
+still have no governing rule of their own — `counties`, `areas`, `consents`,
+`householdLinks`, `handoverPackets`, `procRequisitions`, `mondayProposals`,
+`mondayAgendas`, `passwordCeremonies`, `securityTests` among them — each
+accepted from a caregiver seat. They are recorded as open, not closed here.
+
+An accidental find of the same kind: `delegation-revoke` was declared twice in
+`ACTIONS`, the later a containment that answered every click with "Revocation
+unavailable". An object literal keeps the last duplicate key, so the real
+handler was unreachable and the Revoke button on the handover screen could never
+work — measured, `ACTIONS['delegation-revoke'].toString()` returned the toast.
+A per-literal duplicate-key check now runs in `action-registration.mjs`, and it
+immediately found a second (`do-print` in `office_actions.js`).
+
+Suites added: `form-lifecycle-authority.mjs` (17 checks),
+`governed-collections-authority.mjs` (39 checks);
+`collection-write-authority.mjs` 32; `action-registration.mjs` 6.
 ## v6.11.73 — a loan's dates decide whether it is overdue
 
 Fourth of the same class. `borrowRequests` carries `from` and `to`, and
@@ -66,7 +125,6 @@ that rejects `2026-02-30` is shared rather than written twice.
 `borrow-dates-are-validated.mjs` — **11** checks, four faults injected and all
 caught, including refusing every borrow write, and pinning that a request naming
 no dates at all is still accepted.
-
 **Live verification.** Merged `bcbec71` is deployed and serving: an uncached
 `GET /api/health` answers `version 6.11.73`, and
 `/public/carelink-v6.html` renders with `?v=6.11.73`. The plain endpoint without

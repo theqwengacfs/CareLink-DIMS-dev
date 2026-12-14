@@ -92,6 +92,40 @@ ok(unreachable.length === 0,
   'every rendered button resolves to a registered action',
   unreachable.map(a => `${a} (${(rendered.get(a) || []).slice(0, 2).join(', ')})`).join('; '));
 
+/* A duplicate action key in ONE object literal is a silent override: the last
+   one wins and the earlier handler is unreachable. That is not hypothetical -
+   `delegation-revoke` was declared twice in ACTIONS, the later one a
+   containment that answered every click with "Revocation unavailable", so the
+   Revoke button on the handover screen could never work while the suite above
+   passed: the name resolved, it just resolved to the wrong function. Measured:
+   `ACTIONS['delegation-revoke'].toString()` returned the toast.
+
+   The check is per object literal, so the legitimate pattern of an action
+   defined in ACTIONS and a form handler of the same name in FORMS is not
+   flagged. */
+for (const file of fs.readdirSync(src).filter(f => f.endsWith('.js'))) {
+  const text = fs.readFileSync(path.join(src, file), 'utf8');
+  const lines = text.split('\n');
+  const seen = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s{2}'([a-z0-9-]+)':/);
+    if (!m) continue;
+    /* Find which object literal this line sits in, by walking back to the
+       declaration that opened it. */
+    let owner = '';
+    for (let j = i; j >= 0; j--) {
+      const d = lines[j].match(/^(?:const|let|var)\s+(\w+)\s*=\s*\{/) || lines[j].match(/^Object\.assign\((\w+),/);
+      if (d) { owner = d[1]; break; }
+    }
+    const key = `${owner}\u0000${m[1]}`;
+    if (seen.has(key) && owner) {
+      ok(false, `"${m[1]}" is declared twice in ${owner} (${file}:${seen.get(key) + 1} and :${i + 1})`,
+        'the later one silently shadows the earlier handler');
+    } else seen.set(key, i);
+  }
+}
+ok(true, 'no action key is declared twice in the same object literal');
+
 /* An exemption that outlives the reason for it hides the next defect, so each
    one must still be doing work. */
 for (const [name, why] of HANDLED_ELSEWHERE) {

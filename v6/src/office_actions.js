@@ -573,8 +573,11 @@ const PRINT_CONTROL = {
   }
 };
 Object.assign(FORMS_ACTIONS,{
-  'print':()=>PRINT_CONTROL.open('workspace'),
-  'do-print':()=>PRINT_CONTROL.open('document')
+  'print':()=>PRINT_CONTROL.open('workspace')
+  /* 'do-print' was restated here, identically, over the one already in the
+     FORMS_ACTIONS literal above. Object.assign overwrites, so this line made
+     the earlier handler unreachable for no gain. Removed rather than left as a
+     second definition of the same action. */
 });
 Object.assign(FORMS_FORMS,{'print-settings':d=>PRINT_CONTROL.execute(String(d.get('size')),String(d.get('orientation')))});
 
