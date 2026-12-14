@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.70' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.71' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3144,6 +3144,32 @@ function conditionCapability(state,sess,cap) {
 function mayReadSensitiveConditions(state,sess) {
   return conditionCapability(state,sess,'condition.view') && conditionCapability(state,sess,'condition.sensitive');
 }
+/* A condition's dates mean something, and the server is what decides.
+   v6/src/care.js refuses a TB treatment start in the future, a completion date
+   before the start, and a subtype outside Pulmonary/Extra-pulmonary. Measured
+   through this handler with none of these checks present: all three were stored,
+   and the condition register prints treatmentStartedAt and expectedCompletionAt
+   to the reader as the patient's treatment dates. A gate in the console is not a
+   gate on the record. */
+const TB_SUBTYPES = new Set(['Pulmonary TB', 'Extra-pulmonary TB']);
+const CONDITION_DATE = /^\d{4}-\d{2}-\d{2}$/;
+function conditionWriteRefusal(patch) {
+  if (!patch || patch.c !== 'patientConditions') return '';
+  const set = safeObject(patch.set);
+  const details = set.details && typeof set.details === 'object' && !Array.isArray(set.details) ? set.details : null;
+  if (!details) return '';
+  const started = String(details.treatmentStartedAt || '').slice(0, 10);
+  const expected = String(details.expectedCompletionAt || '').slice(0, 10);
+  const validDate = (v) => CONDITION_DATE.test(v) && !isNaN(new Date(v + 'T00:00:00Z'))
+    && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+  if (started && !validDate(started)) return 'condition_treatment_start_invalid';
+  if (expected && !validDate(expected)) return 'condition_treatment_completion_invalid';
+  if (started && started > nowISO().slice(0, 10)) return 'condition_treatment_start_future';
+  if (started && expected && expected < started) return 'condition_completion_before_start';
+  if (details.tbType && !TB_SUBTYPES.has(String(details.tbType))) return 'condition_tb_subtype_invalid';
+  return '';
+}
+
 function conditionForClient(record,mayReadSensitive) {
   if(!record || typeof record!=='object')return null;
   if(mayReadSensitive)return record;
@@ -5278,7 +5304,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.70',
+      version: '6.11.71',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5363,7 +5389,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.70' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.71' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7457,7 +7483,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.70' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.71' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7663,6 +7689,13 @@ async function handleRequest(req, res) {
       }
       if (p.c==='patientConditions' && state.db[p.c]!=null && !Array.isArray(state.db[p.c])) {
         rejected.push({index,c:p.c,id:p.id,reason:'condition_write_restricted'});continue;
+      }
+      if (p.c === 'patientConditions') {
+        const conditionRefusal = conditionWriteRefusal(p);
+        if (conditionRefusal) {
+          rejected.push({ index, c: p.c, id: p.id, reason: conditionRefusal });
+          continue;
+        }
       }
       if (!Array.isArray(state.db[p.c])) state.db[p.c] = [];
       const col = state.db[p.c];

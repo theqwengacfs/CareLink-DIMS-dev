@@ -2,17 +2,45 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.70 |
+| Application | CareLink DIMS v6.11.71 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 315 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); seven added this build, all passing. `npm run test:all` → 240 steps, EXIT=0, 0 failures |
+| Test suites | 316 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); eight added this build, all passing. `npm run test:all` → 241 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.71 — the condition record took any date too
+
+Same class as v6.11.70, found by asking where else the client refuses a date the
+server accepts. `patientConditions` had no meaning-level validation at all.
+Measured through the real handler, before this release:
+
+| Written to the server | Client | Server before |
+|---|---|---|
+| TB treatment start `2099-01-01` | refused | **stored** |
+| completion `2026-01-01` before a start of `2026-06-01` | refused | **stored** |
+| `tbType:'Not a real subtype'` | refused | **stored** |
+
+These are not inert fields: the condition register prints `treatmentStartedAt` and
+`expectedCompletionAt` to the reader as **the patient's treatment dates**, and the
+subtype is shown beside the diagnosis.
+
+Five refusals now live on the server: `condition_treatment_start_invalid`,
+`condition_treatment_completion_invalid`, `condition_treatment_start_future`,
+`condition_completion_before_start`, `condition_tb_subtype_invalid`. The date
+check validates meaning as well as shape — `2026-13-45` matches a `\d{4}-\d{2}-\d{2}`
+pattern and is not a date, so the round-trip through `Date` is asserted.
+
+`condition-dates-are-validated.mjs` — **12** checks. Six faults injected and all
+six caught, including the one in the other direction: making every condition write
+fail is caught too, because the suite pins that a properly dated TB record, a
+record with no dates at all, and a malaria record with no TB fields all still
+land. A rule that refuses ordinary work is not a fix.
 
 ## v6.11.70 — the server took any date an episode was given
 
