@@ -16,7 +16,7 @@ const mixed=await send([
   {c:'bad.collection',id:'synthetic-secret',set:{note:'synthetic-content-must-not-appear'}},
   {c:'constructor',id:'synthetic-invalid'},
   {c:'personalPrefs',id:'__proto__',set:{theme:'light'}},
-  {c:'syntheticRows',id:'synthetic-valid',set:{note:'synthetic-value'}}
+  {c:'publicFeed',id:'synthetic-valid',set:{note:'synthetic-value'}}
 ]);
 assert.equal(mixed.status,200);
 assert.equal(mixed.body.rejected.length,4);
@@ -25,14 +25,22 @@ assert.deepEqual(mixed.body.results.map(x=>[x.index,x.status]),[[0,'rejected'],[
 assert.equal(JSON.stringify(mixed.body.results).includes('synthetic-content-must-not-appear'),false);
 assert.equal(mixed.body.rejected[3].reason,'invalid_preference_key');
 assert.equal(JSON.stringify(mixed.body).includes('synthetic-content-must-not-appear'),false);
-assert.equal(f.state().db.syntheticRows[0].note,'synthetic-value');
+assert.equal(f.state().db.publicFeed[0].note,'synthetic-value');
 assert.equal(f.state().rev,before+1);
-const tooMany=Array.from({length:5001},(_,id)=>({c:'syntheticRows',id:'synthetic-'+id,set:{value:id}}));
-const snapshot=JSON.stringify(f.state().db.syntheticRows), rev=f.state().rev;
+/* An invented collection name is refused rather than created. Before the
+   allow-list it was stored: measured, a caregiver wrote `totallyNewCollection`
+   and it landed. The ordinary collection this suite writes is `publicFeed`
+   because that one is in the tree; `syntheticRows` never was. */
+const invented=await send([{c:'syntheticRows',id:'synthetic-invented',set:{note:'synthetic-value'}}]);
+assert.equal(invented.body.rejected.length,1);
+assert.equal(invented.body.rejected[0].reason,'collection_not_governed');
+assert.equal(f.state().db.syntheticRows,undefined,'an invented collection is not created');
+const tooMany=Array.from({length:5001},(_,id)=>({c:'publicFeed',id:'synthetic-'+id,set:{value:id}}));
+const snapshot=JSON.stringify(f.state().db.publicFeed), rev=f.state().rev;
 const over=await send(tooMany);
 assert.equal(over.status,413);
 assert.equal(over.body.code,'patch_batch_too_large');
-assert.equal(JSON.stringify(f.state().db.syntheticRows),snapshot,'no prefix of an oversized batch is applied');
+assert.equal(JSON.stringify(f.state().db.publicFeed),snapshot,'no prefix of an oversized batch is applied');
 assert.equal(f.state().rev,rev);
 const invalid=await send({not:'an array'});
 assert.equal(invalid.status,400);assert.equal(invalid.body.code,'invalid_patch_batch');

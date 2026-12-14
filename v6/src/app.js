@@ -2264,7 +2264,17 @@ const ACTIONS = {
       detail:`Revoked ${res.rec.revokedAt.slice(0,10)}: ${res.rec.revocation.reason.slice(0,120)}`});
     DB.save(); closeModal(true); render(); toast('Handover revoked','It takes effect immediately; nothing waits for the end date.','warn');
   },
-  'delegation-revoke':()=>toast('Revocation unavailable','Contact the authorized administrator; this does not change server access.','warn'),
+  /* This key used to be declared a second time here, as a containment that
+     answered every click with "Revocation unavailable". A later change added the
+     real handler above without removing this one, and an object literal keeps
+     the LAST duplicate key - so the containment silently shadowed the feature
+     and the Revoke button on the handover screen could never do anything.
+     Measured, not read: `ACTIONS['delegation-revoke'].toString()` returned the
+     toast, not the handler. The containment has no remaining job - the real
+     handler calls DELEGATION.revoke, which refuses a retained legacy row, a
+     missing reason and an unauthorised actor by name (leave-delegation.js
+     checks each), and legacy issue/revoke paths still grant nothing
+     (handover-containment.js). */
   'pdca-complete':(d)=>openPdcaComplete(d.id, d.day),
   'pdca-extension':(d)=>openPdcaExtension(d.id),
   'ai-probe':()=>probeAI(),
