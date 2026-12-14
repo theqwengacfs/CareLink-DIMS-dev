@@ -830,7 +830,8 @@ attendee may create a note for themselves and update a visible action's status,
 but cannot forge an author, edit a note's content or delete it through the
 generic path. Current notes are returned instead of historical delta payloads;
 withheld or deleted rows request a scoped refresh. This does not erase content
-already cached or downloaded by a client before the change. County-scoped
+already cached or downloaded by a client before the change; free-text team
+notes are not automatically screened for confidential information. County-scoped
 Monday proposals now require an eligible meeting participant, and only a
 meeting manager may mark one included. New concern-derived proposals use a
 fixed title and rationale and hide the concern reference from readers who cannot
