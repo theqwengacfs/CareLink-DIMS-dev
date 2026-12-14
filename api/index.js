@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.69' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.70' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -2312,6 +2312,9 @@ function volunteerRegistrationRefusal(state, sess, patch, scope) {
    are the server's, a patient may not be re-bound under an existing episode,
    and an episode is closed by its status rather than deleted. */
 const EPISODE_WRITE_ROLES = new Set(['mcm', 'countyadmin']);
+/* Mirrors MAX_EPISODE_DAYS in v6/src/episodes.js. Stated in both places
+   because the server cannot read the client bundle and must not trust it. */
+const EPISODE_MAX_DAYS = 400;
 const EPISODE_STATUSES = new Set(['inpatient', 'discharged', 'cancelled']);
 const EPISODE_OUTCOMES = new Set(['recovered', 'referred', 'absconded', 'died', 'other']);
 const EPISODE_SERVER_FIELDS = ['admittedBy', 'admittedByName', 'dischargedBy', 'dischargedByName',
@@ -2340,7 +2343,34 @@ function episodeWriteRefusal(state, sess, patch) {
     if (String(next.facility || '').trim().length < 3) return 'episode_facility_required';
     if (!/^\d{4}-\d{2}-\d{2}/.test(String(next.admittedAt || ''))) return 'episode_admission_date_required';
   }
+  /* The dates mean something, and the server is what decides.
+     The client already refuses a future admission, an episode older than
+     EPISODE_MAX_DAYS, and a discharge dated before its admission - but a gate on
+     the button is not a gate on the action. Measured through this handler before
+     these four checks existed: an admission dated 2099 was stored, a discharge
+     dated 2020 against it was accepted (the patient became "discharged" on a date
+     earlier than they were admitted), and an admission dated 1990 was stored.
+     That matters here more than in a passive register, because an open episode is
+     exactly what authorises an inpatient-only sheet. */
+  if (current) {
+    const admittedAt = String(next.admittedAt || '');
+    if (String(current.admittedAt || '') !== admittedAt) return 'episode_admission_date_immutable';
+  }
+  if (status === 'inpatient' && !current) {
+    const admittedAt = String(next.admittedAt || '');
+    const today = nowISO().slice(0, 10);
+    if (admittedAt.slice(0, 10) > today) return 'episode_admission_date_future';
+    const age = Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(admittedAt.slice(0, 10) + 'T00:00:00Z')) / 86400000);
+    if (!Number.isFinite(age)) return 'episode_admission_date_required';
+    if (age > EPISODE_MAX_DAYS) return 'episode_admission_date_too_old';
+  }
   if (status === 'discharged' && !EPISODE_OUTCOMES.has(String(next.dischargeOutcome || ''))) return 'episode_outcome_required';
+  if (status === 'discharged') {
+    const dischargedAt = String(next.dischargedAt || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}/.test(dischargedAt)) return 'episode_discharge_date_required';
+    if (dischargedAt > nowISO().slice(0, 10)) return 'episode_discharge_date_future';
+    if (dischargedAt < String(next.admittedAt || '').slice(0, 10)) return 'episode_discharge_before_admission';
+  }
   if (status === 'cancelled' && String(next.cancelReason || '').trim().length < 3) return 'episode_cancel_reason_required';
   return '';
 }
@@ -5248,7 +5278,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.69',
+      version: '6.11.70',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5333,7 +5363,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.69' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.70' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7427,7 +7457,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.69' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.70' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker

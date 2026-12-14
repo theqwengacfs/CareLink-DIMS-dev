@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.69 |
+| Application | CareLink DIMS v6.11.70 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
@@ -13,6 +13,45 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.70 — the server took any date an episode was given
+
+`episodeWriteRefusal()` validated what an episode *says* — status, outcome,
+cancellation reason, facility name, admission-date shape — and not what its dates
+*mean*. The client refuses a future admission, an episode older than its 400-day
+limit, a discharge dated before its admission, and any attempt to loosen the
+admission date. The server accepted all of them. Measured through the real
+handler, before this release:
+
+| Sent to the server | Client | Server, before |
+|---|---|---|
+| admission dated `2099-01-01` | refused | **stored** |
+| admission dated `1990-01-01` | refused (older than 400 days) | **stored** |
+| discharge dated `2020-01-01` against a 2026 admission | refused | **accepted** — status became `discharged` |
+| discharge with no date at all | refused | accepted if an outcome was given |
+| `admittedAt` rewritten on an existing episode | not offered | **accepted** |
+
+**Why this is not cosmetic.** An open episode is precisely what authorises an
+inpatient-only sheet — `inpatientEpisodeRefusal()` reads the ledger for an
+`inpatient` row. So a forged admission date was a way to open that gate. A gate on
+the button is not a gate on the action.
+
+Six refusals now live on the server, which is the side that decides:
+`episode_admission_date_future`, `episode_admission_date_too_old`,
+`episode_admission_date_immutable`, `episode_discharge_date_required`,
+`episode_discharge_date_future`, `episode_discharge_before_admission`. The
+400-day constant is mirrored in both files with a comment saying why: the server
+cannot read the client bundle and must not trust it. The client's own rule was
+not copied blindly — `EPISODES.command` already keeps `admittedAt` fixed, so the
+two agree rather than one being stricter by accident.
+
+`inpatient-issuance.mjs` grew from 16 to **22** groups, including the positive
+case: a properly dated admission and discharge are still accepted, because a rule
+that refuses ordinary work is not a fix. Six faults injected — one per refusal,
+each EXIT=1. While adding them the new groups landed *after* the file's summary
+line, so the suite reported 16 and passed while silently not counting them; the
+summary now prints last, which is the general lesson about a count that is not a
+result.
 
 ## v6.11.69 — the audit trail could not tell you what it recorded
 

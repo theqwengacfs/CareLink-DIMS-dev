@@ -223,4 +223,71 @@ await check('an existing episode may not be renamed by a patch', async () => {
   assert.equal(episodesNow().some((e) => e.id === 'epi-renamed'), false);
 });
 
+
+/* ---- the dates an episode means ------------------------------------- *
+   The client refuses a future admission, an episode older than 400 days,
+   a discharge dated before its admission, and a quiet rewrite of the
+   admission date. The server refused none of them: measured through the
+   real handler, an admission dated 2099 was stored, a discharge dated
+   2020 against it was accepted (status became "discharged" on a date
+   preceding the admission), and an admission dated 1990 was stored.
+   That is not a cosmetic gap - an open episode is exactly what authorises
+   an inpatient-only sheet, so a forged date opens the gate.
+
+   A gate on the button is not a gate on the action. */
+const freshEpisode = async (over = {}) => {
+  fixture.change((s) => { s.db.hospitalEpisodes = []; });
+  return patch('mcm.kisumu', [episodePatch({ id: 'epi-dated', admittedAt: '2026-11-05', ...over })]);
+};
+const episodeRow = () => episodesNow().find((e) => e.id === 'epi-dated') || {};
+
+await check('the server refuses an admission dated in the future', async () => {
+  const res = await freshEpisode({ admittedAt: '2099-01-01' });
+  assert.deepEqual(reasons(res), ['episode_admission_date_future']);
+  assert.equal(episodesNow().some((e) => e.id === 'epi-dated'), false, 'nothing is stored');
+});
+
+await check('the server refuses an episode older than the 400-day limit the client enforces', async () => {
+  const res = await freshEpisode({ admittedAt: '1990-01-01' });
+  assert.deepEqual(reasons(res), ['episode_admission_date_too_old']);
+  assert.equal(episodesNow().some((e) => e.id === 'epi-dated'), false);
+});
+
+await check('the server refuses a discharge dated before its own admission', async () => {
+  assert.deepEqual(reasons(await freshEpisode()), [], 'a valid admission first');
+  const res = await patch('mcm.kisumu', [{ c: 'hospitalEpisodes', id: 'epi-dated',
+    set: { status: 'discharged', dischargedAt: '2026-11-01', dischargeOutcome: 'recovered' } }]);
+  assert.deepEqual(reasons(res), ['episode_discharge_before_admission']);
+  assert.equal(episodeRow().status, 'inpatient', 'the episode stays open');
+  assert.equal(episodeRow().dischargedAt, undefined, 'and no discharge date is written');
+});
+
+await check('the server refuses a discharge dated in the future or not dated at all', async () => {
+  assert.deepEqual(reasons(await freshEpisode()), []);
+  const future = await patch('mcm.kisumu', [{ c: 'hospitalEpisodes', id: 'epi-dated',
+    set: { status: 'discharged', dischargedAt: '2099-01-01', dischargeOutcome: 'recovered' } }]);
+  assert.deepEqual(reasons(future), ['episode_discharge_date_future']);
+  const undated = await patch('mcm.kisumu', [{ c: 'hospitalEpisodes', id: 'epi-dated',
+    set: { status: 'discharged', dischargeOutcome: 'recovered' } }]);
+  assert.deepEqual(reasons(undated), ['episode_discharge_date_required']);
+  assert.equal(episodeRow().status, 'inpatient', 'neither attempt closes it');
+});
+
+await check('the admission date cannot be quietly rewritten to legitimise a later discharge', async () => {
+  assert.deepEqual(reasons(await freshEpisode()), []);
+  const res = await patch('mcm.kisumu', [{ c: 'hospitalEpisodes', id: 'epi-dated',
+    set: { admittedAt: '2026-10-01' } }]);
+  assert.deepEqual(reasons(res), ['episode_admission_date_immutable']);
+  assert.equal(episodeRow().admittedAt, '2026-11-05', 'the recorded date is unchanged');
+});
+
+await check('a properly dated admission and discharge are still accepted', async () => {
+  assert.deepEqual(reasons(await freshEpisode()), []);
+  const closed = await patch('mcm.kisumu', [{ c: 'hospitalEpisodes', id: 'epi-dated',
+    set: { status: 'discharged', dischargedAt: '2026-11-20', dischargeOutcome: 'recovered' } }]);
+  assert.deepEqual(reasons(closed), [], 'the rules refuse forgeries, not ordinary work');
+  assert.equal(episodeRow().status, 'discharged');
+  assert.equal(episodeRow().dischargedAt, '2026-11-20');
+});
+
 console.log(`${passed} inpatient issuance groups passed`);

@@ -166,13 +166,27 @@ The full list with the exact wording stays in
    chain is verified only in a browser that holds the trail, and only against
    itself. A party who can rewrite the stored log can re-link it.
 
-3. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
+3. **CLOSED in v6.11.70 — the server accepted any date an episode was given.**
+   `episodeWriteRefusal()` checked what an episode says and not what its dates
+   mean. Measured through the real handler: an admission dated `2099-01-01` was
+   stored, a discharge dated `2020-01-01` against a 2026 admission was accepted
+   (the patient became `discharged` on a date before they were admitted), an
+   admission dated `1990-01-01` was stored, and `admittedAt` could be rewritten
+   on an existing episode. The client refuses all four; the server is where the
+   decision is made. This matters because an open episode is exactly what
+   authorises an inpatient-only sheet, so a forged date opened that gate.
+
+   Six refusals now live on the server. `inpatient-issuance.mjs` 16 → **22**
+   groups, including the positive case that a properly dated admission and
+   discharge still pass, and six injected faults (one per refusal, each EXIT=1).
+
+4. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
    runs `tools/sync-lovable.mjs` at prebuild, so a hand-edited bundle is discarded
    on deploy and the artefact always reflects `src/`. Correct, and worth knowing:
    a change that exists only in the bundle never reaches production, and two
    branches "synchronizing bundles" in parallel will conflict every time. It has
    happened twice in one session.
-4. **Issue #173 is closed for the code.** Both halves are now fixed in the
+5. **Issue #173 is closed for the code.** Both halves are now fixed in the
    legacy store: "a session is not an authority" (`_files_authority()`,
    `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
@@ -183,7 +197,7 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-5. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+6. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
    The line that failed asked for `definitelyUnsent === true` after a
    first-chunk 401. The fixture compared `url === 'api/state'`, and since
    `951da68` the transport hands an absolute URL, so the comparison missed and
@@ -199,7 +213,7 @@ The full list with the exact wording stays in
    left. Nine suites had the same stale comparison; all nine now normalise the
    URL, and each carries the reason in the file.
 
-6. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+7. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
    path one directory up from `/public/`, and production serves
    `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
@@ -208,7 +222,7 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-7. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+8. **Five ways to break the budget ledger were silent.** `special-budgets.js`
    had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
    counted which of five deliberate breaks it noticed: counting every
    transaction as paid, removing the capability gate from `spend()`, zeroing
@@ -221,7 +235,7 @@ The full list with the exact wording stays in
    all five breaks now fail. The two open-status lists that had drifted apart by
    duplication are now one list, with the agreement pinned.
 
-8. **The MCM provenance gate had no boundary test, so half of it could be
+9. **The MCM provenance gate had no boundary test, so half of it could be
    deleted.** Removing `confirmedBy` and `confirmedAt` from
    `supportedAdmission()` left every clinical suite green, while an ordinary
    unconfirmed inpatient form began counting as foundation support — handing a
@@ -230,7 +244,7 @@ The full list with the exact wording stays in
    it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
    own, the look-alike shapes refused, and the 119/120 boundary pinned.
 
-9. **Android permissions have had no privacy review.** `381a9d7` added camera,
+10. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
