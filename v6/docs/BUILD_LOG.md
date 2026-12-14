@@ -9,7 +9,7 @@
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 310 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); five added this build, all passing. `npm run test:all` → 235 steps, EXIT=0, 0 failures |
+| Test suites | 311 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); six added this build, all passing. `npm run test:all` → 236 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
@@ -31,6 +31,31 @@ sixth, invisible until the other five were fixed and the chain could run further
 Restored and gated on the absence of an absolute candidate, so the desktop client
 and a loopback server are untouched. Fault-injected both ways: removing the depth
 rule fails, and routing a loopback host to the hosted backend fails.
+
+### The county password reset, reported as a refusal it never made
+
+`countySetPassword` became `async` in 6.11.62 so it could read the service's
+reply. `v60.js` still called it through a synchronous evaluator, so the check was
+handed a Promise, `{}.ok` read as `undefined`, and the suite reported that a
+County Administrator's password reset had been refused. Nothing had been refused:
+the reset had succeeded and the local account really did hold the new password.
+
+The `localOnly` branch - the one that matters most to the officer holding the
+sheet - had **no behavioural test at all**. Its only coverage was regular
+expressions over `hub6.js`. I proved that by changing the stage that branch
+returns from `'completed'` to `'overwritten_awaiting_county'` and watching every
+source-text check keep passing; a source-text match cannot fail when the branch
+is chosen wrongly. `county-reset-local-only.mjs` now drives both transports (the
+service answers without issuing a credential, and the service cannot be reached),
+asserts the stage stays truthful, and asserts the refusal for an unauthorised
+actor is **not** dressed up as an unconfirmed device change. Fault-injected: the
+wrong stage and the blanket `localOnly` both fail it.
+
+The stage question is not cosmetic. The local change and its audit line have both
+happened by the time the service is called, so reporting `overwritten_awaiting_county`
+would tell the officer a step they completed is still outstanding, and leave the
+ceremony permanently unclosable. `localOnly` is what says the service did not
+confirm.
 
 ## v6.11.58 — a guard that only existed in the browser
 

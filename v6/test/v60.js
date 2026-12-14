@@ -3,7 +3,7 @@
    refusal paths: a waiver without a capability, a waiver of a blocking
    finding, a suggestion before there is any pattern to learn from. */
 const {makeCtx}=require('./dom');
-const {run}=makeCtx();
+const {run,runAsyncPromised}=makeCtx();
 run('DB.load(); DB.seedDemo();');
 run(`AUTH.logout(); AUTH.login('chief.admin','LOMAMO2026');`);
 
@@ -15,6 +15,7 @@ function test(name, fn){
   try{ const r=fn(); if(r===false) throw new Error('returned false'); ok(name,true); }
   catch(e){ ok(name,false,e.message); }
 }
+let resetClaims = null;
 const as = u => { run(`AUTH.logout(); AUTH.login('${u}','LOMAMO2026');`); return run(`AUTH.user.id`); };
 
 /* ---------------------------------------------------------------- 1. findings */
@@ -340,12 +341,43 @@ test('Hospital Focal Person rename, JOOTRH request slip, single-click sheet canc
   const ow = run(`GOV6.adminOverwrite(AUTH.user, '${cid}')`);
   ok('System Admin overwrite succeeds only after 4/4 votes', ow.ok === true && ow.ceremony.stage === 'overwritten_awaiting_county');
   as('kisumu.admin');
-  const rst = run(`GOV6.countySetPassword(AUTH.user, '${cid}', 'NewTempPass2026!')`);
-  ok('County Admin assigns temporary password and enables forced change on first login', rst.ok === true && rst.ceremony.stage === 'completed');
+  /* countySetPassword became async in v6.11.62 (#218): the shared service is the
+     authority on the credential that results, so the client now reads its reply
+     instead of discarding it. run() is synchronous, so this check used to be
+     handed a Promise, `{}.ok` read as undefined, and the suite reported a refused
+     password reset when nothing had been refused.
+
+     The split below is on the real seam, not a convenience. Everything that
+     changes local state - the new hash, mustChange, and the ceremony reaching
+     'completed' - happens before the first await inside the function, so it is
+     true the instant the call returns. Only the RETURN VALUE needs awaiting.
+     And the sign-in has to be checked here rather than at the end of the file,
+     because later tests re-seed the database and would replace the very account
+     this ceremony just changed.
+     */
+  const rstP = runAsyncPromised(`GOV6.countySetPassword(AUTH.user, '${cid}', 'NewTempPass2026!')`);
   AUTH_CHECK: {
     const loginRes = run(`AUTH.logout(); AUTH.login('caregiver.nyalenda', 'NewTempPass2026!')`);
-    ok('Staff member signs in with replacement password and mustChange is flagged', loginRes.ok === true && run(`AUTH.user.mustChange`) === true);
+    ok('County Admin assigns temporary password and enables forced change on first login',
+      loginRes.ok === true && run(`AUTH.user.mustChange`) === true,
+      JSON.stringify({ ok: loginRes.ok, msg: loginRes.msg }));
   }
+  resetClaims = async () => {
+    const rst = await rstP;
+    ok('the reset reports a completed ceremony, not merely that it was asked for',
+      Boolean(rst && rst.ok === true && rst.ceremony && rst.ceremony.stage === 'completed'),
+      JSON.stringify(rst && { ok: rst.ok, stage: rst.ceremony && rst.ceremony.stage, error: rst.error, localOnly: rst.localOnly }));
+    /* The service generates its own temporary password and never accepts the one
+       typed here, so the officer has to be handed the ISSUED one or the sheet
+       gives out a credential that does not work. Whether the service confirmed is
+       a separate fact: localOnly means it did not, and the ceremony is still
+       complete locally because the change and its audit line have both happened. */
+    ok('the password handed over is the one the service issued, not the one typed',
+      Boolean(rst && rst.issuedPassword && (rst.deviceOnly === true
+        ? rst.issuedPassword === 'NewTempPass2026!'
+        : rst.issuedPassword !== 'NewTempPass2026!' && rst.differs === true)),
+      JSON.stringify(rst && { issued: rst.issuedPassword, proposed: rst.proposedPassword, differs: rst.differs, deviceOnly: rst.deviceOnly }));
+  };
 
   /* Official 4,000-patient demonstration register profile check */
   const stats4000 = run(`(()=>{
@@ -684,6 +716,9 @@ test('CARELINK LATEST PROMPTS full verification: 100% 4,000-patient multi-level 
   return true;
 });
 
-console.log(fails.map(f=>'FAIL | '+f).join('\n'));
-console.log(`\n${pass}/${pass+fail} v6.0 assertions passed`);
-if(fail) process.exit(1);
+(async()=>{
+  if(resetClaims) await resetClaims();
+  console.log(fails.map(f=>'FAIL | '+f).join('\n'));
+  console.log(`\n${pass}/${pass+fail} v6.0 assertions passed`);
+  if(fail) process.exit(1);
+})();
