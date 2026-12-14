@@ -1,6 +1,12 @@
 # Hosted API: a localhost page is granted credentialed CORS on the production host
 
-**Status:** open — reported, not fixed in the same change that found it
+**Status:** FIXED in v6.11.67. The condition this document asked for was applied
+and verified in both directions; see §6. The stated blocker — "the Android client
+depends on it, and no device is reachable" — turned out not to apply: the shipped
+app loads `server.url` (`https://care-link-dims-dev-three.vercel.app`), so its
+Origin equals its Host and it was always matched by the exact-host comparison, not
+by the local-origin branch. That branch only ever served the emulator and a local
+development run, which are requests actually addressed to a local host.
 **Found:** while verifying the merge of #195
 **Where:** `api/index.js`, `sameOriginHost()` (called from `handleRequest`)
 **Severity:** medium — needs a lured victim, and is mitigated for any browser that
@@ -99,3 +105,47 @@ the hostname-suffix tricks it covers.
 - Anyone can call the API directly; CORS does not change that, and every route
   still requires a session. This is about which *pages a browser will let read
   the answer with credentials attached*.
+
+## 6. What was applied, and why the stated blocker did not hold
+
+The entry above said this could not be fixed without a device, because the change
+touches the same policy the Android client uses. That was a reasonable caution and
+it was wrong on one point, which measurement settled:
+
+- The shipped build sets `capacitor.config.ts` `server.url` to
+  `https://care-link-dims-dev-three.vercel.app`, so the webview loads *from* that
+  origin. Its `Origin` header therefore equals the `Host` header and is matched by
+  the final exact comparison in `sameOriginHost()`. It never needed the
+  local-origin branch.
+- That branch exists for `10.0.2.2` (the emulator's host loopback) and a local
+  development run — and in both of those the request genuinely arrives at a local
+  host.
+
+So the fix is exactly the shape proposed in §4, with the port stripped from
+`Host` first so `localhost:8000` is recognised:
+
+```js
+const requestHost = String(hostHeader || '').toLowerCase().replace(/:\d+$/, '');
+if (hostname && LOCAL_APP_HOSTS.includes(hostname) && LOCAL_APP_HOSTS.includes(requestHost)) return true;
+```
+
+Measured through the real handler after the change:
+
+| Origin sent | `Host` | Result |
+|---|---|---|
+| `https://care-link-dims-dev-three.vercel.app` | same | granted (correct) |
+| `http://localhost:8000` | `localhost:8000` | granted (correct — this is development) |
+| `http://10.0.2.2:8000` | `10.0.2.2:8000` | granted (correct — emulator) |
+| `http://localhost:8000` | `care-link-dims-dev-three.vercel.app` | **refused** (was granted) |
+| `http://127.0.0.1:8000` | `care-link-dims-dev-three.vercel.app` | **refused** (was granted) |
+| `https://evil.example` | hosted | refused (unchanged) |
+| `capacitor://localhost` | any | granted (unchanged, by scheme) |
+
+`hosted-origin-policy.mjs` had been **asserting the defect**: its "allowed"
+cases sent `host` as the production domain by default and required
+`http://localhost:8000` to be granted. Those cases are updated in place to send a
+local host, so the contract they protect — a development origin is accepted — is
+preserved, and four new cases assert the other direction. 30 checks.
+
+Reverting to the origin-only rule fails the suite; refusing every local origin
+fails it; granting everything fails it.

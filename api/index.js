@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.67' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.68' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -4599,7 +4599,25 @@ function sameOriginHost(originHeader, hostHeader) {
   try {
     const url = new URL(originHeader);
     const hostname = String(url.hostname || '').toLowerCase();
-    if (hostname && LOCAL_APP_HOSTS.includes(hostname)) return true;
+    /* A local origin is only same-origin when the request was ADDRESSED to a
+       local host as well.
+     *
+     * The local entries exist for the Android emulator (10.0.2.2) and a local
+       development run, and both of those genuinely receive the request on a
+       local host. Checking only the origin meant the deployed production
+       function granted `Access-Control-Allow-Origin` plus
+       `Allow-Credentials: true` to a page served from the visitor's own
+       machine - so anything already listening on localhost could read the
+       signed-in API with the session cookie attached.
+     *
+     * This does not weaken the client. The shipped Android build sets
+       capacitor.config.ts `server.url` to the hosted HTTPS URL, so its webview
+       loads from that origin and its Origin string equals its Host - matched by
+       the exact-host comparison at the end of this function, not by this
+       branch. Loopback is preserved for the emulator and for local servers,
+       which is the case this branch actually serves. */
+    const requestHost = String(hostHeader || '').toLowerCase().replace(/:\d+$/, '');
+    if (hostname && LOCAL_APP_HOSTS.includes(hostname) && LOCAL_APP_HOSTS.includes(requestHost)) return true;
     if (url.protocol === 'capacitor:' || url.protocol === 'ionic:') return true;
     if (url.protocol === 'file:') return true;
     /* The installation's own origin, port included on both sides. */
@@ -5230,7 +5248,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.67',
+      version: '6.11.68',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5315,7 +5333,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.67' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.68' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7409,7 +7427,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.67' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.68' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker

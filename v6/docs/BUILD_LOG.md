@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.67 |
+| Application | CareLink DIMS v6.11.68 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
@@ -13,6 +13,48 @@
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.68 — the production API trusted a page on the visitor's own machine
+
+`sameOriginHost()` granted CORS when the *Origin* was local, without checking
+whether the request had been **addressed** to a local host. So
+`care-link-dims-dev-three.vercel.app` answered a page served from
+`http://localhost:8000` with `Access-Control-Allow-Origin: http://localhost:8000`
+and `Allow-Credentials: true` — anything already listening on the visitor's own
+machine could read the signed-in API with the session cookie attached.
+
+This was written up in `docs/audit/HOSTED-CORS-LOCAL-ORIGIN.md` and deliberately
+left open, on the reasoning that the same allow-list is what the Android client
+depends on and no device is reachable from here. **That reasoning did not hold,
+and measuring showed why:** `capacitor.config.ts` sets `server.url` to the hosted
+HTTPS URL, so the shipped app loads *from* that origin and its Origin equals its
+Host — matched by the exact-host comparison at the end of the function, never by
+the local branch. The local branch only ever served the emulator (`10.0.2.2`) and
+a local development run, and both of those are requests genuinely received on a
+local host.
+
+Fixed by requiring both halves, with the port stripped from `Host`:
+
+```js
+const requestHost = String(hostHeader || '').toLowerCase().replace(/:\d+$/, '');
+if (hostname && LOCAL_APP_HOSTS.includes(hostname) && LOCAL_APP_HOSTS.includes(requestHost)) return true;
+```
+
+Measured through the real handler after the change: production page, emulator and
+local development run still granted; a local page calling the deployed host
+refused; `https://evil.example` and lookalike suffixes still refused; the
+`capacitor:` scheme unchanged.
+
+Two suites had to be corrected, and one of them matters. `hosted-origin-policy.mjs`
+was **asserting the defect**: its "allowed" cases sent `Host` as the production
+domain and required `http://localhost:8000` to be granted. Those cases now send a
+local host, so the contract they were protecting — a development origin is
+accepted — is preserved rather than abandoned. And `v6145` carried a tripwire
+written to fail on exactly this day, with instructions in the assertion name to
+delete it and update this document when it fired. It fired; both were done.
+
+Fault-injected: reverting to the origin-only rule fails; refusing every local
+origin fails; granting everything fails.
 
 ## v6.11.67 — a page nobody could sign in from
 Production serves `/public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)`

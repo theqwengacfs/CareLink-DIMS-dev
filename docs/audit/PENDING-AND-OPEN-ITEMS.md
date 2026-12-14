@@ -105,16 +105,33 @@ The full list with the exact wording stays in
 
 ### Open technical items found by this round, not on the person list
 
-1. **A localhost page is granted credentialed CORS on the production host.**
-   `sameOriginHost()` accepts `localhost`, `127.0.0.1`, `[::1]` and `10.0.2.2` as
-   origins without checking that the *request* was addressed to a local host, so
-   the deployed domain grants `Access-Control-Allow-Origin` plus
-   `Allow-Credentials` to a page served from the victim's own machine. Measured
-   by driving the handler. Needs a lured victim, and HSTS
-   (`max-age=63072000`) breaks the chain after one visit — mitigation, not a fix.
-   Not repaired blind because the same allowlist is what the Android client
-   depends on, and no device or emulator is reachable from here. Full write-up and
-   the shape of the fix: [HOSTED-CORS-LOCAL-ORIGIN.md](HOSTED-CORS-LOCAL-ORIGIN.md).
+1. **CLOSED — a localhost page was granted credentialed CORS on the production
+   host.** `sameOriginHost()` accepted `localhost`, `127.0.0.1`, `[::1]` and
+   `10.0.2.2` as origins without checking that the *request* was addressed to a
+   local host, so the deployed domain handed
+   `Access-Control-Allow-Origin` + `Allow-Credentials: true` to a page served
+   from the visitor's own machine.
+
+   It was recorded as needing a device before it could be fixed safely, because
+   the same allow-list is what the Android client depends on. That caution did
+   not hold: `capacitor.config.ts` points `server.url` at the hosted HTTPS URL,
+   so the shipped app loads *from* that origin and was always matched by the
+   exact-host comparison, never by the local branch. The branch only ever served
+   the emulator (`10.0.2.2`) and a local development run — both requests
+   genuinely addressed to a local host.
+
+   Fixed by requiring both halves, with the port stripped from `Host`. Measured
+   through the real handler: the production page, the emulator and a local
+   development run are all still granted; a local page calling the deployed host
+   is now refused; `https://evil.example` and the lookalike suffixes are still
+   refused. `hosted-origin-policy.mjs` had been *asserting the defect* — its
+   allowed cases sent `Host` as the production domain and required a localhost
+   origin to be granted — and those cases are rewritten in place to send a local
+   host, so the contract they protected survives. The tripwire in
+   `v6145-hosted-cors-boundary.mjs`, which was written to fail on exactly this
+   day, fired and was replaced with the boundary. Reverting to origin-only,
+   refusing every local origin, and granting everything each fail.
+
 2. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
    runs `tools/sync-lovable.mjs` at prebuild, so a hand-edited bundle is discarded
    on deploy and the artefact always reflects `src/`. Correct, and worth knowing:
