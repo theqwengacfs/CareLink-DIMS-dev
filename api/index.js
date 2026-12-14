@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.64' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.65' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3244,6 +3244,54 @@ function serverMessageTextAllowed(text, state) {
    write path; this is the rule for them. */
 const CARE_INCIDENT_ROLES = new Set(['mcm', 'nurse', 'countyadmin', 'chief']);
 const CARE_INCIDENT_MANAGE_ROLES = new Set(['mcm', 'countyadmin', 'chief']);
+/* Three collections the client treats as governed and the generic write path
+   did not. Found by listing every collection the shipped modules write and
+   checking each against the server, rather than by reading one module at a
+   time - the same sweep that found the care notes. */
+
+/* A work plan is one person's plan for one period: `userId: AUTH.user.id` at the
+   client, keyed by user and period so it can be neither somebody else's nor a
+   second one for the same period. */
+function workPlanRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'workPlans') return '';
+  const scope = principalScope(state, sess);
+  if (patch.del) return 'work_plan_retained';
+  const allowed = [String(scope.userId), String(scope.username).toLowerCase()];
+  if (!allowed.includes(String(patch.set?.userId || ''))) return 'work_plan_owner_denied';
+  for (const key of ['objectives', 'focus', 'support', 'risks', 'supervisorId']) {
+    const v = patch.set?.[key];
+    if (typeof v === 'string' && v.length > 4000) return 'work_plan_field_too_long';
+  }
+  return '';
+}
+
+/* Releasing the head of the clinical review queue is a review act, and the
+   reason is the record of why somebody was passed over. The client requires a
+   clinical review capability and a reason of at least twelve characters; the
+   server required nothing. */
+const REVIEW_RELEASE_ROLES = new Set(['mcm', 'chief', 'coordinator', 'intl.medical', 'countyadmin']);
+function reviewQueueReleaseRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'reviewQueueReleases') return '';
+  const scope = principalScope(state, sess);
+  if (patch.del) return 'review_release_retained';
+  if (!capabilityAllowed(capabilityAccount(state, sess), 'pdca.review', REVIEW_RELEASE_ROLES))
+    return 'review_release_authority_required';
+  if (String(patch.set?.reason || '').trim().length < 12) return 'review_release_reason_required';
+  if (patch.set?.releasedBy !== undefined && String(patch.set.releasedBy) !== String(scope.userId))
+    return 'review_release_actor_forged';
+  patch.set = { ...(patch.set || {}), releasedBy: scope.userId, releasedAt: nowISO() };
+  return '';
+}
+
+/* Ministry teams are a seeded reference table: the client copies the canonical
+   rows in when the store is empty and then reads them. No user edits them, so a
+   row is either the seed or a claim about an area's leadership nobody made. */
+function ministryTeamRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'ministryTeams') return '';
+  /* Every write, new or existing, is refused: this is reference data. */
+  return 'ministry_team_reference_denied';
+}
+
 /* Daily care notes carry the same shape as incidents, one authority down, and
    had the same gap. The client requires `care.log` and writes `by:user.id`; the
    generic write path required neither, so a caregiver wrote a nightly note with
@@ -5118,7 +5166,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.64',
+      version: '6.11.65',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5203,7 +5251,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.64' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.65' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7297,7 +7345,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.64' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.65' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7392,7 +7440,10 @@ async function handleRequest(req, res) {
            and one placed after the body was built could not rewrite it. */
         || budgetLineRefusal(state,sess,p)
         || careIncidentRefusal(state,sess,p)
-        || careLogRefusal(state,sess,p);
+        || careLogRefusal(state,sess,p)
+        || workPlanRefusal(state,sess,p)
+        || reviewQueueReleaseRefusal(state,sess,p)
+        || ministryTeamRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
