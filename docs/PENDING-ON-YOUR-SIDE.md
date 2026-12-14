@@ -5,10 +5,24 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.58**, on `main` at `e4369cb`, Vercel production,
+> Deployed through **v6.11.67**, on `main` at `9ceb05f`, Vercel production,
 > READY/PROMOTED, alias `care-link-dims-dev-three.vercel.app`. Read from the Vercel
-> API and from `/api/health` on 2026-12-13, not recalled: `ok:true`, `rev 537`,
-> 36 accounts, `storageMode: cloud-kv-redis`, `commissioned:true`.
+> API rather than recalled. The commit is the pin; a deployment id is not, because
+> it changes on every rebuild of the same code. The health figures below were last read by hand at v6.11.58 and have
+> **not** been re-read since this deploy, so treat `rev` and the account count as
+> stated-as-of-then.
+>
+> **v6.11.59 through v6.11.67 carry a sign-in outage that was live in production.**
+> Production serves `public/carelink-v6.html`; `vercel.json` rewrites `/api/(.*)`
+> and nothing under `/public/`, so a relative `api/auth/login` from that page
+> requested `/public/api/auth/login` and no rule matched it. A person opening the
+> deployed site could not sign in at all. The rule that compensated was dropped by
+> `951da68` when `api/` paths were made absolute for the native desktop client, and
+> nothing failed loudly enough to say so, because six suites were already red for
+> that same transport change. That is the lesson worth keeping: **a red suite
+> cannot report a second defect.** Nine suites were misreporting their own stale
+> URL comparisons, five of them as durability or password defects they were not
+> finding.
 >
 > **v6.11.56 exists because two different builds shipped as v6.11.55.** The
 > account-approval and budget-commitment fixes went out under the same version
