@@ -2,17 +2,39 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.72 |
+| Application | CareLink DIMS v6.11.73 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 317 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); nine added this build, all passing. `npm run test:all` → 242 steps, 0 failures |
+| Test suites | 318 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); ten added this build, all passing. `npm run test:all` → 243 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.73 — a loan's dates decide whether it is overdue
+
+Fourth of the same class. `borrowRequests` carries `from` and `to`, and
+`workplace.js` derives "overdue" from `to`:
+
+    (DB.db.borrowRequests || []).filter(r => r.status === 'approved' && r.to
+      && dateOnly(r.to) < t)
+
+Measured through the real handler with no server rule on the dates: `from
+'2026-11-20' to '2026-11-10'` stored, and `from 'not-a-date'` stored. The
+self-decision guard on this collection was already in place and is not
+disturbed — a person still cannot open their own loan already approved, and still
+cannot write somebody else's.
+
+Three refusals now apply: `borrow_range_inverted`, `borrow_from_date_invalid`,
+`borrow_to_date_invalid`. They reuse `leaveDateValid`, so the round-trip check
+that rejects `2026-02-30` is shared rather than written twice.
+
+`borrow-dates-are-validated.mjs` — **11** checks, four faults injected and all
+caught, including refusing every borrow write, and pinning that a request naming
+no dates at all is still accepted.
 
 ## v6.11.72 — a director approved their own leave
 
