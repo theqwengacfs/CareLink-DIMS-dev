@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.75' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.76' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3128,6 +3128,265 @@ function metaWriteRefusal(state, sess, patch) {
   return SYSTEM_ADMIN_ROLES.has(principalScope(state, sess).roleId) ? '' : 'meta_server_owned';
 }
 
+/* Monday notes are explicitly labelled "personal notebook, visible only to
+   me" or county-shared. The client also lets meeting attendees toggle an action
+   status, but offers no note-edit or delete action. Keep those semantics on the
+   host and never trust a client-supplied author for a newly created note. */
+const MONDAY_NOTE_ATTENDEES = new Set(['assistant', 'auditor', 'caregiver', 'chief', 'chw', 'coordinator', 'countyadmin', 'depthead', 'director', 'finance', 'homestay', 'hr', 'intldata', 'it', 'liaison', 'mcm', 'me', 'mediahead', 'nurse', 'pr', 'president', 'procurement', 'program.admin', 'program.assistant', 'vehicle', 'welfare']);
+const MONDAY_NOTE_GLOBAL_ROLES = new Set(['chief', 'president', 'director', 'mediahead', 'auditor', 'hr', 'welfare', 'pr', 'program.admin', 'program.assistant', 'it', 'intldata']);
+function mondayNoteAttendee(state, sess) {
+  const account=capabilityAccount(state,sess);
+  if (capabilityAllowed(account,'monday.meeting',MONDAY_NOTE_ATTENDEES)) return true;
+  const scope=principalScope(state,sess);
+  const user=(Array.isArray(state.db?.users)?state.db.users:[])
+    .find(u=>u && String(u.username||'').toLowerCase()===scope.username);
+  return !user && SYSTEM_ADMIN_ROLES.has(scope.roleId);
+}
+function mondayNoteVisible(state, sess, row) {
+  if (!row || !mondayNoteAttendee(state,sess)) return false;
+  const scope=principalScope(state,sess);
+  if (!scope.userId || !row.authorId || !row.countyId) return false;
+  if (row.visibility==='private') return String(row.authorId)===scope.userId;
+  return row.visibility==='team' && (MONDAY_NOTE_GLOBAL_ROLES.has(scope.roleId) ||
+    Boolean(scope.countyId) && String(row.countyId)===scope.countyId);
+}
+function mondayNoteWriteRefusal(state,sess,patch) {
+  if (!patch || patch.c!=='mondayNotes') return '';
+  if (!mondayNoteAttendee(state,sess)) return 'monday_note_authority_required';
+  const scope=principalScope(state,sess), set=safeObject(patch.set);
+  const rows=(Array.isArray(state.db?.mondayNotes)?state.db.mondayNotes:[])
+    .filter(row=>row && String(row.id)===String(patch.id));
+  if (rows.length>1) return 'monday_note_ambiguous';
+  if (patch.del) return 'monday_note_delete_denied';
+  const current=rows[0];
+  if (current) {
+    if (!mondayNoteVisible(state,sess,current)) return 'monday_note_scope_denied';
+    if (Object.keys(set).some(k=>k!=='status') || !['open','done'].includes(set.status)) return 'monday_note_edit_denied';
+    return '';
+  }
+  if (!scope.userId || String(set.authorId || '')!==scope.userId ||
+      !set.countyId || !(MONDAY_NOTE_GLOBAL_ROLES.has(scope.roleId) || scope.countyId && String(set.countyId)===scope.countyId))
+    return 'monday_note_scope_denied';
+  if (!['team','private'].includes(set.visibility) || set.status!=='open' ||
+      typeof set.text!=='string' || !set.text.trim() ||
+      (Object.hasOwn(set,'id') && String(set.id)!==String(patch.id))) return 'monday_note_invalid';
+  patch.set={...set,authorId:scope.userId,authorName:clipString(sess.name || scope.username,120),createdAt:nowISO()};
+  return '';
+}
+
+/* Agenda proposals are shared with attendees of a selected county. A newly
+   submitted proposal is not a decision: only an agenda manager may mark it
+   included. Concern-derived proposals get fixed, non-clinical display text;
+   ordinary free-text proposals still require care by the submitter. */
+const MONDAY_PROPOSAL_FIELDS = new Set(['id','countyId','weekOf','concernId','areaName','dept','proposedBy','roleName','title','rationale','minutesEst','priority','status','createdAt']);
+function mondayProposalVisible(state,sess,row) {
+  if (!row || !row.countyId || !mondayNoteAttendee(state,sess)) return false;
+  const scope=principalScope(state,sess);
+  return MONDAY_NOTE_GLOBAL_ROLES.has(scope.roleId) || Boolean(scope.countyId) && String(row.countyId)===scope.countyId;
+}
+function mondayProposalForClient(state,sess,row) {
+  const out={...row};
+  if (out.concernId!=null) {
+    const concerns=(Array.isArray(state.db?.concerns)?state.db.concerns:[])
+      .filter(c=>c && c.id!=null && String(c.id)===String(out.concernId));
+    if (concerns.length!==1 || !unambiguousPatientScope(state,principalScope(state,sess))(concerns[0].patientId)) delete out.concernId;
+  }
+  return out;
+}
+function mondayProposalWriteRefusal(state,sess,patch) {
+  if (!patch || patch.c!=='mondayProposals') return '';
+  if (!mondayNoteAttendee(state,sess)) return 'monday_proposal_authority_required';
+  const scope=principalScope(state,sess), set=safeObject(patch.set);
+  const rows=(Array.isArray(state.db?.mondayProposals)?state.db.mondayProposals:[])
+    .filter(row=>row && String(row.id)===String(patch.id));
+  if (rows.length>1) return 'monday_proposal_ambiguous';
+  if (patch.del) return 'monday_proposal_delete_denied';
+  const current=rows[0];
+  if (current) {
+    if (!mondayProposalVisible(state,sess,current)) return 'monday_proposal_scope_denied';
+    const account=capabilityAccount(state,sess);
+    const user=(Array.isArray(state.db?.users)?state.db.users:[])
+      .find(u=>u && String(u.username||'').toLowerCase()===scope.username);
+    const manager=capabilityAllowed(account,'monday.manage',MONDAY_AGENDA_MANAGERS) ||
+      (!user && SYSTEM_ADMIN_ROLES.has(scope.roleId));
+    if (!manager) return 'monday_proposal_manager_required';
+    if (Object.keys(set).some(k=>k!=='status') || set.status!=='included' || current.status!=='proposed')
+      return 'monday_proposal_edit_denied';
+    return '';
+  }
+  if (!scope.userId || !mondayProposalVisible(state,sess,set)) return 'monday_proposal_scope_denied';
+  if (Object.keys(set).some(k=>!MONDAY_PROPOSAL_FIELDS.has(k)) ||
+      (Object.hasOwn(set,'id') && String(set.id)!==String(patch.id)) || set.status!=='proposed' ||
+      typeof set.title!=='string' || !set.title.trim() || set.title.length>300 ||
+      typeof set.rationale!=='string' || set.rationale.length>3000)
+    return 'monday_proposal_invalid';
+  let title=set.title, rationale=set.rationale;
+  if (set.concernId!=null) {
+    const concerns=(Array.isArray(state.db?.concerns)?state.db.concerns:[])
+      .filter(c=>c && c.id!=null && String(c.id)===String(set.concernId));
+    const visible=unambiguousPatientScope(state,scope);
+    const patients=(Array.isArray(state.db?.patients)?state.db.patients:[])
+      .filter(p=>p && concerns.length===1 && String(p.id)===String(concerns[0].patientId));
+    if (concerns.length!==1 || concerns[0].status!=='open' || patients.length!==1 ||
+        !visible(concerns[0].patientId) || String(patients[0].countyId)!==String(set.countyId))
+      return 'monday_proposal_concern_scope_denied';
+    title='Patient concern — restricted clinical review';
+    rationale='Clinical team to review the concern in the authorised patient chart. Patient identity and clinical details are not copied into the shared agenda.';
+  }
+  patch.set={...set,title,rationale,proposedById:scope.userId,
+    proposedBy:clipString(sess.name || scope.username,120),roleName:scope.roleId,createdAt:nowISO()};
+  return '';
+}
+
+/* A clinic appointment must belong to a real, in-scope hospital request.
+   Keep the client-recorded history as legacy data; it is not a server-attested
+   appointment or correction ledger. */
+const CLINIC_APPOINTMENT_WRITERS = new Set(['caregiver', 'chw', 'nurse', 'mcm', 'depthead', 'liaison', 'countyadmin', 'chief', 'assistant', 'coordinator']);
+const CLINIC_APPOINTMENT_TYPES = new Set(['MOPC', 'SOPC', 'POPC', 'GOPC', 'Physiotherapy', 'Specialist', 'Facility_Referral']);
+function clinicAppointmentWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'clinicAppointments') return '';
+  if (!capabilityAllowed(capabilityAccount(state, sess), 'patient.list', CLINIC_APPOINTMENT_WRITERS))
+    return 'clinic_appointment_authority_required';
+  const rows=(Array.isArray(state.db?.clinicAppointments)?state.db.clinicAppointments:[])
+    .filter(r=>r && String(r.id)===String(patch.id));
+  if (rows.length > 1) return 'clinic_appointment_ambiguous';
+  const current=rows[0], set=safeObject(patch.set);
+  if (Object.hasOwn(set,'id') && String(set.id)!==String(patch.id)) return 'clinic_appointment_rebind_denied';
+  if (patch.del) return 'clinic_appointment_delete_denied';
+  if (current && ((Object.hasOwn(set,'patientId') && String(set.patientId)!==String(current.patientId)) ||
+      (Object.hasOwn(set,'requestId') && String(set.requestId)!==String(current.requestId))))
+    return 'clinic_appointment_rebind_denied';
+  const next={...(current || {}),...set};
+  const visible=unambiguousPatientScope(state,principalScope(state,sess));
+  if (!visible(next.patientId) || (current && !visible(current.patientId))) return 'clinical_scope_denied';
+  const requests=(Array.isArray(state.db?.requests)?state.db.requests:[])
+    .filter(r=>r && r.id!=null && String(r.id)===String(next.requestId));
+  if (requests.length!==1 || String(requests[0].patientId)!==String(next.patientId))
+    return 'clinic_appointment_request_invalid';
+  const date=typeof next.date==='string' ? next.date : '';
+  const parsed=/^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(date+'T00:00:00Z') : new Date(NaN);
+  if (!CLINIC_APPOINTMENT_TYPES.has(next.clinic) || Number.isNaN(parsed.getTime()) ||
+      parsed.toISOString().slice(0,10)!==date || next.status!=='active')
+    return 'clinic_appointment_invalid';
+  const duplicate=(Array.isArray(state.db?.clinicAppointments)?state.db.clinicAppointments:[])
+    .some(r=>r && String(r.id)!==String(patch.id) && String(r.requestId)===String(next.requestId) && r.status==='active');
+  return duplicate ? 'clinic_appointment_duplicate' : '';
+}
+
+/* Household links name two patients, not one. Capability alone is not enough:
+   a manager must be able to see both the existing pair and the resulting pair.
+   Generic deletions do not carry the user's unlink reason, so this guard does
+   not claim to provide a server-attested reason or an immutable history. */
+const HOUSEHOLD_LINK_MANAGERS = new Set(['assistant', 'chief', 'countyadmin', 'hr', 'mcm', 'program.admin']);
+const HOUSEHOLD_LINK_KINDS_SERVER = new Set(['spouse', 'parent', 'guardian', 'address', 'manual']);
+function householdLinkWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'householdLinks') return '';
+  const account = capabilityAccount(state, sess);
+  if (!capabilityAllowed(account, 'household.manage', HOUSEHOLD_LINK_MANAGERS))
+    return 'household_authority_required';
+  const rows = (Array.isArray(state.db?.householdLinks) ? state.db.householdLinks : [])
+    .filter(row => row && String(row.id) === String(patch.id));
+  if (rows.length > 1) return 'household_link_ambiguous';
+  const visible = unambiguousPatientScope(state, principalScope(state, sess));
+  const validPair = row => row && row.a != null && row.b != null &&
+    String(row.a) !== String(row.b) && visible(row.a) && visible(row.b);
+  const current = rows[0];
+  if (Object.hasOwn(safeObject(patch.set), 'id') && String(patch.set.id) !== String(patch.id)) return 'household_link_invalid';
+  if (current && !validPair(current)) return 'household_scope_denied';
+  if (patch.del) return current ? '' : 'household_link_not_found';
+  const candidate = { ...(current || {}), ...safeObject(patch.set) };
+  if (!validPair(candidate)) return 'household_scope_denied';
+  if (!HOUSEHOLD_LINK_KINDS_SERVER.has(candidate.kind) ||
+      typeof candidate.note !== 'string' || !candidate.note.trim() || candidate.note.length > 300)
+    return 'household_link_invalid';
+  const duplicate = (Array.isArray(state.db?.householdLinks) ? state.db.householdLinks : [])
+    .some(row => row && String(row.id) !== String(patch.id) &&
+      ((String(row.a) === String(candidate.a) && String(row.b) === String(candidate.b)) ||
+       (String(row.a) === String(candidate.b) && String(row.b) === String(candidate.a))));
+  return duplicate ? 'household_link_duplicate' : '';
+}
+
+/* Diagnostic results are written by the security, health, audit and developer
+   surfaces. Match those entry points without claiming that a browser-submitted
+   result proves the checks actually ran. The four capabilities are checked
+   separately so an explicit denial of one does not override another legitimate
+   route to diagnostics. */
+const SECURITY_TEST_CAPABILITIES = new Map([
+  ['audit.view', new Set(['auditor', 'countyadmin', 'director', 'intldata', 'me', 'program.admin'])],
+  ['system.audit', new Set(['auditor', 'chief', 'mediahead', 'president'])],
+  ['system.health', new Set(['chief', 'it'])],
+  ['dev.console', new Set(['chief', 'it'])],
+]);
+function securityTestWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'securityTests') return '';
+  const account = capabilityAccount(state, sess);
+  for (const [cap, roles] of SECURITY_TEST_CAPABILITIES)
+    if (capabilityAllowed(account, cap, roles)) return '';
+  const scope = principalScope(state, sess);
+  const user = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find(u => u && String(u.username || '').toLowerCase() === scope.username);
+  if (!user && SYSTEM_ADMIN_ROLES.has(scope.roleId)) return '';
+  return 'security_test_authority_required';
+}
+
+/* Counties and ministry areas are organisation reference data. Keep reads
+   available to staff, but require the existing organisation-management
+   capability to create, change or remove them through generic state patches. */
+const ORG_REFERENCE_MANAGERS = new Set(['chief', 'it']);
+function orgReferenceWriteRefusal(state, sess, patch) {
+  if (!patch || !['areas', 'counties'].includes(patch.c)) return '';
+  if (capabilityAllowed(capabilityAccount(state, sess), 'org.manage', ORG_REFERENCE_MANAGERS)) return '';
+  const scope = principalScope(state, sess);
+  const user = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find(u => u && String(u.username || '').toLowerCase() === scope.username);
+  /* Retain the setup-era chief before a roster row exists, but never use the
+     fallback for an existing malformed or explicitly denied account. */
+  if (!user && SYSTEM_ADMIN_ROLES.has(scope.roleId)) return '';
+  return 'org_reference_authority_required';
+}
+
+/* The client exposes import history maintenance only through system.import.
+   Server-generated full-master entries bypass generic patches. This restricts
+   who may write the generic history, not the truth of an entry they submit. */
+function importHistoryWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'imports') return '';
+  const scope = principalScope(state, sess);
+  if (!SYSTEM_ADMIN_ROLES.has(scope.roleId)) return 'import_authority_required';
+  const user = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find(u => u && String(u.username || '').toLowerCase() === scope.username);
+  /* The setup-era chief can exist before the roster entry. A present but
+     malformed account or an explicit denial must not receive that fallback. */
+  if (!user || capabilityAllowed(capabilityAccount(state, sess), 'system.import', SYSTEM_ADMIN_ROLES)) return '';
+  return 'import_authority_required';
+}
+/* Agenda editing is a management action (monday-agenda-modal checks
+   monday.manage). Keep this a write-only rule: Monday attendees still need
+   to read the agenda even when they cannot edit it. */
+const MONDAY_AGENDA_MANAGERS = new Set(['assistant', 'chief', 'countyadmin', 'director', 'program.admin', 'program.assistant']);
+function mondayAgendaWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'mondayAgendas') return '';
+  const account = capabilityAccount(state, sess);
+  const scope = principalScope(state, sess);
+  const user = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find(u => u && String(u.username || '').toLowerCase() === scope.username);
+  /* A legacy chief may predate the users roster. Only that missing-record
+     case gets the established administrator fallback, never a malformed or
+     explicitly denied account. */
+  if (!capabilityAllowed(account, 'monday.manage', MONDAY_AGENDA_MANAGERS) &&
+      !(!user && SYSTEM_ADMIN_ROLES.has(scope.roleId))) return 'collection_authority_required';
+  const rows=(Array.isArray(state.db?.mondayAgendas)?state.db.mondayAgendas:[])
+    .filter(row=>row && String(row.id)===String(patch.id));
+  if (rows.length>1) return 'monday_agenda_ambiguous';
+  const current=rows[0], set=safeObject(patch.set);
+  if ((Object.hasOwn(set,'id') && String(set.id)!==String(patch.id)) ||
+      (current && Object.hasOwn(set,'countyId') && String(set.countyId)!==String(current.countyId)))
+    return 'monday_agenda_identity_denied';
+  const county=String((current || set).countyId || '');
+  if (!county || !(MONDAY_NOTE_GLOBAL_ROLES.has(scope.roleId) || scope.countyId && county===scope.countyId))
+    return 'monday_agenda_scope_denied';
+  return '';
+}
+
 function collectionWriteRefusal(state, sess, collection, patch = null) {
   /* The hosted service deliberately has no document-byte store, document-level
      authorisation, malware scanning, provenance workflow or correction trail.
@@ -3512,6 +3771,11 @@ function leaveSelfEmployeeId(state, sess) {
    which is what a reader needs, not a writer. The write capability is the one the
    client uses. */
 const TARGET_LEVELS = new Set(['national', 'county', 'area']);
+const TARGET_LEVEL_ROLES = {
+  national: new Set(['director', 'president', 'program.admin']),
+  county: new Set(['countyadmin', 'director', 'program.admin']),
+  area: new Set(['coordinator', 'countyadmin', 'director', 'program.admin']),
+};
 function targetWriteRefusal(state, sess, patch) {
   if (!patch || patch.c !== 'targets') return '';
   const scope = principalScope(state, sess);
@@ -3521,14 +3785,24 @@ function targetWriteRefusal(state, sess, patch) {
   if (patch.del) return 'target_immutable';
   if (existing) return 'target_immutable';
   const account = capabilityAccount(state, sess);
-  if (!capabilityAllowed(account, 'report.targets.manage', new Set(['chief', 'countyadmin', 'program.admin', 'mcm', 'director'])))
-    return 'target_authority_required';
   const set = safeObject(patch.set);
   const level = String(set.level || '');
   if (!TARGET_LEVELS.has(level)) return 'target_level_invalid';
-  if (String(set.countyId || '') !== String(scope.countyId || '')) return 'target_scope_denied';
+  /* A reader, or a manager of a different level, may not set this level.
+     The client target catalogue defines these three sets independently. */
+  if (!capabilityAllowed(account, `report.targets.${level}`, TARGET_LEVEL_ROLES[level]) ||
+      account.deny.some(p => p === 'report.targets.manage' || p === 'report.*' || p === '*'))
+    return 'target_level_authority_required';
+  if (!scope.countyId || String(set.countyId || '') !== scope.countyId) return 'target_scope_denied';
+  const area = String(set.areaId || '');
+  const county = (officialStructure.counties || []).find(c => c && String(c.id) === scope.countyId);
+  if (level === 'area') {
+    if (!area || !county || !(county.areas || []).some(a => a && String(a.id) === area) ||
+        (scope.roleId === 'coordinator' && !scope.areaIds.includes(area))) return 'target_scope_denied';
+  } else if (area) return 'target_scope_denied';
   const value = Number(set.value);
-  if (!Number.isFinite(value) || value < 0) return 'target_value_invalid';
+  if ((typeof set.value !== 'number' && (typeof set.value !== 'string' || !set.value.trim())) ||
+      !Number.isFinite(value) || value < 0) return 'target_value_invalid';
   /* A version is a count of what came before it, not a claim the caller makes. */
   const prior = rows.filter((r) => r && String(r.countyId || '') === String(set.countyId || '')
     && String(r.areaId || '') === String(set.areaId || '')
@@ -4161,6 +4435,38 @@ function scopedDbForSession(db, state, sess) {
     }
   }
   const patientIds = new Set(visiblePatients.map((p) => String(p.id)));
+  if (Object.hasOwn(copy, 'mondayNotes')) {
+    const notes=Array.isArray(copy.mondayNotes)?copy.mondayNotes:[], counts=new Map();
+    for (const note of notes) if (note?.id!=null) counts.set(String(note.id),(counts.get(String(note.id))||0)+1);
+    copy.mondayNotes=notes.filter(note=>note && note.id!=null && counts.get(String(note.id))===1 && mondayNoteVisible(state,sess,note));
+  }
+  if (Object.hasOwn(copy, 'mondayProposals')) {
+    const rows=Array.isArray(copy.mondayProposals)?copy.mondayProposals:[], counts=new Map();
+    for (const row of rows) if (row?.id!=null) counts.set(String(row.id),(counts.get(String(row.id))||0)+1);
+    copy.mondayProposals=rows.filter(row=>row && row.id!=null && counts.get(String(row.id))===1 && mondayProposalVisible(state,sess,row))
+      .map(row=>mondayProposalForClient(state,sess,row));
+  }
+  /* A household link reveals a relationship and may contain names or a
+     reason. It is visible only when both unique patient records are visible. */
+  if (Object.hasOwn(copy, 'householdLinks')) {
+    const counts = new Map();
+    for (const p of patients) if (p?.id != null) counts.set(String(p.id), (counts.get(String(p.id)) || 0) + 1);
+    const links = Array.isArray(copy.householdLinks) ? copy.householdLinks : [];
+    const linkCounts = new Map();
+    for (const link of links) if (link?.id != null) linkCounts.set(String(link.id), (linkCounts.get(String(link.id)) || 0) + 1);
+    copy.householdLinks = links.filter(link => link && link.id != null && linkCounts.get(String(link.id)) === 1 &&
+      link.a != null && link.b != null && String(link.a) !== String(link.b) &&
+      counts.get(String(link.a)) === 1 && counts.get(String(link.b)) === 1 &&
+      patientIds.has(String(link.a)) && patientIds.has(String(link.b)));
+  }
+  if (Object.hasOwn(copy, 'clinicAppointments')) {
+    const patientCounts = new Map(), appointmentCounts = new Map();
+    for (const p of patients) if (p?.id != null) patientCounts.set(String(p.id), (patientCounts.get(String(p.id)) || 0) + 1);
+    const rows = Array.isArray(copy.clinicAppointments) ? copy.clinicAppointments : [];
+    for (const row of rows) if (row?.id != null) appointmentCounts.set(String(row.id), (appointmentCounts.get(String(row.id)) || 0) + 1);
+    copy.clinicAppointments = rows.filter(row => row && row.id != null && appointmentCounts.get(String(row.id)) === 1 &&
+      row.patientId != null && patientCounts.get(String(row.patientId)) === 1 && patientIds.has(String(row.patientId)));
+  }
   const scopedResidentIds = new Set((Array.isArray(db.careResidents) ? db.careResidents : [])
     .filter((r) => r && patientIds.has(String(r.patientId))).map((r) => String(r.id)));
   for (const name of PATIENT_LINKED_COLLECTIONS) {
@@ -4407,6 +4713,37 @@ function scopedPatchesForSession(patches, state, sess) {
       const dossier=(state.db.intlPdcaDossiers||[]).find(r=>r.id===patch.id);
       return authorizedDossier(dossier,state.db) && (scope.roleId==='intl.medical'||patchPatientInScope(dossier.patientId,state,scope)) ? [patch] : [];
     }
+    if (patch.c==='mondayProposals') {
+      const rows=(Array.isArray(state.db?.mondayProposals)?state.db.mondayProposals:[])
+        .filter(row=>row && String(row.id)===String(patch.id));
+      const current=rows.length===1 ? rows[0] : null;
+      return current && mondayProposalVisible(state,sess,current)
+        ? [{c:'mondayProposals',id:current.id,set:mondayProposalForClient(state,sess,current)}] : [];
+    }
+    if (patch.c==='mondayNotes') {
+      const rows=(Array.isArray(state.db?.mondayNotes)?state.db.mondayNotes:[])
+        .filter(row=>row && String(row.id)===String(patch.id));
+      const current=rows.length===1 ? rows[0] : null;
+      return current && mondayNoteVisible(state,sess,current)
+        ? [{c:'mondayNotes',id:current.id,set:current}] : [];
+    }
+    if (patch.c==='clinicAppointments') {
+      const rows=(Array.isArray(state.db?.clinicAppointments)?state.db.clinicAppointments:[])
+        .filter(row=>row && String(row.id)===String(patch.id));
+      const current=rows.length===1 ? rows[0] : null;
+      return current && conditionPatientVisible(current.patientId)
+        ? [{c:'clinicAppointments',id:current.id,set:current}] : [];
+    }
+    if (patch.c==='householdLinks') {
+      /* Never replay a historical pair or its previous reason. The current
+         unique row must still have two visible, unambiguous patients. */
+      const rows=(Array.isArray(state.db?.householdLinks)?state.db.householdLinks:[])
+        .filter(row=>row && String(row.id)===String(patch.id));
+      const current=rows.length===1 ? rows[0] : null;
+      return current && current.a!=null && current.b!=null && String(current.a)!==String(current.b) &&
+        conditionPatientVisible(current.a) && conditionPatientVisible(current.b)
+        ? [{c:'householdLinks',id:current.id,set:current}] : [];
+    }
     if (patch.c==='workspaceDrafts') {
       // Historical deltas can contain an earlier owner's private content in
       // both `set` and `before`. Only the unique current row may be sent.
@@ -4452,13 +4789,14 @@ function scopedPatchesForSession(patches, state, sess) {
    never the hidden identifier or values; the client must fetch a new complete
    scoped view. This can cause conservative extra downloads for unrelated rows. */
 function scopedDeltaNeedsRefresh(patches,visible) {
-  const extras=new Set(['messages','notifications','teamCalls','calendarEvents','devotionRosters','devotionMeetings','mondaySittingMinutes']);
+  const extras=new Set(['messages','notifications','teamCalls','calendarEvents','devotionRosters','devotionMeetings','mondaySittingMinutes','householdLinks','clinicAppointments','mondayNotes','mondayProposals']);
   const delivered=new Set((visible||[]).filter(p=>p && typeof p.c==='string' && p.id!=null)
     .map(p=>JSON.stringify([p.c,String(p.id)])));
-  const ownershipFields=['countyId','areaId','patientId','ownerId','userId','visibleTo','from','to','participants'];
+  const ownershipFields=['countyId','areaId','patientId','ownerId','userId','visibleTo','from','to','participants','a','b'];
   return (patches||[]).some(p=>{
     if(!p || typeof p.c!=='string' || !(PATIENT_LINKED_COLLECTIONS.has(p.c) || COUNTY_AREA_SCOPED_COLLECTIONS.has(p.c) || extras.has(p.c)))return false;
     if(p.id==null || !delivered.has(JSON.stringify([p.c,String(p.id)])) || p.del)return true;
+    if(p.c==='mondayNotes' && p.set && typeof p.set==='object' && ['authorId','visibility'].some(field=>Object.hasOwn(p.set,field)))return true;
     return p.set && typeof p.set==='object' && ownershipFields.some(field=>Object.hasOwn(p.set,field));
   });
 }
@@ -5737,7 +6075,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.75',
+      version: '6.11.76',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5822,7 +6160,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.75' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.76' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7916,7 +8254,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.75' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.76' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7998,7 +8336,10 @@ async function handleRequest(req, res) {
       }
       // The legacy asset register is still a client-owned collection. Keep the
       // rows, but require the current account's inventory.manage permission.
-      if(p.c==='inventoryItems' && !inventoryWriteAllowed(state,sess)){
+      /* A movement is written alongside its inventory item by inv-move.
+         Apply the same authority to both; otherwise a person unable to change
+         an item could still forge, rewrite or delete its movement history. */
+      if((p.c==='inventoryItems' || p.c==='inventoryMoves') && !inventoryWriteAllowed(state,sess)){
         rejected.push({index,c:p.c,id:p.id,reason:'inventory_authority_required'});continue;
       }
       // Staff, budget, leave, publication and public-request collections are
@@ -8021,7 +8362,15 @@ async function handleRequest(req, res) {
            carry, so the generic path allowed them through. */
         || metaWriteRefusal(state,sess,p)
         || delegationWriteRefusal(state,sess,p,principalScope(state,sess))
-        || mondayDepartmentUpdateRefusal(state,sess,p,principalScope(state,sess));
+        || mondayDepartmentUpdateRefusal(state,sess,p,principalScope(state,sess))
+        || mondayAgendaWriteRefusal(state,sess,p)
+        || importHistoryWriteRefusal(state,sess,p)
+        || orgReferenceWriteRefusal(state,sess,p)
+        || securityTestWriteRefusal(state,sess,p)
+        || householdLinkWriteRefusal(state,sess,p)
+        || clinicAppointmentWriteRefusal(state,sess,p)
+        || mondayNoteWriteRefusal(state,sess,p)
+        || mondayProposalWriteRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}

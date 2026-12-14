@@ -14,8 +14,19 @@
    The collection is registered on the server under `report.targets.view` — the
    capability a READER needs. The write capability is the one the client uses. */
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import { clinicalFixture } from './clinical-api-fixture.mjs';
 
+const baseline=JSON.parse(readFileSync(new URL('./capability-baseline.json',import.meta.url),'utf8'));
+const source=readFileSync(new URL('../../api/index.js',import.meta.url),'utf8');
+const table=source.match(/const TARGET_LEVEL_ROLES = \{([\s\S]*?)\n\};/);
+assert.ok(table,'target level roles are declared');
+for(const level of ['national','county','area']) {
+  const row=table[1].match(new RegExp(`${level}: new Set\\(\\[([^\\]]*)\\]\\)`));
+  assert.ok(row,level);
+  assert.deepEqual([...row[1].matchAll(/'([^']+)'/g)].map(m=>m[1]).sort(),
+    Object.keys(baseline).filter(role=>baseline[role].includes('report.targets.'+level)).sort());
+}
 const fixture = await clinicalFixture();
 const patch = (user, patches) =>
   fixture.call('state', { method: 'PUT', token: fixture.tokens[user], body: { patches } });
@@ -140,4 +151,28 @@ function ok(name, condition, detail) {
     JSON.stringify({ reasons: reasons(res), value: row('tg-probe-zero').value }));
 }
 
+/* Level authority is independent from being able to read or set another level. */
+{
+  clear();
+  let res=await patch('kisumu.admin',[target('tg-probe-national',{level:'national'})]);
+  ok('county administrator cannot set a national target',reasons(res).includes('target_level_authority_required'),JSON.stringify(reasons(res)));
+  res=await patch('mcm.kisumu',[target('tg-probe-mcm')]);
+  ok('medical case manager cannot set a county target',reasons(res).includes('target_level_authority_required'),JSON.stringify(reasons(res)));
+  res=await patch('coord.nairobird',[target('tg-probe-coord',{level:'area',areaId:'nairobird'})]);
+  ok('coordinator may propose a target in their own area',reasons(res).length===0,JSON.stringify(reasons(res)));
+  res=await patch('coord.nairobird',[target('tg-probe-otherarea',{level:'area',areaId:'manyatta'})]);
+  ok('coordinator cannot target another area',reasons(res).includes('target_scope_denied'),JSON.stringify(reasons(res)));
+  res=await patch('kisumu.admin',[target('tg-probe-missingarea',{level:'area',areaId:''})]);
+  ok('area target requires a real area',reasons(res).includes('target_scope_denied'),JSON.stringify(reasons(res)));
+  res=await patch('kisumu.admin',[target('tg-probe-crossarea',{level:'area',areaId:'makongeni'})]);
+  ok('area must belong to the stated county',reasons(res).includes('target_scope_denied'),JSON.stringify(reasons(res)));
+  for (const [id,value] of [['tg-probe-blank',''],['tg-probe-null',null]]) {
+    res=await patch('kisumu.admin',[target(id,{value})]);
+    ok('an absent value is not silently converted to zero',reasons(res).includes('target_value_invalid'),JSON.stringify(reasons(res)));
+  }
+  fixture.change(s=>{s.db.users.find(u=>u.username==='kisumu.admin').permOverrides={deny:['report.targets.county']};});
+  res=await patch('kisumu.admin',[target('tg-probe-denied')]);
+  ok('explicit level denial is respected',reasons(res).includes('target_level_authority_required'),JSON.stringify(reasons(res)));
+  fixture.change(s=>{delete s.db.users.find(u=>u.username==='kisumu.admin').permOverrides;});
+}
 console.log(`\n${passed} target-write checks passed\n`);

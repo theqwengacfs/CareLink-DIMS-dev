@@ -1,0 +1,52 @@
+/* A proposal is not a meeting decision. The county receives its proposals;
+   only a manager may include one. Concern references are scoped separately. */
+import assert from 'node:assert/strict';
+import {clinicalFixture} from './clinical-api-fixture.mjs';
+const f=await clinicalFixture();
+f.change(s=>{s.db.concerns=s.db.concerns||[];s.db.concerns.push({id:'visible-concern',patientId:'long',status:'open'},
+ {id:'hidden-concern',patientId:'otherarea',status:'open'});});
+const put=(u,p)=>f.call('state',{method:'PUT',token:f.tokens[u],body:{patches:[p]}});
+const reasons=r=>(r.body.rejected||[]).map(x=>x.reason);
+const row=id=>(f.state().db.mondayProposals||[]).find(x=>x.id===id);
+const proposal=(id,extra={})=>({c:'mondayProposals',id,set:{id,countyId:'kisumu',weekOf:'2028-01-03',areaName:'Synthetic area',dept:'ministry',proposedBy:'FORGED NAME',roleName:'FORGED ROLE',title:'Synthetic proposal',rationale:'Synthetic rationale',minutesEst:8,priority:'high',status:'proposed',createdAt:'2001-01-01',...extra}});
+let r=await put('caregiver.nairobird',proposal('proposal'));
+assert.deepEqual(reasons(r),[],JSON.stringify(r.body));
+assert.equal(row('proposal').proposedById,'fx-caregiver');assert.notEqual(row('proposal').proposedBy,'FORGED NAME');assert.notEqual(row('proposal').createdAt,'2001-01-01');
+r=await put('caregiver.nairobird',{c:'mondayProposals',id:'proposal',set:{status:'included'}});
+assert.ok(reasons(r).includes('monday_proposal_manager_required'),JSON.stringify(r.body));
+r=await put('synthetic-homa-assistant.localtest',{c:'mondayProposals',id:'proposal',set:{status:'included'}});
+assert.ok(reasons(r).includes('monday_proposal_scope_denied'),JSON.stringify(r.body));
+r=await put('synthetic-assistant.localtest',{c:'mondayProposals',id:'proposal',set:{status:'included',title:'FORGED'}});
+assert.ok(reasons(r).includes('monday_proposal_edit_denied'),JSON.stringify(r.body));
+r=await put('synthetic-assistant.localtest',{c:'mondayProposals',id:'proposal',set:{status:'included'}});
+assert.deepEqual(reasons(r),[],JSON.stringify(r.body));assert.equal(row('proposal').status,'included');
+r=await put('caregiver.nairobird',{c:'mondayProposals',id:'proposal',del:true});
+assert.ok(reasons(r).includes('monday_proposal_delete_denied'),JSON.stringify(r.body));
+r=await put('caregiver.nairobird',proposal('forged-decision',{status:'included'}));
+assert.ok(reasons(r).includes('monday_proposal_invalid'),JSON.stringify(r.body));
+r=await put('caregiver.nairobird',proposal('wrong-county',{countyId:'homabay'}));
+assert.ok(reasons(r).includes('monday_proposal_scope_denied'),JSON.stringify(r.body));
+r=await put('caregiver.nairobird',proposal('hidden',{concernId:'hidden-concern'}));
+assert.ok(reasons(r).includes('monday_proposal_concern_scope_denied'),JSON.stringify(r.body));
+r=await put('caregiver.nairobird',proposal('concern',{concernId:'visible-concern',title:'SYNTHETIC-SECRET-TITLE',rationale:'SYNTHETIC-SECRET-DETAIL'}));
+assert.deepEqual(reasons(r),[],JSON.stringify(r.body));
+assert.doesNotMatch(JSON.stringify(row('concern')),/SYNTHETIC-SECRET/);
+for(const route of ['state','state?fast=1','state/collection?name=mondayProposals']) {
+ const own=await f.call(route,{token:f.tokens['caregiver.nairobird']});assert.equal(own.status,200);
+ const finance=await f.call(route,{token:f.tokens['synthetic-finance.localtest']});
+ assert.doesNotMatch(JSON.stringify(finance.body),/visible-concern|SYNTHETIC-SECRET/);
+ const homa=await f.call(route,{token:f.tokens['synthetic-homa-assistant.localtest']});
+ assert.doesNotMatch(JSON.stringify(homa.body),/Synthetic proposal|visible-concern/);
+}
+let before=f.state().rev;
+f.change(s=>{s.rev=before+1;s.deltas=[{rev:s.rev,patches:[{c:'mondayProposals',id:'concern',set:{rationale:'SYNTHETIC-OLD-SECRET'},before:{rationale:'SYNTHETIC-OLD-SECRET'}}]}];});
+let delta=await f.call('state?since='+before,{token:f.tokens['synthetic-finance.localtest']});
+assert.doesNotMatch(JSON.stringify(delta.body),/SYNTHETIC-OLD-SECRET|visible-concern/);
+assert.ok(delta.body.patches.some(p=>p.c==='mondayProposals'&&p.id==='concern'));
+delta=await f.call('state?since='+before,{token:f.tokens['synthetic-homa-assistant.localtest']});
+assert.equal(delta.body.requiresScopedRefresh,true);assert.doesNotMatch(JSON.stringify(delta.body),/SYNTHETIC-OLD-SECRET|visible-concern/);
+before=f.state().rev;
+f.change(s=>{s.db.mondayProposals=s.db.mondayProposals.filter(p=>p.id!=='proposal');s.rev=before+1;s.deltas=[{rev:s.rev,patches:[{c:'mondayProposals',id:'proposal',del:true}]}];});
+delta=await f.call('state?since='+before,{token:f.tokens['synthetic-assistant.localtest']});
+assert.equal(delta.body.requiresScopedRefresh,true);
+console.log('Monday proposal scope and authority: passed');

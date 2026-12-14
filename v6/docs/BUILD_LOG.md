@@ -2,17 +2,34 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.75 |
+| Application | CareLink DIMS v6.11.76 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-11-22 |
+| Build date | 2026-11-23 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 321 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); all passing. `npm run test:all` → 246 steps, 0 failures |
+| Test suites | 330 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`). `npm run test:all` → 255 steps; full verification of the current working tree is pending |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.76 — collection authority and scoped records (work in progress)
+
+The hosted state path now governs Monday agendas, inventory movements, import
+history, counties, areas and security-test results. Household links require
+two visible patient records, and clinic appointments require a visible patient
+and matching request; both use scoped full, paged and delta reads. Monday
+notes and proposals have county-scoped reads, owner-only personal notes and
+server-enforced write authority. Current client-supplied diagnostic, import,
+appointment and unlink histories are not independently attested. The target
+versioning rule brought forward from v6.11.75 now also checks the writer's level
+and area: a county administrator can no longer set a national target, and a
+coordinator is limited to assigned areas. Empty values are not treated as zero.
+The client still has an additional legacy target gate that can block roles the
+level catalogue otherwise permits; that workflow mismatch remains open. These
+changes do not close the wider collection review or replace clinical and device
+review. Full regression verification is pending.
 
 ## v6.11.75 — a target could be rewritten after the report read it
 

@@ -794,6 +794,59 @@ published on the one host that is reachable. This is a real environment limit wi
 a reproducible trace, not an assumption. Any future session can retry it quickly by
 re-running that sequence.
 
+## Collection write-authority review: partial work in progress
+
+The hosted generic state path previously accepted a caregiver's Monday agenda,
+inventory movement, import-history, county and ministry-area patches. The
+working tree now checks Monday agenda writes against `monday.manage`, movement
+writes against the same inventory write authority used for inventory items,
+generic import-history writes against system-administrator authority,
+county and area reference writes against `org.manage`, and security-test
+history writes against the audit, system-health or developer capabilities
+used by its diagnostic entry points. Synthetic API tests cover permitted
+writes, refused create/edit/delete attempts and explicit permission denials;
+agenda and reference-data tests also check that staff retain read access.
+Inventory movement edits remain possible for an authorized writer: this is not
+an append-only or atomic inventory workflow. Similarly, restricting who may
+write import history or self-test results does not verify that an import or
+security check actually occurred.
+
+Household links now require `household.manage` and two distinct, unambiguous
+patients within the writer's server scope. Full and paged reads withhold links
+unless both patients are visible; scoped deltas send only the current visible
+row and request a refresh when a link is withheld or removed. This does not
+make the existing client-supplied unlink reason or history server-attested.
+
+Clinic appointment writes now require an eligible role, a visible patient and
+a unique matching hospital request. They cannot be deleted or rebound to a
+different patient/request through this path; invalid calendar dates, clinic
+codes and duplicate active appointments are refused. Full, paged and delta
+reads are patient-scoped. Existing client-supplied history and timestamps remain
+unverified; this is not a server-controlled correction ledger.
+
+Monday personal notes are now owner-only in full, paged and incremental reads;
+team notes follow the selected county or a global meeting role. A meeting
+attendee may create a note for themselves and update a visible action's status,
+but cannot forge an author, edit a note's content or delete it through the
+generic path. Current notes are returned instead of historical delta payloads;
+withheld or deleted rows request a scoped refresh. This does not erase content
+already cached or downloaded by a client before the change. County-scoped
+Monday proposals now require an eligible meeting participant, and only a
+meeting manager may mark one included. New concern-derived proposals use a
+fixed title and rationale and hide the concern reference from readers who cannot
+see its patient; other submitted fields, ordinary free text and legacy records
+remain unverified.
+
+The v6.11.75 target gate was also found to accept a county administrator's
+national target. The working tree checks level-specific roles, county and area,
+and rejects empty numeric values. The client still applies an extra legacy
+`report.targets.manage` gate which can block a level-authorized role; the
+end-to-end target workflow is therefore not closed by the server fix alone.
+
+This does **not** close the wider collection review: the other measured
+collections still require individual workflow and authority analysis. These
+changes are not yet released or deployed.
+
 ## Completion evidence for each item
 
 Record the decision-maker and approved requirements; implementation PR/commit and deployment; synthetic positive, refusal and scope tests; migration/rollback and audit behavior; browser/device/clinical/privacy acceptance as applicable; and explicit remaining limitations. Do not close an item based only on a preview URL or a passing build. Track external decisions and private documents by reference, not by storing sensitive contents here.
