@@ -156,6 +156,13 @@ function changeContext(c,kind){
   {
     let calls=0;
     const c=context({fetch:async(url,opts)=>{
+      /* SYNC.fetch resolves the api/ path to an absolute origin before it
+         calls fetch (resolveApiUrl, added for the native desktop client), so
+         the synthetic host never sees the relative form these routes are
+         written in. Normalise on arrival rather than rewriting every route -
+         the routes stay readable, and an unexpected origin still reaches the
+         "Unexpected synthetic route" guard below. */
+      url=String(url).replace(/^[a-z]+:\/\/[^/]+\//i,'');
       const body=JSON.parse(opts.body);calls++;
       if(calls===1)return {ok:true,status:200,json:async()=>({ok:true,opId:body.opId,rev:13,merged:0,rejected:[],results:body.patches.map((_,index)=>({index,status:'processed'}))})};
       return {ok:false,status:401,json:async()=>({ok:false,code:'session_expired',error:'Synthetic session expired'})};
@@ -182,6 +189,13 @@ function changeContext(c,kind){
     let c, first=true, saved=false, reads=0;
     const response=(status,body)=>({ok:status>=200&&status<300,status,json:async()=>body});
     c=context({fetch:async(url,opts={})=>{
+      /* SYNC.fetch resolves the api/ path to an absolute origin before it
+         calls fetch (resolveApiUrl, added for the native desktop client), so
+         the synthetic host never sees the relative form these routes are
+         written in. Normalise on arrival rather than rewriting every route -
+         the routes stay readable, and an unexpected origin still reaches the
+         "Unexpected synthetic route" guard below. */
+      url=String(url).replace(/^[a-z]+:\/\/[^/]+\//i,'');
       const b=JSON.parse(opts.body||'{}');
       if(url==='api/state'&&opts.method==='PUT'){
         if(first){first=false;return response(401,{ok:false,code:'session_expired',error:'Synthetic expiry'});}
