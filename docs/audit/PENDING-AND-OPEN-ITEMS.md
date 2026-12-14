@@ -55,7 +55,7 @@ current.
 | 11 | **Monday departmental updates and decisions** | Open. The random-selection source is incomplete and must not be guessed. | — |
 | 12 | **Leave and delegation** | Partly closed. A retained legacy handover row grants nothing structurally, not by accident: it must carry names, a parseable window, duties and areas before it is considered, it cannot be approved into existence, and a nameless row can no longer be listed to an account called `undefined`. A handover window must now sit inside the absent person's own **approved** leave — the rule the module's header had claimed since the rewrite without enforcing, so a 60-day handover could be recorded for somebody who had applied for no leave at all. Delegate access is bounded (duties allowlist, the absent person's own areas only, 60-day maximum, computed status). **Still open:** the form picks a user rather than an approved leave row, so a person not yet linked to an employee record cannot get a handover; and the printable signed handover. | — |
 | 13 | **Platform and offline security** | Paused by design. Hosted offline sign-in is deliberately unavailable until a managed-device proof and encrypted scoped vault exist. | 1, 8 |
-| 14 | **Special budgets and finance/evidence** | Open. Needs server-owned budget lines and reconciled period history. | — |
+| 14 | **Special budgets and finance/evidence** | Substantially closed. Server-owned budget lines shipped in v6.11.63 (`specialBudgetLines` -> `finance.budget.manage`, append-only, no in-place rewrite) and period history is reconciled by `SPECIAL_BUDGETS.ledger()` against recorded transactions - both proven by value in `special-budgets.js` (57 checks), including the overrun, the negative remainder and the raise that clears it. **Still open:** reconciliation is read-only and proves nothing was paid; evidence-audit output has no reviewer sign-off; and no state names a period as formally closed, so a month's figures can still change after it ends. | — |
 | 15 | **Navigation, visual and accessibility audit** | Large parts shipped (tab reveal, ink solving, three-band identity, wide-table hint). Waits on item 3 (16→11 departments) for the landing graphic and on item 4 for real-device acceptance. | 4 |
 | 16 | **Handwritten notes and signatures** | Capture exists with pointer events; real stylus feel and printed ink unverified (item 7). A captured stroke is never presented as a verified signature. | 7 |
 | 17 | **Care plans, PDCA and international medical** | Pattern review only. It is not a clinical model and must not be presented as one (item 11 review). | 11, 12 |
@@ -105,23 +105,112 @@ The full list with the exact wording stays in
 
 ### Open technical items found by this round, not on the person list
 
-1. **A localhost page is granted credentialed CORS on the production host.**
-   `sameOriginHost()` accepts `localhost`, `127.0.0.1`, `[::1]` and `10.0.2.2` as
-   origins without checking that the *request* was addressed to a local host, so
-   the deployed domain grants `Access-Control-Allow-Origin` plus
-   `Allow-Credentials` to a page served from the victim's own machine. Measured
-   by driving the handler. Needs a lured victim, and HSTS
-   (`max-age=63072000`) breaks the chain after one visit — mitigation, not a fix.
-   Not repaired blind because the same allowlist is what the Android client
-   depends on, and no device or emulator is reachable from here. Full write-up and
-   the shape of the fix: [HOSTED-CORS-LOCAL-ORIGIN.md](HOSTED-CORS-LOCAL-ORIGIN.md).
-2. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
+1. **CLOSED — a localhost page was granted credentialed CORS on the production
+   host.** `sameOriginHost()` accepted `localhost`, `127.0.0.1`, `[::1]` and
+   `10.0.2.2` as origins without checking that the *request* was addressed to a
+   local host, so the deployed domain handed
+   `Access-Control-Allow-Origin` + `Allow-Credentials: true` to a page served
+   from the visitor's own machine.
+
+   It was recorded as needing a device before it could be fixed safely, because
+   the same allow-list is what the Android client depends on. That caution did
+   not hold: `capacitor.config.ts` points `server.url` at the hosted HTTPS URL,
+   so the shipped app loads *from* that origin and was always matched by the
+   exact-host comparison, never by the local branch. The branch only ever served
+   the emulator (`10.0.2.2`) and a local development run — both requests
+   genuinely addressed to a local host.
+
+   Fixed by requiring both halves, with the port stripped from `Host`. Measured
+   through the real handler: the production page, the emulator and a local
+   development run are all still granted; a local page calling the deployed host
+   is now refused; `https://evil.example` and the lookalike suffixes are still
+   refused. `hosted-origin-policy.mjs` had been *asserting the defect* — its
+   allowed cases sent `Host` as the production domain and required a localhost
+   origin to be granted — and those cases are rewritten in place to send a local
+   host, so the contract they protected survives. The tripwire in
+   `v6145-hosted-cors-boundary.mjs`, which was written to fail on exactly this
+   day, fired and was replaced with the boundary. Reverting to origin-only,
+   refusing every local origin, and granting everything each fail.
+
+2. **CLOSED in v6.11.69 — the audit hash did not cover the values it recorded.**
+   `AUDIT.verify()` recomputed
+   `seq|ts|actor|action|entity|entityId|detail|prevHash` and nothing else, so a
+   row's `before`, `after` and `meta` sat outside the chain. Measured: appending a
+   row that recorded a weight of 40 kg, then editing the stored value to 99 kg,
+   then calling `verify()` returned `{ ok: true }`. The same eight fields were
+   hashed by the server, so this was a shared design limit rather than a drift
+   between two implementations — a reconciliation would not have caught it.
+
+   **How much it exposed, measured rather than assumed.** Of 226 `AUDIT.append`
+   call sites, most put their substance in `detail`, which *is* hashed; only four
+   passed structured values. So the hole was narrow in practice and total where
+   it applied, and the result said nothing about which rows were which. The
+   scheme is now v2, sealing all three fields through a single `auditCanonical()`
+   used by both the writer and the verifier. Rows written under v1 keep verifying
+   and are counted as `v1Entries`, because a trail that reports itself as tampered
+   on upgrade is worse than the gap.
+
+   A worse fault surfaced while testing it: the server seals its own rows with
+   sha256 over the older field list into the same `db.audit` a pull delivers, so
+   recomputing one as a client row reported a **correctly sealed row as
+   tampered** — a check failing on valid data. Those rows are now classified: the
+   link is still verified, the hash is reported as not recomputable here.
+   `audit-values-are-covered.mjs` — **22** checks, including both directions of
+   the exemption (a spliced server row with a bad link is still caught) and the
+   v1 compatibility path. Faults injected: widen-nothing, drop `meta`, seal a
+   constant, verify server rows locally, exempt them from the link check, and
+   stop reporting the count — all EXIT=1.
+
+   **Still open and stated plainly:** there is no server-side audit verifier at
+   all. The shared source stores client-sealed rows without checking them, so the
+   chain is verified only in a browser that holds the trail, and only against
+   itself. A party who can rewrite the stored log can re-link it.
+
+3. **CLOSED in v6.11.70 — the server accepted any date an episode was given.**
+   `episodeWriteRefusal()` checked what an episode says and not what its dates
+   mean. Measured through the real handler: an admission dated `2099-01-01` was
+   stored, a discharge dated `2020-01-01` against a 2026 admission was accepted
+   (the patient became `discharged` on a date before they were admitted), an
+   admission dated `1990-01-01` was stored, and `admittedAt` could be rewritten
+   on an existing episode. The client refuses all four; the server is where the
+   decision is made. This matters because an open episode is exactly what
+   authorises an inpatient-only sheet, so a forged date opened that gate.
+
+   Six refusals now live on the server. `inpatient-issuance.mjs` 16 → **22**
+   groups, including the positive case that a properly dated admission and
+   discharge still pass, and six injected faults (one per refusal, each EXIT=1).
+
+4. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
    runs `tools/sync-lovable.mjs` at prebuild, so a hand-edited bundle is discarded
    on deploy and the artefact always reflects `src/`. Correct, and worth knowing:
    a change that exists only in the bundle never reaches production, and two
    branches "synchronizing bundles" in parallel will conflict every time. It has
    happened twice in one session.
-3. **Issue #173 is closed for the code.** Both halves are now fixed in the
+5. **CLOSED in v6.11.71 — the condition record took any date as well.**
+   Found by asking where else the client refuses a date the server accepts.
+   `patientConditions` had no meaning-level validation. Measured through the real
+   handler: a TB treatment start of `2099-01-01`, an expected completion of
+   `2026-01-01` against a start of `2026-06-01`, and `tbType:'Not a real subtype'`
+   were all stored — every one refused by `v6/src/care.js`. The condition register
+   prints those two dates to the reader as the patient's treatment dates.
+
+   Five server refusals now apply. `condition-dates-are-validated.mjs` — 12
+   checks, six faults injected and all caught, including the over-blocking
+   direction (a properly dated record, a dateless record and a malaria record must
+   still land).
+
+6. **CLOSED in v6.11.72 — a director could approve their own leave.**
+   `leaveRequests` had a capability gate and no other rule. Measured through the
+   real handler: an inverted date range stored, `fromDate:'not-a-date'` stored, a
+   new row created already `status:'approved'`, and a director approving a leave
+   against their own record. `v6/src/leave.js` refuses all four — "another
+   approving officer must decide it". Six server refusals now apply.
+   `leave-writes-are-guarded.mjs` — 16 checks. The fixture has no employee
+   directory, so the own-record rule is unreachable there; the suite says so
+   rather than asserting it, and pins the reachable half of the same protection
+   (the applicant may not decide their own application).
+
+7. **Issue #173 is closed for the code.** Both halves are now fixed in the
    legacy store: "a session is not an authority" (`_files_authority()`,
    `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
@@ -132,28 +221,23 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-4. **`main` is red: `sync-recovery-safety.js` fails 1 assertion, and it is not a
-   flaky test.** `node v6/test/sync-recovery-safety.js` fails at line 206 on
-   `origin/main` — verified by running it against main's own tree — so
-   `npm run test:all` exits 1 for everyone and every later step in the chain is
-   skipped. The assertion is that a first-chunk 401 which was certainly never sent
-   leaves the held work marked `definitelyUnsent`.
+8. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+   The line that failed asked for `definitelyUnsent === true` after a
+   first-chunk 401. The fixture compared `url === 'api/state'`, and since
+   `951da68` the transport hands an absolute URL, so the comparison missed and
+   the fixture threw `Unexpected synthetic route`. To SYNC a thrown fetch is
+   indistinguishable from a lost response, so the attempt was correctly marked
+   as an unknown outcome and `definitelyUnsent` was correctly false. The suite
+   was reporting a durability failure that was its own stale URL comparison, in
+   the most alarming terms available.
 
-   Established by measurement, not inference: exactly one 401 reaches `_json`, for
-   `api/state` with method `PUT`, with the token still set; the top-of-`_json`
-   block therefore runs and sets `_unknownPushOutcome=true` because it reads
-   `_activePush.sentChunks > 0`; and at the moment `_runPush` creates the attempt,
-   `sentChunks` is 0 and `_unknownPushOutcome` is unset.
+   The contradiction recorded here earlier — how `sentChunks` reached 1 before
+   any response — dissolved once the request was traced: `_runPush` never sent
+   anything at all (`active=false`, no increment on that path), because it never
+   left. Nine suites had the same stale comparison; all nine now normalise the
+   URL, and each carries the reason in the file.
 
-   NOT established: how `sentChunks` reaches 1 before the first response is
-   examined. The increment at `sync6.js:2602` only runs after a *successful* chunk,
-   which cannot precede the 401. That contradiction is unresolved and is written
-   down rather than guessed at, because this is the sync durability path and a
-   confident wrong answer loses clinical work. Three neighbouring suites were
-   repaired in this round (`v6105`, `hosted-e2e`, `v41`) and are green; this is the
-   remaining real defect.
-
-5. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+9. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
    path one directory up from `/public/`, and production serves
    `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
@@ -162,7 +246,29 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-6. **Android permissions have had no privacy review.** `381a9d7` added camera,
+10. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+   had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
+   counted which of five deliberate breaks it noticed: counting every
+   transaction as paid, removing the capability gate from `spend()`, zeroing
+   `remaining`, never setting `overBudget`, and counting every row as open. None
+   was caught. The suite was reporting on its sample — `paid + open === amount`
+   holds when `open` is 0, and the over-budget line read
+   `length === 0 ? true : ...`, which is true whenever the list is empty. The
+   demo fixture records no `status` field at all, so the paid/open split was
+   never exercised. Closed: a purpose-built ledger with real statuses, 59 checks,
+   all five breaks now fail. The two open-status lists that had drifted apart by
+   duplication are now one list, with the agreement pinned.
+
+11. **The MCM provenance gate had no boundary test, so half of it could be
+   deleted.** Removing `confirmedBy` and `confirmedAt` from
+   `supportedAdmission()` left every clinical suite green, while an ordinary
+   unconfirmed inpatient form began counting as foundation support — handing a
+   caregiver the 120+ day report that policy reserves for the Medical Case
+   Manager. A ward form proves a hospital stay, not that the Foundation funded
+   it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
+   own, the look-alike shapes refused, and the 119/120 boundary pinned.
+
+12. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —

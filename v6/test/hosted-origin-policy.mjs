@@ -96,7 +96,24 @@ const call = async (handler, { origin, method = 'POST', host = 'care-link-dims-d
   ok('no second declaration of method shadows the first',
     (src.match(/const method = \(req\.method/g) || []).length === 1);
 
-  const preflight = await call(handler, { origin: 'http://localhost:8000', method: 'OPTIONS' });
+  /* A preflight, and the development origins, are exercised from a request
+     ADDRESSED to the local host - which is what they are for.
+     *
+     * These cases used to send `host` as the production domain by default and
+     * expect `http://localhost:8000` to be granted anyway. That is not the
+     * development case; it is the defect recorded in
+     * docs/audit/HOSTED-CORS-LOCAL-ORIGIN.md, and this suite was asserting it as
+     * correct. A page on the visitor's own machine could read the signed-in API
+     * with credentials attached. The contract the loop below is protecting - a
+     * local development origin is accepted - is preserved and still asserted;
+     * what changed is that the request must actually be local, as it is when a
+     * developer or the emulator runs one.
+     *
+     * The shipped Android build is unaffected: capacitor.config.ts sets
+     * `server.url` to the hosted HTTPS URL, so the app's webview loads FROM that
+     * origin and its Origin equals its Host, matched by the exact-host
+     * comparison. It never relied on this branch. */
+  const preflight = await call(handler, { origin: 'http://localhost:8000', method: 'OPTIONS', host: 'localhost:8000' });
   ok('a preflight from an allowed origin answers instead of throwing',
     !preflight.threw, preflight.threw);
   ok('the preflight is 204, not an error', preflight.status === 204, String(preflight.status));
@@ -105,10 +122,22 @@ const call = async (handler, { origin, method = 'POST', host = 'care-link-dims-d
   console.log('\nThe development origin the config actually points at is allowed\n');
 
   /* capacitor.config.ts sets server.url to 10.0.2.2:8000 during development and
-     allowNavigation to localhost / 127.0.0.1. Both must be accepted. */
+     allowNavigation to localhost / 127.0.0.1. Both must be accepted when the
+     request is addressed to that local host. */
+  for (const host of ['localhost:8000', '127.0.0.1:8000', '10.0.2.2:8000', 'localhost']) {
+    const origin = `http://${host}`;
+    const r = await call(handler, { origin, host });
+    ok(`allowed when addressed to the same local host: ${origin}`, r.acao === origin && r.status !== 403,
+      `status=${r.status} acao=${r.acao}`);
+  }
+
+  /* And the same origins, sent to the DEPLOYED host, must be refused. This is
+     the half that was missing: the allow-list decided from the Origin alone and
+     never looked at where the request arrived. */
   for (const origin of ['http://localhost:8000', 'http://127.0.0.1:8000', 'http://10.0.2.2:8000', 'http://localhost']) {
-    const r = await call(handler, { origin });
-    ok(`allowed: ${origin}`, r.acao === origin && r.status !== 403,
+    const r = await call(handler, { origin, host: 'care-link-dims-dev-three.vercel.app' });
+    ok(`refused when a local page calls the deployed host: ${origin}`,
+      r.acao !== origin && r.status === 403,
       `status=${r.status} acao=${r.acao}`);
   }
 

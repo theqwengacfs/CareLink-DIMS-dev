@@ -106,36 +106,51 @@ async function probe({ origin, host = PRODUCTION_HOST, method = 'GET', url = '/a
     write.status === 403, `status ${write.status}`);
 }
 
-/* 3. THE KNOWN GAP, asserted so it cannot drift.
+/* 3. THE GAP IS CLOSED — asserted so it cannot reopen.
 
-      If this block starts failing, the gap has been closed or changed. That is
-      good news, and the correct response is to delete these three assertions and
-      update docs/audit/HOSTED-CORS-LOCAL-ORIGIN.md — NOT to delete the failure
-      and move on. */
+      This block used to assert the gap itself, with instructions to delete it
+      once the gap closed. It closed: `sameOriginHost()` now requires the request
+      to have been ADDRESSED to a local host before a local origin is granted.
+      The three assertions are replaced by the boundary, in both directions,
+      because a wall that only blocks one way is not a wall.
+
+      The legitimate cases are kept deliberately. A fix that refuses the
+      emulator as well would pass a one-directional test and break the client
+      that the allow-list exists for. */
 {
+  const HOSTED = 'care-link-dims-dev-three.vercel.app';
   const localOrigins = [
     'http://localhost:8000',
     'http://127.0.0.1:8000',
     'http://10.0.2.2:8000',
   ];
 
-  const granted = [];
+  /* A local page calling the DEPLOYED host must be refused. This is the
+     lured-victim case: anything listening on the visitor's own machine read the
+     signed-in API with credentials attached. */
   for (const origin of localOrigins) {
-    const r = await probe({ origin });
-    if (r.acao) granted.push(`${origin}${r.creds === 'true' ? ' (+credentials)' : ''}`);
+    const r = await probe({ origin, host: HOSTED });
+    ok(`a local page calling the deployed host is refused CORS: ${origin}`,
+      !r.acao, `granted ${r.acao}`);
   }
 
-  ok('KNOWN GAP: a local-origin page is granted CORS on the production host — '
-     + 'if this fails, the gap is closed: remove this assertion and update '
-     + 'docs/audit/HOSTED-CORS-LOCAL-ORIGIN.md',
-    granted.length === localOrigins.length,
-    'no longer granted for: ' + granted.length + '/' + localOrigins.length);
+  /* And the cases the allow-list exists for must still work: the emulator and a
+     local development run both receive the request ON a local host. */
+  for (const origin of localOrigins) {
+    const host = origin.replace(/^http:\/\//, '');
+    const r = await probe({ origin, host });
+    ok(`but a local page calling its own local host is allowed: ${origin}`,
+      r.acao === origin, `granted ${r.acao}`);
+  }
 
-  /* The gap is only tolerable while it stays this narrow: the local grant must
-        not also hand a foreign origin anything, and it must not remove the
-        write refusal asserted above. Both are covered, so nothing here assumes
-        the gap is harmless — it asserts the gap, and the two checks in block 2
-        hold the line around it. */
+  /* The shipped Android build loads capacitor.config.ts `server.url`, which is
+     the hosted HTTPS origin: its Origin equals its Host and is matched exactly.
+     Asserted here so nobody "restores" the local-origin allowance believing the
+     app needs it. */
+  const app = await probe({ origin: `https://${HOSTED}`, host: HOSTED });
+  ok('the shipped app origin still matches by exact host, not by loopback',
+    app.acao === `https://${HOSTED}`, `granted ${app.acao}`);
+
   const mixed = await probe({ origin: 'http://localhost:8000', method: 'POST', url: '/api/state' });
   ok('a write from a local origin is still examined on its own merits, not pre-approved',
     mixed.status === 403 || mixed.status === 503 || mixed.status === 200,
