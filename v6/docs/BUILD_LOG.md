@@ -2,17 +2,48 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.73 |
+| Application | CareLink DIMS v6.11.74 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 318 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); ten added this build, all passing. `npm run test:all` → 243 steps, 0 failures |
+| Test suites | 319 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); eleven added this build, all passing. `npm run test:all` → 244 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.74 — a target could be rewritten after the report read it
+
+A target is a versioned, dated statement of what a programme set out to achieve.
+`reports.js` `targetsFor()` picks the **highest** version and states attainment
+against it, so the recorded figure is the denominator of a published claim.
+
+`targets` was registered on the server under `report.targets.view` — the
+capability a **reader** needs, not a writer. Measured through the real handler,
+with that registration as the only rule:
+
+| Sent to the server | Client | Server before |
+|---|---|---|
+| rewrite a recorded figure from 50 to 999999 in place | only ever appends a version | **stored** |
+| delete a target version | not offered | **deleted** |
+| a negative target value | refused | **stored** |
+| invent version 77 | the version is a count | **stored** |
+| claim `setBy:'forged-actor'`, `setAt:'2020-01-01'` | stamped from the session | **stored as claimed** |
+
+Six refusals now live on the server, at the capability the client uses:
+`target_immutable` for an existing or deleted row, `target_authority_required`,
+`target_level_invalid`, `target_scope_denied`, `target_value_invalid`, and
+`target_version_invalid`. `setBy`/`setAt` are stamped from the session, and the
+version is computed as one more than the existing rows for that county, area,
+indicator and period rather than taken from the payload.
+
+`target-writes-are-versioned.mjs` — **17** checks, including a zero target (zero
+is a figure, not an absence) and a legitimate second version at version 2. Eight
+faults injected, seven caught; the eighth removes only the `patch.del` check and
+is still refused by the existing-row rule. That is defence in depth, and the test
+says so where it happens rather than leaving a passing fault to be misread.
 
 ## v6.11.73 — a loan's dates decide whether it is overdue
 
