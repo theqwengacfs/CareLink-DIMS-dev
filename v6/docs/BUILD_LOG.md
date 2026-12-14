@@ -36,6 +36,19 @@ that rejects `2026-02-30` is shared rather than written twice.
 caught, including refusing every borrow write, and pinning that a request naming
 no dates at all is still accepted.
 
+**Live verification.** Merged `bcbec71` is deployed and serving: an uncached
+`GET /api/health` answers `version 6.11.73`, and
+`/public/carelink-v6.html` renders with `?v=6.11.73`. The plain endpoint without
+a cache-buster still returned 6.11.72 immediately after promotion, which is a
+cached response rather than a stale deploy — the same URL with a query string
+returned 6.11.73. Worth knowing before calling a deploy un-landed.
+
+**A merge that stopped one commit short.** PR #231 was merged at `37facff`, one
+commit before the borrow fix was pushed. `git merge-base --is-ancestor 7bf517d
+origin/main` returned NO and `origin/main` showed `d0247b3` ending at `37facff`,
+so the borrow fix needed its own PR (#233) to reach production at all. Checking
+rather than assuming is what caught it.
+
 ## v6.11.72 — a director approved their own leave
 
 Third of the same class, and the one with the clearest consequence. `leaveRequests`
