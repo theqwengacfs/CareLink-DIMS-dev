@@ -132,26 +132,21 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-4. **`main` is red: `sync-recovery-safety.js` fails 1 assertion, and it is not a
-   flaky test.** `node v6/test/sync-recovery-safety.js` fails at line 206 on
-   `origin/main` — verified by running it against main's own tree — so
-   `npm run test:all` exits 1 for everyone and every later step in the chain is
-   skipped. The assertion is that a first-chunk 401 which was certainly never sent
-   leaves the held work marked `definitelyUnsent`.
+4. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+   The line that failed asked for `definitelyUnsent === true` after a
+   first-chunk 401. The fixture compared `url === 'api/state'`, and since
+   `951da68` the transport hands an absolute URL, so the comparison missed and
+   the fixture threw `Unexpected synthetic route`. To SYNC a thrown fetch is
+   indistinguishable from a lost response, so the attempt was correctly marked
+   as an unknown outcome and `definitelyUnsent` was correctly false. The suite
+   was reporting a durability failure that was its own stale URL comparison, in
+   the most alarming terms available.
 
-   Established by measurement, not inference: exactly one 401 reaches `_json`, for
-   `api/state` with method `PUT`, with the token still set; the top-of-`_json`
-   block therefore runs and sets `_unknownPushOutcome=true` because it reads
-   `_activePush.sentChunks > 0`; and at the moment `_runPush` creates the attempt,
-   `sentChunks` is 0 and `_unknownPushOutcome` is unset.
-
-   NOT established: how `sentChunks` reaches 1 before the first response is
-   examined. The increment at `sync6.js:2602` only runs after a *successful* chunk,
-   which cannot precede the 401. That contradiction is unresolved and is written
-   down rather than guessed at, because this is the sync durability path and a
-   confident wrong answer loses clinical work. Three neighbouring suites were
-   repaired in this round (`v6105`, `hosted-e2e`, `v41`) and are green; this is the
-   remaining real defect.
+   The contradiction recorded here earlier — how `sentChunks` reached 1 before
+   any response — dissolved once the request was traced: `_runPush` never sent
+   anything at all (`active=false`, no increment on that path), because it never
+   left. Nine suites had the same stale comparison; all nine now normalise the
+   URL, and each carries the reason in the file.
 
 5. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
@@ -162,7 +157,29 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-6. **Android permissions have had no privacy review.** `381a9d7` added camera,
+6. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+   had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
+   counted which of five deliberate breaks it noticed: counting every
+   transaction as paid, removing the capability gate from `spend()`, zeroing
+   `remaining`, never setting `overBudget`, and counting every row as open. None
+   was caught. The suite was reporting on its sample — `paid + open === amount`
+   holds when `open` is 0, and the over-budget line read
+   `length === 0 ? true : ...`, which is true whenever the list is empty. The
+   demo fixture records no `status` field at all, so the paid/open split was
+   never exercised. Closed: a purpose-built ledger with real statuses, 59 checks,
+   all five breaks now fail. The two open-status lists that had drifted apart by
+   duplication are now one list, with the agreement pinned.
+
+7. **The MCM provenance gate had no boundary test, so half of it could be
+   deleted.** Removing `confirmedBy` and `confirmedAt` from
+   `supportedAdmission()` left every clinical suite green, while an ordinary
+   unconfirmed inpatient form began counting as foundation support — handing a
+   caregiver the 120+ day report that policy reserves for the Medical Case
+   Manager. A ward form proves a hospital stay, not that the Foundation funded
+   it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
+   own, the look-alike shapes refused, and the 119/120 boundary pinned.
+
+8. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
