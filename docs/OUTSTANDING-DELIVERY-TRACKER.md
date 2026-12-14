@@ -848,6 +848,26 @@ This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
 changes are not yet released or deployed.
 
+### Open security finding: recovery ceremony is not enforced by provisioning
+
+In an isolated synthetic hosted fixture, `POST credentials/vote` returned 404,
+while `POST credentials/provision` by an authorized county administrator for
+an existing account in that county returned one issued credential and changed
+that account's credential epoch without any recorded four-office votes. The
+client's ceremony vote call discards failures and its ceremony state is still a
+client-writable collection. Thus the visible four-office ceremony is **not
+proof of four server-verified approvals**, and the current collection-guard PR
+does not close this issue. This test used synthetic accounts only and did not
+contact or change the deployed system.
+
+A safe correction needs an authoritative, session-bound recovery workflow,
+replay-safe approval and reset commands, a clear distinction between first
+provisioning and recovery of an existing account, and client behavior that does
+not claim completion on an unconfirmed response. It must preserve legitimate
+account recovery and protect existing sessions; a collection-only role gate
+would not enforce the four approvals. Security review and recovery testing are
+still required.
+
 ## Completion evidence for each item
 
 Record the decision-maker and approved requirements; implementation PR/commit and deployment; synthetic positive, refusal and scope tests; migration/rollback and audit behavior; browser/device/clinical/privacy acceptance as applicable; and explicit remaining limitations. Do not close an item based only on a preview URL or a passing build. Track external decisions and private documents by reference, not by storing sensitive contents here.
