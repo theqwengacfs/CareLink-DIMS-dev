@@ -200,6 +200,14 @@ as('finance.kisumu');
   ok('an overrun is named, not merely computable', lg.overBudget.includes('Fuel'), JSON.stringify(lg.overBudget));
   ok('and the county total carries the same overrun', lg.totals.remaining === -25, JSON.stringify(lg.totals));
 
+  /* monthEnd() and spend() read the same transactions through two code paths
+     that each used to carry their own copy of the open-status list. Narrowing
+     one copy made the two disagree about the same money with nothing to notice.
+     The list is now shared; this pins the agreement by value. */
+  const me = run(`SPECIAL_BUDGETS.monthEnd(DB.db,AUTH.user,{countyId:'kisumu',asOf:'${P}-15'})`);
+  ok('the month end counts the same paid money spend does', me.ok === true && me.paid === sp.paid, `${me.paid} vs ${sp.paid}`);
+  ok('and counts the same unsettled money as open', me.committed === sp.open, `${me.committed} vs ${sp.open}`);
+
   /* A bigger figure must clear the overrun rather than leave it latched. */
   run(`SPECIAL_BUDGETS.amend(DB.db,AUTH.user,{countyId:'kisumu',line:'Fuel',period:'${P}',amount:500,reason:'raised'})`);
   const lg2 = run(`SPECIAL_BUDGETS.ledger(DB.db,AUTH.user,{countyId:'kisumu',period:'${P}'})`);

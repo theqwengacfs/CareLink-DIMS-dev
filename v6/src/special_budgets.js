@@ -199,7 +199,11 @@ const SPECIAL_BUDGETS = (() => {
     const daysRemaining = Math.max(0, lastDay - Number(today.slice(8, 10)));
     const rows = (db.transactions || []).filter((t) => t && t.countyId === countyId && periodOf(t.date) === p);
     const sum = (rs) => rs.reduce((n, t) => n + (Number(t.amount) || 0), 0);
-    const committed = rows.filter((t) => ['submitted', 'approved', 'committed', 'pending'].includes(t.status) || !t.status);
+    /* One list, not a second copy of it. These were two identical literals and
+       nothing required them to stay identical: narrowing OPEN_STATUSES made the
+       ledger's `open` and the month-end `committed` disagree about the same
+       transactions, with no test to notice. */
+    const committed = rows.filter((t) => OPEN_STATUSES.includes(t.status) || !t.status);
     const led = ledger(db, user, { countyId, period: p });
     return {
       ok: true, countyId, period: p, asOf: today, daysRemaining,
