@@ -132,13 +132,47 @@ The full list with the exact wording stays in
    day, fired and was replaced with the boundary. Reverting to origin-only,
    refusing every local origin, and granting everything each fail.
 
-2. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
+2. **CLOSED in v6.11.69 — the audit hash did not cover the values it recorded.**
+   `AUDIT.verify()` recomputed
+   `seq|ts|actor|action|entity|entityId|detail|prevHash` and nothing else, so a
+   row's `before`, `after` and `meta` sat outside the chain. Measured: appending a
+   row that recorded a weight of 40 kg, then editing the stored value to 99 kg,
+   then calling `verify()` returned `{ ok: true }`. The same eight fields were
+   hashed by the server, so this was a shared design limit rather than a drift
+   between two implementations — a reconciliation would not have caught it.
+
+   **How much it exposed, measured rather than assumed.** Of 226 `AUDIT.append`
+   call sites, most put their substance in `detail`, which *is* hashed; only four
+   passed structured values. So the hole was narrow in practice and total where
+   it applied, and the result said nothing about which rows were which. The
+   scheme is now v2, sealing all three fields through a single `auditCanonical()`
+   used by both the writer and the verifier. Rows written under v1 keep verifying
+   and are counted as `v1Entries`, because a trail that reports itself as tampered
+   on upgrade is worse than the gap.
+
+   A worse fault surfaced while testing it: the server seals its own rows with
+   sha256 over the older field list into the same `db.audit` a pull delivers, so
+   recomputing one as a client row reported a **correctly sealed row as
+   tampered** — a check failing on valid data. Those rows are now classified: the
+   link is still verified, the hash is reported as not recomputable here.
+   `audit-values-are-covered.mjs` — **22** checks, including both directions of
+   the exemption (a spliced server row with a bad link is still caught) and the
+   v1 compatibility path. Faults injected: widen-nothing, drop `meta`, seal a
+   constant, verify server rows locally, exempt them from the link check, and
+   stop reporting the count — all EXIT=1.
+
+   **Still open and stated plainly:** there is no server-side audit verifier at
+   all. The shared source stores client-sealed rows without checking them, so the
+   chain is verified only in a browser that holds the trail, and only against
+   itself. A party who can rewrite the stored log can re-link it.
+
+3. **`prebuild` rewrites the committed bundles from `src/`.** The Vercel build
    runs `tools/sync-lovable.mjs` at prebuild, so a hand-edited bundle is discarded
    on deploy and the artefact always reflects `src/`. Correct, and worth knowing:
    a change that exists only in the bundle never reaches production, and two
    branches "synchronizing bundles" in parallel will conflict every time. It has
    happened twice in one session.
-3. **Issue #173 is closed for the code.** Both halves are now fixed in the
+4. **Issue #173 is closed for the code.** Both halves are now fixed in the
    legacy store: "a session is not an authority" (`_files_authority()`,
    `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
@@ -149,7 +183,7 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-4. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+5. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
    The line that failed asked for `definitelyUnsent === true` after a
    first-chunk 401. The fixture compared `url === 'api/state'`, and since
    `951da68` the transport hands an absolute URL, so the comparison missed and
@@ -165,7 +199,7 @@ The full list with the exact wording stays in
    left. Nine suites had the same stale comparison; all nine now normalise the
    URL, and each carries the reason in the file.
 
-5. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+6. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
    path one directory up from `/public/`, and production serves
    `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
@@ -174,7 +208,7 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-6. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+7. **Five ways to break the budget ledger were silent.** `special-budgets.js`
    had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
    counted which of five deliberate breaks it noticed: counting every
    transaction as paid, removing the capability gate from `spend()`, zeroing
@@ -187,7 +221,7 @@ The full list with the exact wording stays in
    all five breaks now fail. The two open-status lists that had drifted apart by
    duplication are now one list, with the agreement pinned.
 
-7. **The MCM provenance gate had no boundary test, so half of it could be
+8. **The MCM provenance gate had no boundary test, so half of it could be
    deleted.** Removing `confirmedBy` and `confirmedAt` from
    `supportedAdmission()` left every clinical suite green, while an ordinary
    unconfirmed inpatient form began counting as foundation support — handing a
@@ -196,7 +230,7 @@ The full list with the exact wording stays in
    it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
    own, the look-alike shapes refused, and the 119/120 boundary pinned.
 
-8. **Android permissions have had no privacy review.** `381a9d7` added camera,
+9. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —

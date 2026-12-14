@@ -492,6 +492,21 @@ const DB = {
 };
 
 /* ---------------- 3. Audit (append-only, hash-chained) ---------------- */
+/* The exact bytes an audit row is sealed over. One function, used by both the
+   writer and the verifier, so they cannot drift - they already had a copy of the
+   field list each. Values are serialised with sorted keys so a row that round-
+   trips through JSON seals to the same string. */
+function auditCanonical(e){
+  const part=(v)=>{
+    if(v===undefined||v===null) return '';
+    try{ return typeof v==='string'? v : JSON.stringify(v, Object.keys(v||{}).sort()); }
+    catch(_e){ return String(v); }
+  };
+  const base=[e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash];
+  if(e.hashScheme!=='v2') return base.join('|');
+  return base.concat([part(e.before), part(e.after), part(e.meta)]).join('|');
+}
+
 const AUDIT = {
   append({actor, action, entity, entityId, detail, before, after, reason, meta}){
     if(!DB.db) return null;
@@ -510,7 +525,21 @@ const AUDIT = {
       submittedBy: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.id) || actor || 'system',
       submittedRole: (typeof AUTH!=='undefined' && AUTH.user && AUTH.user.roleId) || ''
     };
-    e.hash = fnv1a([e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash].join('|'));
+    /* What the hash covers, and why it now covers more.
+     *
+     * It covered seq|ts|actor|action|entity|entityId|detail|prevHash. The values
+     * a change records in `before` and `after` were therefore outside the chain:
+     * rewriting a recorded weight from 40 kg to 99 kg left `verify()` reporting
+     * ok:true. Most call sites put their substance in `detail`, which IS hashed,
+     * so the exposure was narrow - but for the ones that pass structured values
+     * it was unrecoverable, and nothing said which was which.
+     *
+     * v2 hashes the values too. The scheme is versioned so a trail written under
+     * v1 does not begin reporting itself as tampered: v1 rows keep their v1
+     * computation and are marked `hashScheme:'v1'`, which is what makes the
+     * limit legible instead of silently inherited. */
+    e.hashScheme = 'v2';
+    e.hash = fnv1a(auditCanonical(e));
     log.push(e);
     /* never let the trail grow unbounded in a browser prototype */
     if(log.length>6000) log.splice(0, log.length-6000);
@@ -521,13 +550,35 @@ const AUDIT = {
     // Verifying the remaining local events cannot establish global integrity.
     if(DB.db && DB.db.meta && DB.db.meta.auditHistoryUnavailable)
       return {ok:false,unavailable:true,entries:0,broken:[]};
-    const log = DB.db.audit; let broken=[];
+    const log = DB.db.audit; let broken=[]; let v1=0; let serverSealed=0; let verified=0;
     for(let i=0;i<log.length;i++){
       const e=log[i], prev = i? log[i-1].hash : 'GENESIS';
-      const calc = fnv1a([e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash].join('|'));
-      if(e.prevHash!==prev || e.hash!==calc) broken.push(e.seq);
+      if(e.hashScheme!=='v2') v1++;
+      /* Rows the shared source sealed are not ours to check. The server writes
+         its entries into the same db.audit that a pull delivers here, and seals
+         them with sha256 over the older field list - a different function from
+         the one that wrote ours. Recomputing them with fnv1a would report a
+         correctly sealed row as tampered, which is the worse error: a check that
+         fails on valid data teaches people to ignore the check. So the link is
+         still checked (that part is scheme-independent) and the hash is reported
+         as not verifiable here rather than as broken. */
+      const sealedElsewhere = e.source === 'server';
+      if(sealedElsewhere){ serverSealed++; if(e.prevHash!==prev) broken.push(e.seq); continue; }
+      if(e.prevHash!==prev || e.hash!==fnv1a(auditCanonical(e))) broken.push(e.seq); else verified++;
     }
-    return { ok: broken.length===0, entries: log.length, broken };
+    /* `v1Entries` is reported rather than hidden: those rows verify against the
+       older computation, which did not cover before/after/meta, so a green
+       result over them is a weaker claim. A reader is told how much of the trail
+       carries the stronger guarantee instead of being left to assume all of it
+       does. */
+    return { ok: broken.length===0, entries: log.length, broken,
+      hashScheme:'v2', v1Entries:v1, verified, serverSealed,
+      /* Said in the result rather than left to the caller to infer: a green
+         result covers `verified` rows, `serverSealed` rows are attested by the
+         shared source and cannot be recomputed in this browser, and `v1Entries`
+         of the verified ones predate the wider seal. */
+      covers: (serverSealed ? `${serverSealed} row(s) sealed by the shared source are not verifiable here; ` : '')
+        + (v1 ? `${v1} row(s) predate the wider seal and do not cover before/after/meta` : 'before/after/meta') };
   },
   deny(user, cap, ctx, reason){
     this.append({ actor:user?.id||'anonymous', action:'access.denied', entity:'permission', entityId:cap,

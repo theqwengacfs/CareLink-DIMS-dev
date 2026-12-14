@@ -308,7 +308,12 @@ function renderAudit(user){
       ${kpi('Findings', num(q.length),'Scoped to your authority','warn','shieldcheck')}
       ${kpi('Critical', num(q.filter(i=>i.level==='crit').length),'Require correction','crit','alert')}
       ${kpi('Denied access events', integrity.unavailable?'Unavailable':num(denials.length),integrity.unavailable?'Shared history withheld':'Authorisation enforcement','info','lock')}
-      ${kpi('Chain integrity', integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', integrity.unavailable?'Shared history withheld':integrity.entries+' entries',integrity.unavailable?'warn':integrity.ok?'ok':'crit','history')}
+      ${kpi('Chain integrity', integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken',
+        integrity.unavailable?'Shared history withheld'
+          :`${integrity.verified!=null?integrity.verified:integrity.entries} of ${integrity.entries} recomputed`
+            +(integrity.serverSealed?` · ${integrity.serverSealed} sealed by source`:'')
+            +(integrity.v1Entries?` · ${integrity.v1Entries} pre-v2 seal`:''),
+        integrity.unavailable?'warn':integrity.ok?'ok':'crit','history')}
     </div>`
   + `<div class="grid g2">
       ${card('Findings register', table([

@@ -2,17 +2,70 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.68 |
+| Application | CareLink DIMS v6.11.69 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 314 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); six added this build, all passing. `npm run test:all` → 239 steps, EXIT=0, 0 failures |
+| Test suites | 315 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); seven added this build, all passing. `npm run test:all` → 240 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.69 — the audit trail could not tell you what it recorded
+
+`AUDIT.verify()` returns ok:true when every row's hash recomputes and every
+`prevHash` links to the row before it. That is a real guarantee, and it is
+narrower than the panel implied. The hashed string was
+
+    seq|ts|actor|action|entity|entityId|detail|prevHash
+
+which does not include `before`, `after`, or `meta`. So a row recording a weight
+of 40 kg could be edited to record 99 kg, and the chain still verified:
+
+    AUDIT.append({... before:{weightKg:40}, after:{weightKg:42} ...})
+    DB.db.audit[0].before = {weightKg:99}
+    AUDIT.verify()   ->   { ok: true }
+
+**How narrow, measured rather than assumed.** Most of the 226 call sites put
+their substance in `detail`, which *is* hashed — `detail:'weight 40 kg -> 42 kg'`
+is covered, and editing it is caught. Only four sites passed structured values
+instead. So the exposure was small in practice and complete where it applied, and
+nothing in the result said which was which. That is the defect: not a wide hole,
+but an unmarked one.
+
+**The scheme is now v2** and seals `before`, `after` and `meta` as well, using one
+`auditCanonical()` function called by both the writer and the verifier — they had
+a copy of the field list each, which is how the two could have drifted apart
+without either being edited. Rows written under the old scheme keep verifying,
+because a trail that begins reporting itself as tampered on upgrade is worse than
+the gap it closes; they are counted as `v1Entries` and the result says that those
+rows do not carry the wider guarantee.
+
+**A second fault surfaced while testing the first, and it was the more dangerous
+kind.** Rows the shared source seals are written into the same `db.audit` that a
+pull delivers to the browser, and the server seals them with sha256 over the older
+field list — a different function from ours. Recomputing one with `fnv1a` reported
+a **correctly sealed row as tampered**. A check that fails on valid data teaches
+people to ignore the check, so this now classifies instead: the link is still
+verified (that part does not depend on the hash function) and the hash is reported
+as not recomputable here. Fault-injected both ways — reverting to the false
+accusation fails, and exempting server rows from the *link* check also fails,
+because that exemption would be a hole through which a row could be spliced in.
+
+**Fixed in the callers too, not just the function.** `audit-verification-claims`
+re-derived the hash with its own copy of the field list; the moment the scheme
+changed, its "a re-linked forged log verifies" case failed against a log that was
+correctly re-sealed. The fault was in the helper, not the product, so the helper
+now calls `auditCanonical()` and cannot fall behind again.
+
+The panels no longer say "N entries verified". They say how many were recomputed,
+how many are sealed by the shared source, and how many predate the wider seal.
+No server-side audit verifier exists at all — the shared source stores client
+seals without checking them — so the browser is the only place this runs, and it
+now says so accurately.
 
 ## v6.11.68 — the production API trusted a page on the visitor's own machine
 
