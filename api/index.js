@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.74' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.75' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3499,6 +3499,47 @@ function leaveSelfEmployeeId(state, sess) {
     || String(e.id || '') === String(sess.userId || '')));
   return mine ? String(mine.id || '') : '';
 }
+/* A target is a versioned, dated statement of what a programme set out to
+   achieve, and reports read the highest version to state attainment against it.
+   v6/src/app.js only ever APPENDS a version, gates the write on
+   `report.targets.manage` plus a level capability, and stamps setBy/setAt from
+   the session. The generic endpoint had none of that. Measured through this
+   handler: a recorded target figure was rewritten from 50 to 999999 in place, a
+   version could be deleted, a negative value stored, version 77 invented, and
+   setBy/setAt claimed as 'forged-actor' / '2020-01-01'.
+
+   The collection is registered under the VIEW capability (`report.targets.view`),
+   which is what a reader needs, not a writer. The write capability is the one the
+   client uses. */
+const TARGET_LEVELS = new Set(['national', 'county', 'area']);
+function targetWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'targets') return '';
+  const scope = principalScope(state, sess);
+  const rows = Array.isArray(state.db?.targets) ? state.db.targets : [];
+  const existing = rows.find((r) => r && String(r.id) === String(patch.id));
+  /* A version that exists is a historical figure. A revision is a NEW row. */
+  if (patch.del) return 'target_immutable';
+  if (existing) return 'target_immutable';
+  const account = capabilityAccount(state, sess);
+  if (!capabilityAllowed(account, 'report.targets.manage', new Set(['chief', 'countyadmin', 'program.admin', 'mcm', 'director'])))
+    return 'target_authority_required';
+  const set = safeObject(patch.set);
+  const level = String(set.level || '');
+  if (!TARGET_LEVELS.has(level)) return 'target_level_invalid';
+  if (String(set.countyId || '') !== String(scope.countyId || '')) return 'target_scope_denied';
+  const value = Number(set.value);
+  if (!Number.isFinite(value) || value < 0) return 'target_value_invalid';
+  /* A version is a count of what came before it, not a claim the caller makes. */
+  const prior = rows.filter((r) => r && String(r.countyId || '') === String(set.countyId || '')
+    && String(r.areaId || '') === String(set.areaId || '')
+    && String(r.indicator || '') === String(set.indicator || '')
+    && String(r.period || '') === String(set.period || '')).length;
+  const nextVersion = prior + 1;
+  if (set.version !== undefined && Number(set.version) !== nextVersion) return 'target_version_invalid';
+  patch.set = { ...set, version: nextVersion, setBy: scope.userId, setAt: nowISO() };
+  return '';
+}
+
 /* The same date-validity rule, for a loan. workplace.js derives "overdue" from
    `to`, so an inverted or unparseable range makes the loan ledger wrong for the
    person holding the book. Measured through this handler: from '2026-11-20' to
@@ -5696,7 +5737,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.74',
+      version: '6.11.75',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5781,7 +5822,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.74' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.75' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7875,7 +7916,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.74' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.75' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -8105,6 +8146,13 @@ async function handleRequest(req, res) {
         const borrowRefusal = borrowWriteRefusal(p);
         if (borrowRefusal) {
           rejected.push({ index, c: p.c, id: p.id, reason: borrowRefusal });
+          continue;
+        }
+      }
+      if (p.c === 'targets') {
+        const targetRefusal = targetWriteRefusal(state, sess, p);
+        if (targetRefusal) {
+          rejected.push({ index, c: p.c, id: p.id, reason: targetRefusal });
           continue;
         }
       }

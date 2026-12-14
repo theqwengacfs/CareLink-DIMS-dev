@@ -2,17 +2,48 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.74 |
+| Application | CareLink DIMS v6.11.75 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2027-01-17 |
+| Build date | 2026-11-22 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 320 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); all passing. `npm run test:all` → 245 steps, 0 failures |
+| Test suites | 321 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); all passing. `npm run test:all` → 246 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.75 — a target could be rewritten after the report read it
+
+A target is a versioned, dated statement of what a programme set out to achieve.
+`reports.js` `targetsFor()` picks the **highest** version and states attainment
+against it, so the recorded figure is the denominator of a published claim.
+
+`targets` was registered on the server under `report.targets.view` — the
+capability a **reader** needs, not a writer. Measured through the real handler,
+with that registration as the only rule:
+
+| Sent to the server | Client | Server before |
+|---|---|---|
+| rewrite a recorded figure from 50 to 999999 in place | only ever appends a version | **stored** |
+| delete a target version | not offered | **deleted** |
+| a negative target value | refused | **stored** |
+| invent version 77 | the version is a count | **stored** |
+| claim `setBy:'forged-actor'`, `setAt:'2020-01-01'` | stamped from the session | **stored as claimed** |
+
+Six refusals now live on the server, at the capability the client uses:
+`target_immutable` for an existing or deleted row, `target_authority_required`,
+`target_level_invalid`, `target_scope_denied`, `target_value_invalid`, and
+`target_version_invalid`. `setBy`/`setAt` are stamped from the session, and the
+version is computed as one more than the existing rows for that county, area,
+indicator and period rather than taken from the payload.
+
+`target-writes-are-versioned.mjs` — **17** checks, including a zero target (zero
+is a figure, not an absence) and a legitimate second version at version 2. Eight
+faults injected, seven caught; the eighth removes only the `patch.del` check and
+is still refused by the existing-row rule. That is defence in depth, and the test
+says so where it happens rather than leaving a passing fault to be misread.
 
 ## v6.11.74 — the list was read one way only
 
@@ -94,6 +125,19 @@ that rejects `2026-02-30` is shared rather than written twice.
 `borrow-dates-are-validated.mjs` — **11** checks, four faults injected and all
 caught, including refusing every borrow write, and pinning that a request naming
 no dates at all is still accepted.
+**Live verification.** Merged `bcbec71` is deployed and serving: an uncached
+`GET /api/health` answers `version 6.11.73`, and
+`/public/carelink-v6.html` renders with `?v=6.11.73`. The plain endpoint without
+a cache-buster still returned 6.11.72 immediately after promotion, which is a
+cached response rather than a stale deploy — the same URL with a query string
+returned 6.11.73. Worth knowing before calling a deploy un-landed.
+
+**A merge that stopped one commit short.** PR #231 was merged at `37facff`, one
+commit before the borrow fix was pushed. `git merge-base --is-ancestor 7bf517d
+origin/main` returned NO and `origin/main` showed `d0247b3` ending at `37facff`,
+so the borrow fix needed its own PR (#233) to reach production at all. Checking
+rather than assuming is what caught it.
+
 ## v6.11.72 — a director approved their own leave
 
 Third of the same class, and the one with the clearest consequence. `leaveRequests`

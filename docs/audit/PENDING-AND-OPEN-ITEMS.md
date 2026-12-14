@@ -199,7 +199,19 @@ The full list with the exact wording stays in
    direction (a properly dated record, a dateless record and a malaria record must
    still land).
 
-6. **CLOSED in v6.11.73 — a loan's dates decide whether it is overdue.**
+6. **CLOSED in v6.11.75 — a target could be rewritten after the report read it.**
+   `targets` was registered on the server under `report.targets.view` — the
+   capability a reader needs — while the client gates the write on
+   `report.targets.manage` plus a level capability. Measured through the real
+   handler: a recorded figure rewritten from 50 to 999999 in place, a version
+   deleted, a negative value stored, version 77 invented, `setBy`/`setAt` claimed
+   as `forged-actor` / `2020-01-01`. `reports.js` `targetsFor()` picks the highest
+   version and states attainment against it, so the figure is the denominator of a
+   published claim. Six server refusals now apply and both provenance fields are
+   stamped from the session. `target-writes-are-versioned.mjs` — 17 checks, eight
+   faults injected, seven caught (the eighth is refused twice by design).
+
+7. **CLOSED in v6.11.73 — a loan's dates decide whether it is overdue.**
    `borrowRequests` carries `from`/`to` and `workplace.js` derives overdue from
    `to`. Measured through the real handler: an inverted range and
    `from:'not-a-date'` were both stored. Three server refusals now apply, reusing
@@ -207,7 +219,7 @@ The full list with the exact wording stays in
    faults injected and all caught; the self-decision guard already on this
    collection is pinned unchanged.
 
-7. **CLOSED in v6.11.72 — a director could approve their own leave.**
+8. **CLOSED in v6.11.72 — a director could approve their own leave.**
    `leaveRequests` had a capability gate and no other rule. Measured through the
    real handler: an inverted date range stored, `fromDate:'not-a-date'` stored, a
    new row created already `status:'approved'`, and a director approving a leave
@@ -218,7 +230,7 @@ The full list with the exact wording stays in
    rather than asserting it, and pins the reachable half of the same protection
    (the applicant may not decide their own application).
 
-8. **Issue #173 is closed for the code.** Both halves are now fixed in the
+9. **Issue #173 is closed for the code.** Both halves are now fixed in the
    legacy store: "a session is not an authority" (`_files_authority()`,
    `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
@@ -229,7 +241,7 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-9. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+10. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
    The line that failed asked for `definitelyUnsent === true` after a
    first-chunk 401. The fixture compared `url === 'api/state'`, and since
    `951da68` the transport hands an absolute URL, so the comparison missed and
@@ -245,7 +257,7 @@ The full list with the exact wording stays in
    left. Nine suites had the same stale comparison; all nine now normalise the
    URL, and each carries the reason in the file.
 
-10. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+11. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
    path one directory up from `/public/`, and production serves
    `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
@@ -254,7 +266,7 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-11. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+12. **Five ways to break the budget ledger were silent.** `special-budgets.js`
    had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
    counted which of five deliberate breaks it noticed: counting every
    transaction as paid, removing the capability gate from `spend()`, zeroing
@@ -267,7 +279,7 @@ The full list with the exact wording stays in
    all five breaks now fail. The two open-status lists that had drifted apart by
    duplication are now one list, with the agreement pinned.
 
-12. **The MCM provenance gate had no boundary test, so half of it could be
+13. **The MCM provenance gate had no boundary test, so half of it could be
    deleted.** Removing `confirmedBy` and `confirmedAt` from
    `supportedAdmission()` left every clinical suite green, while an ordinary
    unconfirmed inpatient form began counting as foundation support — handing a
@@ -276,7 +288,7 @@ The full list with the exact wording stays in
    it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
    own, the look-alike shapes refused, and the 119/120 boundary pinned.
 
-13. **Android permissions have had no privacy review.** `381a9d7` added camera,
+14. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
