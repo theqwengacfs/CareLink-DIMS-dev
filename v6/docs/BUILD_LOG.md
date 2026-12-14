@@ -2,17 +2,213 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.67 |
+| Application | CareLink DIMS v6.11.72 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 313 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); five added this build, all passing. `npm run test:all` → 238 steps, EXIT=0, 0 failures |
+| Test suites | 317 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); nine added this build, all passing. `npm run test:all` → 242 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.72 — a director approved their own leave
+
+Third of the same class, and the one with the clearest consequence. `leaveRequests`
+had a capability gate and nothing else: any holder of `hr.leave.approve` could
+write whatever row they liked through the generic endpoint. Measured through the
+real handler, before this release:
+
+| Sent to the server | Client | Server before |
+|---|---|---|
+| range `2026-11-20` → `2026-11-10` (last day first) | refused | **stored** |
+| `fromDate:'not-a-date'` | refused | **stored** |
+| a new row created already `status:'approved'` | always `pending` | **stored** |
+| a director approving a leave against their own record | refused | **approved** |
+
+`v6/src/leave.js` refuses all four — "You cannot approve or refuse your own
+leave. Another approving officer must decide it", and "You recorded this
+application. A second approving officer must decide it." The server is where the
+decision is actually made, so the same four rules now live there:
+`leave_range_inverted`, `leave_from_date_invalid`, `leave_to_date_invalid`,
+`leave_status_invalid`, `leave_own_decision_denied`, `leave_own_application_denied`.
+
+**The limit is stated in the test rather than hidden.** The fixture ships no
+employee directory, so the "your own employee record" rule cannot be reached
+there — and a test asserting it would be asserting a fixture that names a field
+the code never reads. The suite pins that fact explicitly and tests the reachable
+side of the same protection (the applicant may not decide). Fault-injecting that
+unreachable rule *passes*, which is the honest result; the five reachable faults
+all fail.
+
+`leave-writes-are-guarded.mjs` — **16** checks. Seven faults injected, six caught
+and the seventh being the documented unreachable one — plus a fault that blocks
+the legitimate approval by a different officer, which is caught because the suite
+pins that a colleague can still decide.
+
+## v6.11.71 — the condition record took any date too
+
+Same class as v6.11.70, found by asking where else the client refuses a date the
+server accepts. `patientConditions` had no meaning-level validation at all.
+Measured through the real handler, before this release:
+
+| Written to the server | Client | Server before |
+|---|---|---|
+| TB treatment start `2099-01-01` | refused | **stored** |
+| completion `2026-01-01` before a start of `2026-06-01` | refused | **stored** |
+| `tbType:'Not a real subtype'` | refused | **stored** |
+
+These are not inert fields: the condition register prints `treatmentStartedAt` and
+`expectedCompletionAt` to the reader as **the patient's treatment dates**, and the
+subtype is shown beside the diagnosis.
+
+Five refusals now live on the server: `condition_treatment_start_invalid`,
+`condition_treatment_completion_invalid`, `condition_treatment_start_future`,
+`condition_completion_before_start`, `condition_tb_subtype_invalid`. The date
+check validates meaning as well as shape — `2026-13-45` matches a `\d{4}-\d{2}-\d{2}`
+pattern and is not a date, so the round-trip through `Date` is asserted.
+
+`condition-dates-are-validated.mjs` — **12** checks. Six faults injected and all
+six caught, including the one in the other direction: making every condition write
+fail is caught too, because the suite pins that a properly dated TB record, a
+record with no dates at all, and a malaria record with no TB fields all still
+land. A rule that refuses ordinary work is not a fix.
+
+## v6.11.70 — the server took any date an episode was given
+
+`episodeWriteRefusal()` validated what an episode *says* — status, outcome,
+cancellation reason, facility name, admission-date shape — and not what its dates
+*mean*. The client refuses a future admission, an episode older than its 400-day
+limit, a discharge dated before its admission, and any attempt to loosen the
+admission date. The server accepted all of them. Measured through the real
+handler, before this release:
+
+| Sent to the server | Client | Server, before |
+|---|---|---|
+| admission dated `2099-01-01` | refused | **stored** |
+| admission dated `1990-01-01` | refused (older than 400 days) | **stored** |
+| discharge dated `2020-01-01` against a 2026 admission | refused | **accepted** — status became `discharged` |
+| discharge with no date at all | refused | accepted if an outcome was given |
+| `admittedAt` rewritten on an existing episode | not offered | **accepted** |
+
+**Why this is not cosmetic.** An open episode is precisely what authorises an
+inpatient-only sheet — `inpatientEpisodeRefusal()` reads the ledger for an
+`inpatient` row. So a forged admission date was a way to open that gate. A gate on
+the button is not a gate on the action.
+
+Six refusals now live on the server, which is the side that decides:
+`episode_admission_date_future`, `episode_admission_date_too_old`,
+`episode_admission_date_immutable`, `episode_discharge_date_required`,
+`episode_discharge_date_future`, `episode_discharge_before_admission`. The
+400-day constant is mirrored in both files with a comment saying why: the server
+cannot read the client bundle and must not trust it. The client's own rule was
+not copied blindly — `EPISODES.command` already keeps `admittedAt` fixed, so the
+two agree rather than one being stricter by accident.
+
+`inpatient-issuance.mjs` grew from 16 to **22** groups, including the positive
+case: a properly dated admission and discharge are still accepted, because a rule
+that refuses ordinary work is not a fix. Six faults injected — one per refusal,
+each EXIT=1. While adding them the new groups landed *after* the file's summary
+line, so the suite reported 16 and passed while silently not counting them; the
+summary now prints last, which is the general lesson about a count that is not a
+result.
+
+## v6.11.69 — the audit trail could not tell you what it recorded
+
+`AUDIT.verify()` returns ok:true when every row's hash recomputes and every
+`prevHash` links to the row before it. That is a real guarantee, and it is
+narrower than the panel implied. The hashed string was
+
+    seq|ts|actor|action|entity|entityId|detail|prevHash
+
+which does not include `before`, `after`, or `meta`. So a row recording a weight
+of 40 kg could be edited to record 99 kg, and the chain still verified:
+
+    AUDIT.append({... before:{weightKg:40}, after:{weightKg:42} ...})
+    DB.db.audit[0].before = {weightKg:99}
+    AUDIT.verify()   ->   { ok: true }
+
+**How narrow, measured rather than assumed.** Most of the 226 call sites put
+their substance in `detail`, which *is* hashed — `detail:'weight 40 kg -> 42 kg'`
+is covered, and editing it is caught. Only four sites passed structured values
+instead. So the exposure was small in practice and complete where it applied, and
+nothing in the result said which was which. That is the defect: not a wide hole,
+but an unmarked one.
+
+**The scheme is now v2** and seals `before`, `after` and `meta` as well, using one
+`auditCanonical()` function called by both the writer and the verifier — they had
+a copy of the field list each, which is how the two could have drifted apart
+without either being edited. Rows written under the old scheme keep verifying,
+because a trail that begins reporting itself as tampered on upgrade is worse than
+the gap it closes; they are counted as `v1Entries` and the result says that those
+rows do not carry the wider guarantee.
+
+**A second fault surfaced while testing the first, and it was the more dangerous
+kind.** Rows the shared source seals are written into the same `db.audit` that a
+pull delivers to the browser, and the server seals them with sha256 over the older
+field list — a different function from ours. Recomputing one with `fnv1a` reported
+a **correctly sealed row as tampered**. A check that fails on valid data teaches
+people to ignore the check, so this now classifies instead: the link is still
+verified (that part does not depend on the hash function) and the hash is reported
+as not recomputable here. Fault-injected both ways — reverting to the false
+accusation fails, and exempting server rows from the *link* check also fails,
+because that exemption would be a hole through which a row could be spliced in.
+
+**Fixed in the callers too, not just the function.** `audit-verification-claims`
+re-derived the hash with its own copy of the field list; the moment the scheme
+changed, its "a re-linked forged log verifies" case failed against a log that was
+correctly re-sealed. The fault was in the helper, not the product, so the helper
+now calls `auditCanonical()` and cannot fall behind again.
+
+The panels no longer say "N entries verified". They say how many were recomputed,
+how many are sealed by the shared source, and how many predate the wider seal.
+No server-side audit verifier exists at all — the shared source stores client
+seals without checking them — so the browser is the only place this runs, and it
+now says so accurately.
+
+## v6.11.68 — the production API trusted a page on the visitor's own machine
+
+`sameOriginHost()` granted CORS when the *Origin* was local, without checking
+whether the request had been **addressed** to a local host. So
+`care-link-dims-dev-three.vercel.app` answered a page served from
+`http://localhost:8000` with `Access-Control-Allow-Origin: http://localhost:8000`
+and `Allow-Credentials: true` — anything already listening on the visitor's own
+machine could read the signed-in API with the session cookie attached.
+
+This was written up in `docs/audit/HOSTED-CORS-LOCAL-ORIGIN.md` and deliberately
+left open, on the reasoning that the same allow-list is what the Android client
+depends on and no device is reachable from here. **That reasoning did not hold,
+and measuring showed why:** `capacitor.config.ts` sets `server.url` to the hosted
+HTTPS URL, so the shipped app loads *from* that origin and its Origin equals its
+Host — matched by the exact-host comparison at the end of the function, never by
+the local branch. The local branch only ever served the emulator (`10.0.2.2`) and
+a local development run, and both of those are requests genuinely received on a
+local host.
+
+Fixed by requiring both halves, with the port stripped from `Host`:
+
+```js
+const requestHost = String(hostHeader || '').toLowerCase().replace(/:\d+$/, '');
+if (hostname && LOCAL_APP_HOSTS.includes(hostname) && LOCAL_APP_HOSTS.includes(requestHost)) return true;
+```
+
+Measured through the real handler after the change: production page, emulator and
+local development run still granted; a local page calling the deployed host
+refused; `https://evil.example` and lookalike suffixes still refused; the
+`capacitor:` scheme unchanged.
+
+Two suites had to be corrected, and one of them matters. `hosted-origin-policy.mjs`
+was **asserting the defect**: its "allowed" cases sent `Host` as the production
+domain and required `http://localhost:8000` to be granted. Those cases now send a
+local host, so the contract they were protecting — a development origin is
+accepted — is preserved rather than abandoned. And `v6145` carried a tripwire
+written to fail on exactly this day, with instructions in the assertion name to
+delete it and update this document when it fired. It fired; both were done.
+
+Fault-injected: reverting to the origin-only rule fails; refusing every local
+origin fails; granting everything fails.
 
 ## v6.11.67 — a page nobody could sign in from
 Production serves `/public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)`

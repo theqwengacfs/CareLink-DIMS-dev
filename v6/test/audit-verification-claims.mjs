@@ -43,9 +43,14 @@ function freshLog(n) {
       for (var i=0;i<${n};i++) AUDIT.append({actor:'a',action:'t.'+i,entity:'e',entityId:'1',detail:'d'+i});
     })()`);
   // The real hash function, reached rather than re-derived.
-  run(`globalThis.__calc = function(e){
-      return fnv1a([e.seq,e.ts,e.actor,e.action,e.entity,e.entityId,e.detail,e.prevHash].join('|'));
-    }`);
+  //
+  // This used to re-type the field list, which meant it silently disagreed with
+  // the product the moment the scheme changed: in v6.11.69 the hash began to
+  // cover before/after/meta, this helper did not, and the "a re-linked forged log
+  // verifies" case failed against a log that was in fact correctly re-sealed. The
+  // fault was in the helper, not the product - so it now calls the same function
+  // the writer and verifier call, and cannot fall behind again.
+  run(`globalThis.__calc = function(e){ return fnv1a(auditCanonical(e)); }`);
   return run;
 }
 

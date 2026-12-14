@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.67' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.72' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -2312,6 +2312,9 @@ function volunteerRegistrationRefusal(state, sess, patch, scope) {
    are the server's, a patient may not be re-bound under an existing episode,
    and an episode is closed by its status rather than deleted. */
 const EPISODE_WRITE_ROLES = new Set(['mcm', 'countyadmin']);
+/* Mirrors MAX_EPISODE_DAYS in v6/src/episodes.js. Stated in both places
+   because the server cannot read the client bundle and must not trust it. */
+const EPISODE_MAX_DAYS = 400;
 const EPISODE_STATUSES = new Set(['inpatient', 'discharged', 'cancelled']);
 const EPISODE_OUTCOMES = new Set(['recovered', 'referred', 'absconded', 'died', 'other']);
 const EPISODE_SERVER_FIELDS = ['admittedBy', 'admittedByName', 'dischargedBy', 'dischargedByName',
@@ -2340,7 +2343,34 @@ function episodeWriteRefusal(state, sess, patch) {
     if (String(next.facility || '').trim().length < 3) return 'episode_facility_required';
     if (!/^\d{4}-\d{2}-\d{2}/.test(String(next.admittedAt || ''))) return 'episode_admission_date_required';
   }
+  /* The dates mean something, and the server is what decides.
+     The client already refuses a future admission, an episode older than
+     EPISODE_MAX_DAYS, and a discharge dated before its admission - but a gate on
+     the button is not a gate on the action. Measured through this handler before
+     these four checks existed: an admission dated 2099 was stored, a discharge
+     dated 2020 against it was accepted (the patient became "discharged" on a date
+     earlier than they were admitted), and an admission dated 1990 was stored.
+     That matters here more than in a passive register, because an open episode is
+     exactly what authorises an inpatient-only sheet. */
+  if (current) {
+    const admittedAt = String(next.admittedAt || '');
+    if (String(current.admittedAt || '') !== admittedAt) return 'episode_admission_date_immutable';
+  }
+  if (status === 'inpatient' && !current) {
+    const admittedAt = String(next.admittedAt || '');
+    const today = nowISO().slice(0, 10);
+    if (admittedAt.slice(0, 10) > today) return 'episode_admission_date_future';
+    const age = Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(admittedAt.slice(0, 10) + 'T00:00:00Z')) / 86400000);
+    if (!Number.isFinite(age)) return 'episode_admission_date_required';
+    if (age > EPISODE_MAX_DAYS) return 'episode_admission_date_too_old';
+  }
   if (status === 'discharged' && !EPISODE_OUTCOMES.has(String(next.dischargeOutcome || ''))) return 'episode_outcome_required';
+  if (status === 'discharged') {
+    const dischargedAt = String(next.dischargedAt || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}/.test(dischargedAt)) return 'episode_discharge_date_required';
+    if (dischargedAt > nowISO().slice(0, 10)) return 'episode_discharge_date_future';
+    if (dischargedAt < String(next.admittedAt || '').slice(0, 10)) return 'episode_discharge_before_admission';
+  }
   if (status === 'cancelled' && String(next.cancelReason || '').trim().length < 3) return 'episode_cancel_reason_required';
   return '';
 }
@@ -3114,6 +3144,88 @@ function conditionCapability(state,sess,cap) {
 function mayReadSensitiveConditions(state,sess) {
   return conditionCapability(state,sess,'condition.view') && conditionCapability(state,sess,'condition.sensitive');
 }
+/* A condition's dates mean something, and the server is what decides.
+   v6/src/care.js refuses a TB treatment start in the future, a completion date
+   before the start, and a subtype outside Pulmonary/Extra-pulmonary. Measured
+   through this handler with none of these checks present: all three were stored,
+   and the condition register prints treatmentStartedAt and expectedCompletionAt
+   to the reader as the patient's treatment dates. A gate in the console is not a
+   gate on the record. */
+const TB_SUBTYPES = new Set(['Pulmonary TB', 'Extra-pulmonary TB']);
+const CONDITION_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/* Leave had a capability gate and nothing else.
+   v6/src/leave.js refuses an inverted range, insists every application starts
+   `pending`, refuses a decision by the officer who applied, and refuses a person
+   deciding their own leave ("another approving officer must decide it"). Measured
+   through this handler with none of that on the server: an inverted range was
+   stored, a garbage date was stored, a row could be created already `approved`,
+   and a director approved their own leave in one write - the exact case the
+   client refuses twice over.
+
+   The server cannot ask the client, so the same four rules live here. */
+const LEAVE_STATUSES = new Set(['pending', 'approved', 'rejected', 'cancelled', 'withdrawn']);
+const LEAVE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+function leaveDateValid(v) {
+  return LEAVE_DATE.test(v) && !isNaN(new Date(v + 'T00:00:00Z'))
+    && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+}
+/* The employee record for the session's own account, if one exists: the join is
+   by userId where the directory has it and by id where the row carries the
+   account id directly. Both shapes are in the data. */
+function leaveSelfEmployeeId(state, sess) {
+  const rows = Array.isArray(state.db?.employees) ? state.db.employees : [];
+  const mine = rows.find((e) => e && (String(e.userId || '') === String(sess.userId || '')
+    || String(e.id || '') === String(sess.userId || '')));
+  return mine ? String(mine.id || '') : '';
+}
+function leaveWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'leaveRequests') return '';
+  const rows = Array.isArray(state.db?.leaveRequests) ? state.db.leaveRequests : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id)) || null;
+  const set = safeObject(patch.set);
+  const next = { ...(current || {}), ...set };
+  const from = String(next.fromDate || '').slice(0, 10);
+  const to = String(next.toDate || '').slice(0, 10);
+  if (from && !leaveDateValid(from)) return 'leave_from_date_invalid';
+  if (to && !leaveDateValid(to)) return 'leave_to_date_invalid';
+  if (from && to && to < from) return 'leave_range_inverted';
+  const status = String(next.status || 'pending');
+  if (!LEAVE_STATUSES.has(status)) return 'leave_status_invalid';
+  /* An application is a request, never an outcome. Only an officer who is not
+     the applicant may move it off pending. */
+  if (status !== 'pending') {
+    const selfId = leaveSelfEmployeeId(state, sess);
+    const employeeId = String(next.employeeId || '');
+    const appliedBy = String(next.appliedBy || '');
+    if (selfId && employeeId && selfId === employeeId) return 'leave_own_decision_denied';
+    if (appliedBy && String(sess.userId || '') === appliedBy) return 'leave_own_application_denied';
+    if (current) {
+      const curEmployee = String(current.employeeId || '');
+      if (selfId && curEmployee && selfId === curEmployee) return 'leave_own_decision_denied';
+      if (String(current.appliedBy || '') && String(current.appliedBy) === String(sess.userId || ''))
+        return 'leave_own_application_denied';
+    }
+  }
+  return '';
+}
+
+function conditionWriteRefusal(patch) {
+  if (!patch || patch.c !== 'patientConditions') return '';
+  const set = safeObject(patch.set);
+  const details = set.details && typeof set.details === 'object' && !Array.isArray(set.details) ? set.details : null;
+  if (!details) return '';
+  const started = String(details.treatmentStartedAt || '').slice(0, 10);
+  const expected = String(details.expectedCompletionAt || '').slice(0, 10);
+  const validDate = (v) => CONDITION_DATE.test(v) && !isNaN(new Date(v + 'T00:00:00Z'))
+    && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+  if (started && !validDate(started)) return 'condition_treatment_start_invalid';
+  if (expected && !validDate(expected)) return 'condition_treatment_completion_invalid';
+  if (started && started > nowISO().slice(0, 10)) return 'condition_treatment_start_future';
+  if (started && expected && expected < started) return 'condition_completion_before_start';
+  if (details.tbType && !TB_SUBTYPES.has(String(details.tbType))) return 'condition_tb_subtype_invalid';
+  return '';
+}
+
 function conditionForClient(record,mayReadSensitive) {
   if(!record || typeof record!=='object')return null;
   if(mayReadSensitive)return record;
@@ -4599,7 +4711,25 @@ function sameOriginHost(originHeader, hostHeader) {
   try {
     const url = new URL(originHeader);
     const hostname = String(url.hostname || '').toLowerCase();
-    if (hostname && LOCAL_APP_HOSTS.includes(hostname)) return true;
+    /* A local origin is only same-origin when the request was ADDRESSED to a
+       local host as well.
+     *
+     * The local entries exist for the Android emulator (10.0.2.2) and a local
+       development run, and both of those genuinely receive the request on a
+       local host. Checking only the origin meant the deployed production
+       function granted `Access-Control-Allow-Origin` plus
+       `Allow-Credentials: true` to a page served from the visitor's own
+       machine - so anything already listening on localhost could read the
+       signed-in API with the session cookie attached.
+     *
+     * This does not weaken the client. The shipped Android build sets
+       capacitor.config.ts `server.url` to the hosted HTTPS URL, so its webview
+       loads from that origin and its Origin string equals its Host - matched by
+       the exact-host comparison at the end of this function, not by this
+       branch. Loopback is preserved for the emulator and for local servers,
+       which is the case this branch actually serves. */
+    const requestHost = String(hostHeader || '').toLowerCase().replace(/:\d+$/, '');
+    if (hostname && LOCAL_APP_HOSTS.includes(hostname) && LOCAL_APP_HOSTS.includes(requestHost)) return true;
     if (url.protocol === 'capacitor:' || url.protocol === 'ionic:') return true;
     if (url.protocol === 'file:') return true;
     /* The installation's own origin, port included on both sides. */
@@ -5230,7 +5360,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.67',
+      version: '6.11.72',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5315,7 +5445,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.67' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.72' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7409,7 +7539,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.67' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.72' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7615,6 +7745,20 @@ async function handleRequest(req, res) {
       }
       if (p.c==='patientConditions' && state.db[p.c]!=null && !Array.isArray(state.db[p.c])) {
         rejected.push({index,c:p.c,id:p.id,reason:'condition_write_restricted'});continue;
+      }
+      if (p.c === 'patientConditions') {
+        const conditionRefusal = conditionWriteRefusal(p);
+        if (conditionRefusal) {
+          rejected.push({ index, c: p.c, id: p.id, reason: conditionRefusal });
+          continue;
+        }
+      }
+      if (p.c === 'leaveRequests') {
+        const leaveRefusal = leaveWriteRefusal(state, sess, p);
+        if (leaveRefusal) {
+          rejected.push({ index, c: p.c, id: p.id, reason: leaveRefusal });
+          continue;
+        }
       }
       if (!Array.isArray(state.db[p.c])) state.db[p.c] = [];
       const col = state.db[p.c];
