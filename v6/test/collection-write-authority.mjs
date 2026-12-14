@@ -252,4 +252,20 @@ if (allowMatch) {
     !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
 }
 
+/* An existing patient calendar row must not lose its scope just because the
+   incoming patch removes or substitutes its patient link. */
+f.change(s => { s.db.calendarEvents.push(
+  {id:'calendar-foreign',kind:'planned_visit',patientId:'homa',countyId:'homabay',title:'Synthetic foreign original'},
+  {id:'calendar-own',kind:'planned_visit',patientId:'long',countyId:'kisumu',title:'Synthetic own original'}
+); });
+for (const set of [{patientId:null,kind:'misc',title:'Synthetic overwrite'}, {patientId:'long',title:'Synthetic rebind'}]) {
+  const refusal = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'calendar-foreign',set});
+  ok('a hidden patient calendar event cannot be rewritten by removing or changing its link', refusal.includes('clinical_scope_denied'), JSON.stringify(refusal));
+}
+ok('the hidden event remains unchanged', f.state().db.calendarEvents.find(e=>e.id==='calendar-foreign')?.title==='Synthetic foreign original');
+const ownCalendar = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'calendar-own',set:{title:'Synthetic own update'}});
+ok('an in-scope clinical writer may update an in-scope calendar event', ownCalendar.length===0, JSON.stringify(ownCalendar));
+const meetingRefusal = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'synthetic-meeting',set:{kind:'meeting'}});
+ok('the existing meeting manager refusal remains distinct', meetingRefusal.includes('meeting_manager_required'), JSON.stringify(meetingRefusal));
+
 console.log(`\n${passed} collection write authority checks passed\n`);

@@ -8630,7 +8630,11 @@ async function handleRequest(req, res) {
       if (p.c === 'calendarEvents') {
         const existingMeeting = (state.db.calendarEvents || []).find((r) => r && String(r.id) === String(p.id));
         const candidate = { ...(existingMeeting || {}), ...set };
-        if (candidate.patientId != null && (!CLINICAL_WRITE_ROLES.has(sess.roleId) || !patchInPrincipalScope({ ...p, set: candidate }, state, sess))) {
+        /* Check both the stored and resulting patient link. Otherwise an
+           out-of-scope row can be rewritten by removing its patientId in the
+           same patch before the clinical scope guard sees it. */
+        if ((existingMeeting?.patientId != null || candidate.patientId != null) &&
+            (!CLINICAL_WRITE_ROLES.has(sess.roleId) || !patchInPrincipalScope({ ...p, set: candidate }, state, sess))) {
           rejected.push({index,  c: p.c, id: p.id, reason: 'clinical_scope_denied' });
           continue;
         }

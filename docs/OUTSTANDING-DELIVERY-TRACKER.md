@@ -848,6 +848,15 @@ This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
 changes are not yet released or deployed.
 
+### Calendar scope bypass partially closed
+
+A synthetic caregiver could rewrite another county's patient calendar event by
+removing or changing its patient link in the same patch. The server now checks
+the stored link as well as the proposed link, preserving `clinical_scope_denied`
+and the separate meeting-manager refusal. Focused tests exercise both bypasses
+and an in-scope update. This does not complete the calendar authority or
+privacy review; free-text events and other calendar workflows remain open.
+
 ### Open security finding: recovery ceremony is not enforced by provisioning
 
 In an isolated synthetic hosted fixture, `POST credentials/vote` returned 404,
