@@ -5,7 +5,7 @@
 > Re-read this at the start of every development round; items move off it only when
 > you say they are done.
 >
-> Deployed through **v6.11.57**, on `main` at `404249f`, Vercel production,
+> Deployed through **v6.11.58**, on `main` at `e4369cb`, Vercel production,
 > READY/PROMOTED, alias `care-link-dims-dev-three.vercel.app`. Read from the Vercel
 > API and from `/api/health` on 2026-12-13, not recalled: `ok:true`, `rev 537`,
 > 36 accounts, `storageMode: cloud-kv-redis`, `commissioned:true`.
@@ -37,10 +37,14 @@
 > (audit A4) is closed, tested and deployed. The document-storage exposure (#173) is
 > verified as unable to reach production — every document route on the deployed API
 > returns 503 — and the legacy `v6/server.py` store now requires document authority
-> (`patient.list`) instead of merely a session. **Still open in #173:** per-document
-> scope, an owned uploader, and a read audit — each needs a patient-to-document model
-> and a decision, not a commit. Storage itself remains blocked on item 14. Neither of
-> those closes anything in this file: every item here still needs a person.
+> (`patient.list`) instead of merely a session. **#173's three remaining parts
+> closed in v6.11.58:** documents now follow the patient's scope rather than the
+> reader's appetite, a document naming a patient outside your scope answers 404
+> rather than 403 so the refusal cannot confirm the patient exists, the uploader
+> keeps only what they filed, and every download writes a `file.read` entry to the
+> audit chain before the body is sent. What remains of #173 is storage: encryption
+> at rest and malware scanning, item 14 below. None of that closes anything in this
+> file — every item here still needs a person.
 
 ---
 

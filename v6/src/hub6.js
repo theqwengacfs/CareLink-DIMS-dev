@@ -644,14 +644,21 @@ const GOV6 = {
         const row = r && r.body && Array.isArray(r.body.issued)
           ? r.body.issued.find(x=>String(x.username||'').toLowerCase()===String(target.username).toLowerCase()) : null;
         if(!r || !r.ok || !row || !row.password){
-          return { ok:false, localOnly:true,
+          /* The local change has been made and audited by this point, so the
+             ceremony IS complete on this device even when the service did not
+             confirm. Reporting stage 'overwritten_awaiting_county' here would
+             assert that the county step still has to happen, which is false, and
+             would leave the officer unable to close a ceremony they completed.
+             localOnly is what says "the service did not confirm" - so the stage
+             must still say what is true locally. */
+          return { ok:false, localOnly:true, stage:'completed',
             error:(r && r.body && r.body.error) || 'The shared service did not confirm the reset. The password was changed on this device only; the account on the service still holds its previous credential.' };
         }
         return { ok:true, ceremony:c, issuedPassword:row.password, proposedPassword:newPassword,
           differs: row.password !== newPassword,
           deviceOnly: !SYNC.available() };
       }catch(_e){
-        return { ok:false, localOnly:true,
+        return { ok:false, localOnly:true, stage:'completed',
           error:'The shared service could not be reached. The password was changed on this device only; do not tell the staff member a password until it is confirmed online.' };
       }
     }
