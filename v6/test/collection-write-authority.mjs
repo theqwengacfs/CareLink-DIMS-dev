@@ -213,12 +213,43 @@ for (const m of workflowSrc.matchAll(/OWNED\s*=\s*Object\.freeze\(\[([^\]]*)\]/g
   for (const x of m[1].matchAll(/'([a-zA-Z]+)'/g)) guarded.add(x[1]);
 }
 /* Collections that are deliberately client-owned on the shared path: the audit
-   trail, the state envelope, the account directory (its own guards), the
-   reference registers, and the advisory feed. Listed so the reason is a
-   decision recorded here rather than an omission. */
-for (const c of ['audit', 'meta', 'users', 'mondayAgendas', 'publicFeed', 'clinicAppointments']) guarded.add(c);
+   trail, the account directory (its own guards), the reference registers, and
+   the advisory feed. Listed so the reason is a decision recorded here rather
+   than an omission.
+
+   `meta` used to be on this list and is deliberately off it now: it is not
+   application data but the envelope the whole client reads its version, label
+   and reference-master digest from. Measured, one patch from a caregiver turned
+   `db.meta` into `[{evil:'yes'}]`. It has a server rule of its own
+   (metaWriteRefusal), so naming it here would hide that. */
+for (const c of ['audit', 'users', 'mondayAgendas', 'publicFeed', 'clinicAppointments']) guarded.add(c);
+/* `meta` has a server rule of its own (metaWriteRefusal), written against the
+   collection name rather than `patch.c`, so it is named here as governed. */
+guarded.add('meta');
 const unguarded = [...writes].filter((c) => !guarded.has(c)).sort();
 ok('every collection the shipped code writes is accounted for',
   unguarded.length === 0, unguarded.join(', '));
+
+/* ---- the entry gate is an allow-list, and it must still admit the tree ----
+   `collectionWriteRefusal` returned '' when a collection was absent from the
+   capability table, so any invented name was stored: measured, a caregiver
+   wrote `totallyNewCollection` and it landed. The gate is now
+   CLIENT_WRITABLE_COLLECTIONS, and this is the check that keeps it honest in
+   both directions - nothing the shipped modules write may fall outside it, and
+   it may not quietly shrink to a handful of names. */
+const allowMatch = server.match(/const CLIENT_WRITABLE_COLLECTIONS = new Set\(\[([\s\S]*?)\]\);/);
+ok('the allow-list is present in the server', Boolean(allowMatch));
+if (allowMatch) {
+  const allow = new Set([...allowMatch[1].matchAll(/'([A-Za-z]\w*)'/g)].map((m) => m[1]));
+  const left = [...writes].filter((c) => !allow.has(c)).sort();
+  ok('every collection the shipped modules write is admitted by the allow-list',
+    left.length === 0, left.join(', '));
+  ok('the allow-list is a list of this tree, not a stub', allow.size > 50, `${allow.size} names`);
+  ok('it names the three collections that had no rule before',
+    ['delegations', 'mondayDepartmentUpdates', 'meta'].every((c) => allow.has(c)),
+    ['delegations', 'mondayDepartmentUpdates', 'meta'].filter((c) => !allow.has(c)).join(', '));
+  ok('and it does not admit an invented collection',
+    !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
+}
 
 console.log(`\n${passed} collection write authority checks passed\n`);
