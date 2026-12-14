@@ -20,6 +20,7 @@
 
 const assert = require('node:assert/strict');
 const { makeCtx } = require('./dom');
+const { pinApiResolution } = require('./pin-api-resolution');
 
 let passed = 0;
 function check(name, condition, detail) {
@@ -56,7 +57,12 @@ const server = (opts = {}) => `globalThis.__puts=0; globalThis.__resends=0; glob
 
 function mk(env = {}) {
   const values = new Map();
-  const c = makeCtx({
+  /* Requests are dispatched as the relative api/ path into api/index.js. Since
+     951da68 resolveApiUrl sends every api/ call to the canonical origin for a
+     non-local host, so the synthetic fetch below would never match. Identity
+     keeps this harness on the path it means to test; api-paths-are-served owns
+     the question of whether the service answers it. */
+  const c = pinApiResolution(makeCtx({
     location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
     navigator: { userAgent: 'synthetic browser', onLine: env.onLine !== false },
     performance: { now: () => Date.now() },
@@ -66,7 +72,7 @@ function mk(env = {}) {
       removeItem: (k) => values.delete(k),
     },
     ...env,
-  });
+  }));
   c.run(session);
   return c;
 }

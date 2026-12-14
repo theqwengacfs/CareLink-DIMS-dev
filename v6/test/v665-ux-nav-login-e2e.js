@@ -17,6 +17,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const { makeCtx } = require('./dom');
+const { pinApiResolution } = require('./pin-api-resolution');
 
 process.env.KV_REST_API_URL = 'https://kv-v665.test';
 process.env.KV_REST_API_TOKEN = 'v665-token';
@@ -269,12 +270,12 @@ function ok(name, cond, detail = '') {
 
   function makeHostedClient(customFetch = rawApiFetch, withWebStreams = true) {
     const streamGlobals = withWebStreams ? { Blob, Response, DecompressionStream, atob, btoa, Uint8Array } : {};
-    const c = makeCtx(Object.assign({
+    const c = pinApiResolution(makeCtx(Object.assign({
       location: { hash: '#/', search: '', pathname: '/carelink-v6.html', protocol: 'https:', hostname: 'carelink.test', origin: 'https://carelink.test' },
       navigator: { userAgent: 'Mozilla/5.0 Chrome/126.0.0.0 Safari/537.36', clipboard: { writeText: async () => {} }, maxTouchPoints: 0 },
       fetch: customFetch,
       performance: { now: () => Date.now() },
-    }, streamGlobals));
+    }, streamGlobals)));
     c.ctx.__fd = fields => ({ get: k => (k in fields ? fields[k] : null) });
     return c;
   }

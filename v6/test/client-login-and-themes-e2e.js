@@ -17,6 +17,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeCtx } = require('./dom');
+const { pinApiResolution } = require('./pin-api-resolution');
 
 process.env.KV_REST_API_URL = 'https://kv-login-themes.test';
 process.env.KV_REST_API_TOKEN = 'login-themes-token';
@@ -113,12 +114,12 @@ global.fetch = async (input, init = {}) => {
     const ua = deviceType === 'tablet'
       ? 'Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
       : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36';
-    const c = makeCtx({
+    const c = pinApiResolution(makeCtx({
       location: { hash: '#/', search: '', pathname: '/carelink-v6.html', protocol: 'https:', hostname: 'carelink.test', origin: 'https://carelink.test' },
       navigator: { userAgent: ua, clipboard: { writeText: async () => {} }, maxTouchPoints: deviceType === 'tablet' ? 5 : 0 },
       fetch: apiFetch,
       performance: { now: () => Date.now() },
-    });
+    }));
     c.ctx.__fd = (fields) => ({ get: (k) => (k in fields ? fields[k] : null) });
     return c;
   }

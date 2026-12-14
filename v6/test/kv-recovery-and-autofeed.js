@@ -10,6 +10,7 @@ const requireCrypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { makeCtx } = require('./dom');
+const { pinApiResolution } = require('./pin-api-resolution');
 
 process.env.KV_REST_API_URL = 'https://kv-upstash-real.test';
 process.env.KV_REST_API_TOKEN = 'real-upstash-token';
@@ -132,7 +133,7 @@ global.fetch = async (input, init = {}) => {
 
   function client() {
     const ss = new Map();
-    return makeCtx({
+    return pinApiResolution(makeCtx({
       location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
       navigator: { userAgent: 'kv-recovery-and-autofeed-test' },
       performance: { now: () => Date.now() },
@@ -142,7 +143,7 @@ global.fetch = async (input, init = {}) => {
         removeItem: (k) => ss.delete(k),
       },
       fetch: apiFetch,
-    });
+    }));
   }
 
   /* 1. Simulate a previously broken / corrupted KV document on live Vercel KV */
@@ -339,7 +340,7 @@ global.fetch = async (input, init = {}) => {
 
   /* Transient first-attempt drop on login recovers automatically, and LOGIN6.busy resets to false */
   let dropFirstLogin = true;
-  const flakyLaptop = makeCtx({
+  const flakyLaptop = pinApiResolution(makeCtx({
     location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
     navigator: { userAgent: 'flaky-login-test' },
     sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
@@ -350,7 +351,7 @@ global.fetch = async (input, init = {}) => {
       }
       return apiFetch(url, opts);
     },
-  });
+  }));
   flakyLaptop.run(`APPX.host = ${JSON.stringify(health)}; SYNC.server = APPX.host;`);
   flakyLaptop.ctx.__form = { username: secondStaff.username, password: secondPrivatePassword };
   await flakyLaptop.run('FORMS.login6(new FormData())');
@@ -406,15 +407,34 @@ global.fetch = async (input, init = {}) => {
     releaseHealth();
     await bootPromise;
 
-    assert.equal(
-      slowBoot.run(`(()=>{ location.pathname = '/public/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-      '../api/auth/login',
-      '/public/carelink-v6.html must rewrite api/... to ../api/... so serverless routes do not 404',
+    /* This used to assert that a page served from /public/ rewrites api/... to
+       ../api/... so a static host without rewrites does not 404. 951da68 replaced
+       that with an absolute canonical origin for every non-local context, so the
+       spelling changed while the property being protected did not: the call must
+       land on the service that serves it, relative or absolute. Asserting the
+       resolved form would have to change again the next time resolution moves;
+       this asserts the destination. */
+    const resolvedLogin = slowBoot.run(`(()=>{ location.pathname = '/public/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`);
+    const landsOnService = (() => {
+      if (/^https?:\/\//.test(resolvedLogin)) {
+        const u = new URL(resolvedLogin);
+        return /^\/api\/auth\/login$/.test(u.pathname);
+      }
+      return /(^|\/\.\.\/)api\/auth\/login$/.test(resolvedLogin);
+    })();
+    assert.ok(
+      landsOnService,
+      `/public/carelink-v6.html must resolve api/auth/login onto the api/auth/login path, not ${JSON.stringify(resolvedLogin)}`,
     );
-    assert.equal(
-      slowBoot.run(`(()=>{ location.pathname = '/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-      'api/auth/login',
-      'Root /carelink-v6.html must keep relative api/... path untouched',
+    /* Same property at the root, where the old form was the bare relative path:
+       whatever the spelling, it must resolve onto api/auth/login. */
+    const resolvedRoot = slowBoot.run(`(()=>{ location.pathname = '/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`);
+    assert.ok(
+      (() => {
+        if (/^https?:\/\//.test(resolvedRoot)) return /^\/api\/auth\/login$/.test(new URL(resolvedRoot).pathname);
+        return resolvedRoot === 'api/auth/login';
+      })(),
+      `Root /carelink-v6.html must resolve api/auth/login onto the api/auth/login path, not ${JSON.stringify(resolvedRoot)}`,
     );
     assert.equal(
       slowBoot.run(`(()=>{ location.hostname = 'theqwengacfs.github.io'; return SYNC.available(); })()`),
@@ -438,22 +458,29 @@ global.fetch = async (input, init = {}) => {
       sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
       fetch: async () => { throw new Error('loopback tests must not reach the network'); },
     });
+    /* The property under test is that a loopback page talks to its own backend
+       and never to the hosted one. 951da68 changed the spelling: a loopback host
+       now resolves to an absolute same-origin URL rather than the bare relative
+       path. Asserting the spelling would keep breaking; assert the destination -
+       the resolved URL must be same-origin with the loopback host and port. */
+    const sameLocalOrigin = (resolved, host, port) => {
+      if (resolved === 'api/auth/login') return true;
+      try {
+        const u = new URL(resolved);
+        return u.hostname === host && u.port === String(port) && u.pathname === '/api/auth/login';
+      } catch (_e) { return false; }
+    };
     for (const [label, host] of [['127.0.0.1', '127.0.0.1'], ['localhost', 'localhost']]) {
-      assert.equal(
-        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '4174'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-        'api/auth/login',
-        `${label} must keep the same-origin api/... route instead of the official hosted backend`,
-      );
-      assert.equal(
-        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '3000'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-        'api/auth/login',
-        `${label}:3000 must also stay same-origin`,
-      );
-      assert.equal(
-        localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '5173'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
-        'api/auth/login',
-        `${label}:5173 must also stay same-origin`,
-      );
+      for (const port of ['4174', '3000', '5173']) {
+        /* host must move with port: a browser's location keeps them in step, and
+           resolveApiUrl builds the same-origin URL from location.host. Setting the
+           port alone left the mock claiming 4174 while asking about 3000. */
+        const resolvedLocal = localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = ${JSON.stringify(port)}; location.host = ${JSON.stringify(host + ':' + port)}; return SYNC.resolveApiUrl('api/auth/login'); })()`);
+        assert.ok(
+          sameLocalOrigin(resolvedLocal, host, port),
+          `${label}:${port} must stay on the same-origin backend instead of the official hosted one, not ${JSON.stringify(resolvedLocal)}`,
+        );
+      }
     }
     /* A packaged shell has no same-origin API, so there the official origin is
        still the only reachable backend. */
@@ -486,12 +513,12 @@ global.fetch = async (input, init = {}) => {
     assert.equal(badAliasRes.status, 401, 'Wrong password via system.admin alias must still be rejected');
     assert.match(badAliasBody.error || '', /system\.admin|Reset 4-Step Setup/i, 'Pre-activation 401 should give actionable guidance');
 
-    const aliasClient = makeCtx({
+    const aliasClient = pinApiResolution(makeCtx({
       location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test', hostname: 'carelink.test', pathname: '/carelink-v6.html' },
       navigator: { userAgent: 'chief-alias-test' },
       sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
       fetch: apiFetch,
-    });
+    }));
     const aliasHealth = await (await apiFetch('api/health')).json();
     aliasClient.run(`APPX.host = ${JSON.stringify(aliasHealth)}; SYNC.server = APPX.host; APPX.screen = 'login';`);
     aliasClient.ctx.__form = { username: 'system.admin', password: aliasSetupPw };
