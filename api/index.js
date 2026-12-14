@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.71' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.72' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3153,6 +3153,62 @@ function mayReadSensitiveConditions(state,sess) {
    gate on the record. */
 const TB_SUBTYPES = new Set(['Pulmonary TB', 'Extra-pulmonary TB']);
 const CONDITION_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/* Leave had a capability gate and nothing else.
+   v6/src/leave.js refuses an inverted range, insists every application starts
+   `pending`, refuses a decision by the officer who applied, and refuses a person
+   deciding their own leave ("another approving officer must decide it"). Measured
+   through this handler with none of that on the server: an inverted range was
+   stored, a garbage date was stored, a row could be created already `approved`,
+   and a director approved their own leave in one write - the exact case the
+   client refuses twice over.
+
+   The server cannot ask the client, so the same four rules live here. */
+const LEAVE_STATUSES = new Set(['pending', 'approved', 'rejected', 'cancelled', 'withdrawn']);
+const LEAVE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+function leaveDateValid(v) {
+  return LEAVE_DATE.test(v) && !isNaN(new Date(v + 'T00:00:00Z'))
+    && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+}
+/* The employee record for the session's own account, if one exists: the join is
+   by userId where the directory has it and by id where the row carries the
+   account id directly. Both shapes are in the data. */
+function leaveSelfEmployeeId(state, sess) {
+  const rows = Array.isArray(state.db?.employees) ? state.db.employees : [];
+  const mine = rows.find((e) => e && (String(e.userId || '') === String(sess.userId || '')
+    || String(e.id || '') === String(sess.userId || '')));
+  return mine ? String(mine.id || '') : '';
+}
+function leaveWriteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'leaveRequests') return '';
+  const rows = Array.isArray(state.db?.leaveRequests) ? state.db.leaveRequests : [];
+  const current = rows.find((r) => r && String(r.id) === String(patch.id)) || null;
+  const set = safeObject(patch.set);
+  const next = { ...(current || {}), ...set };
+  const from = String(next.fromDate || '').slice(0, 10);
+  const to = String(next.toDate || '').slice(0, 10);
+  if (from && !leaveDateValid(from)) return 'leave_from_date_invalid';
+  if (to && !leaveDateValid(to)) return 'leave_to_date_invalid';
+  if (from && to && to < from) return 'leave_range_inverted';
+  const status = String(next.status || 'pending');
+  if (!LEAVE_STATUSES.has(status)) return 'leave_status_invalid';
+  /* An application is a request, never an outcome. Only an officer who is not
+     the applicant may move it off pending. */
+  if (status !== 'pending') {
+    const selfId = leaveSelfEmployeeId(state, sess);
+    const employeeId = String(next.employeeId || '');
+    const appliedBy = String(next.appliedBy || '');
+    if (selfId && employeeId && selfId === employeeId) return 'leave_own_decision_denied';
+    if (appliedBy && String(sess.userId || '') === appliedBy) return 'leave_own_application_denied';
+    if (current) {
+      const curEmployee = String(current.employeeId || '');
+      if (selfId && curEmployee && selfId === curEmployee) return 'leave_own_decision_denied';
+      if (String(current.appliedBy || '') && String(current.appliedBy) === String(sess.userId || ''))
+        return 'leave_own_application_denied';
+    }
+  }
+  return '';
+}
+
 function conditionWriteRefusal(patch) {
   if (!patch || patch.c !== 'patientConditions') return '';
   const set = safeObject(patch.set);
@@ -5304,7 +5360,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.71',
+      version: '6.11.72',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5389,7 +5445,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.71' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.72' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7483,7 +7539,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.71' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.72' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7694,6 +7750,13 @@ async function handleRequest(req, res) {
         const conditionRefusal = conditionWriteRefusal(p);
         if (conditionRefusal) {
           rejected.push({ index, c: p.c, id: p.id, reason: conditionRefusal });
+          continue;
+        }
+      }
+      if (p.c === 'leaveRequests') {
+        const leaveRefusal = leaveWriteRefusal(state, sess, p);
+        if (leaveRefusal) {
+          rejected.push({ index, c: p.c, id: p.id, reason: leaveRefusal });
           continue;
         }
       }

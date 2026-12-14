@@ -2,17 +2,51 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.71 |
+| Application | CareLink DIMS v6.11.72 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 316 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); eight added this build, all passing. `npm run test:all` → 241 steps, 0 failures |
+| Test suites | 317 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); nine added this build, all passing. `npm run test:all` → 242 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.72 — a director approved their own leave
+
+Third of the same class, and the one with the clearest consequence. `leaveRequests`
+had a capability gate and nothing else: any holder of `hr.leave.approve` could
+write whatever row they liked through the generic endpoint. Measured through the
+real handler, before this release:
+
+| Sent to the server | Client | Server before |
+|---|---|---|
+| range `2026-11-20` → `2026-11-10` (last day first) | refused | **stored** |
+| `fromDate:'not-a-date'` | refused | **stored** |
+| a new row created already `status:'approved'` | always `pending` | **stored** |
+| a director approving a leave against their own record | refused | **approved** |
+
+`v6/src/leave.js` refuses all four — "You cannot approve or refuse your own
+leave. Another approving officer must decide it", and "You recorded this
+application. A second approving officer must decide it." The server is where the
+decision is actually made, so the same four rules now live there:
+`leave_range_inverted`, `leave_from_date_invalid`, `leave_to_date_invalid`,
+`leave_status_invalid`, `leave_own_decision_denied`, `leave_own_application_denied`.
+
+**The limit is stated in the test rather than hidden.** The fixture ships no
+employee directory, so the "your own employee record" rule cannot be reached
+there — and a test asserting it would be asserting a fixture that names a field
+the code never reads. The suite pins that fact explicitly and tests the reachable
+side of the same protection (the applicant may not decide). Fault-injecting that
+unreachable rule *passes*, which is the honest result; the five reachable faults
+all fail.
+
+`leave-writes-are-guarded.mjs` — **16** checks. Seven faults injected, six caught
+and the seventh being the documented unreachable one — plus a fault that blocks
+the legitimate approval by a different officer, which is caught because the suite
+pins that a colleague can still decide.
 
 ## v6.11.71 — the condition record took any date too
 

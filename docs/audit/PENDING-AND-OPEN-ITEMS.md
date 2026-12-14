@@ -199,7 +199,18 @@ The full list with the exact wording stays in
    direction (a properly dated record, a dateless record and a malaria record must
    still land).
 
-6. **Issue #173 is closed for the code.** Both halves are now fixed in the
+6. **CLOSED in v6.11.72 — a director could approve their own leave.**
+   `leaveRequests` had a capability gate and no other rule. Measured through the
+   real handler: an inverted date range stored, `fromDate:'not-a-date'` stored, a
+   new row created already `status:'approved'`, and a director approving a leave
+   against their own record. `v6/src/leave.js` refuses all four — "another
+   approving officer must decide it". Six server refusals now apply.
+   `leave-writes-are-guarded.mjs` — 16 checks. The fixture has no employee
+   directory, so the own-record rule is unreachable there; the suite says so
+   rather than asserting it, and pins the reachable half of the same protection
+   (the applicant may not decide their own application).
+
+7. **Issue #173 is closed for the code.** Both halves are now fixed in the
    legacy store: "a session is not an authority" (`_files_authority()`,
    `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
@@ -210,7 +221,7 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-7. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+8. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
    The line that failed asked for `definitelyUnsent === true` after a
    first-chunk 401. The fixture compared `url === 'api/state'`, and since
    `951da68` the transport hands an absolute URL, so the comparison missed and
@@ -226,7 +237,7 @@ The full list with the exact wording stays in
    left. Nine suites had the same stale comparison; all nine now normalise the
    URL, and each carries the reason in the file.
 
-8. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+9. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
    path one directory up from `/public/`, and production serves
    `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
@@ -235,7 +246,7 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-9. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+10. **Five ways to break the budget ledger were silent.** `special-budgets.js`
    had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
    counted which of five deliberate breaks it noticed: counting every
    transaction as paid, removing the capability gate from `spend()`, zeroing
@@ -248,7 +259,7 @@ The full list with the exact wording stays in
    all five breaks now fail. The two open-status lists that had drifted apart by
    duplication are now one list, with the agreement pinned.
 
-10. **The MCM provenance gate had no boundary test, so half of it could be
+11. **The MCM provenance gate had no boundary test, so half of it could be
    deleted.** Removing `confirmedBy` and `confirmedAt` from
    `supportedAdmission()` left every clinical suite green, while an ordinary
    unconfirmed inpatient form began counting as foundation support — handing a
@@ -257,7 +268,7 @@ The full list with the exact wording stays in
    it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
    own, the look-alike shapes refused, and the 119/120 boundary pinned.
 
-11. **Android permissions have had no privacy review.** `381a9d7` added camera,
+12. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
