@@ -2,19 +2,19 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.73 |
+| Application | CareLink DIMS v6.11.74 |
 | Organisation | LOMAMO Foundation Kenya |
 | Build date | 2027-01-17 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 319 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); two added this build, all passing. `npm run test:all` → 244 steps, 0 failures |
+| Test suites | 320 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); all passing. `npm run test:all` → 245 steps, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
 
-## v6.11.73 — the list was read one way only
+## v6.11.74 — the list was read one way only
 
 **A regression was live in production, and it is fixed first.** The v6.11.65
 content freeze refused any field on a submitted or verified form that was neither
@@ -73,7 +73,27 @@ immediately found a second (`do-print` in `office_actions.js`).
 Suites added: `form-lifecycle-authority.mjs` (17 checks),
 `governed-collections-authority.mjs` (39 checks);
 `collection-write-authority.mjs` 32; `action-registration.mjs` 6.
+## v6.11.73 — a loan's dates decide whether it is overdue
 
+Fourth of the same class. `borrowRequests` carries `from` and `to`, and
+`workplace.js` derives "overdue" from `to`:
+
+    (DB.db.borrowRequests || []).filter(r => r.status === 'approved' && r.to
+      && dateOnly(r.to) < t)
+
+Measured through the real handler with no server rule on the dates: `from
+'2026-11-20' to '2026-11-10'` stored, and `from 'not-a-date'` stored. The
+self-decision guard on this collection was already in place and is not
+disturbed — a person still cannot open their own loan already approved, and still
+cannot write somebody else's.
+
+Three refusals now apply: `borrow_range_inverted`, `borrow_from_date_invalid`,
+`borrow_to_date_invalid`. They reuse `leaveDateValid`, so the round-trip check
+that rejects `2026-02-30` is shared rather than written twice.
+
+`borrow-dates-are-validated.mjs` — **11** checks, four faults injected and all
+caught, including refusing every borrow write, and pinning that a request naming
+no dates at all is still accepted.
 ## v6.11.72 — a director approved their own leave
 
 Third of the same class, and the one with the clearest consequence. `leaveRequests`

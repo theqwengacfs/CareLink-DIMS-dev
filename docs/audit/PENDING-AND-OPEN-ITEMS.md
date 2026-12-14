@@ -38,22 +38,22 @@ order they should be approached. **None is closed by v6.11.67.** The column
 heading used to read "state after v6.11.10" and the rows still do — the states
 below have been updated in place as releases landed, and the heading is corrected
 here so a reader is not told the table is eleven releases out of date when it is
-current. Rows 10, 11, 12 and 22 gained server-side rules at **v6.11.73**.
+current. Rows 10, 11, 12 and 22 gained server-side rules at **v6.11.74**.
 
-| # | Item | State after v6.11.73 | Blocks |
+| # | Item | State after v6.11.74 | Blocks |
 |---|---|---|---|
 | 1 | **Shared synchronization and safety foundations** | Hardened, not finished. Attempts are now bound to the read context that started them, refusals roll back atomically, and receipts are typed and credential-bound. Still open: durable encrypted recovery, an encrypted vault, migration off legacy untyped receipts, and multi-client conflict proof. **Do not rely on it for durable or confidential clinical work.** | 2, 5, 13, 22 |
 | 2 | **Patient and clinical source integrity** | Paused. SOAP entry and the home-visit shortcut remain disabled. Needs an authorised private review of previously generated notes before anything is signed. | 17, 18 |
 | 3 | **Secure document evidence and sharing** | The per-document authorization this row used to flag is **closed** (v6.11.58): a document follows the patient's scope, not the reader's capability, and every download is audited. Still blocked on the supplier: malware scanning, encryption at rest, and sharing to outsiders. | — |
 | 4 | **Public health and disease surveillance** | Partly closed (v6.11.23–v6.11.24). The suppression can no longer be differenced: the scoped total, the condition summary total and every printed report cell that would have been the subtrahend are withheld together, and the programmes that hold counts below five print a band rather than a number. **Still open:** validated Kenya-priority case definitions and statutory reporting. Nothing in the system is a notification to a public-health authority. | 20 |
-| 5 | **Staff inventory borrowing** | Requests now persist to the server, and the server refuses a person deciding their own loan. The equipment-loan ledger is server-owned and separate from `db`: the generic patch path refuses it as `server_owned_security`, a digest binds it into compressed/sharded recovery heads, and it is refused at audit capacity rather than truncating history (`equipment-loans-api.mjs`, `equipment-recovery-safety.mjs`). The endpoint is **disabled by default** — read returns `503 equipment_loans_not_ready` until `CARELINK_EQUIPMENT_LOANS_MODE=experimental-v1`. **Still open, and why the switch stays off:** durable encrypted recovery and backup. The ledger sits at the root of the cloud state and is **not** in the browser `db` backups (`v6/src/backup.js` `RECORD_KEYS` and the client transport never carry it), there is no server-side export/restore route for it, and no real account, physical count or occupancy has been validated. | — |
+| 5 | **Staff inventory borrowing** | Requests now persist to the server, and the server refuses a person deciding their own loan. **v6.11.73:** a loan's own dates are checked — `from` after `to` and a malformed date are refused (`borrow_range_inverted`, `borrow_from_date_invalid`, `borrow_to_date_invalid`; `borrow-dates-are-validated.mjs`, 11 checks). The equipment-loan ledger is server-owned and separate from `db`: the generic patch path refuses it as `server_owned_security`, a digest binds it into compressed/sharded recovery heads, and it is refused at audit capacity rather than truncating history (`equipment-loans-api.mjs`, `equipment-recovery-safety.mjs`). The endpoint is **disabled by default** — read returns `503 equipment_loans_not_ready` until `CARELINK_EQUIPMENT_LOANS_MODE=experimental-v1`. **Still open, and why the switch stays off:** durable encrypted recovery and backup. The ledger sits at the root of the cloud state and is **not** in the browser `db` backups (`v6/src/backup.js` `RECORD_KEYS` and the client transport never carry it), there is no server-side export/restore route for it, and no real account, physical count or occupancy has been validated. | — |
 | 6 | **Adult and child nutrition** | Open. Needs qualified Kenyan clinical review of BMI and paediatric thresholds. | — |
 | 7 | **Food procurement, issuance and budget reconciliation** | Monday Procurement Protocol ships with working prices. Waits on items 3b and 3c (basket contents, bag split) before any figure is a commitment. | — |
 | 8 | **Hospital episode status and focal console** | Largely closed. Admission status is now a dated episode, not a form category: `v6/src/episodes.js` (`EPISODES`/`EPISODES_UI`) records admitted-on, facility, admitting officer, discharge outcome or cancellation, and derives current status from those dates. The hospital desk (`views_ops.js`) shows open episodes and the admission ledger; the patient card states unknown rather than inferring outpatient. Server-side, six date refusals hold — future admission, admission past the 400-day limit, rewritten admission date, missing discharge date, future discharge, discharge before admission — because an open episode is what authorises the inpatient-only sheet (`inpatient-issuance.mjs`, 22 groups; `hospital-episodes.js`, 74 checks). **Still open:** it is CareLink's own record, not the facility's — it cannot prove a patient is in a bed or read a facility system, and no real admission, facility or account was used. | — |
 | 9 | **Print, previews and document identity** | Stylesheet pagination and snapshots implemented; physical printer behaviour unverified (item 12d). | 12d, 14 |
-| 10 | **Assessment and home-visit authority** | Partial, further closed. Server-side: `form.create` denial, volunteer registration gate, inpatient-episode gate, attestation vs re-opening, delete authority, and now **content frozen on submitted/verified/approved/completed before any identity branch** — a caretaker could previously rewrite a submitted form's recorded weight with no refusal. **v6.11.73:** the freeze was refusing the real client's own verify and return (`verifyNote`/`publishedAt`/`publishedBy`/`history` were not named as writable); that regression is fixed. Returning a form and re-opening a submitted one to `draft` now need `form.verify`, and the six actor/time fields are stamped from the session (`form-lifecycle-authority.mjs`, 17 checks). **Still open:** the full lifecycle and capability matrix beyond these branches. | 2, 3 |
-| 11 | **Monday departmental updates and decisions** | **v6.11.73:** the collection had no server rule at all — a caregiver could store a row already `status:'accepted'` with `submittedBy` naming another officer. Submissions, the chair's decision, its reason, the correction chain and the submitter identity are now the server's (`governed-collections-authority.mjs`). **Still open:** the random-selection source is incomplete and must not be guessed. | — |
-| 12 | **Leave and delegation** | Partly closed. A retained legacy handover row grants nothing structurally, not by accident: it must carry names, a parseable window, duties and areas before it is considered, it cannot be approved into existence, and a nameless row can no longer be listed to an account called `undefined`. A handover window must now sit inside the absent person's own **approved** leave — the rule the module's header had claimed since the rewrite without enforcing, so a 60-day handover could be recorded for somebody who had applied for no leave at all. Delegate access is bounded (duties allowlist, the absent person's own areas only, 60-day maximum, computed status). **v6.11.73:** the `delegations` collection had no server rule, so a caregiver could write a handover naming themselves reliever with a window to 2099, self-approved and self-accepted. Eleven rules now mirror `delegation.js` (duties, the absent person's own areas, the 60-day maximum, approved leave behind the window, no self-approval or self-acceptance, immutable terms, a revocation with a reason, history retained). The printable handover exists (`handover-printable.mjs`, 31 checks) and the real `delegation-revoke` handler is reachable again — it had been shadowed by a stale duplicate key. **Still open:** the form picks a user rather than an approved leave row, so a person not yet linked to an employee record cannot get a handover. | — |
+| 10 | **Assessment and home-visit authority** | Partial, further closed. Server-side: `form.create` denial, volunteer registration gate, inpatient-episode gate, attestation vs re-opening, delete authority, and now **content frozen on submitted/verified/approved/completed before any identity branch** — a caretaker could previously rewrite a submitted form's recorded weight with no refusal. **v6.11.74:** the freeze was refusing the real client's own verify and return (`verifyNote`/`publishedAt`/`publishedBy`/`history` were not named as writable); that regression is fixed. Returning a form and re-opening a submitted one to `draft` now need `form.verify`, and the six actor/time fields are stamped from the session (`form-lifecycle-authority.mjs`, 17 checks). **Still open:** the full lifecycle and capability matrix beyond these branches. | 2, 3 |
+| 11 | **Monday departmental updates and decisions** | **v6.11.74:** the collection had no server rule at all — a caregiver could store a row already `status:'accepted'` with `submittedBy` naming another officer. Submissions, the chair's decision, its reason, the correction chain and the submitter identity are now the server's (`governed-collections-authority.mjs`). **Still open:** the random-selection source is incomplete and must not be guessed. | — |
+| 12 | **Leave and delegation** | Partly closed. A retained legacy handover row grants nothing structurally, not by accident: it must carry names, a parseable window, duties and areas before it is considered, it cannot be approved into existence, and a nameless row can no longer be listed to an account called `undefined`. A handover window must now sit inside the absent person's own **approved** leave — the rule the module's header had claimed since the rewrite without enforcing, so a 60-day handover could be recorded for somebody who had applied for no leave at all. Delegate access is bounded (duties allowlist, the absent person's own areas only, 60-day maximum, computed status). **v6.11.74:** the `delegations` collection had no server rule, so a caregiver could write a handover naming themselves reliever with a window to 2099, self-approved and self-accepted. Eleven rules now mirror `delegation.js` (duties, the absent person's own areas, the 60-day maximum, approved leave behind the window, no self-approval or self-acceptance, immutable terms, a revocation with a reason, history retained). The printable handover exists (`handover-printable.mjs`, 31 checks) and the real `delegation-revoke` handler is reachable again — it had been shadowed by a stale duplicate key. **Still open:** the form picks a user rather than an approved leave row, so a person not yet linked to an employee record cannot get a handover. | — |
 | 13 | **Platform and offline security** | Paused by design. Hosted offline sign-in is deliberately unavailable until a managed-device proof and encrypted scoped vault exist. | 1, 8 |
 | 14 | **Special budgets and finance/evidence** | Substantially closed. Server-owned budget lines shipped in v6.11.63 (`specialBudgetLines` -> `finance.budget.manage`, append-only, no in-place rewrite) and period history is reconciled by `SPECIAL_BUDGETS.ledger()` against recorded transactions - both proven by value in `special-budgets.js` (57 checks), including the overrun, the negative remainder and the raise that clears it. **Still open:** reconciliation is read-only and proves nothing was paid; evidence-audit output has no reviewer sign-off; and no state names a period as formally closed, so a month's figures can still change after it ends. | — |
 | 15 | **Navigation, visual and accessibility audit** | Large parts shipped (tab reveal, ink solving, three-band identity, wide-table hint). Waits on item 3 (16→11 departments) for the landing graphic and on item 4 for real-device acceptance. | 4 |
@@ -63,7 +63,7 @@ current. Rows 10, 11, 12 and 22 gained server-side rules at **v6.11.73**.
 | 19 | **Calendar, devotions, minutes and paper receipts** | Partly closed. Paper receipt and the drawn meeting order are server-enforced: only the county admin assistant may record receipt, a second receipt for the same assessment is refused (`monday_duplicate_receipt`), and once the order is drawn a late receipt is refused (`monday_draw_locked`) — the draw is a persisted randomized area order (`monday-physical-api.mjs`). **Still open:** there is no auditable late-receipt correction workflow (the UI tells the user to preserve the paper and arrange an authorized manual correction), and the calendar/devotion rules are explicitly provisional pending item 1 (official 52-week calendar). | 1 |
 | 20 | **Public statistics and real register** | The 4,000-record reference is synthetic. Waits on item 2 (4,444 reconciliation) and item 12b (named reviewer). | 2, 12b |
 | 21 | **Search, assistant, announcements and coins** | Partly closed. Search and announcements are scope-bounded and read-audited (`search-session-containment.js`, `search-and-read-audit.mjs` 25/25, `announcement-audience.mjs` 24/24, `announcement-reach.mjs` 24/24, `scoped-announcements.js` 44 checks). Coins are **paused**, not scored: `CREDITS.award` returns null, `runMonthly`/`redeem` refuse, and the server refuses `credits`/`rewardEvents` as `recognition_workflow_paused` — legacy scores are withheld rather than presented as measured performance. **Still open:** the assistant/AI workflow remains contained rather than reviewed, and any coins process needs an approved fair-scoring policy and a server-owned ledger before it can run. | — |
-| 22 | **Sessions, performance and release assurance** | Single-client lease, recovery and latency instrumentation shipped. **v6.11.73:** the generic patch path now refuses any collection outside `CLIENT_WRITABLE_COLLECTIONS` as `collection_not_governed` — it previously returned an empty refusal for an absent lookup and stored the name, so `db.meta` could be replaced by an array and `totallyNewCollection` was accepted. **Stated plainly:** 23 client collections inside that allow-list still have no governing rule of their own (`counties`, `areas`, `consents`, `householdLinks`, `handoverPackets`, `procRequisitions`, `mondayProposals`, `mondayAgendas`, `passwordCeremonies`, `securityTests` and others) and are accepted from a caregiver seat. Security, privacy, clinical, legal and accessibility sign-off open. | 13 |
+| 22 | **Sessions, performance and release assurance** | Single-client lease, recovery and latency instrumentation shipped. **v6.11.74:** the generic patch path now refuses any collection outside `CLIENT_WRITABLE_COLLECTIONS` as `collection_not_governed` — it previously returned an empty refusal for an absent lookup and stored the name, so `db.meta` could be replaced by an array and `totallyNewCollection` was accepted. **Stated plainly:** 23 client collections inside that allow-list still have no governing rule of their own (`counties`, `areas`, `consents`, `householdLinks`, `handoverPackets`, `procRequisitions`, `mondayProposals`, `mondayAgendas`, `passwordCeremonies`, `securityTests` and others) and are accepted from a caregiver seat. Security, privacy, clinical, legal and accessibility sign-off open. | 13 |
 
 ## B. Pull requests and branch state
 
@@ -199,7 +199,15 @@ The full list with the exact wording stays in
    direction (a properly dated record, a dateless record and a malaria record must
    still land).
 
-6. **CLOSED in v6.11.72 — a director could approve their own leave.**
+6. **CLOSED in v6.11.73 — a loan's dates decide whether it is overdue.**
+   `borrowRequests` carries `from`/`to` and `workplace.js` derives overdue from
+   `to`. Measured through the real handler: an inverted range and
+   `from:'not-a-date'` were both stored. Three server refusals now apply, reusing
+   the shared date round-trip. `borrow-dates-are-validated.mjs` — 11 checks, four
+   faults injected and all caught; the self-decision guard already on this
+   collection is pinned unchanged.
+
+7. **CLOSED in v6.11.72 — a director could approve their own leave.**
    `leaveRequests` had a capability gate and no other rule. Measured through the
    real handler: an inverted date range stored, `fromDate:'not-a-date'` stored, a
    new row created already `status:'approved'`, and a director approving a leave
@@ -210,7 +218,7 @@ The full list with the exact wording stays in
    rather than asserting it, and pins the reachable half of the same protection
    (the applicant may not decide their own application).
 
-7. **Issue #173 is closed for the code.** Both halves are now fixed in the
+8. **Issue #173 is closed for the code.** Both halves are now fixed in the
    legacy store: "a session is not an authority" (`_files_authority()`,
    `patient.list`, via `COLLECTION_CAPS`), and "a capability is not a scope"
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
@@ -221,7 +229,7 @@ The full list with the exact wording stays in
    the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
-8. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
+9. **CLOSED — `sync-recovery-safety.js` was never a durability defect.**
    The line that failed asked for `definitelyUnsent === true` after a
    first-chunk 401. The fixture compared `url === 'api/state'`, and since
    `951da68` the transport hands an absolute URL, so the comparison missed and
@@ -237,7 +245,7 @@ The full list with the exact wording stays in
    left. Nine suites had the same stale comparison; all nine now normalise the
    URL, and each carries the reason in the file.
 
-9. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+10. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
    in the suite run.** `951da68` dropped the rule that made a relative `api/`
    path one directory up from `/public/`, and production serves
    `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
@@ -246,7 +254,7 @@ The full list with the exact wording stays in
    only because six suites were red and fixing five let the sixth run: **a red
    suite cannot report a second defect.** Worth remembering the next time the
    chain stops early and the count of known failures feels sufficient.
-10. **Five ways to break the budget ledger were silent.** `special-budgets.js`
+11. **Five ways to break the budget ledger were silent.** `special-budgets.js`
    had 41 passing checks over `spend()`, `ledger()` and `monthEnd()`, and I
    counted which of five deliberate breaks it noticed: counting every
    transaction as paid, removing the capability gate from `spend()`, zeroing
@@ -259,7 +267,7 @@ The full list with the exact wording stays in
    all five breaks now fail. The two open-status lists that had drifted apart by
    duplication are now one list, with the agreement pinned.
 
-11. **The MCM provenance gate had no boundary test, so half of it could be
+12. **The MCM provenance gate had no boundary test, so half of it could be
    deleted.** Removing `confirmedBy` and `confirmedAt` from
    `supportedAdmission()` left every clinical suite green, while an ordinary
    unconfirmed inpatient form began counting as foundation support — handing a
@@ -268,7 +276,7 @@ The full list with the exact wording stays in
    it. Closed by `mcm-provenance-gate.mjs`: each required field removed on its
    own, the look-alike shapes refused, and the 119/120 boundary pinned.
 
-12. **Android permissions have had no privacy review.** `381a9d7` added camera,
+13. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —
