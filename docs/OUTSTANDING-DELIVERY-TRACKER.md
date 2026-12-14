@@ -848,6 +848,19 @@ This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
 changes are not yet released or deployed.
 
+### Open security finding: dual cross-check claims are client-writable
+
+In an isolated synthetic hosted fixture, an ordinary caregiver submitted a new
+`coWorkBatches` row already marked `committed`, with both administrative and
+international verification identities supplied in the patch. The server accepted
+and stored those claims without verifying either signer. The client presents
+this as a two-account cross-check, so the stored claims are not proof of two
+server-verified approvals. This was tested only against synthetic data; no
+production record was changed. A role gate alone would not prove that two
+independent authorized accounts approved the same values. A safe replacement
+needs authenticated, revision-bound sign and commit operations, actor/time
+attribution, and retry/concurrency tests. This remains open.
+
 ### Calendar scope bypass partially closed
 
 A synthetic caregiver could rewrite another county's patient calendar event by
