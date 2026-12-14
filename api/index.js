@@ -3244,6 +3244,29 @@ function serverMessageTextAllowed(text, state) {
    write path; this is the rule for them. */
 const CARE_INCIDENT_ROLES = new Set(['mcm', 'nurse', 'countyadmin', 'chief']);
 const CARE_INCIDENT_MANAGE_ROLES = new Set(['mcm', 'countyadmin', 'chief']);
+/* Daily care notes carry the same shape as incidents, one authority down, and
+   had the same gap. The client requires `care.log` and writes `by:user.id`; the
+   generic write path required neither, so a caregiver wrote a nightly note with
+   the `by` field naming somebody else. A care note is a claim that a person
+   attended to a resident on a shift; the author must be the session's. */
+const CARE_LOG_ROLES = new Set(['mcm', 'nurse', 'countyadmin', 'chief', 'caregiver']);
+function careLogRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'careLogs') return '';
+  const scope = principalScope(state, sess);
+  const current = (Array.isArray(state.db?.careLogs) ? state.db.careLogs : [])
+    .find((r) => r && String(r.id) === String(patch.id));
+  if (current) return 'care_log_immutable';
+  if (patch.del) return 'care_log_immutable';
+  if (!capabilityAllowed(capabilityAccount(state, sess), 'care.log', CARE_LOG_ROLES)) return 'care_log_authority_required';
+  const residents = Array.isArray(state.db?.careResidents) ? state.db.careResidents : [];
+  const resident = residents.find((r) => r && String(r.id) === String(patch.set?.residentId || ''));
+  if (!resident) return 'care_log_resident_required';
+  if (String(resident.countyId || '') !== String(scope.countyId || '')) return 'care_log_scope_denied';
+  /* The author and the time are the server's to state. */
+  patch.set = { ...(patch.set || {}), by: scope.userId, at: nowISO() };
+  return '';
+}
+
 function careIncidentRefusal(state, sess, patch) {
   if (!patch || patch.c !== 'careIncidents') return '';
   const scope = principalScope(state, sess);
@@ -7368,7 +7391,8 @@ async function handleRequest(req, res) {
            inside the patient-linked branch below never ran for this collection,
            and one placed after the body was built could not rewrite it. */
         || budgetLineRefusal(state,sess,p)
-        || careIncidentRefusal(state,sess,p);
+        || careIncidentRefusal(state,sess,p)
+        || careLogRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
