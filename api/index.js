@@ -1110,7 +1110,7 @@ function overlayAuthoritativeHead(state, head, manifestRev = 0, manifestSaved = 
   }
   state.rev = targetRev;
   if (manifestSaved || head.saved) state.saved = manifestSaved || head.saved;
-  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.65' }, users: [], audit: [] };
+  state.db = state.db && typeof state.db === 'object' ? state.db : { meta: { schema: 6, version: '6.11.66' }, users: [], audit: [] };
   if (Array.isArray(head.users) && head.users.length) {
     state.db.users = Array.isArray(state.db.users) ? state.db.users : [];
     /* A first match on ID OR username can overwrite the other half of a
@@ -3244,6 +3244,70 @@ function serverMessageTextAllowed(text, state) {
    write path; this is the rule for them. */
 const CARE_INCIDENT_ROLES = new Set(['mcm', 'nurse', 'countyadmin', 'chief']);
 const CARE_INCIDENT_MANAGE_ROLES = new Set(['mcm', 'countyadmin', 'chief']);
+/* A PDCA discussion message is a review comment: the client only lets the
+   scoped Medical Case Manager open one (`canReviewDiscussion`), writes the
+   sender itself, and requires 8-1,200 characters, because the thread exists to
+   record a formal correction to a caregiver's assessment. The generic write path
+   accepted a message from anybody, with the sender naming anybody, on a PDCA
+   that had not even been reviewed. */
+const PDCA_DISCUSSION_ROLES = new Set(['mcm', 'chief', 'coordinator', 'countyadmin', 'intl.medical']);
+function pdcaDiscussionRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'pdcaDiscussions') return '';
+  const scope = principalScope(state, sess);
+  if (patch.del) return '';
+  const existing = (Array.isArray(state.db?.pdcaDiscussions) ? state.db.pdcaDiscussions : [])
+    .find((r) => r && String(r.id) === String(patch.id));
+  if (existing) return 'pdca_discussion_immutable';
+  const set = patch.set || {};
+  if (!capabilityAllowed(capabilityAccount(state, sess), 'pdca.review', PDCA_DISCUSSION_ROLES))
+    return 'pdca_discussion_authority_required';
+  /* A thread on an unreviewed PDCA is a disagreement with nobody. */
+  const pdca = (Array.isArray(state.db?.pdcas) ? state.db.pdcas : [])
+    .find((r) => r && String(r.id) === String(set.pdcaId || ''));
+  if (!pdca) return 'pdca_discussion_pdca_required';
+  if (!pdca.reviewedAt) return 'pdca_discussion_not_reviewed';
+  const patient = (Array.isArray(state.db?.patients) ? state.db.patients : [])
+    .find((p) => p && String(p.id) === String(set.patientId || pdca.patientId || ''));
+  if (!patient || String(patient.countyId || '') !== String(scope.countyId || '')) return 'pdca_discussion_scope_denied';
+  const text = String(set.text || '').trim();
+  if (text.length < 8 || text.length > 1200) return 'pdca_discussion_text_required';
+  patch.set = { ...set, senderId: scope.userId, at: nowISO(), patientId: patient.id,
+    ...(set.kind ? {} : { kind: 'mcm_review' }) };
+  return '';
+}
+
+/* A care note is the running narrative of a patient's care, and the client
+   records who wrote it: `by: user.id, byName, byRole`, with the patient scoped
+   by RBAC.patientVisible and the cycle filed by the same rule as the rest of the
+   system. The generic write path accepted the row with the author naming
+   somebody else - a note in another person's voice about a patient they may
+   never have seen. */
+function careNoteRefusal(state, sess, patch) {
+  if (!patch || patch.c !== 'careNotes') return '';
+  const scope = principalScope(state, sess);
+  const current = (Array.isArray(state.db?.careNotes) ? state.db.careNotes : [])
+    .find((r) => r && String(r.id) === String(patch.id));
+  /* Written once. A note is a record of what somebody observed; correcting it by
+     rewriting it is how an observation stops meaning anything. A delete is a
+     different act and is left to the tombstone ledger, which records who removed
+     what and when - so this rule refuses the rewrite, not the removal. */
+  if (patch.del) return '';
+  if (current) return 'care_note_immutable';
+  const set = patch.set || {};
+  const patient = (Array.isArray(state.db?.patients) ? state.db.patients : [])
+    .find((p) => p && String(p.id) === String(set.patientId || ''));
+  if (!patient) return 'care_note_patient_required';
+  if (String(patient.countyId || '') !== String(scope.countyId || '')) return 'care_note_scope_denied';
+  const areas = Array.isArray(scope.areaIds) ? scope.areaIds : [];
+  if (areas.length && !areas.includes(String(patient.areaId || ''))) return 'care_note_scope_denied';
+  if (String(set.body || '').trim().length < 8) return 'care_note_body_required';
+  /* The author is the session's to state. */
+  const author = (Array.isArray(state.db?.users) ? state.db.users : [])
+    .find((u) => u && String(u.username || '').toLowerCase() === scope.username) || {};
+  patch.set = { ...set, by: scope.userId, byName: clipString(author.name || scope.username, 120), byRole: scope.roleId };
+  return '';
+}
+
 /* Three collections the client treats as governed and the generic write path
    did not. Found by listing every collection the shipped modules write and
    checking each against the server, rather than by reading one module at a
@@ -5166,7 +5230,7 @@ async function handleRequest(req, res) {
     ));
     return sendJson(res, 200, {
       ok: true,
-      version: '6.11.65',
+      version: '6.11.66',
       cloud: true,
       onlineDatabase: true,
       mode: TRIAL_MODE ? 'isolated-synthetic-trial' : 'online-site-db',
@@ -5251,7 +5315,7 @@ async function handleRequest(req, res) {
 
     const { salt, digest } = hashPassword(admin.password);
     state.org = body.org || state.org;
-    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.65' }, users: [], audit: [] });
+    state.db = sanitizeDbForClient(body.db || { meta: { schema: 6, version: '6.11.66' }, users: [], audit: [] });
     // Setup has no authenticated mailbox attestation yet. A client-supplied or
     // guessed address is not evidence that an official work mailbox exists.
     const chiefEmail = '';
@@ -7345,7 +7409,7 @@ async function handleRequest(req, res) {
     if (!Array.isArray(body.patches)) return sendJson(res, 400, {ok:false,code:'invalid_patch_batch',error:'The patch batch must be an array; no changes were applied.'});
     if (body.patches.length > MAX_PATCHES_PER_WRITE) return sendJson(res, 413, {ok:false,code:'patch_batch_too_large',error:'The patch batch exceeds the server limit; no changes were applied.'});
     const patches = body.patches;
-    state.db = state.db || { meta: { schema: 6, version: '6.11.65' } };
+    state.db = state.db || { meta: { schema: 6, version: '6.11.66' } };
 
     /* A stable client-chosen identifier makes a retry a retry. Older clients do
        not send one, so the path still works; they simply keep the weaker
@@ -7443,7 +7507,9 @@ async function handleRequest(req, res) {
         || careLogRefusal(state,sess,p)
         || workPlanRefusal(state,sess,p)
         || reviewQueueReleaseRefusal(state,sess,p)
-        || ministryTeamRefusal(state,sess,p);
+        || ministryTeamRefusal(state,sess,p)
+        || careNoteRefusal(state,sess,p)
+        || pdcaDiscussionRefusal(state,sess,p);
       if(collectionRefusal){rejected.push({index,c:p.c,id:p.id,reason:collectionRefusal});continue;}
       const clinicalRefusal=clinicalPatchPolicy(p,state.db,sess);
       if(clinicalRefusal){rejected.push({index, c:p.c,id:p.id,reason:clinicalRefusal});continue;}
