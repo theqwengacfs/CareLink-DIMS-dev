@@ -34,9 +34,13 @@ deployment**. It becomes production only when the acceptance conditions in items
 
 These are the open engineering items from
 [SEQUENTIAL-OUTSTANDING-WORK.md](SEQUENTIAL-OUTSTANDING-WORK.md), restated in the
-order they should be approached. None is closed by v6.11.10.
+order they should be approached. **None is closed by v6.11.67.** The column
+heading used to read "state after v6.11.10" and the rows still do — the states
+below have been updated in place as releases landed, and the heading is corrected
+here so a reader is not told the table is eleven releases out of date when it is
+current.
 
-| # | Item | State after v6.11.10 | Blocks |
+| # | Item | State after v6.11.67 | Blocks |
 |---|---|---|---|
 | 1 | **Shared synchronization and safety foundations** | Hardened, not finished. Attempts are now bound to the read context that started them, refusals roll back atomically, and receipts are typed and credential-bound. Still open: durable encrypted recovery, an encrypted vault, migration off legacy untyped receipts, and multi-client conflict proof. **Do not rely on it for durable or confidential clinical work.** | 2, 5, 13, 22 |
 | 2 | **Patient and clinical source integrity** | Paused. SOAP entry and the home-visit shortcut remain disabled. Needs an authorised private review of previously generated notes before anything is signed. | 17, 18 |
