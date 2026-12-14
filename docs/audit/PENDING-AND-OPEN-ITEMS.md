@@ -2,16 +2,19 @@
 
 Recorded after the **v6.11.10** release (PR #157 merged as `7ef691f`), updated for
 **v6.11.11–v6.11.16** (PR #159 merged as `08aa99c`) and **v6.11.17** (donor gate
-and delete-ledger guard), and re-read at **v6.11.55**.
+and delete-ledger guard), and re-read at **v6.11.58**.
 
 **Two entries below have moved since this was written** and are corrected in
 place rather than left to mislead:
 
-- **Item 3** said legacy file routes lack per-document authorization. Still true,
-  and it now also has a check: the *deployed* handler refuses every document
-  route with `503 document_storage_unavailable`, verified dynamically in
-  `v6141` (24 checks) against the exact commit Vercel built. The exposure cannot
-  reach production. Storage, scanning and sharing remain blocked on the supplier.
+- **Item 3** said legacy file routes lack per-document authorization. **That is
+  now closed**, in two halves across v6.11.55 and v6.11.58: a session is not an
+  authority, and a capability is not a scope. `v6147` asserts it in 58 checks over
+  six role shapes, both directions. Separately, the *deployed* handler refuses
+  every document route with `503 document_storage_unavailable`, verified
+  dynamically in `v6141` against the exact commit Vercel built, so the exposure
+  never reached production either way. Storage, scanning and sharing remain
+  blocked on the supplier.
 - **Item 4** gained its last engineering part: cross-release differencing is now
   asserted across **all eleven** report types in a wide and a narrow scope
   (`v6139`, 89 checks), not the two families it used to cover. The case
@@ -37,7 +40,7 @@ order they should be approached. None is closed by v6.11.10.
 |---|---|---|---|
 | 1 | **Shared synchronization and safety foundations** | Hardened, not finished. Attempts are now bound to the read context that started them, refusals roll back atomically, and receipts are typed and credential-bound. Still open: durable encrypted recovery, an encrypted vault, migration off legacy untyped receipts, and multi-client conflict proof. **Do not rely on it for durable or confidential clinical work.** | 2, 5, 13, 22 |
 | 2 | **Patient and clinical source integrity** | Paused. SOAP entry and the home-visit shortcut remain disabled. Needs an authorised private review of previously generated notes before anything is signed. | 17, 18 |
-| 3 | **Secure document evidence and sharing** | Blocked on item 10 (supplier). Legacy standalone file routes still lack per-document authorization and malware scanning. | — |
+| 3 | **Secure document evidence and sharing** | The per-document authorization this row used to flag is **closed** (v6.11.58): a document follows the patient's scope, not the reader's capability, and every download is audited. Still blocked on the supplier: malware scanning, encryption at rest, and sharing to outsiders. | — |
 | 4 | **Public health and disease surveillance** | Partly closed (v6.11.23–v6.11.24). The suppression can no longer be differenced: the scoped total, the condition summary total and every printed report cell that would have been the subtrahend are withheld together, and the programmes that hold counts below five print a band rather than a number. **Still open:** validated Kenya-priority case definitions and statutory reporting. Nothing in the system is a notification to a public-health authority. | 20 |
 | 5 | **Staff inventory borrowing** | Requests now persist to the server, and the server refuses a person deciding their own loan. Ledger synchronisation is done; still open: durable recovery, backups and validation against real accounts. | — |
 | 6 | **Adult and child nutrition** | Open. Needs qualified Kenyan clinical review of BMI and paediatric thresholds. | — |
@@ -120,8 +123,9 @@ The full list with the exact wording stays in
    (`patient_in_scope()`, mirroring the client's `RBAC.patientVisible()` in the
    same order, including delegations). A download writes a `file.read` entry
    before the body is sent, and a refused one answers 404 rather than 403 so the
-   refusal cannot confirm that a patient exists. `v6147` — 51 checks over six
-   role shapes, both directions. What remains is encryption at rest, malware
+   refusal cannot confirm that a patient exists. `v6147` — **58** checks over six
+   role shapes, both directions, including the name-comparison rule ported from
+   the client. What remains is encryption at rest, malware
    scanning and document sharing, which are purchasing and policy decisions, not
    commits.
 4. **`main` is red: `sync-recovery-safety.js` fails 1 assertion, and it is not a
@@ -145,7 +149,16 @@ The full list with the exact wording stays in
    repaired in this round (`v6105`, `hosted-e2e`, `v41`) and are green; this is the
    remaining real defect.
 
-5. **Android permissions have had no privacy review.** `381a9d7` added camera,
+5. **v6.11.59 fixed a sign-in outage that shipped in v6.11.58 and was invisible
+   in the suite run.** `951da68` dropped the rule that made a relative `api/`
+   path one directory up from `/public/`, and production serves
+   `public/carelink-v6.html`. `vercel.json` rewrites `/api/(.*)` and nothing under
+   `/public/`, so the served page requested `/public/api/auth/login`, which does
+   not exist. A person opening the deployed site could not sign in. It was found
+   only because six suites were red and fixing five let the sixth run: **a red
+   suite cannot report a second defect.** Worth remembering the next time the
+   chain stops early and the count of known failures feels sufficient.
+6. **Android permissions have had no privacy review.** `381a9d7` added camera,
    coarse and fine location, media read, capped storage, biometric, notifications,
    vibrate and network state. They are now an enumerated reviewed set in
    `capacitor-android-containment.js`, so a change fails until it is written down —

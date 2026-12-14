@@ -95,7 +95,15 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   async function apiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [key, value] of Object.entries(opts.headers || {})) headers[key.toLowerCase()] = value;
-    const req = { url: `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* Reduce an absolute URL to a path first. Since 951da68 resolveApiUrl()
+       returns an absolute URL for api/ paths, because the native desktop client
+       has no page origin to resolve a relative one against. Gluing that onto a
+       leading slash produced /api//https://.../api/setup, which the handler
+       rejects as unknown - so the suite failed on main before reaching the
+       reference-master behaviour it exists to check. Same fault and same
+       correction as hosted-e2e.js and v6105-sync-bandwidth.js. */
+    const rel = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+    const req = { url: `/${rel}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0; let rawResponse = '';
     const res = {
       set statusCode(value) { status = value; }, get statusCode() { return status; },
@@ -120,13 +128,7 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   const initialPassword = 'Kx9!vQ2#mTz7Lp';
   const privatePassword = 'Private#2027!xQ';
   const pc = client();
-  /* This harness dispatches the relative path into api/index.js directly. Since
-     951da68, resolveApiUrl sends every api/ call to the production origin for a
-     non-local host, so the relative path arrived as /api//https://.../api/setup and
-     the service answered Unknown CareLink API endpoint. Identity here keeps the
-     harness on the path it means to test; that each path is served is asserted
-     separately by api-paths-are-served.mjs. */
-  pc.run('SYNC.queue = () => {}; SYNC.resolveApiUrl = (url) => url;');
+  pc.run('SYNC.queue = () => {};');
   const setup = await pc.run(`PROD_SETUP.completeFourStepHostSetup({
     orgNameVal:'Reference E2E Organisation', shortNameVal:'REF', seedMode:'empty',
     chiefUsername:'chief.admin', chiefPassword:${JSON.stringify(initialPassword)}, loginUrl:'https://carelink.test'
@@ -192,7 +194,7 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   assert.ok(expectedPatients.length > 0 && expectedPatients.length < 4000, 'test caregiver scope must be a strict subset of the reference master');
 
   const tablet = client();
-  tablet.run('SYNC.queue = () => {}; SYNC.resolveApiUrl = (url) => url; DB.load();');
+  tablet.run('SYNC.queue = () => {}; DB.load();');
   const health = await tablet.run('hostProbe()');
   tablet.run(`APPX.host = ${JSON.stringify(health)}; SYNC.server = APPX.host;`);
   assert.equal(health.globallyActivated, true);

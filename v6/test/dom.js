@@ -30,6 +30,14 @@ function makeCtx(extra={}){
   ctx.globalThis=ctx; vm.createContext(ctx);
   for(const f of require('./modules'))
     vm.runInContext(fs.readFileSync(path.join(SRC,f),'utf8'),ctx,{filename:f});
-  return {run:c=>vm.runInContext(c,ctx),nodes,ctx};
+  /* run() deliberately returns the value unchanged. It used to have an awaited
+     sibling called runAsync, and using it reordered the whole suite: everything
+     after the awaited call ran before the continuation, so later tests re-seeded
+     the database underneath it and the login assertion compared against a
+     different world. A synchronous harness must stay synchronous. Callers that
+     need the resolved value collect the promise and await it in the final
+     continuation - see runAsyncPromised(), which hands back the promise without
+     awaiting it. */
+  return {run:c=>vm.runInContext(c,ctx),runAsyncPromised:c=>vm.runInContext(c,ctx),nodes,ctx};
 }
 module.exports={makeCtx};

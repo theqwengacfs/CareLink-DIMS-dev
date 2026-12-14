@@ -14,7 +14,6 @@ const requireCrypto = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 const { makeCtx } = require('./dom');
-const { pinApiResolution } = require('./pin-api-resolution');
 
 process.env.KV_REST_API_URL = 'https://kv-v670.test';
 process.env.KV_REST_API_TOKEN = 'v670-token';
@@ -301,7 +300,13 @@ function ok(name, cond, detail = '') {
   async function rawApiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [k, v] of Object.entries(opts.headers || {})) headers[k.toLowerCase()] = v;
-    const req = { url: url.startsWith('/') ? url : `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* Reduce an absolute URL to a path first. Since 951da68 resolveApiUrl()
+       returns an absolute URL for api/ paths, because the native desktop client
+       has no page origin to resolve a relative one against; the leading-slash
+       form below turned that into /https://.../api/setup, which routes nowhere.
+       Same fault and correction as hosted-e2e.js and reference-master-e2e.js. */
+    const relUrl = String(url || '').replace(/^https?:\/\/[^/]+/, '');
+    const req = { url: relUrl.startsWith('/') ? relUrl : `/${relUrl}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0;
     let rawResponse = '';
     const res = {
@@ -320,13 +325,13 @@ function ok(name, cond, detail = '') {
   }
 
   function makeHostedClient() {
-    const c = pinApiResolution(makeCtx({
+    const c = makeCtx({
       location: { hash: '#/', search: '', pathname: '/carelink-v6.html', protocol: 'https:', hostname: 'carelink.test', origin: 'https://carelink.test' },
       navigator: { userAgent: 'Mozilla/5.0 Chrome/126.0.0.0 Safari/537.36', clipboard: { writeText: async () => {} }, maxTouchPoints: 0 },
       fetch: rawApiFetch,
       performance: { now: () => Date.now() },
       Blob, Response, DecompressionStream, atob, btoa, Uint8Array
-    }));
+    });
     c.ctx.__fd = fields => ({ get: k => (k in fields ? fields[k] : null) });
     return c;
   }

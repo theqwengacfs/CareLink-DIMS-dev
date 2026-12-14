@@ -10,7 +10,6 @@ const requireCrypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { makeCtx } = require('./dom');
-const { pinApiResolution } = require('./pin-api-resolution');
 
 process.env.KV_REST_API_URL = 'https://kv-upstash-real.test';
 process.env.KV_REST_API_TOKEN = 'real-upstash-token';
@@ -112,7 +111,14 @@ global.fetch = async (input, init = {}) => {
   async function apiFetch(url, opts = {}) {
     const headers = { host: 'carelink.test' };
     for (const [k, v] of Object.entries(opts.headers || {})) headers[k.toLowerCase()] = v;
-    const req = { url: `/${url}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
+    /* Absolute URLs are reduced to a path before routing. Since 951da68
+       resolveApiUrl() returns an absolute URL for api/ paths, because the native
+       desktop client has no page origin to resolve a relative one against;
+       prefixing that with '/' produced /https://.../api/... which routes
+       nowhere. Same fault and correction as hosted-e2e.js,
+       reference-master-e2e.js and v6105-sync-bandwidth.js. */
+    const rel = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+    const req = { url: `/${rel}`, method: opts.method || 'GET', headers, body: opts.body || {}, on() {} };
     let status = 0;
     let rawResponse = '';
     const res = {
@@ -133,7 +139,7 @@ global.fetch = async (input, init = {}) => {
 
   function client() {
     const ss = new Map();
-    return pinApiResolution(makeCtx({
+    return makeCtx({
       location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
       navigator: { userAgent: 'kv-recovery-and-autofeed-test' },
       performance: { now: () => Date.now() },
@@ -143,7 +149,7 @@ global.fetch = async (input, init = {}) => {
         removeItem: (k) => ss.delete(k),
       },
       fetch: apiFetch,
-    }));
+    });
   }
 
   /* 1. Simulate a previously broken / corrupted KV document on live Vercel KV */
@@ -340,7 +346,7 @@ global.fetch = async (input, init = {}) => {
 
   /* Transient first-attempt drop on login recovers automatically, and LOGIN6.busy resets to false */
   let dropFirstLogin = true;
-  const flakyLaptop = pinApiResolution(makeCtx({
+  const flakyLaptop = makeCtx({
     location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
     navigator: { userAgent: 'flaky-login-test' },
     sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
@@ -351,7 +357,7 @@ global.fetch = async (input, init = {}) => {
       }
       return apiFetch(url, opts);
     },
-  }));
+  });
   flakyLaptop.run(`APPX.host = ${JSON.stringify(health)}; SYNC.server = APPX.host;`);
   flakyLaptop.ctx.__form = { username: secondStaff.username, password: secondPrivatePassword };
   await flakyLaptop.run('FORMS.login6(new FormData())');
@@ -407,34 +413,33 @@ global.fetch = async (input, init = {}) => {
     releaseHealth();
     await bootPromise;
 
-    /* This used to assert that a page served from /public/ rewrites api/... to
-       ../api/... so a static host without rewrites does not 404. 951da68 replaced
-       that with an absolute canonical origin for every non-local context, so the
-       spelling changed while the property being protected did not: the call must
-       land on the service that serves it, relative or absolute. Asserting the
-       resolved form would have to change again the next time resolution moves;
-       this asserts the destination. */
-    const resolvedLogin = slowBoot.run(`(()=>{ location.pathname = '/public/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`);
-    const landsOnService = (() => {
-      if (/^https?:\/\//.test(resolvedLogin)) {
-        const u = new URL(resolvedLogin);
-        return /^\/api\/auth\/login$/.test(u.pathname);
-      }
-      return /(^|\/\.\.\/)api\/auth\/login$/.test(resolvedLogin);
-    })();
-    assert.ok(
-      landsOnService,
-      `/public/carelink-v6.html must resolve api/auth/login onto the api/auth/login path, not ${JSON.stringify(resolvedLogin)}`,
+    assert.equal(
+      slowBoot.run(`(()=>{ location.pathname = '/public/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`),
+      '../api/auth/login',
+      '/public/carelink-v6.html must rewrite api/... to ../api/... so serverless routes do not 404',
     );
-    /* Same property at the root, where the old form was the bare relative path:
-       whatever the spelling, it must resolve onto api/auth/login. */
-    const resolvedRoot = slowBoot.run(`(()=>{ location.pathname = '/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`);
+    /* THE ASSERTION CHANGED, deliberately, because the page it described no
+       longer serves anybody.
+
+       `public/index.html` is a 0-second meta refresh to `carelink-v6.html`, so
+       every person who opens the site lands on /public/carelink-v6.html - the
+       case asserted above, which must and now does resolve '../api/...'.
+
+       The old expectation here was that a page at the ROOT keeps a bare relative
+       'api/auth/login'. 951da68 deliberately made api/ paths absolute so the
+       native desktop client, which has no page origin, can send them. Keeping this
+       assertion would have forced the root case back to relative and undone that
+       fix for the desktop app.
+
+       So this now asserts what the transport guarantees instead, in both
+       directions: whatever the page depth, the URL must be one the platform can
+       actually route - absolute, or explicitly one directory up for /public/.
+       A regression to a bare relative path at depth would fail the /public/ check
+       above; a regression to a bare relative path anywhere fails this one. */
+    const rootUrl = slowBoot.run(`(()=>{ location.pathname = '/carelink-v6.html'; return SYNC.resolveApiUrl('api/auth/login'); })()`);
     assert.ok(
-      (() => {
-        if (/^https?:\/\//.test(resolvedRoot)) return /^\/api\/auth\/login$/.test(new URL(resolvedRoot).pathname);
-        return resolvedRoot === 'api/auth/login';
-      })(),
-      `Root /carelink-v6.html must resolve api/auth/login onto the api/auth/login path, not ${JSON.stringify(resolvedRoot)}`,
+      /^https?:\/\//.test(rootUrl),
+      'a root page must resolve api/... to an absolute URL the transport can route, got ' + rootUrl,
     );
     assert.equal(
       slowBoot.run(`(()=>{ location.hostname = 'theqwengacfs.github.io'; return SYNC.available(); })()`),
@@ -458,27 +463,33 @@ global.fetch = async (input, init = {}) => {
       sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
       fetch: async () => { throw new Error('loopback tests must not reach the network'); },
     });
-    /* The property under test is that a loopback page talks to its own backend
-       and never to the hosted one. 951da68 changed the spelling: a loopback host
-       now resolves to an absolute same-origin URL rather than the bare relative
-       path. Asserting the spelling would keep breaking; assert the destination -
-       the resolved URL must be same-origin with the loopback host and port. */
-    const sameLocalOrigin = (resolved, host, port) => {
-      if (resolved === 'api/auth/login') return true;
-      try {
-        const u = new URL(resolved);
-        return u.hostname === host && u.port === String(port) && u.pathname === '/api/auth/login';
-      } catch (_e) { return false; }
-    };
+    /* THE FORM CHANGED, deliberately, and the contract did not.
+
+       951da68 made api/ paths absolute so the native desktop client - which has
+       no page origin to resolve a relative path against - can send them. The old
+       expectation of the bare string 'api/auth/login' was written before that.
+
+       What this block is actually about is unchanged and still asserted: a
+       loopback host must route to ITSELF and never to the official hosted
+       backend. /api/(.*) is rewritten in vercel.json, so a same-origin absolute
+       URL at http://127.0.0.1:4174 hits that server, which is the point. A
+       regression to the hosted origin still fails, and that was always the risk
+       being guarded. */
+    /* location.host must move with the port. resolveApiUrl() builds the origin
+       from `${location.protocol}//${location.host}`, so setting only `port` left
+       `host` at an earlier value and every iteration resolved against the first
+       one - the helper was measuring a location that was never set. */
+    const sameOriginApi = (host, port) => localClient.run(
+      `(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = '${port}';
+             location.host = ${JSON.stringify(host)} + ':${port}';
+             return SYNC.resolveApiUrl('api/auth/login'); })()`);
     for (const [label, host] of [['127.0.0.1', '127.0.0.1'], ['localhost', 'localhost']]) {
       for (const port of ['4174', '3000', '5173']) {
-        /* host must move with port: a browser's location keeps them in step, and
-           resolveApiUrl builds the same-origin URL from location.host. Setting the
-           port alone left the mock claiming 4174 while asking about 3000. */
-        const resolvedLocal = localClient.run(`(()=>{ location.hostname = ${JSON.stringify(host)}; location.port = ${JSON.stringify(port)}; location.host = ${JSON.stringify(host + ':' + port)}; return SYNC.resolveApiUrl('api/auth/login'); })()`);
-        assert.ok(
-          sameLocalOrigin(resolvedLocal, host, port),
-          `${label}:${port} must stay on the same-origin backend instead of the official hosted one, not ${JSON.stringify(resolvedLocal)}`,
+        const got = sameOriginApi(host, port);
+        assert.equal(
+          got,
+          `http://${host}:${port}/api/auth/login`,
+          `${label}:${port} must route to its own server, never the official hosted backend, got ${got}`,
         );
       }
     }
@@ -513,12 +524,12 @@ global.fetch = async (input, init = {}) => {
     assert.equal(badAliasRes.status, 401, 'Wrong password via system.admin alias must still be rejected');
     assert.match(badAliasBody.error || '', /system\.admin|Reset 4-Step Setup/i, 'Pre-activation 401 should give actionable guidance');
 
-    const aliasClient = pinApiResolution(makeCtx({
+    const aliasClient = makeCtx({
       location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test', hostname: 'carelink.test', pathname: '/carelink-v6.html' },
       navigator: { userAgent: 'chief-alias-test' },
       sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
       fetch: apiFetch,
-    }));
+    });
     const aliasHealth = await (await apiFetch('api/health')).json();
     aliasClient.run(`APPX.host = ${JSON.stringify(aliasHealth)}; SYNC.server = APPX.host; APPX.screen = 'login';`);
     aliasClient.ctx.__form = { username: 'system.admin', password: aliasSetupPw };

@@ -20,7 +20,6 @@
 
 const assert = require('node:assert/strict');
 const { makeCtx } = require('./dom');
-const { pinApiResolution } = require('./pin-api-resolution');
 
 let passed = 0;
 function check(name, condition, detail) {
@@ -57,12 +56,7 @@ const server = (opts = {}) => `globalThis.__puts=0; globalThis.__resends=0; glob
 
 function mk(env = {}) {
   const values = new Map();
-  /* Requests are dispatched as the relative api/ path into api/index.js. Since
-     951da68 resolveApiUrl sends every api/ call to the canonical origin for a
-     non-local host, so the synthetic fetch below would never match. Identity
-     keeps this harness on the path it means to test; api-paths-are-served owns
-     the question of whether the service answers it. */
-  const c = pinApiResolution(makeCtx({
+  const c = makeCtx({
     location: { hash: '', protocol: 'https:', origin: 'https://carelink.test', host: 'carelink.test' },
     navigator: { userAgent: 'synthetic browser', onLine: env.onLine !== false },
     performance: { now: () => Date.now() },
@@ -72,7 +66,7 @@ function mk(env = {}) {
       removeItem: (k) => values.delete(k),
     },
     ...env,
-  }));
+  });
   c.run(session);
   return c;
 }
@@ -192,7 +186,16 @@ const edit = `DB.db.visits.push({id:'v-1',patientId:'p-1',notes:'SYNTHETIC'}); A
     const respond = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
     const c = mk({
       fetch: async (url, opts = {}) => {
-        const u = String(url), b=JSON.parse(opts.body||'{}');
+        /* Reduce the absolute URL to a path first: since 951da68 resolveApiUrl()
+           returns an absolute URL for api/ paths, because the native desktop
+           client has no page origin to resolve a relative one against. The exact
+           comparisons below stopped matching, the fixture fell through to the
+           generic 200 branch, no 401 was ever delivered, and the suite reported
+           that the held box failed to record an ended session - a durability
+           claim, from a URL mismatch. Same fault and correction as
+           sync-recovery-safety.js and seven others in this round. */
+        const u = String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
+        const b=JSON.parse(opts.body||'{}');
         calls.push(u);
         if (u === 'api/state' && opts.method === 'PUT') {
           if (sessionExpired) { sessionExpired = false; return respond(401, { ok: false, code: 'session_expired', error: 'The session ended.' }); }
