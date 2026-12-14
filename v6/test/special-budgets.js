@@ -83,8 +83,17 @@ const led = run(`SPECIAL_BUDGETS.ledger(DB.db,AUTH.user,{countyId:'kisumu',perio
 ok('the ledger shows one row per line with its version', led.ok === true && led.rows.length === 1 && led.rows[0].version === 2);
 ok('and its totals come from those rows',
   led.totals.budget === 820000 && led.totals.paid === led.rows[0].paid && led.totals.remaining === led.rows[0].remaining);
-ok('a line whose payments exceed the figure is named as over budget',
-  Array.isArray(led.overBudget) && (led.overBudget.length === 0 ? true : led.overBudget.includes('food')));
+/* This used to read `overBudget.length === 0 ? true : ...`, which is true
+   whenever the list is empty - so a ledger that never reported an overrun
+   passed. Removing the hedge showed why it was there: the demo fixture has NO
+   transactions in this period, so overBudget is legitimately empty and the
+   check had never tested anything. The overrun itself is now asserted in the
+   purpose-built block below, against a ledger whose payments really do exceed
+   the figure. What is checked here is the weaker, honest fact: nothing is
+   claimed over budget when nothing was spent. */
+ok('nothing is named over budget when nothing was spent in the period',
+  Array.isArray(led.overBudget) && led.overBudget.length === 0 && led.rows.every((r) => r.paid === 0),
+  JSON.stringify({ overBudget: led.overBudget, paid: led.rows.map((r) => r.paid) }));
 ok('the ledger does not claim a payment was proved', /Neither proves a payment/i.test(led.note));
 
 const end = run(`SPECIAL_BUDGETS.monthEnd(DB.db,AUTH.user,{countyId:'kisumu',asOf:'${PERIOD}-20'})`);
@@ -127,5 +136,80 @@ ok('the budget page carries the special budget ledger', /Special budget ledger/.
 ok('with the month boundary and the evidence count',
   /Days to month end/.test(page) && /without a receipt/.test(page));
 ok('and keeps the unverified warning above it', /Legacy budget figures are unverified/.test(page));
+
+/* ---- what spend() and ledger() actually compute ----------------------- *
+ * These four were all silently breakable. I proved it by breaking them:
+ *   - counting EVERY transaction as paid left the suite green, because the
+ *     old assertion was `paid + open === amount`, which holds when open is 0;
+ *   - removing the capability gate on spend() left the suite green;
+ *   - zeroing `remaining` left the suite green;
+ *   - never setting overBudget left the suite green.
+ * The demo fixture records transactions with no `status` at all, so every row
+ * fell into `open` and the paid/open split was never exercised. This block
+ * builds its own transactions with real statuses rather than borrowing the
+ * demo register, because the demo data could not distinguish the two.
+ */
+as('finance.kisumu');
+{
+  const P = '2026-03';
+  const built = run(`(() => {
+    const keep = DB.db.transactions.slice();
+    DB.db.transactions = [
+      { id:'t1', countyId:'kisumu', date:'${P}-02', amount:100, status:'paid',      receipt:true,  budgetLine:'Fuel' },
+      { id:'t2', countyId:'kisumu', date:'${P}-03', amount:50,  status:'pending',   receipt:false, budgetLine:'Fuel' },
+      { id:'t3', countyId:'kisumu', date:'${P}-04', amount:25,  status:'reconciled',receipt:false, budgetLine:'Fuel' },
+      { id:'t4', countyId:'kisumu', date:'${P}-05', amount:10,  status:'committed', receipt:true,  budgetLine:'Fuel' },
+      { id:'t5', countyId:'nairobi',date:'${P}-06', amount:999, status:'paid',      receipt:true,  budgetLine:'Fuel' },
+      { id:'t6', countyId:'kisumu', date:'2026-04-01', amount:7,status:'paid',      receipt:true,  budgetLine:'Fuel' }
+    ];
+    globalThis.__keepTx = keep;
+    return true;
+  })()`);
+  ok('a purpose-built ledger was installed', built === true);
+
+  const sp = run(`SPECIAL_BUDGETS.spend(DB.db,AUTH.user,{countyId:'kisumu',period:'${P}'})`);
+  ok('spend sums only this county and this period', sp.ok === true && sp.amount === 185, `amount=${sp.amount}`);
+  ok('paid means paid or reconciled, and nothing else', sp.paid === 125, `paid=${sp.paid}`);
+  ok('open means the statuses that are not yet settled', sp.open === 60, `open=${sp.open}`);
+  ok('paid and open together are the whole amount', sp.paid + sp.open === sp.amount);
+  ok('a row with no receipt is counted whether it is paid or not', sp.missingReceipt === 75, `missing=${sp.missingReceipt}`);
+
+  const spLine = run(`SPECIAL_BUDGETS.spend(DB.db,AUTH.user,{countyId:'kisumu',period:'${P}',line:'Fuel'})`);
+  ok('narrowing to a line keeps the same arithmetic', spLine.amount === 185 && spLine.paid === 125);
+
+  /* The gate. spend() exposes every transaction body in `entries`, so an actor
+     without cost.view or finance.view must not reach it - the county check
+     alone would let any county member read the ledger. */
+  const held = run(`(() => { const keep = RBAC.permsFor; globalThis.__keepPerms = keep;
+    RBAC.permsFor = () => ({}); return true; })()`);
+  ok('the capability table can be suspended for this check', held === true);
+  const denied = run(`SPECIAL_BUDGETS.spend(DB.db,AUTH.user,{countyId:'kisumu',period:'${P}'})`);
+  run(`RBAC.permsFor = globalThis.__keepPerms`);
+  ok('spend refuses an actor with neither cost.view nor finance.view',
+    denied.ok === false && denied.code === 'budget_spend_authority', JSON.stringify({ ok: denied.ok, code: denied.code }));
+
+  /* The ledger's own arithmetic, against a figure the payments exceed. */
+  const set = run(`SPECIAL_BUDGETS.amend(DB.db,AUTH.user,{countyId:'kisumu',line:'Fuel',period:'${P}',amount:100,reason:'purpose-built'})`);
+  ok('a budget line can be set for the purpose-built period', set.ok === true, set.msg);
+  const lg = run(`SPECIAL_BUDGETS.ledger(DB.db,AUTH.user,{countyId:'kisumu',period:'${P}'})`);
+  ok('the ledger pairs that line with its own spend',
+    lg.ok === true && lg.rows.length === 1 && lg.rows[0].budget === 100 && lg.rows[0].paid === 125,
+    JSON.stringify(lg.rows && lg.rows[0]));
+  ok('remaining is the figure minus what was paid, and may be negative',
+    lg.rows[0].remaining === -25, `remaining=${lg.rows[0].remaining}`);
+  ok('an overrun is named, not merely computable', lg.overBudget.includes('Fuel'), JSON.stringify(lg.overBudget));
+  ok('and the county total carries the same overrun', lg.totals.remaining === -25, JSON.stringify(lg.totals));
+
+  /* A bigger figure must clear the overrun rather than leave it latched. */
+  run(`SPECIAL_BUDGETS.amend(DB.db,AUTH.user,{countyId:'kisumu',line:'Fuel',period:'${P}',amount:500,reason:'raised'})`);
+  const lg2 = run(`SPECIAL_BUDGETS.ledger(DB.db,AUTH.user,{countyId:'kisumu',period:'${P}'})`);
+  ok('raising the figure clears the overrun',
+    lg2.ok === true && lg2.rows[0].remaining === 375 && lg2.overBudget.length === 0,
+    JSON.stringify({ remaining: lg2.rows[0] && lg2.rows[0].remaining, over: lg2.overBudget }));
+  ok('and the ledger still shows one row, at the new version',
+    lg2.rows.length === 1 && lg2.rows[0].version === 2, JSON.stringify(lg2.rows && lg2.rows[0] && lg2.rows[0].version));
+
+  run(`DB.db.transactions = globalThis.__keepTx; DB.db.specialBudgetLines = (DB.db.specialBudgetLines||[]).filter(r=>r.period!=='${P}');`);
+}
 
 console.log(`special-budgets: ${passed} checks passed`);
