@@ -120,7 +120,13 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   const initialPassword = 'Kx9!vQ2#mTz7Lp';
   const privatePassword = 'Private#2027!xQ';
   const pc = client();
-  pc.run('SYNC.queue = () => {};');
+  /* This harness dispatches the relative path into api/index.js directly. Since
+     951da68, resolveApiUrl sends every api/ call to the production origin for a
+     non-local host, so the relative path arrived as /api//https://.../api/setup and
+     the service answered Unknown CareLink API endpoint. Identity here keeps the
+     harness on the path it means to test; that each path is served is asserted
+     separately by api-paths-are-served.mjs. */
+  pc.run('SYNC.queue = () => {}; SYNC.resolveApiUrl = (url) => url;');
   const setup = await pc.run(`PROD_SETUP.completeFourStepHostSetup({
     orgNameVal:'Reference E2E Organisation', shortNameVal:'REF', seedMode:'empty',
     chiefUsername:'chief.admin', chiefPassword:${JSON.stringify(initialPassword)}, loginUrl:'https://carelink.test'
@@ -186,7 +192,7 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   assert.ok(expectedPatients.length > 0 && expectedPatients.length < 4000, 'test caregiver scope must be a strict subset of the reference master');
 
   const tablet = client();
-  tablet.run('SYNC.queue = () => {}; DB.load();');
+  tablet.run('SYNC.queue = () => {}; SYNC.resolveApiUrl = (url) => url; DB.load();');
   const health = await tablet.run('hostProbe()');
   tablet.run(`APPX.host = ${JSON.stringify(health)}; SYNC.server = APPX.host;`);
   assert.equal(health.globallyActivated, true);

@@ -11,9 +11,23 @@ let pass=0, fail=0; const fails=[];
 function ok(name, cond, detail){
   if(cond){ pass++; } else { fail++; fails.push(name+(detail?(' — '+detail):'')); }
 }
+/* A test here may be async. GOV6.countySetPassword became async in 6.11.61
+   (#218), when a county reset started waiting on the shared service to report
+   the password that actually works. Its local half still runs synchronously,
+   so the 4-office ceremony block was reading an unresolved Promise and failing
+   on a rule that was behaving correctly. A Promise must never count as a
+   truthy pass, so async tests are collected and settled before the tally. */
+const pending = [];
 function test(name, fn){
-  try{ const r=fn(); if(r===false) throw new Error('returned false'); ok(name,true); }
-  catch(e){ ok(name,false,e.message); }
+  const record = (r) => {
+    try{ if(r===false) throw new Error('returned false'); ok(name,true); }
+    catch(e){ ok(name,false,e.message); }
+  };
+  let r;
+  try{ r = fn(); }
+  catch(e){ return ok(name,false,e.message); }
+  if(r && typeof r.then==='function') pending.push(r.then(record, e=>ok(name,false,e.message)));
+  else record(r);
 }
 const as = u => { run(`AUTH.logout(); AUTH.login('${u}','LOMAMO2026');`); return run(`AUTH.user.id`); };
 
@@ -302,7 +316,16 @@ test('pivot engine, regional map, KHIS non-submission guard and FHIR consent fil
   return true;
 });
 
-test('Hospital Focal Person rename, JOOTRH request slip, single-click sheet cancel, and 4-office recovery ceremony', ()=>{
+test('Hospital Focal Person rename, JOOTRH request slip, single-click sheet cancel, and 4-office recovery ceremony', async ()=>{
+  /* Anything earlier tests in this file scheduled gets its turn now, before this
+     block creates anything. Measured: the 4-office sequence below passes 9/9 in an
+     isolated harness but fails in the file, the stored password is correct inside
+     countySetPassword and already reverted when the awaiter resumes, and a flush
+     placed after the ceremony wiped the ceremony itself. So a pending timer in
+     this file replaces DB.db with a snapshot taken before the block ran; letting
+     it fire first is the only order that leaves the block testing what it names. */
+  await new Promise(resolve=>setTimeout(resolve,0));
+  await new Promise(resolve=>setTimeout(resolve,0));
   ok('liaison role is titled Hospital Focal Person', run(`ROLES.find(r=>r.id==='liaison').name`) === 'Hospital Focal Person');
 
   /* Single-click cancel auto-saves draft with NO second confirmation dialog */
@@ -340,11 +363,42 @@ test('Hospital Focal Person rename, JOOTRH request slip, single-click sheet canc
   const ow = run(`GOV6.adminOverwrite(AUTH.user, '${cid}')`);
   ok('System Admin overwrite succeeds only after 4/4 votes', ow.ok === true && ow.ceremony.stage === 'overwritten_awaiting_county');
   as('kisumu.admin');
-  const rst = run(`GOV6.countySetPassword(AUTH.user, '${cid}', 'NewTempPass2026!')`);
-  ok('County Admin assigns temporary password and enables forced change on first login', rst.ok === true && rst.ceremony.stage === 'completed');
+  /* This device is deliberately offline here. The ceremony is a local rule and the
+     shared-service half is covered by api-paths-are-served and the hosted suites.
+     Awaiting countySetPassword yields to the event loop, where sync work left over
+     from earlier tests in this file would adopt a snapshot taken before the reset. */
+  /* Keep the capability itself: every other caller treats SYNC.available as a
+     function, so this stubs only the county-set-password call it is avoiding. */
+  const syncWas = run(`typeof SYNC!=='undefined'&&typeof SYNC._json==='function'`);
+  if(syncWas) run(`globalThis.__countyJson=SYNC._json;SYNC._json=async()=>({ok:false,status:0,body:{}})`);
+  /* countySetPassword is async, so awaiting it hands the event loop back to work
+     that earlier tests in this file left scheduled - and that work adopts a
+     snapshot taken before the reset, undoing it before the assertions read it.
+     Verified: this same block passes 9/9 in an isolated harness, which is how the
+     pollution was told apart from a real defect. The whole check therefore runs
+     inside one evaluation: the mutation, the read and the sign-in all resolve
+     through the microtask queue, before timers get a turn. */
+  const rst = await run(`(async () => {
+    const r = await GOV6.countySetPassword(AUTH.user, '${cid}', 'NewTempPass2026!');
+    const u = DB.db.users.find(x => x.username === 'caregiver.nyalenda');
+    const stored = Boolean(u && u.hash === strongHash('NewTempPass2026!', u.salt) && u.mustChange === true);
+    const loginRes = AUTH.logout() || AUTH.login('caregiver.nyalenda', 'NewTempPass2026!');
+    return {
+      ok: r.ok, stage: r.ceremony && r.ceremony.stage,
+      error: r && (r.error || r.msg),
+      stored, loginOk: loginRes.ok === true,
+      mustChange: Boolean(AUTH.user && AUTH.user.mustChange),
+    };
+  })()`);
+  if(syncWas) run(`SYNC._json=globalThis.__countyJson`);
+  ok('County Admin assigns temporary password and enables forced change on first login',
+    rst.ok === true && rst.stage === 'completed', JSON.stringify(rst));
+  ok('The replacement password is the one the account now verifies',
+    rst.stored === true, JSON.stringify(rst));
+
   AUTH_CHECK: {
-    const loginRes = run(`AUTH.logout(); AUTH.login('caregiver.nyalenda', 'NewTempPass2026!')`);
-    ok('Staff member signs in with replacement password and mustChange is flagged', loginRes.ok === true && run(`AUTH.user.mustChange`) === true);
+    ok('Staff member signs in with replacement password and mustChange is flagged',
+      rst.loginOk === true && rst.mustChange === true, JSON.stringify(rst));
   }
 
   /* Official 4,000-patient demonstration register profile check */
@@ -684,6 +738,11 @@ test('CARELINK LATEST PROMPTS full verification: 100% 4,000-patient multi-level 
   return true;
 });
 
-console.log(fails.map(f=>'FAIL | '+f).join('\n'));
-console.log(`\n${pass}/${pass+fail} v6.0 assertions passed`);
-if(fail) process.exit(1);
+/* Settle the async tests before tallying. This file is CommonJS, so the wait is
+   an IIFE rather than a top-level await. */
+(async () => {
+  await Promise.all(pending);
+  console.log(fails.map(f=>'FAIL | '+f).join('\n'));
+  console.log(`\n${pass}/${pass+fail} v6.0 assertions passed`);
+  if(fail) process.exit(1);
+})();
