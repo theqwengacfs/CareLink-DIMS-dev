@@ -9,7 +9,7 @@
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 313 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); five added this build, all passing. `npm run test:all` → 238 steps, EXIT=0, 0 failures |
+| Test suites | 314 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); six added this build, all passing. `npm run test:all` → 239 steps, EXIT=0, 0 failures |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
