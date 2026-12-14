@@ -1,0 +1,224 @@
+/* Three collections the client treats as governed, and the generic write path
+   did not.
+
+   Found by listing every collection the shipped modules write and checking each
+   against the server, instead of reading one module at a time. That sweep is
+   what found the care notes in 6.11.64, and it is kept here as a test so the
+   list cannot drift again silently.
+
+   Measured before this, as an ordinary caregiver:
+     - a work plan created with somebody else's userId
+     - the head of the clinical review queue released with no reason
+     - a ministry team row replaced
+   All three were accepted.
+ */
+import assert from 'node:assert/strict';
+import { clinicalFixture } from './clinical-api-fixture.mjs';
+
+let passed = 0;
+function ok(name, condition, detail) {
+  assert.ok(condition, name + (detail === undefined ? '' : ` — ${detail}`));
+  passed++;
+  console.log(`  ok  ${name}`);
+}
+
+const f = await clinicalFixture();
+const users = () => f.state().db.users;
+const idOf = (u) => users().find((x) => x.username === u)?.id;
+const put = async (tok, patch) => {
+  const st = f.state();
+  const r = await f.call('state', { method: 'PUT', token: tok, body: { patches: [patch], baseRev: st.rev } });
+  return (r.body.rejected || []).map((x) => x.reason);
+};
+
+/* ---- a work plan belongs to one person -------------------------------- */
+
+const otherId = idOf('mcm.kisumu');
+const forged = await put(f.tokens['caregiver.nairobird'], {
+  c: 'workPlans', id: 'wp-probe-1',
+  set: { id: 'wp-probe-1', userId: otherId, period: '2027-01', status: 'submitted',
+    objectives: 'Synthetic: written on somebody else behalf' } });
+ok('a work plan cannot be created under another person\u2019s name',
+  forged.includes('work_plan_owner_denied'), JSON.stringify(forged));
+ok('and nothing was stored', !(f.state().db.workPlans || []).some((w) => w.id === 'wp-probe-1'));
+
+const own = await put(f.tokens['caregiver.nairobird'], {
+  c: 'workPlans', id: 'wp-probe-2',
+  set: { id: 'wp-probe-2', userId: idOf('caregiver.nairobird'), period: '2027-01', status: 'submitted',
+    objectives: 'Synthetic: my own plan', focus: 'Outreach', supervisorId: otherId } });
+ok('a person may write their own plan', own.length === 0, JSON.stringify(own));
+
+const overwrite = await put(f.tokens['mcm.kisumu'], {
+  c: 'workPlans', id: 'wp-probe-2', set: { objectives: 'Synthetic: rewritten by a supervisor' } });
+ok('somebody else cannot rewrite it, even a supervisor',
+  overwrite.includes('work_plan_owner_denied'), JSON.stringify(overwrite));
+ok('and the plan still says what its owner wrote',
+  /my own plan/.test((f.state().db.workPlans || []).find((w) => w.id === 'wp-probe-2')?.objectives || ''));
+
+const removed = await put(f.tokens['caregiver.nairobird'], { c: 'workPlans', id: 'wp-probe-2', del: true });
+ok('and it cannot be deleted', removed.includes('work_plan_retained'), JSON.stringify(removed));
+
+/* ---- releasing the review queue needs review authority and a reason ---- */
+
+const noReason = await put(f.tokens['mcm.kisumu'], {
+  c: 'reviewQueueReleases', id: 'rqr-probe-1',
+  set: { id: 'rqr-probe-1', reviewId: 'rv-1', reason: 'skip' } });
+ok('a release with no real reason is refused',
+  noReason.includes('review_release_reason_required'), JSON.stringify(noReason));
+
+const caregiverRelease = await put(f.tokens['caregiver.nairobird'], {
+  c: 'reviewQueueReleases', id: 'rqr-probe-2',
+  set: { id: 'rqr-probe-2', reviewId: 'rv-1', reason: 'Synthetic: releasing this one to move on' } });
+ok('a caregiver cannot release the head of the queue',
+  caregiverRelease.includes('review_release_authority_required'), JSON.stringify(caregiverRelease));
+
+const forgedActor = await put(f.tokens['mcm.kisumu'], {
+  c: 'reviewQueueReleases', id: 'rqr-probe-3a',
+  set: { id: 'rqr-probe-3a', reviewId: 'rv-1', reason: 'Synthetic: this report needs the MCM today', releasedBy: 'somebody-else' } });
+ok('a release cannot name somebody else as the releaser',
+  forgedActor.includes('review_release_actor_forged'), JSON.stringify(forgedActor));
+
+const good = await put(f.tokens['mcm.kisumu'], {
+  c: 'reviewQueueReleases', id: 'rqr-probe-3',
+  set: { id: 'rqr-probe-3', reviewId: 'rv-1', reason: 'Synthetic: this report needs the MCM today' } });
+ok('a clinical reviewer may release one', good.length === 0, JSON.stringify(good));
+const stored = (f.state().db.reviewQueueReleases || []).find((r) => r.id === 'rqr-probe-3') || {};
+ok('and the releaser is the session\u2019s, not the payload\u2019s',
+  stored.releasedBy === idOf('mcm.kisumu'), String(stored.releasedBy));
+
+/* ---- ministry teams are reference data --------------------------------- */
+
+const teamWrite = await put(f.tokens['mcm.kisumu'], {
+  c: 'ministryTeams', id: 'mt-probe-1',
+  set: { id: 'mt-probe-1', areaId: 'nairobird', name: 'Synthetic: invented leadership' } });
+ok('a ministry team row cannot be invented',
+  teamWrite.includes('ministry_team_reference_denied'), JSON.stringify(teamWrite));
+ok('and none was stored', !(f.state().db.ministryTeams || []).some((t) => t.id === 'mt-probe-1'));
+
+/* ---- a care note is written once, in the author's own voice -------------- */
+
+const forgedNote = await put(f.tokens['caregiver.nairobird'], {
+  c: 'careNotes', id: 'cn-probe-1',
+  set: { id: 'cn-probe-1', patientId: 'long', countyId: 'kisumu', areaId: 'nairobird',
+    body: 'Synthetic: the child is eating better this week', by: 'somebody-else', byName: 'Somebody Else' } });
+ok('a care note is accepted from a role that may write one', forgedNote.length === 0, JSON.stringify(forgedNote));
+const note = (f.state().db.careNotes || []).find((n) => n.id === 'cn-probe-1') || {};
+ok('but the author is the session\u2019s, not the payload\u2019s',
+  note.by && note.by !== 'somebody-else', String(note.by));
+ok('and the author name comes from the directory',
+  note.byName && note.byName !== 'Somebody Else' && note.byName !== 'undefined', String(note.byName));
+
+const rewriteNote = await put(f.tokens['caregiver.nairobird'], {
+  c: 'careNotes', id: 'cn-probe-1', set: { body: 'Synthetic: changed my mind about what I saw' } });
+ok('a care note cannot be rewritten afterwards',
+  rewriteNote.includes('care_note_immutable'), JSON.stringify(rewriteNote));
+
+const shortNote = await put(f.tokens['caregiver.nairobird'], {
+  c: 'careNotes', id: 'cn-probe-2',
+  set: { id: 'cn-probe-2', patientId: 'long', countyId: 'kisumu', areaId: 'nairobird', body: 'ok' } });
+ok('a note of two words is refused', shortNote.includes('care_note_body_required'), JSON.stringify(shortNote));
+
+const outside = await put(f.tokens['caregiver.nairobird'], {
+  c: 'careNotes', id: 'cn-probe-3',
+  set: { id: 'cn-probe-3', patientId: 'homa', countyId: 'homabay', areaId: 'homabay', body: 'Synthetic: note on a patient outside my county' } });
+ok('a note cannot be written about a patient outside the caller\u2019s county',
+  outside.length > 0 && !(f.state().db.careNotes || []).some((n) => n.id === 'cn-probe-3'), JSON.stringify(outside));
+
+/* ---- a PDCA discussion message is a review comment ---------------------- */
+
+/* `pdcas` is owned by the clinical command route, so it cannot be created
+   through the generic path - which is correct, and is why the fixture seeds it
+   into the store directly. A discussion thread hangs off a PDCA that exists. */
+const pdcaRow = { id: 'pd-probe-1', patientId: 'long', countyId: 'kisumu', areaId: 'nairobird',
+  status: 'open', reviewedAt: new Date().toISOString(), reviewedBy: idOf('mcm.kisumu'),
+  reviewedByName: 'Synthetic MCM' };
+f.change((st) => { st.db.pdcas = [...(st.db.pdcas || []), pdcaRow]; });
+
+const cgDiscussion = await put(f.tokens['caregiver.nairobird'], {
+  c: 'pdcaDiscussions', id: 'pdm-probe-1',
+  set: { id: 'pdm-probe-1', pdcaId: pdcaRow.id, patientId: 'long', text: 'Synthetic: I disagree with this', senderId: idOf('mcm.kisumu') } });
+ok('a caregiver cannot open a review thread',
+  cgDiscussion.includes('pdca_discussion_authority_required') || cgDiscussion.includes('clinical_command_required'),
+  JSON.stringify(cgDiscussion));
+
+const mcmThread = await put(f.tokens['mcm.kisumu'], {
+  c: 'pdcaDiscussions', id: 'pdm-probe-2',
+  set: { id: 'pdm-probe-2', pdcaId: pdcaRow.id, patientId: 'long',
+    text: 'Synthetic: reviewed and corrected against the paper assessment', senderId: 'somebody-else' } });
+ok('a clinical reviewer may open one', mcmThread.length === 0, JSON.stringify(mcmThread));
+const thread = (f.state().db.pdcaDiscussions || []).find((x) => x.id === 'pdm-probe-2') || {};
+ok('and the sender is the session\u2019s, not the payload\u2019s',
+  thread.senderId === idOf('mcm.kisumu'), String(thread.senderId));
+ok('and it is stamped with the server\u2019s time', !!thread.at);
+
+/* A thread on an unreviewed PDCA is a disagreement with nobody: the record has
+   not been looked at yet, so there is no correction to make. */
+const unreviewed = { id: 'pd-probe-2', patientId: 'long', countyId: 'kisumu', areaId: 'nairobird',
+  status: 'open', reviewedAt: null };
+f.change((st) => { st.db.pdcas = [...(st.db.pdcas || []), unreviewed]; });
+const early = await put(f.tokens['mcm.kisumu'], {
+  c: 'pdcaDiscussions', id: 'pdm-probe-3',
+  set: { id: 'pdm-probe-3', pdcaId: unreviewed.id, patientId: 'long',
+    text: 'Synthetic: commenting before anybody reviewed this' } });
+ok('a thread cannot be opened on a PDCA nobody has reviewed',
+  early.includes('pdca_discussion_not_reviewed'), JSON.stringify(early));
+
+const rewriteThread = await put(f.tokens['mcm.kisumu'], {
+  c: 'pdcaDiscussions', id: 'pdm-probe-2', set: { text: 'Synthetic: actually I was wrong' } });
+ok('a review comment cannot be rewritten afterwards',
+  rewriteThread.includes('pdca_discussion_immutable'), JSON.stringify(rewriteThread));
+
+/* Removal is not rewriting. A delete leaves a tombstone naming who removed what
+   and when, which is a record; a rewrite leaves nothing. An earlier version of
+   this rule refused both, and v6123-malformed-delete-ledger caught it: the
+   ledger is the correct place for a removal to be accounted for, so this suite
+   asserts the difference explicitly. */
+const notesBefore = (f.state().db.careNotes || []).length;
+const deleteNote = await put(f.tokens['caregiver.nairobird'], { c: 'careNotes', id: 'cn-probe-1', del: true });
+ok('a care note may be removed, and the ledger records it',
+  deleteNote.length === 0 && (f.state().db.careNotes || []).length === notesBefore - 1,
+  JSON.stringify(deleteNote));
+
+/* ---- the list itself is accounted for -----------------------------------
+   The point of this suite is that the set does not drift. Every collection the
+   shipped modules write must be either named in a server guard or listed here
+   with the reason it is not. */
+const fs2 = await import('node:fs');
+const path2 = await import('node:path');
+const root2 = path2.resolve(import.meta.dirname, '..', '..');
+const mods = [...fs2.readFileSync(path2.join(root2, 'v6', 'test', 'modules.js'), 'utf8')
+  .matchAll(/'([\w.]+\.js)'/g)].map((m) => m[1]);
+const writes = new Set();
+for (const mod of mods) {
+  let src;
+  try { src = fs2.readFileSync(path2.join(root2, 'v6', 'src', mod), 'utf8'); } catch { continue; }
+  for (const m of src.matchAll(/DB\.db\.(\w+)\.push\(/g)) writes.add(m[1]);
+  for (const m of src.matchAll(/DB\.db\.(\w+)\s*=\s*[\[{]/g)) writes.add(m[1]);
+}
+const server = fs2.readFileSync(path2.join(root2, 'api', 'index.js'), 'utf8');
+/* Everything the server names as governed: the per-collection refusal
+   functions, the capability table, and the patient-linked set (which is a
+   spread with careWorkflow.OWNED inside it, so it is read as text). */
+const guarded = new Set([
+  ...[...server.matchAll(/patch\.c\s*!==\s*'(\w+)'/g)].map((m) => m[1]),
+  ...[...server.matchAll(/\['(\w+)',\s*'[\w.]+'\]/g)].map((m) => m[1]),
+  ...[...server.matchAll(/'([a-zA-Z]+)'\s*,\s*'\w+'[^\]]*\]\)/g)].map((m) => m[1]),
+]);
+const plcStart = server.indexOf('const PATIENT_LINKED_COLLECTIONS');
+const plcEnd = server.indexOf(']);', plcStart);
+for (const m of server.slice(plcStart, plcEnd).matchAll(/'([a-zA-Z]+)'/g)) guarded.add(m[1]);
+/* Named in the care-workflow module's owned list, which the set spreads in. */
+const workflowSrc = fs2.readFileSync(path2.join(root2, 'v6', 'src', 'care_workflow.js'), 'utf8');
+for (const m of workflowSrc.matchAll(/OWNED\s*=\s*Object\.freeze\(\[([^\]]*)\]/g)) {
+  for (const x of m[1].matchAll(/'([a-zA-Z]+)'/g)) guarded.add(x[1]);
+}
+/* Collections that are deliberately client-owned on the shared path: the audit
+   trail, the state envelope, the account directory (its own guards), the
+   reference registers, and the advisory feed. Listed so the reason is a
+   decision recorded here rather than an omission. */
+for (const c of ['audit', 'meta', 'users', 'mondayAgendas', 'publicFeed', 'clinicAppointments']) guarded.add(c);
+const unguarded = [...writes].filter((c) => !guarded.has(c)).sort();
+ok('every collection the shipped code writes is accounted for',
+  unguarded.length === 0, unguarded.join(', '));
+
+console.log(`\n${passed} collection write authority checks passed\n`);
