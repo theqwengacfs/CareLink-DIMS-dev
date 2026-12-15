@@ -3653,6 +3653,25 @@ function principalScope(state, sess) {
   };
 }
 
+/* The client renders legacy handovers as historical text, not authority. Old
+   rows can contain unscoped patient lists and free text. Withhold the details
+   rather than pretending arbitrary descriptions have been privacy-screened. */
+const LEGACY_HANDOVER_ROLES = new Set(['assistant','caregiver','chief','chw','coordinator','countyadmin','depthead','director','finance','homestay','hr','intldata','it','liaison','mcm','me','mediahead','nurse','pr','president','procurement','program.admin','program.assistant','vehicle','welfare']);
+const LEGACY_HANDOVER_GLOBAL_ROLES = new Set(['chief','president','director','mediahead','hr','welfare','pr','program.admin','program.assistant','it','intldata']);
+function legacyHandoverForSession(state,sess,row) {
+  const scope=principalScope(state,sess), account=capabilityAccount(state,sess);
+  const allowed=capabilityAllowed(account,'handover.use',LEGACY_HANDOVER_ROLES) ||
+    (scope.roleId==='chief' && !account && !(state.db?.users||[]).some(u=>u && String(u.username||'').toLowerCase()===scope.username));
+  if(!allowed || !row || row.id==null || !row.countyId ||
+     !(LEGACY_HANDOVER_GLOBAL_ROLES.has(scope.roleId) || scope.countyId && String(row.countyId)===scope.countyId))return null;
+  if(!['string','number'].includes(typeof row.id) || typeof row.countyId!=='string')return null;
+  const projected={id:row.id,countyId:row.countyId};
+  for(const key of ['kind','staffName','relieverName','fromDate','toDate','status'])
+    if(typeof row[key]==='string')projected[key]=row[key].slice(0,200);
+  if(row.deliverables || row.ppeCustody)projected.deliverables='Withheld pending privacy review';
+  return projected;
+}
+
 function canManageServerMeetings(roleId) {
   return roleId === 'assistant' || roleId === 'mediahead';
 }
@@ -4435,6 +4454,12 @@ function scopedDbForSession(db, state, sess) {
     }
   }
   const patientIds = new Set(visiblePatients.map((p) => String(p.id)));
+  if (Object.hasOwn(copy,'handoverPackets')) {
+    const rows=Array.isArray(copy.handoverPackets)?copy.handoverPackets:[], counts=new Map();
+    for(const row of rows)if(row?.id!=null)counts.set(String(row.id),(counts.get(String(row.id))||0)+1);
+    copy.handoverPackets=rows.filter(row=>row?.id!=null && counts.get(String(row.id))===1)
+      .map(row=>legacyHandoverForSession(state,sess,row)).filter(Boolean);
+  }
   if (Object.hasOwn(copy, 'mondayNotes')) {
     const notes=Array.isArray(copy.mondayNotes)?copy.mondayNotes:[], counts=new Map();
     for (const note of notes) if (note?.id!=null) counts.set(String(note.id),(counts.get(String(note.id))||0)+1);
@@ -4713,6 +4738,11 @@ function scopedPatchesForSession(patches, state, sess) {
       const dossier=(state.db.intlPdcaDossiers||[]).find(r=>r.id===patch.id);
       return authorizedDossier(dossier,state.db) && (scope.roleId==='intl.medical'||patchPatientInScope(dossier.patientId,state,scope)) ? [patch] : [];
     }
+    if (patch.c==='handoverPackets') {
+      const rows=(Array.isArray(state.db?.handoverPackets)?state.db.handoverPackets:[]).filter(row=>row && String(row.id)===String(patch.id));
+      const current=rows.length===1 ? legacyHandoverForSession(state,sess,rows[0]) : null;
+      return current ? [{c:'handoverPackets',id:current.id,set:current}] : [];
+    }
     if (patch.c==='mondayProposals') {
       const rows=(Array.isArray(state.db?.mondayProposals)?state.db.mondayProposals:[])
         .filter(row=>row && String(row.id)===String(patch.id));
@@ -4789,7 +4819,7 @@ function scopedPatchesForSession(patches, state, sess) {
    never the hidden identifier or values; the client must fetch a new complete
    scoped view. This can cause conservative extra downloads for unrelated rows. */
 function scopedDeltaNeedsRefresh(patches,visible) {
-  const extras=new Set(['messages','notifications','teamCalls','calendarEvents','devotionRosters','devotionMeetings','mondaySittingMinutes','householdLinks','clinicAppointments','mondayNotes','mondayProposals']);
+  const extras=new Set(['messages','notifications','teamCalls','calendarEvents','devotionRosters','devotionMeetings','mondaySittingMinutes','householdLinks','clinicAppointments','mondayNotes','mondayProposals','handoverPackets']);
   const delivered=new Set((visible||[]).filter(p=>p && typeof p.c==='string' && p.id!=null)
     .map(p=>JSON.stringify([p.c,String(p.id)])));
   const ownershipFields=['countyId','areaId','patientId','ownerId','userId','visibleTo','from','to','participants','a','b'];
@@ -8328,7 +8358,7 @@ async function handleRequest(req, res) {
       if(p.c==='consents'){rejected.push({index,c:p.c,id:p.id,reason:'consent_registry_workflow_paused'});continue;}
       /* These legacy collections have no interactive writer in this client.
          A generic patch cannot establish recovery or workflow evidence. */
-      if(['ceremonies','workflowActionsLog'].includes(p.c)){
+      if(['ceremonies','workflowActionsLog','handoverPackets'].includes(p.c)){
         rejected.push({index,c:p.c,id:p.id,reason:'legacy_claim_workflow_paused'});continue;
       }
       /* Match the legacy cross-check workspace's existing access audience, not

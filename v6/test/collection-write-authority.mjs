@@ -13,6 +13,7 @@
    All three were accepted.
  */
 import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
 import { clinicalFixture } from './clinical-api-fixture.mjs';
 
 let passed = 0;
@@ -251,6 +252,51 @@ if (allowMatch) {
   ok('and it does not admit an invented collection',
     !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
 }
+
+/* Legacy handovers are not authority and can contain patient notes. Only the
+   screen's county-scoped summary fields should leave the shared service. */
+const handoverRoles=server.match(/const LEGACY_HANDOVER_ROLES = new Set\(\[([^\]]*)\]\)/);
+const baseline=JSON.parse(fs2.readFileSync(path2.join(root2,'v6/test/capability-baseline.json'),'utf8'));
+ok('legacy handover readers match the pinned client capability',!!handoverRoles && JSON.stringify([...handoverRoles[1].matchAll(/'([^']+)'/g)].map(m=>m[1]).sort())===JSON.stringify(Object.keys(baseline).filter(role=>baseline[role].includes('handover.use')).sort()));
+const globalLiteral=server.match(/const LEGACY_HANDOVER_GLOBAL_ROLES = new Set\(\[([^\]]*)\]\)/);
+const {makeCtx}=createRequire(import.meta.url)('./dom.js');
+const {run:uiRun}=makeCtx({setTimeout:()=>0});
+const uiGlobal=JSON.parse(uiRun(`JSON.stringify(ROLES.filter(r=>r.scope&&(r.scope.geo==='global'||r.scope.crossCounty)).map(r=>r.id))`));
+ok('global handover audience matches the client role geography',!!globalLiteral && JSON.stringify([...globalLiteral[1].matchAll(/'([^']+)'/g)].map(m=>m[1]).sort())===JSON.stringify(uiGlobal.filter(role=>baseline[role]?.includes('handover.use')).sort()));
+f.change(s=>{s.db.handoverPackets=[
+ {id:'handover-own',countyId:'kisumu',staffName:'Synthetic own staff',deliverables:'SYNTHETIC-FREE-TEXT-SECRET',patientHandoverRows:[{action:'SYNTHETIC-OWN-PATIENT-SECRET'}],unlisted:'SYNTHETIC-UNLISTED-SECRET'},
+ {id:'handover-foreign',countyId:'homabay',staffName:'Synthetic foreign staff',patientHandoverRows:[{action:'SYNTHETIC-FOREIGN-PATIENT-SECRET'}]},
+ {id:'handover-ambiguous',countyId:'kisumu',staffName:'Synthetic duplicate'}, {id:'handover-ambiguous',countyId:'kisumu',staffName:'Synthetic duplicate'}
+];});
+for(const route of ['state','state/collection?name=handoverPackets']) {
+  const read=await f.call(route,{token:f.tokens['caregiver.nairobird']});
+  const text=JSON.stringify(read.body);
+  ok('handover read retains the in-county summary',read.status===200 && text.includes('Synthetic own staff'),route);
+  ok('handover read excludes foreign, duplicate, free-text and nested patient details',!/Synthetic foreign staff|Synthetic duplicate|SYNTHETIC-OWN-PATIENT-SECRET|SYNTHETIC-FOREIGN-PATIENT-SECRET|SYNTHETIC-UNLISTED-SECRET|SYNTHETIC-FREE-TEXT-SECRET/.test(text) && text.includes('Withheld pending privacy review'),route);
+}
+const fastHandover=await f.call('state?fast=1',{token:f.tokens['caregiver.nairobird']});
+ok('fast state does not disclose foreign or nested handover data',!/Synthetic foreign staff|SYNTHETIC-OWN-PATIENT-SECRET|SYNTHETIC-FOREIGN-PATIENT-SECRET|SYNTHETIC-FREE-TEXT-SECRET/.test(JSON.stringify(fastHandover.body)));
+const globalHandover=await f.call('state',{token:f.tokens.chief});
+ok('global handover reader retains both county summaries',JSON.stringify(globalHandover.body).includes('Synthetic own staff') && JSON.stringify(globalHandover.body).includes('Synthetic foreign staff'));
+ok('even global summaries omit nested patient details',!/SYNTHETIC-OWN-PATIENT-SECRET|SYNTHETIC-FOREIGN-PATIENT-SECRET/.test(JSON.stringify(globalHandover.body)));
+const noHandover=await f.call('state',{token:f.tokens['synthetic-intl.localtest']});
+ok('a role without handover authority receives no handover summaries',!/Synthetic own staff|Synthetic foreign staff/.test(JSON.stringify(noHandover.body)));
+f.change(s=>{s.db.users.find(u=>u.username==='caregiver.nairobird').permOverrides={deny:['handover.use']};});
+const deniedHandover=await f.call('state',{token:f.tokens['caregiver.nairobird']});
+ok('explicit handover denial withholds summaries',!JSON.stringify(deniedHandover.body).includes('Synthetic own staff'));
+f.change(s=>{delete s.db.users.find(u=>u.username==='caregiver.nairobird').permOverrides;});
+for(const patch of [{c:'handoverPackets',id:'handover-foreign',set:{status:'forged'}},{c:'handoverPackets',id:'new-handover',set:{countyId:'kisumu'}},{c:'handoverPackets',id:'handover-own',del:true}]) {
+  const refusal=await put(f.tokens['caregiver.nairobird'],patch);
+  ok('generic legacy handover writes are paused',refusal.includes('legacy_claim_workflow_paused'),JSON.stringify(refusal));
+}
+let handoverRev=f.state().rev;
+f.change(s=>{s.rev=handoverRev+1;s.deltas=[{rev:s.rev,patches:[{c:'handoverPackets',id:'handover-foreign',set:{staffName:'SYNTHETIC-OLD-HIDDEN'}}]}];});
+const handoverDelta=await f.call('state?since='+handoverRev,{token:f.tokens['caregiver.nairobird']});
+ok('hidden handover delta requests scoped refresh without leaking old contents',handoverDelta.body.requiresScopedRefresh===true && !JSON.stringify(handoverDelta.body).includes('SYNTHETIC-OLD-HIDDEN'));
+handoverRev=f.state().rev;
+f.change(s=>{s.rev=handoverRev+1;s.deltas=[{rev:s.rev,patches:[{c:'handoverPackets',id:'handover-own',set:{deliverables:'SYNTHETIC-OLD-PRIVATE'},before:{deliverables:'SYNTHETIC-OLD-PRIVATE'}}]}];});
+const visibleDelta=await f.call('state?since='+handoverRev,{token:f.tokens['caregiver.nairobird']});
+ok('visible handover delta contains only the current projected summary',JSON.stringify(visibleDelta.body).includes('Synthetic own staff') && !/SYNTHETIC-OLD-PRIVATE|SYNTHETIC-FREE-TEXT-SECRET|SYNTHETIC-OWN-PATIENT-SECRET/.test(JSON.stringify(visibleDelta.body)));
 
 /* Neither of these legacy collections has an interactive writer in this
    client. Their old contents are retained and generic claims are paused. */

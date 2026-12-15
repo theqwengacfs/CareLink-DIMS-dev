@@ -850,6 +850,21 @@ This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
 changes are not yet released or deployed.
 
+### Legacy handovers: scope and generic-write containment
+
+In a synthetic hosted fixture, a caregiver could read patient handover details
+from another county and rewrite the legacy packet. Generic client writes to
+`handoverPackets` are now paused for all roles; existing rows remain at rest.
+Full, paged, fast and delta reads now use the existing handover audience and
+county/global scope, return only summary fields used by the legacy screen, and
+withhold nested patient lists and unreviewed free-text details. Hidden deltas
+request a scoped refresh. Summary names and labels are still client-supplied
+and have not been independently privacy-reviewed. Data previously downloaded
+or cached cannot be recalled. Synthetic/demo clients that try to sync seeded
+legacy packets will receive a refusal; a reviewed migration and replacement
+workflow remain open. This does not change the separate delegation workflow or
+make historical packets authoritative.
+
 ### Legacy ceremony and workflow claims: generic writes paused
 
 The shipped client has no interactive writer for the legacy `ceremonies` and

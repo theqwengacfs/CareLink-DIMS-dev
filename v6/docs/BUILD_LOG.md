@@ -42,8 +42,11 @@ reads are unchanged, and patient consent fields are separate. A trustworthy
 consent workflow, legacy-record review and read privacy remain open. Generic
 writes to the separately unused `ceremonies` and `workflowActionsLog` collections
 are also paused, without changing reads; the local assistant no longer reports
-the unrelated `ceremonies` count as a verified recovery ledger. Legacy clients
-that wrote these collections will receive refusals. The co-work and recovery
+the unrelated `ceremonies` count as a verified recovery ledger. Legacy handover
+packets now have scoped summary reads with patient lists and unreviewed free text
+withheld; generic packet writes are paused. Legacy and synthetic/demo clients
+that wrote these collections will receive refusals. Existing cached data cannot
+be recalled and summary names and labels remain unverified. The co-work and recovery
 screens warn that the shared service does not verify claimed
 approvals; these warnings do not implement the missing controls. Full
 regression verification is pending. An earlier run failed when the isolated
