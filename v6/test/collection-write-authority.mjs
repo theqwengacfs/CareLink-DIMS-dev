@@ -13,6 +13,7 @@
    All three were accepted.
  */
 import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
 import { clinicalFixture } from './clinical-api-fixture.mjs';
 
 let passed = 0;
@@ -235,15 +236,21 @@ ok('every collection the shipped code writes is accounted for',
    capability table, so any invented name was stored: measured, a caregiver
    wrote `totallyNewCollection` and it landed. The gate is now
    CLIENT_WRITABLE_COLLECTIONS, and this is the check that keeps it honest in
-   both directions - nothing the shipped modules write may fall outside it, and
-   it may not quietly shrink to a handful of names. */
+   both directions - every shipped write is either intentionally client-writable
+   or named as server-owned, and the client allow-list cannot quietly shrink to
+   a handful of names. */
 const allowMatch = server.match(/const CLIENT_WRITABLE_COLLECTIONS = new Set\(\[([\s\S]*?)\]\);/);
-ok('the allow-list is present in the server', Boolean(allowMatch));
+const serverOnlyMatch = server.match(/const SERVER_STATE_ONLY = new Set\(\[([\s\S]*?)\]\);/);
+ok('the client allow-list is present in the server', Boolean(allowMatch));
+ok('the server-only list is present', Boolean(serverOnlyMatch));
 if (allowMatch) {
   const allow = new Set([...allowMatch[1].matchAll(/'([A-Za-z]\w*)'/g)].map((m) => m[1]));
-  const left = [...writes].filter((c) => !allow.has(c)).sort();
-  ok('every collection the shipped modules write is admitted by the allow-list',
+  const serverOnly = new Set(serverOnlyMatch ? [...serverOnlyMatch[1].matchAll(/'([A-Za-z]\w*)'/g)].map((m) => m[1]) : []);
+  const left = [...writes].filter((c) => !allow.has(c) && !serverOnly.has(c)).sort();
+  ok('every shipped write is classified as client-writable or server-owned',
     left.length === 0, left.join(', '));
+  ok('activation and emergency codes are server-owned, not client-writable',
+    ['pendingActivations','emergencyCodes'].every(c => serverOnly.has(c) && !allow.has(c)));
   ok('the allow-list is a list of this tree, not a stub', allow.size > 50, `${allow.size} names`);
   ok('it names the three collections that had no rule before',
     ['delegations', 'mondayDepartmentUpdates', 'meta'].every((c) => allow.has(c)),
@@ -251,5 +258,125 @@ if (allowMatch) {
   ok('and it does not admit an invented collection',
     !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
 }
+
+/* Legacy handovers are not authority and can contain patient notes. Only the
+   screen's county-scoped summary fields should leave the shared service. */
+const handoverRoles=server.match(/const LEGACY_HANDOVER_ROLES = new Set\(\[([^\]]*)\]\)/);
+const baseline=JSON.parse(fs2.readFileSync(path2.join(root2,'v6/test/capability-baseline.json'),'utf8'));
+ok('legacy handover readers match the pinned client capability',!!handoverRoles && JSON.stringify([...handoverRoles[1].matchAll(/'([^']+)'/g)].map(m=>m[1]).sort())===JSON.stringify(Object.keys(baseline).filter(role=>baseline[role].includes('handover.use')).sort()));
+const globalLiteral=server.match(/const LEGACY_HANDOVER_GLOBAL_ROLES = new Set\(\[([^\]]*)\]\)/);
+const {makeCtx}=createRequire(import.meta.url)('./dom.js');
+const {run:uiRun}=makeCtx({setTimeout:()=>0});
+const uiGlobal=JSON.parse(uiRun(`JSON.stringify(ROLES.filter(r=>r.scope&&(r.scope.geo==='global'||r.scope.crossCounty)).map(r=>r.id))`));
+ok('global handover audience matches the client role geography',!!globalLiteral && JSON.stringify([...globalLiteral[1].matchAll(/'([^']+)'/g)].map(m=>m[1]).sort())===JSON.stringify(uiGlobal.filter(role=>baseline[role]?.includes('handover.use')).sort()));
+f.change(s=>{s.db.handoverPackets=[
+ {id:'handover-own',countyId:'kisumu',staffName:'Synthetic own staff',deliverables:'SYNTHETIC-FREE-TEXT-SECRET',patientHandoverRows:[{action:'SYNTHETIC-OWN-PATIENT-SECRET'}],unlisted:'SYNTHETIC-UNLISTED-SECRET'},
+ {id:'handover-foreign',countyId:'homabay',staffName:'Synthetic foreign staff',patientHandoverRows:[{action:'SYNTHETIC-FOREIGN-PATIENT-SECRET'}]},
+ {id:'handover-ambiguous',countyId:'kisumu',staffName:'Synthetic duplicate'}, {id:'handover-ambiguous',countyId:'kisumu',staffName:'Synthetic duplicate'}
+];});
+for(const route of ['state','state/collection?name=handoverPackets']) {
+  const read=await f.call(route,{token:f.tokens['caregiver.nairobird']});
+  const text=JSON.stringify(read.body);
+  ok('handover read retains the in-county summary',read.status===200 && text.includes('Synthetic own staff'),route);
+  ok('handover read excludes foreign, duplicate, free-text and nested patient details',!/Synthetic foreign staff|Synthetic duplicate|SYNTHETIC-OWN-PATIENT-SECRET|SYNTHETIC-FOREIGN-PATIENT-SECRET|SYNTHETIC-UNLISTED-SECRET|SYNTHETIC-FREE-TEXT-SECRET/.test(text) && text.includes('Withheld pending privacy review'),route);
+}
+const fastHandover=await f.call('state?fast=1',{token:f.tokens['caregiver.nairobird']});
+ok('fast state does not disclose foreign or nested handover data',!/Synthetic foreign staff|SYNTHETIC-OWN-PATIENT-SECRET|SYNTHETIC-FOREIGN-PATIENT-SECRET|SYNTHETIC-FREE-TEXT-SECRET/.test(JSON.stringify(fastHandover.body)));
+const globalHandover=await f.call('state',{token:f.tokens.chief});
+ok('global handover reader retains both county summaries',JSON.stringify(globalHandover.body).includes('Synthetic own staff') && JSON.stringify(globalHandover.body).includes('Synthetic foreign staff'));
+ok('even global summaries omit nested patient details',!/SYNTHETIC-OWN-PATIENT-SECRET|SYNTHETIC-FOREIGN-PATIENT-SECRET/.test(JSON.stringify(globalHandover.body)));
+const noHandover=await f.call('state',{token:f.tokens['synthetic-intl.localtest']});
+ok('a role without handover authority receives no handover summaries',!/Synthetic own staff|Synthetic foreign staff/.test(JSON.stringify(noHandover.body)));
+f.change(s=>{s.db.users.find(u=>u.username==='caregiver.nairobird').permOverrides={deny:['handover.use']};});
+const deniedHandover=await f.call('state',{token:f.tokens['caregiver.nairobird']});
+ok('explicit handover denial withholds summaries',!JSON.stringify(deniedHandover.body).includes('Synthetic own staff'));
+f.change(s=>{delete s.db.users.find(u=>u.username==='caregiver.nairobird').permOverrides;});
+for(const patch of [{c:'handoverPackets',id:'handover-foreign',set:{status:'forged'}},{c:'handoverPackets',id:'new-handover',set:{countyId:'kisumu'}},{c:'handoverPackets',id:'handover-own',del:true}]) {
+  const refusal=await put(f.tokens['caregiver.nairobird'],patch);
+  ok('generic legacy handover writes are paused',refusal.includes('legacy_claim_workflow_paused'),JSON.stringify(refusal));
+}
+let handoverRev=f.state().rev;
+f.change(s=>{s.rev=handoverRev+1;s.deltas=[{rev:s.rev,patches:[{c:'handoverPackets',id:'handover-foreign',set:{staffName:'SYNTHETIC-OLD-HIDDEN'}}]}];});
+const handoverDelta=await f.call('state?since='+handoverRev,{token:f.tokens['caregiver.nairobird']});
+ok('hidden handover delta requests scoped refresh without leaking old contents',handoverDelta.body.requiresScopedRefresh===true && !JSON.stringify(handoverDelta.body).includes('SYNTHETIC-OLD-HIDDEN'));
+handoverRev=f.state().rev;
+f.change(s=>{s.rev=handoverRev+1;s.deltas=[{rev:s.rev,patches:[{c:'handoverPackets',id:'handover-own',set:{deliverables:'SYNTHETIC-OLD-PRIVATE'},before:{deliverables:'SYNTHETIC-OLD-PRIVATE'}}]}];});
+const visibleDelta=await f.call('state?since='+handoverRev,{token:f.tokens['caregiver.nairobird']});
+ok('visible handover delta contains only the current projected summary',JSON.stringify(visibleDelta.body).includes('Synthetic own staff') && !/SYNTHETIC-OLD-PRIVATE|SYNTHETIC-FREE-TEXT-SECRET|SYNTHETIC-OWN-PATIENT-SECRET/.test(JSON.stringify(visibleDelta.body)));
+
+/* Neither of these legacy collections has an interactive writer in this
+   client. Their old contents are retained and generic claims are paused. */
+f.change(s=>{s.db.ceremonies=[{id:'synthetic-ceremony',note:'Synthetic retained ceremony'}];s.db.workflowActionsLog=[{id:'synthetic-workflow',note:'Synthetic retained workflow log'}];});
+for(const collection of ['ceremonies','workflowActionsLog']) {
+  const id=collection==='ceremonies'?'synthetic-ceremony':'synthetic-workflow';
+  for(const patch of [{c:collection,id:'synthetic-fake',set:{note:'Synthetic forged'}},{c:collection,id,set:{note:'Synthetic rewrite'}},{c:collection,id,del:true}]) {
+    const refusal=await put(f.tokens['caregiver.nairobird'],patch);
+    ok('generic legacy evidence mutation is paused',refusal.includes('legacy_claim_workflow_paused'),JSON.stringify(refusal));
+  }
+  const chiefRefusal=await put(f.tokens.chief,{c:collection,id:'synthetic-chief-forgery',set:{note:'Synthetic forged'}});
+  ok('the Chief cannot manufacture legacy evidence through generic writes',chiefRefusal.includes('legacy_claim_workflow_paused'),JSON.stringify(chiefRefusal));
+  ok('the existing legacy evidence is retained',f.state().db[collection].length===1 && /retained/.test(f.state().db[collection][0].note));
+}
+const legacyRead=await f.call('state',{method:'GET',token:f.tokens['caregiver.nairobird']});
+ok('pausing legacy evidence writes leaves existing reads unchanged',/Synthetic retained ceremony/.test(JSON.stringify(legacyRead.body)) && /Synthetic retained workflow log/.test(JSON.stringify(legacyRead.body)));
+
+/* No shipped workflow writes the legacy consent collection; generic patches
+   must not manufacture or erase consent evidence, even for a privileged user. */
+f.change(s=>{s.db.consents=[{id:'synthetic-consent',status:'legacy',note:'Synthetic retained consent'}];});
+for(const user of ['caregiver.nairobird','chief']) {
+  for(const p of [
+    {c:'consents',id:'forged-consent',set:{id:'forged-consent',status:'active'}},
+    {c:'consents',id:'synthetic-consent',set:{status:'withdrawn'}},
+    {c:'consents',id:'synthetic-consent',del:true}
+  ]){
+    const refusal=await put(f.tokens[user],p);
+    ok('generic legacy consent writes are paused for every tested role',refusal.includes('consent_registry_workflow_paused'),JSON.stringify(refusal));
+  }
+}
+ok('the existing legacy consent is retained unchanged',f.state().db.consents.length===1 && f.state().db.consents[0].status==='legacy');
+const consentRead=await f.call('state',{method:'GET',token:f.tokens['caregiver.nairobird']});
+ok('pausing legacy consent writes does not silently alter reads',JSON.stringify(consentRead.body).includes('Synthetic retained consent'));
+
+/* The co-work screen has a defined audience. This coarse guard does not
+   attest either signature; it only blocks outsiders from writing the row. */
+const coworkPatch={c:'coWorkBatches',id:'synthetic-cowork',set:{id:'synthetic-cowork',domain:'Synthetic batch',status:'pending_crosscheck',fields:[],verifiedAdmin:null,verifiedIntl:null}};
+const coworkDenied=await put(f.tokens['caregiver.nairobird'],coworkPatch);
+ok('a caregiver cannot create a co-work batch', coworkDenied.includes('cowork_access_required'), JSON.stringify(coworkDenied));
+ok('the refused co-work batch was not stored', !(f.state().db.coWorkBatches||[]).some(x=>x.id==='synthetic-cowork'));
+const coworkAllowed=await put(f.tokens.chief,coworkPatch);
+ok('the administration-side co-work audience can still create a batch', coworkAllowed.length===0, JSON.stringify(coworkAllowed));
+const coworkRead=await f.call('state',{method:'GET',token:f.tokens['caregiver.nairobird']});
+ok('the write-only co-work guard does not change existing reads',JSON.stringify(coworkRead.body).includes('Synthetic batch'));
+const coworkRewrite=await put(f.tokens['caregiver.nairobird'],{c:'coWorkBatches',id:'synthetic-cowork',set:{status:'committed',verifiedAdmin:{by:'forged'},verifiedIntl:{by:'forged'}}});
+ok('a caregiver cannot forge a committed batch and its two signatures',coworkRewrite.includes('cowork_access_required'),JSON.stringify(coworkRewrite));
+ok('the original batch remains pending', f.state().db.coWorkBatches.find(x=>x.id==='synthetic-cowork')?.status==='pending_crosscheck');
+for(const set of [{verifiedAdmin:{by:'forged'}},{verifiedIntl:{by:'forged'}},{status:'committed'},{committedBy:'forged'}]) {
+  const refusal=await put(f.tokens.chief,{c:'coWorkBatches',id:'synthetic-cowork',set});
+  ok('an authorized actor cannot forge a shared co-work approval or commit',refusal.includes('cowork_approval_workflow_paused'),JSON.stringify(refusal));
+}
+const deleteCowork=await put(f.tokens.chief,{c:'coWorkBatches',id:'synthetic-cowork',del:true});
+ok('generic co-work deletion is paused',deleteCowork.includes('cowork_approval_workflow_paused'),JSON.stringify(deleteCowork));
+const draftUpdate=await put(f.tokens.chief,{c:'coWorkBatches',id:'synthetic-cowork',set:{domain:'Synthetic draft updated'}});
+ok('authorized unsigned draft edits remain available',draftUpdate.length===0,JSON.stringify(draftUpdate));
+
+/* An existing patient calendar row must not lose its scope just because the
+   incoming patch removes or substitutes its patient link. */
+f.change(s => { s.db.calendarEvents.push(
+  {id:'calendar-foreign',kind:'planned_visit',patientId:'homa',countyId:'homabay',title:'Synthetic foreign original'},
+  {id:'calendar-own',kind:'planned_visit',patientId:'long',countyId:'kisumu',title:'Synthetic own original'}
+); });
+for (const set of [{patientId:null,kind:'misc',title:'Synthetic overwrite'}, {patientId:'long',title:'Synthetic rebind'}]) {
+  const refusal = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'calendar-foreign',set});
+  ok('a hidden patient calendar event cannot be rewritten by removing or changing its link', refusal.includes('clinical_scope_denied'), JSON.stringify(refusal));
+}
+ok('the hidden event remains unchanged', f.state().db.calendarEvents.find(e=>e.id==='calendar-foreign')?.title==='Synthetic foreign original');
+const ownCalendar = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'calendar-own',set:{title:'Synthetic own update'}});
+ok('an in-scope clinical writer may update an in-scope calendar event', ownCalendar.length===0, JSON.stringify(ownCalendar));
+const meetingRefusal = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'synthetic-meeting',set:{kind:'meeting'}});
+ok('the existing meeting manager refusal remains distinct', meetingRefusal.includes('meeting_manager_required'), JSON.stringify(meetingRefusal));
+
+const fxIntl=await clinicalFixture({extraAccounts:[{id:'fx-intldata',username:'synthetic-intldata.localtest',roleId:'intldata',countyId:'kisumu',areaIds:[]}]});
+const intlResult=await fxIntl.call('state',{method:'PUT',token:fxIntl.tokens['synthetic-intldata.localtest'],body:{patches:[coworkPatch]}});
+ok('the international data workspace audience can still create a batch',(intlResult.body.rejected||[]).length===0,JSON.stringify(intlResult.body.rejected));
 
 console.log(`\n${passed} collection write authority checks passed\n`);

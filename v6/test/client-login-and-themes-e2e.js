@@ -420,51 +420,53 @@ global.fetch = async (input, init = {}) => {
   assert.equal(tabletA.run('AUTH.locked()'), false, 'Hosted tablet session must unlock via online verification');
   assert.ok(tabletA.run('SESSION.idleSeconds()') < 5, 'Unlocking session must also reset SESSION idle timer');
 
-  /* Issue an ACT-* code and an EMG-* code from Chief Admin, sync to cloud, and redeem both via public endpoints */
-  pcAdmin.run(`
-    DB.db.pendingActivations = DB.db.pendingActivations || [];
-    DB.db.pendingActivations.push({
-      id: 'act-test-1', username: 'nurse.extra', code: 'ACT-778899',
-      used: false, expiresAt: new Date(Date.now() + 86400000).toISOString()
-    });
-    DB.db.emergencyCodes = DB.db.emergencyCodes || [];
-    DB.db.emergencyCodes.push({
-      id: 'emg-test-1', username: 'caregiver.ombeyi', code: 'EMG-4455',
-      used: false, expiresAt: new Date(Date.now() + 86400000).toISOString()
-    });
-    DB.save();
-  `);
-  await pcAdmin.run('SYNC.push()');
+  /* The server mints an ACT code for a newly approved account. The browser
+     cannot publish its own activation or emergency proof through state sync. */
+  const activationIssue = await pcAdmin.run(`SYNC._json('api/credentials/activation', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'nurse.activation', name: 'Synthetic Activation Nurse', roleId: 'nurse', countyId: 'kisumu' })
+  })`);
+  assert.equal(activationIssue.ok, true, JSON.stringify(activationIssue.body));
+  assert.match(activationIssue.body.code, /^ACT-[A-HJ-NP-Z2-9]{16}$/);
+  const forgedCodeWrite = await pcAdmin.run(`SYNC._json('api/state', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ patches: [{ c: 'emergencyCodes', id: 'emg-forged-client', set: {
+      id: 'emg-forged-client', username: 'caregiver.ombeyi', code: 'EMG-FORGED', expiresAt: '2099-01-01T00:00:00.000Z'
+    } }] })
+  })`);
+  assert.equal(forgedCodeWrite.body.rejected[0].reason, 'server_state_not_client_owned');
 
   const nurseActivatedPw = 'Ward#Orbit2027!Safe9';
   const freshBrowser = makeHostedClient('tablet');
   await freshBrowser.run('boot()');
   await freshBrowser.run(`FORMS.activate6(__fd(${JSON.stringify({
-    username: 'nurse.extra',
-    code: 'ACT-778899',
-    password: nurseActivatedPw,
-    password2: nurseActivatedPw,
+    username: 'nurse.activation', code: activationIssue.body.code,
+    password: nurseActivatedPw, password2: nurseActivatedPw,
   })}))`);
-  assert.match(freshBrowser.run('LOGIN6.notice'), /Account activated/i, 'ACT code redemption must succeed on hosted client');
-  await freshBrowser.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'nurse.extra', password: nurseActivatedPw })}))`);
-  assert.equal(freshBrowser.run('AUTH.user && AUTH.user.username'), 'nurse.extra', 'Activated account must sign in with new password via official email');
-  assert.equal(freshBrowser.run('AUTH.mustChange'), false, 'ACT-redeemed account must have mustChange cleared');
+  assert.match(freshBrowser.run('LOGIN6.notice'), /Account activated/i, 'a server-issued ACT code activates a pending shared account');
+  await freshBrowser.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'nurse.activation', password: nurseActivatedPw })}))`);
+  assert.equal(freshBrowser.run('AUTH.user && AUTH.user.username'), 'nurse.activation');
+  assert.equal(freshBrowser.run('AUTH.mustChange'), false);
 
-  const emgNewPw = 'Solar#Peak2027!Safe8';
+  /* An invalid or browser-created EMG record cannot authorize the shared
+     four-office recovery workflow. Existing credentials survive. */
   await tabletA.run('ACTIONS.logout()');
-  assert.equal(tabletA.run('AUTH.user'),null,'the active client finishes save-control sign-out before recovery');
-  const recBrowser = makeHostedClient('pc');
-  await recBrowser.run('boot()');
-  await recBrowser.run(`FORMS.emergency6(__fd(${JSON.stringify({
-    username: 'caregiver.ombeyi',
-    code: 'EMG-4455',
-    password: emgNewPw,
-  })}))`);
-  assert.match(recBrowser.run('LOGIN6.notice'), /emergency code|Sign in now/i, 'EMG code redemption must succeed on hosted client');
-  await recBrowser.run(`FORMS.login6(__fd(${JSON.stringify({ username: 'caregiver.ombeyi', password: emgNewPw })}))`);
-  assert.equal(recBrowser.run('AUTH.user && AUTH.user.username'), 'caregiver.ombeyi', 'EMG-recovered account must sign in immediately with new password');
+  assert.equal(tabletA.run('AUTH.user'),null,'the active client completes sign-out before the recovery check');
+  const emgAttempt = await apiFetch('api/auth/emergency', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'caregiver.ombeyi', code: 'EMG-FORGED', password: 'Solar#Peak2027!Safe8' }),
+  });
+  assert.equal(emgAttempt.status, 400);
+  assert.equal((await emgAttempt.json()).code, 'recovery_code_invalid');
+  const preservedLogin = await apiFetch('api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw }),
+  });
+  assert.equal(preservedLogin.ok, true, 'a refused EMG attempt does not replace the private credential');
+  const preservedSession = (await preservedLogin.json()).token;
+  await apiFetch('api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${preservedSession}` }, body: '{}' });
 
-  console.log('client-login-and-themes-e2e: PC & Tablet login, ACT/EMG recovery, dark-mode unlock, zero-wipe live sync, personalPrefs cloud sync, two official entry themes & custom visual packs passed');
+  console.log('client-login-and-themes-e2e: PC & Tablet login, server-issued ACT activation, unverified EMG rejection, dark-mode unlock, zero-wipe live sync, personalPrefs cloud sync, two official entry themes & custom visual packs passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

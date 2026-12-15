@@ -105,6 +105,10 @@ SECRET_ALLOWLIST = {
     # that MESSAGING.screen and the referral form REFUSE contact details; the
     # control only means something if the fixture has a real number's shape.
     "0712345678", "0112345678", "254712345678", "0722111222",
+    # CPython's encodings.punycode module defines this exact digit alphabet.
+    # PyInstaller copies it into compiled stdlib modules and the native EXE;
+    # without the exception the contiguous alphabet resembles a Kenyan number.
+    "0123456789",
 }
 # Files that quote the patterns in order to detect them.
 # Only the two tools that carry the patterns themselves are skipped. The

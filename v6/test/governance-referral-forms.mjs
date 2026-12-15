@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import {BOARD_ROLES,boardSnapshot,executiveMember,referralVisible} from '../../api/coordination-policy.mjs';
 const require=createRequire(import.meta.url);const {makeCtx}=require('./dom');
@@ -19,4 +20,23 @@ assert.match(nodes.at(-1).innerHTML,/id="formDoc"/);assert.ok(!nodes.at(-1).inne
 for(const roleId of BOARD_ROLES){const snapshot=boardSnapshot({patients:[{name:'SYNTHETIC SECRET',countyId:'kisumu',status:'active'}],users:[],presence:{},transactions:[{amount:100,patientName:'SYNTHETIC SECRET'}]},{roleId,countyId:'kisumu',userId:'synthetic-user'});assert.deepEqual(snapshot.patients,[]);assert.deepEqual(snapshot.transactions,[]);assert.ok(!JSON.stringify(snapshot).includes('SYNTHETIC SECRET'));}
 assert.equal(executiveMember({users:[{username:'synthetic',status:'active'}]},{username:'synthetic',roleId:'caregiver'}),false);
 for(const roleId of ['ccc.clinician','mcm','caregiver','coordinator','assistant'])assert.equal(referralVisible({countyId:'kisumu',areaId:'nairobird',referredByUsername:'synthetic'}, {username:'synthetic',roleId,countyId:'kisumu'},{users:[{username:'synthetic',areaIds:['nairobird']}]}),false);
-console.log('Governance/referral/forms: 13 named partners, 7 separate oversight role types, unique seats, read-only aggregate scope, conditional forms and canonical home-visit routing passed.');
+run('AUTH.user=DB.db.users.find(u=>u.username==="chief.admin");');
+const governance=run('renderGovernanceHub(AUTH.user)');
+assert.match(governance,/Shared Password Recovery Queue/);
+assert.match(governance,/Historical Browser Recovery Notes \(Not Used for Resets\)/);
+assert.match(governance,/Every vote, Chief reauthentication, county-scoped code issuance and one-time redemption is verified/);
+const dual=run('renderDualCheck(AUTH.user)');
+assert.match(dual,/Cross-check signatures are not independently verified/);
+assert.match(dual,/does not yet verify two independent approvals/);
+run('openModal=c=>{globalThis.__recoveryModal=c}; ACTIONS["gov-county-reset-modal"]({id:"synthetic"});');
+assert.match(run('globalThis.__recoveryModal.body'),/No password was changed/);
+assert.match(run('globalThis.__recoveryModal.body'),/historical review notes, not verified office approvals/);
+assert.match(run('globalThis.__recoveryModal.body'),/shared server queue|Shared Password Recovery Queue/);
+assert.doesNotMatch(run('globalThis.__recoveryModal.body'),/type="password"|Replacement password/);
+const handoff=fs.readFileSync(new URL('../src/entry6.js',import.meta.url),'utf8');
+assert.doesNotMatch(handoff,/credMasterText|OFFICIAL ACCOUNT MASTER FILE/);
+assert.doesNotMatch(handoff,/roster export cannot restore access|does not yet verify the four-office recovery/);
+const securityConsole=fs.readFileSync(new URL('../src/security6.js',import.meta.url),'utf8');
+assert.match(securityConsole,/roster export cannot restore access/);
+assert.match(securityConsole,/Revocation can leave this person locked out/);
+console.log('Governance/referral/forms: scoped oversight, canonical forms and honest recovery and cross-check warnings passed.');

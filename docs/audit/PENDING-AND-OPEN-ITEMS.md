@@ -63,7 +63,7 @@ current. Rows 10, 11, 12 and 22 gained server-side rules at **v6.11.74**.
 | 19 | **Calendar, devotions, minutes and paper receipts** | Partly closed. Paper receipt and the drawn meeting order are server-enforced: only the county admin assistant may record receipt, a second receipt for the same assessment is refused (`monday_duplicate_receipt`), and once the order is drawn a late receipt is refused (`monday_draw_locked`) — the draw is a persisted randomized area order (`monday-physical-api.mjs`). **Still open:** there is no auditable late-receipt correction workflow (the UI tells the user to preserve the paper and arrange an authorized manual correction), and the calendar/devotion rules are explicitly provisional pending item 1 (official 52-week calendar). | 1 |
 | 20 | **Public statistics and real register** | The 4,000-record reference is synthetic. Waits on item 2 (4,444 reconciliation) and item 12b (named reviewer). | 2, 12b |
 | 21 | **Search, assistant, announcements and coins** | Partly closed. Search and announcements are scope-bounded and read-audited (`search-session-containment.js`, `search-and-read-audit.mjs` 25/25, `announcement-audience.mjs` 24/24, `announcement-reach.mjs` 24/24, `scoped-announcements.js` 44 checks). Coins are **paused**, not scored: `CREDITS.award` returns null, `runMonthly`/`redeem` refuse, and the server refuses `credits`/`rewardEvents` as `recognition_workflow_paused` — legacy scores are withheld rather than presented as measured performance. **Still open:** the assistant/AI workflow remains contained rather than reviewed, and any coins process needs an approved fair-scoring policy and a server-owned ledger before it can run. | — |
-| 22 | **Sessions, performance and release assurance** | Single-client lease, recovery and latency instrumentation shipped. **v6.11.74:** the generic patch path now refuses any collection outside `CLIENT_WRITABLE_COLLECTIONS` as `collection_not_governed` — it previously returned an empty refusal for an absent lookup and stored the name, so `db.meta` could be replaced by an array and `totallyNewCollection` was accepted. **Stated plainly:** 23 client collections inside that allow-list still have no governing rule of their own (`counties`, `areas`, `consents`, `householdLinks`, `handoverPackets`, `procRequisitions`, `mondayProposals`, `mondayAgendas`, `passwordCeremonies`, `securityTests` and others) and are accepted from a caregiver seat. Security, privacy, clinical, legal and accessibility sign-off open. | 13 |
+| 22 | **Sessions, performance and release assurance** | Single-client lease, recovery and latency instrumentation shipped. The hosted write path now rejects invented collection names. A subsequent caregiver-seat probe found **30** admitted collections needing individual review, not 23; the current working tree adds guards for ten: areas, counties, clinicAppointments, householdLinks, imports, inventoryMoves, mondayAgendas, mondayNotes, mondayProposals and securityTests. Household links, clinic appointments and Monday notes/proposals also receive scoped reads. **Still open:** 20 others require review, including audit (legitimate append by all signed-in roles), publicFeed, calendarEvents, drafts and passwordCeremonies. A partial `coWorkBatches` audience gate blocks caregiver writes but does not verify either signature, so it remains in the open review. Generic `consents`, `ceremonies`, `workflowActionsLog` and `handoverPackets` writes are paused for all roles; handover reads return county-scoped summaries with nested patient details and free text withheld. Trusted workflows, legacy-read privacy, and synthetic/demo compatibility remain open. Client-supplied histories are not independently attested, and scoped caches already downloaded are not revoked. Full regression, deployment, security, privacy, clinical, legal and accessibility sign-off remain open. | 13 |
 
 ## B. Pull requests and branch state
 
@@ -210,6 +210,13 @@ The full list with the exact wording stays in
    published claim. Six server refusals now apply and both provenance fields are
    stamped from the session. `target-writes-are-versioned.mjs` — 17 checks, eight
    faults injected, seven caught (the eighth is refused twice by design).
+   Follow-up in the current working tree: a county administrator could still
+   submit a national-level target. Level-specific authority, assigned-area and
+   county checks now refuse that; blank values no longer become zero. The client
+   action now uses the level authority while honoring explicit denials; synthetic
+   action tests cover formerly blocked roles and county/area choices. Hosted
+   end-to-end and real-user acceptance remain open, including the policy for
+   binding national targets to the actor's county.
 
 7. **CLOSED in v6.11.73 — a loan's dates decide whether it is overdue.**
    `borrowRequests` carries `from`/`to` and `workplace.js` derives overdue from
@@ -304,3 +311,27 @@ The full list with the exact wording stays in
 - A small count is withheld **with its subtrahends**. Withholding a row while printing the total it belongs to publishes the row back; withholding one side of a partition while printing the other does the same. Withheld figures are never rendered as zero, and never summed into a total as if they were zero.
 - A captured stroke is **not** a verified signature and is never presented as one.
 - A green test suite, a green deployment or the platform's "production" label is **not** acceptance.
+
+**Co-work containment, pending release:** shared generic co-work patches now
+refuse signature/commit claims and deletion for authorized actors as well as
+outsiders; unsigned draft edits remain possible. Hosted signing and committing
+are paused. Historical and offline claims are unverified, and the local seat
+preference is not a shared lock. Implement server-bound independent, value-bound,
+replay-safe approval and a real shared lease before treating either as a control.
+This does not remediate the separate credential recovery/provisioning bypass.
+
+**Credential recovery containment, pending release (supersedes the earlier
+legacy-provision reproduction):** generic `credentials/provision` refuses a
+whole request when an existing credential or duplicate account is included;
+first-time issuance remains available. `credentials/temp` is paused. Hosted
+county reset stops before local changes or a provisioning call. Roster export
+and repeated global activation preserve credentials with `privateSetAt`, even
+if revoked. The handoff and revoke screens warn that verified recovery is not
+available and revocation may lock someone out. Offline ceremonies remain local
+simulations, not approval evidence. This is not a complete recovery system:
+unused temporary credentials can still be re-issued by the Chief, older
+credentials may lack `privateSetAt`, and existing activation/emergency-code and
+owner-maintenance paths have different authority and need review. No four-office
+server-verified, distinct-actor, value-bound and replay-safe recovery exists.
+Staff may be unable to recover a lost or revoked private credential; operator
+acceptance, a safe recovery design and full release verification remain open.

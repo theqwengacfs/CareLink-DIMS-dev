@@ -16,8 +16,14 @@
    or it refuses. */
 const { makeCtx } = require('./dom.js');
 
-const { run } = makeCtx();
-run('DB.load(false)');
+/* This is a routing/UI check, not a 4,000-patient benchmark. A local HTTP/file
+   context would make DB.load() seed the full synthetic register before the test
+   replaces it, multiplying the cost of thousands of independent view renders.
+   Boot as a hosted empty fixture and seed the authoritative roster with zero
+   patients; the separately registered synthetic and populated-workspace suites
+   cover those data volumes. */
+const { run } = makeCtx({location:{hash:'',protocol:'https:',origin:'https://nav.test',host:'nav.test',hostname:'nav.test'}});
+run('DB.load(); DB.seedOfficial({patients:0});');
 
 let checks = 0, failed = 0;
 const ok = (cond, label, detail) => {

@@ -144,10 +144,12 @@ test('5. Development Console, DPA 12+ char password policy, SMS pack & Chief Adm
   const deniedDev = String(run(`contentFor('devconsole', {}, AUTH.user)`));
   ok('Non-technical role is denied access to devconsole', deniedDev.includes('Access denied'));
 
-  /* Strong password generator & strict DPA first-login password validator */
-  const genPw = String(run(`PROD_SETUP.generateStrongPassword(14)`));
-  ok('Generated SMS password is 14 chars and passes strict DPA complexity check',
-    genPw.length === 14 && run(`PROD_SETUP.validatePrivacyPassword(${JSON.stringify(genPw)}, {username:'jane.doe', name:'Jane Doe'})`) === '', genPw);
+  /* No browser-side credential generator remains; the privacy policy still
+     validates passwords chosen by account holders. */
+  ok('Browser-side first-run credential generation is removed', run(`typeof PROD_SETUP.generateStrongPassword`) === 'undefined');
+  const userChosenPw='Qv#82jN!eL9aP';
+  ok('User-chosen password passes the strict DPA first-login validator',
+    run(`PROD_SETUP.validatePrivacyPassword(${JSON.stringify(userChosenPw)}, {username:'jane.doe', name:'Jane Doe'})`) === '');
   ok('Weak or short passwords fail DPA first-login validation',
     run(`PROD_SETUP.validatePrivacyPassword('Short1!', {username:'jane.doe', name:'Jane Doe'})`) !== '' &&
     run(`PROD_SETUP.validatePrivacyPassword('jane.doe2026!A', {username:'jane.doe', name:'Jane Doe'})`) !== '' &&
@@ -231,27 +233,23 @@ test('7. Unified Online Site Database & Shared Online Intelligence zero-localhos
   return true;
 });
 
-test('8. LOMAMO official email domain and single confidential account document', () => {
+test('8. Browser-local credential creation and confidential export fail closed', () => {
   asRole('chief');
   ok('New first-run default domain is lomamofoundation.org', run(`PROD_SETUP.defaultEmailDomain()`) === 'lomamofoundation.org');
   ok('Preview contacts stay on the reserved synthetic mail domain',
     run(`DB.db.users.filter(u=>u.email).every(u=>u.email.toLowerCase().endsWith('@lomamo.example'))`) === true);
   const captured = JSON.parse(run(`(()=>{
     let saved=null; download=(...args)=>{saved=args;return true};
-    PROD_SETUP.lastPack={generatedAt:'2026-10-23',chiefUsername:AUTH.user.username,siteUrl:'https://carelink.example',count:1,rows:[{
-      name:'Sample & Holder',username:'sample.holder',email:'sample.holder@lomamofoundation.org',tempPassword:'OneTime#42',
-      role:'Demo Role',department:'Demo Department',county:'Kisumu'
+    PROD_SETUP.lastPack={generatedAt:'2026-10-23',chiefUsername:AUTH.user.username,siteUrl:'https://carelink.example',count:1,hostedSource:false,rows:[{
+      name:'Synthetic Holder',username:'synthetic.holder',tempPassword:'SYNTHETIC-SECRET',role:'Synthetic Role',county:'Synthetic County'
     }]};
     PROD_SETUP.downloadCredentialDocument(); return JSON.stringify(saved);
   })()`));
-  ok('Chief credential export is one self-contained HTML document with escaped values and the issued password',
-    captured[0].endsWith('.html') && captured[2].startsWith('text/html') && captured[1].includes('Sample &amp; Holder') &&
-    captured[1].includes('OneTime#42') && captured[1].includes('CONFIDENTIAL — ACCOUNT PASSWORDS') &&
-    captured[1].includes('Every holder must choose a private password before opening a workspace') && !captured[1].includes('personal password is optional'));
+  ok('Offline Chief cannot export even a locally constructed credential pack', captured === null);
   asRole('finance', 'kisumu');
   const blockedExport = JSON.parse(run(`(()=>{
     let saved=null; download=(...args)=>{saved=args;return true};
-    PROD_SETUP.lastPack={chiefUsername:'chief.admin',count:1,rows:[{tempPassword:'OneTime#42'}]};
+    PROD_SETUP.lastPack={chiefUsername:'chief.admin',count:1,hostedSource:true,rows:[{tempPassword:'SYNTHETIC-SECRET'}]};
     PROD_SETUP.downloadCredentialDocument(); return JSON.stringify(saved);
   })()`));
   ok('Non-chief account cannot export another user’s in-memory credential pack', blockedExport === null);
@@ -260,18 +258,16 @@ test('8. LOMAMO official email domain and single confidential account document',
   run(`AUTH.login('chief.admin','LOMAMO2026')`);
   const apiSource=fs.readFileSync(path.join(REPO,'api/index.js'),'utf8');
   const setupSource=fs.readFileSync(path.join(REPO,'v6/src/dev_console6.js'),'utf8');
-  /* The staged setup builds its account with Object.assign, so the literal used
-     to be `admin.email = hosted ? ''`. Pin the MEANING instead of the statement
-     shape: a hosted commission never assigns a mailbox, a device-only one may
-     only use the documented local placeholder, and no attested address is ever
-     invented or copied from the acting user. */
-  ok('Official work mail requires explicit server attestation; commissioning never invents a mailbox',
+  const setupBody=setupSource.slice(setupSource.indexOf('async completeFourStepHostSetup'),setupSource.indexOf('async activateSystemGlobally'));
+  const setupCode=setupBody.replace(/\/\*[\s\S]*?\*\//g,'');
+  const activationBody=setupSource.slice(setupSource.indexOf('async activateSystemGlobally'),setupSource.indexOf('deliverExport('));
+  const localPackBody=setupSource.slice(setupSource.indexOf('async provisionProductionPack'),setupSource.indexOf('pendingPackTargets('));
+  ok('Official work mail and passwords are created only by the shared service',
     apiSource.includes('MAILBOX CONFIRMED') && apiSource.includes('state.mailboxes') &&
-    /* Hosted commissioning assigns no address at all, and the one remaining
-       `@lomamo.example` literal is the documented device-only placeholder rather
-       than an invented official mailbox. */
-    /email:\s*hosted\s*\?\s*''/.test(setupSource) &&
-    !setupSource.includes('actor.email = actor.email'));
+    setupCode.includes('First-run setup requires the shared online service') && /email:\s*''/.test(setupCode) &&
+    !/@lomamo\.example|newSalt\(|strongHash\(|DB\.save\s*\(/.test(setupCode) &&
+    !/generateStrongPassword|Math\.random|newSalt\(|strongHash\(/.test(activationBody) &&
+    localPackBody.includes('Browser-local provisioning disabled') && !/newSalt\(|strongHash\(|DB\.save\s*\(/.test(localPackBody));
   return true;
 });
 

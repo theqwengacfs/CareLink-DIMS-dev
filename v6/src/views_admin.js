@@ -400,6 +400,9 @@ function renderSecurity(user){
 }
 
 /* ---------------- County-Routed Urgent Account & Password Recovery Queue ---------------- */
+function countyRecoveryIssuerKey(user){
+  return user?JSON.stringify([String(user.id||user.username||''),String(user.username||''),String(user.roleId||''),String(user.countyId||'').toLowerCase()]):'';
+}
 const COUNTY_URGENT_QUEUE = {
   itemsFor(user){
     if(!user || !DB.db) return { acct:[], rec:[] };
@@ -412,7 +415,7 @@ const COUNTY_URGENT_QUEUE = {
       return target === user.countyId;
     };
     const acct = (DB.db.accountRequests||[]).filter(a=>['open','pending','submitted','under_review'].includes(a.status) && matchCounty(a));
-    const rec = (DB.db.recoveryRequests||[]).filter(r=>['open','pending'].includes(r.status) && matchCounty(r));
+    const rec = (DB.db.recoveryRequests||[]).filter(r=>['open','pending','voting','awaiting_chief_confirmation','approved_for_issuance'].includes(r.status) && matchCounty(r));
     return { acct, rec };
   },
 
@@ -453,7 +456,7 @@ function renderUsers(user){
       ${kpi('Organogram accounts', num(us.length), `${num(us.filter(u=>u.seatTier&&u.seatTier!=='staff').length)} Deputies / Secretaries / Clerks`, 'info', 'users')}
       ${kpi('Activated accounts', num(us.filter(u=>u.status==='active'&&!u.mustChange).length), `${num(us.filter(u=>u.mustChange||u.status==='pending_activation').length)} awaiting 1st-login change`, 'ok', 'check')}
       ${kpi('Urgent account requests', num(pending.length), user.roleId==='countyadmin'?`Routed to ${countyName(user.countyId)} Admin`:'Routed to County Office Admins', pending.length?'crit':'ok', 'userplus')}
-      ${kpi('Urgent password recoveries', num(recoveries.length), '24h EMG / WhatsApp temporary reset', recoveries.length?'crit':'ok', 'key')}
+      ${kpi('Recovery requests', num(recoveries.length), 'Four server-verified offices required before county code issuance', recoveries.length?'warn':'ok', 'key')}
     </div>`
   + ((pending.length || recoveries.length) ? `<div class="grid g2" style="margin-bottom:16px">
       ${card(`Urgent County Account Requests (${pending.length})`, table([
@@ -470,9 +473,10 @@ function renderUsers(user){
         {label:'Staff Account',render:r=>`<div class="cellname mono">${esc(r.username||r.identifier)}<span class="sm">${esc(r.contact||'Sign-In recovery')} · ${fmtDateTime(r.at)}</span></div>`},
         {label:'Routed County Admin',render:r=>`${badge(countyName(r.assignedCountyId||r.countyId||'kisumu'),'b-crit')}<div class="xs mono muted">${esc(r.assignedAdminUsername||(r.countyId==='homabay'?'homabay.admin':'kisumu.admin'))}</div>`},
         {label:'Context',render:r=>`<span class="xs">${esc(r.reason||'Urgent password reset requested from Sign-In screen')}</span>`},
-        {label:'',cls:'act',render:r=>canActCounty?`<button class="btn btn-xs btn-primary" data-act="county-resolve-rec" data-id="${esc(r.id)}">Issue Temp Reset</button>`:badge('Open','b-warn')}
-      ], recoveries, {empty:emptyState('No urgent password recoveries','Sign-In password recovery alerts for your county appear here immediately.','check')}),
-        {sub:'Issues a one-time WhatsApp temporary password & 24h EMG code; staff sets private password on sign-in.'})}
+        {label:'Stage',render:r=>badge(String(r.status||'open').replace(/_/g,' '),r.status==='approved_for_issuance'?'b-ok':'b-warn',false)},
+        {label:'',cls:'act',render:r=>canActCounty?`<button class="btn btn-xs ${r.status==='approved_for_issuance'&&['countyadmin','program.admin'].includes(user.roleId)&&String(r.countyId||'').toLowerCase()===String(user.countyId||'').toLowerCase()?'btn-primary':'btn-ghost'}" data-act="county-resolve-rec" data-id="${esc(r.reference||r.id)}">${r.status==='approved_for_issuance'&&['countyadmin','program.admin'].includes(user.roleId)&&String(r.countyId||'').toLowerCase()===String(user.countyId||'').toLowerCase()?'Issue one-time code':'View shared approvals'}</button>`:badge('Awaiting office votes','b-warn')}
+      ], recoveries, {empty:emptyState('No urgent password recoveries','Server-verified Sign-In recovery requests for your county appear here.','check')}),
+        {sub:'A county administrator may issue a reset code only after all four offices approve and the Chief reauthenticates.'})}
     </div>` : '')
   + card('Organogram Account Directory', table([
       {label:'User & Mock Email Alias',render:u=>`<div class="row" style="gap:9px">${avatarFor(u.name,roleObj(u.roleId)?.accent)}<div class="cellname">${esc(u.name)}${u.seatTier&&u.seatTier!=='staff'?' '+badge(titleCase(u.seatTier),'b-info','nodot'):''}<span class="sm mono">${esc(u.username)}${u.email?' · '+esc(u.email):''}</span></div></div>`},
@@ -755,48 +759,28 @@ function renderCompare(user){
 function registerCountyUrgentActions(){
   if(typeof ACTIONS === 'undefined') return;
   Object.assign(ACTIONS, {
-    'county-approve-req': d => {
-      const actor = AUTH.user;
+    'county-approve-req': async d => {
+      const actor=AUTH.user;
       if(!actor || !(RBAC.has(actor,'user.approve') || actor.roleId==='countyadmin' || actor.roleId==='chief')) return toast('Unauthorised','','err');
-      const req = (DB.db.accountRequests||[]).find(a=>a.id===d.id);
+      const req=(DB.db.accountRequests||[]).find(a=>a.id===d.id);
       if(!req) return;
-      const baseSlug = String(req.name||'staff.member').toLowerCase().replace(/[^a-z0-9]+/g,'.').replace(/^\.+|\.+$/g,'').slice(0,26) || 'staff.member';
-      let uname = baseSlug;
-      let n = 1;
-      while((DB.db.users||[]).some(u=>u.username===uname)) { uname = `${baseSlug}.${++n}`; }
-      const domain = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.defaultEmailDomain) ? PROD_SETUP.defaultEmailDomain() : 'lomamofoundation.org';
-      const portal = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.defaultPortalUrl) ? PROD_SETUP.defaultPortalUrl() : location.origin;
-      const tempPw = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.generateStrongPassword) ? PROD_SETUP.generateStrongPassword(12) : 'CareLink@2026!';
-      const salt = newSalt();
-      const newUser = {
-        id:uid('u'), username:uname, email:`${uname}@${domain}`,
-        name:req.name, roleId:req.roleId||'caregiver',
-        departmentId:req.departmentId||'ministry',
-        countyId:req.assignedCountyId||req.countyId||actor.countyId||'kisumu',
-        areaIds:[], jobTitle:req.jobTitle||'Supporting Staff',
-        status:'pending_activation', active:true, mustChange:true, mustChangePassword:true,
-        salt, hash:strongHash(tempPw, salt), createdAt:todayISO()
-      };
-      DB.db.users.push(newUser);
-      req.status = 'approved';
-      req.approvedBy = actor.id;
-      req.approvedAt = todayISO();
-      req.issuedUsername = uname;
-      AUDIT.append({ actor:actor.id, action:'account.request.county_approved', entity:'user', entityId:newUser.id, detail:`County Admin ${actor.username} approved ${req.name} -> ${uname}` });
-      DB.save();
-      openModal({
-        title:'County Account Approved — WhatsApp Dispatch Ready',
-        sub:`${newUser.name} (${countyName(newUser.countyId)})`,
-        body:`<div class="alert ok" style="margin-bottom:10px">${ic('check',16)}<div><b>Account provisioned &amp; awaiting first-login self-activation.</b></div></div>
-          <div class="field"><label>Copy &amp; send via WhatsApp to ${esc(req.contact||req.phone||'staff member')}:</label>
-            <textarea class="input mono" rows="6" readonly>*CareLink C-DIMS Account Approved (${esc(countyName(newUser.countyId))})*
-Portal URL: ${esc(portal)}
-Username: ${esc(uname)}
-Official Email: ${esc(newUser.email)}
-Temporary Password: ${esc(tempPw)}
-Sign in and set your private 12+ character password to activate your account.</textarea></div>`,
-        footer:`<button class="btn btn-primary" data-act="close-modal">Done</button>`
-      });
+      if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available())
+        return toast('Shared approval unavailable','Reconnect to the shared service before approving this request. No local account, password, activation code or approval was created.','warn');
+      if(!SYNC.sessionToken)
+        return toast('Shared sign-in required','Sign in to the shared service before approving this request. No local account, password, activation code or approval was created.','err');
+      let response;
+      try{
+        response=await SYNC._json('api/credentials/activation',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({requestId:String(req.id),roleId:req.roleId||'caregiver'})});
+      }catch(_e){ response={ok:false,body:{error:'The shared service could not confirm this approval. No local account or code was created.'}}; }
+      if(!response?.ok || !response.body?.code)
+        return toast('Approval not confirmed',response?.body?.error||'The shared service did not issue an onboarding code. Nothing was marked approved.','err');
+      try{ await SYNC.pullFull({minRev:Number(response.body.rev)||0}); }catch(_e){}
+      openModal({title:'One-time account activation',sub:response.body.name||req.name,
+        body:`<div class="alert ok">${ic('check',16)}<div><b>Shared account approved</b><span class="small">The code is shown once. The service stores only a one-way digest.</span></div></div>
+          <dl class="dl" style="margin-top:12px"><dt>Username</dt><dd class="mono">${esc(response.body.username)}</dd><dt>Activation code</dt><dd class="mono" style="user-select:all">${esc(response.body.code)}</dd><dt>Expires</dt><dd>${esc(response.body.expiresAt)}</dd></dl>
+          <div class="note" style="margin-top:12px">Deliver this code directly to the verified applicant. It can be used once to set a private password.</div>`,
+        footer:`<button class="btn btn-primary" data-act="close-modal">Done</button>`});
       render();
     },
     'county-decline-req': d => {
@@ -812,43 +796,83 @@ Sign in and set your private 12+ character password to activate your account.</t
       toast('Account request declined', `${req.name} marked as declined.`, 'info');
       render();
     },
-    'county-resolve-rec': d => {
-      const actor = AUTH.user;
+    'county-resolve-rec': async d => {
+      const actor=AUTH.user;
       if(!actor || !(RBAC.has(actor,'user.approve') || actor.roleId==='countyadmin' || actor.roleId==='chief')) return toast('Unauthorised','','err');
-      const rec = (DB.db.recoveryRequests||[]).find(r=>r.id===d.id);
+      const rec=(DB.db.recoveryRequests||[]).find(r=>String(r.reference||r.id)===String(d.id));
       if(!rec) return;
-      const target = (DB.db.users||[]).find(u=>String(u.username||'').toLowerCase()===String(rec.username||rec.identifier||'').toLowerCase() || String(u.email||'').toLowerCase()===String(rec.identifier||'').toLowerCase());
-      const tempPw = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.generateStrongPassword) ? PROD_SETUP.generateStrongPassword(12) : 'CareLink#2026!';
-      const emgCode = 'EMG-' + Math.random().toString(36).slice(2, 10).toUpperCase();
-      if(target){
-        target.salt = newSalt();
-        target.hash = strongHash(tempPw, target.salt);
-        target.mustChange = true;
-        target.mustChangePassword = true;
-        target.status = 'pending_activation';
-        target.active = true;
-        target.failedAttempts = 0;
-        target.lockedUntil = null;
+      if(typeof SYNC==='undefined'||!SYNC.available||!SYNC.available())
+        return toast('Shared recovery unavailable','Reconnect to the online service. No local vote, queue status, password or recovery code was changed.','warn');
+      if(!SYNC.sessionToken)
+        return toast('Shared sign-in required','Sign in to the shared service. No local password or recovery code was changed.','warn');
+      const actorKey=countyRecoveryIssuerKey(actor),issuerToken=SYNC.sessionToken;
+      const sameIssuer=()=>Boolean(AUTH.user&&countyRecoveryIssuerKey(AUTH.user)===actorKey&&SYNC.sessionToken===issuerToken);
+      let response;
+      try{response=await SYNC._json('api/credentials/recovery-queue',{method:'GET'});}
+      catch(_e){response={ok:false,body:{error:'The server-owned recovery queue could not be loaded.'}};}
+      if(!sameIssuer()) return toast('Recovery queue not shown','The signed-in account changed while the shared queue was loading. Refresh it from the current session.','warn');
+      if(!response?.ok||!Array.isArray(response.body?.requests))
+        return toast('Recovery queue unavailable',response?.body?.error||'No recovery decision was made.','warn');
+      const row=response.body.requests.find(item=>String(item.reference)===String(rec.reference||rec.id));
+      if(!row) return toast('Request not available','The shared service could not verify this request for the current account.','warn');
+      if(row.status==='code_issued')
+        return toast('Code already issued','This one-time code cannot be retrieved or reissued. If it expires unused, submit a new recovery request.','info');
+      if(row.status!=='approved_for_issuance')
+        return toast('Awaiting shared approvals',`${row.approvedCount}/${row.requiredApprovals} office approvals · ${String(row.status).replace(/_/g,' ')}. No code was issued.`, 'info');
+      if(!['countyadmin','program.admin'].includes(actor.roleId))
+        return toast('County issuer required','The request is approved. A county-scoped issuer must reauthenticate to deliver the code.','info');
+      if(String(actor.countyId||'').toLowerCase()!==String(row.countyId||'').toLowerCase())
+        return toast('Different county issuer required',`This request belongs to ${countyName(row.countyId)} County. No code was issued.`, 'info');
+      openModal({title:'Issue one-time county recovery code',sub:`${row.username} · ${countyName(row.countyId)}`,narrow:true,
+        body:`<form data-form="county-recovery-issue" id="countyRecoveryIssue"><input type="hidden" name="reference" value="${esc(row.reference)}">
+          <div class="alert info"><div><b>Chief-confirmed approval</b><span class="small">The server verified four distinct office votes. Your county and private password will be checked again.</span></div></div>
+          <div class="field" style="margin-top:12px"><label>Re-enter your private password</label><input class="input" name="password" type="password" autocomplete="current-password" required maxlength="256"></div>
+          <button class="btn btn-primary" type="submit">Issue one-time code</button></form>`,
+        footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>`});
+    }
+  });
+  if(typeof FORMS!=='undefined') Object.assign(FORMS, {
+    'county-recovery-issue': async d => {
+      const actor=AUTH.user, reference=String(d.get('reference')||''), password=String(d.get('password')||'');
+      if(!actor||!['countyadmin','program.admin'].includes(actor.roleId)) return toast('Not authorised','Only a county-scoped issuer can deliver a reset code.','err');
+      if(typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken)
+        return toast('Shared recovery unavailable','Reconnect and sign in. No password, code or queue status was changed.','warn');
+      const actorKey=countyRecoveryIssuerKey(actor),issuerToken=SYNC.sessionToken;
+      const sameIssuer=()=>Boolean(AUTH.user&&countyRecoveryIssuerKey(AUTH.user)===actorKey&&SYNC.sessionToken===issuerToken);
+      let response,code='';
+      try{response=await SYNC._json('api/credentials/emergency',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({reference,password})});}
+      catch(_e){response={ok:false,body:{error:'The shared service could not confirm code issuance. No code was delivered.'}};}
+      if(!sameIssuer()){
+        if(response?.body&&Object.hasOwn(response.body,'code')) response.body.code='';
+        return toast('Code withheld','The issuer session changed while recovery was being processed. Any one-time code returned by the service cannot be retrieved.','warn');
       }
-      DB.db.emergencyCodes = DB.db.emergencyCodes || [];
-      DB.db.emergencyCodes.unshift({ code:emgCode, username:target?target.username:(rec.username||rec.identifier), issuedBy:actor.id, expiresAt:new Date(Date.now()+86400000).toISOString(), used:false });
-      rec.status = 'resolved';
-      rec.resolvedBy = actor.id;
-      rec.resolvedAt = todayISO();
-      AUDIT.append({ actor:actor.id, action:'auth.recovery.county_resolved', entity:'user', entityId:target?target.id:rec.id, detail:`County Admin ${actor.username} issued urgent temporary reset & 24h EMG code` });
-      DB.save();
-      openModal({
-        title:'Urgent Password Recovery Issued',
-        sub:`Routed via ${countyName(rec.assignedCountyId||rec.countyId||actor.countyId)} County Office`,
-        body:`<div class="alert ok" style="margin-bottom:10px">${ic('check',16)}<div><b>Temporary password &amp; 24-hour Emergency Code active.</b></div></div>
-          <div class="field"><label>Send via WhatsApp / SMS to staff member:</label>
-            <textarea class="input mono" rows="6" readonly>*CareLink C-DIMS Urgent Password Reset*
-Username: ${esc(target?target.username:(rec.username||rec.identifier))}
-Temporary Password: ${esc(tempPw)}
-24h Emergency Code: ${esc(emgCode)}
-Sign in now — CareLink will prompt you to set a new private password known only to you.</textarea></div>`,
-        footer:`<button class="btn btn-primary" data-act="close-modal">Done</button>`
-      });
+      if(!response?.ok||!response.body?.code){
+        if(response?.body&&Object.hasOwn(response.body,'code')) response.body.code='';
+        return toast('Code not issued',response?.body?.error||'The shared service did not issue a code.','err');
+      }
+      code=String(response.body.code);
+      const username=String(response.body.username||'').trim().toLowerCase(),expiresAt=String(response.body.expiresAt||'');
+      if(!/^EMG-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}$/.test(code)||!username||username.length>160||
+          String(response.body.reference||'').toUpperCase()!==reference.toUpperCase()||
+          !Number.isFinite(Date.parse(expiresAt))||Date.parse(expiresAt)<=Date.now()){
+        response.body.code='';code='';
+        return toast('Code not issued','The shared service returned an incomplete code-issuance response. No code was displayed.','err');
+      }
+      response.body.code='';
+      try{await SYNC.pullFull({minRev:Number(response.body.rev)||0});}catch(_e){}
+      if(!sameIssuer()){
+        code='';
+        return toast('Code withheld','The issuer session changed after code issuance. The one-time code cannot be retrieved.','warn');
+      }
+      closeModal(true);
+      const issuerCounty=String(actor.countyId||'');
+      openModal({title:'One-time recovery code',sub:`${username} · ${countyName(issuerCounty)}`,narrow:true,
+        body:`<div class="alert ok"><div><b>Shared reset authorised</b><span class="small">Deliver this code directly to the verified account holder. It is shown once and cannot be recovered again.</span></div></div>
+          <dl class="dl" style="margin-top:12px"><dt>Username</dt><dd class="mono">${esc(username)}</dd><dt>Recovery code</dt><dd class="mono" style="user-select:all">${esc(code)}</dd><dt>Expires</dt><dd>${esc(expiresAt)}</dd></dl>
+          <p class="xs muted">The server retains only a one-way digest. Redemption changes the password and invalidates previous sessions.</p>`,
+        footer:`<button class="btn btn-primary" data-act="close-modal">Done</button>`});
+      code='';
       render();
     }
   });

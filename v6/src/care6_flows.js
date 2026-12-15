@@ -634,8 +634,8 @@ const DUALCHECK = {
     if(st.mode === 'concurrent'){
       return `<div class="coedit-bar concurrent no-print">
         <div>
-          <div class="xs" style="text-transform:uppercase;letter-spacing:.09em;color:#FDE047;font-weight:800">Dual Simultaneous Co-Work Active · Mandatory Two-Account Cross-Check Enabled</div>
-          <div class="small" style="margin-top:2px">Both <b>Administration</b> and <b>International Data</b> are working simultaneously. Every shared update is routed to the <b>Compare, Contrast & Cross-Check Workspace</b> (${pending} batch(es) awaiting 2/2 sign-off).</div>
+          <div class="xs" style="text-transform:uppercase;letter-spacing:.09em;color:#FDE047;font-weight:800">Local Co-Work Preference · Shared Approval Not Verified</div>
+          <div class="small" style="margin-top:2px">Comparison records show ${pending} pending batch(es). Shared edits are not automatically routed for two-account approval, and the service does not verify these signatures.</div>
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <button class="btn btn-xs coedit-btn-primary" data-act="go" data-v="dualcheck">${ic('shield',13)} Compare &amp; Cross-Check (${pending})</button>
@@ -647,8 +647,8 @@ const DUALCHECK = {
     if(st.holderSide && st.holderSide !== side){
       return `<div class="coedit-bar blocked no-print">
         <div>
-          <div class="xs" style="text-transform:uppercase;letter-spacing:.09em;color:#FDA4AF;font-weight:800">Single-Operator Exclusivity Lock · Active Seat Held by ${esc(otherSideLabel)}</div>
-          <div class="small" style="margin-top:2px"><b>${esc(st.holderName)}</b> currently holds the active solo work lease. Admin and International Data work one person at a time by default - claim the solo seat if idle, or activate <b>Compare &amp; Contrast Dual Co-Work Mode</b> to work together with mandatory two-account verification.</div>
+          <div class="xs" style="text-transform:uppercase;letter-spacing:.09em;color:#FDA4AF;font-weight:800">Local solo preference · ${esc(otherSideLabel)}</div>
+          <div class="small" style="margin-top:2px"><b>${esc(st.holderName)}</b> is shown in this local preference. It is not a shared exclusive lease or verified two-account control.</div>
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <button class="btn btn-xs coedit-btn-primary" data-act="coedit-claim">${ic('key',13)} Take Solo Seat</button>
@@ -659,8 +659,8 @@ const DUALCHECK = {
 
     return `<div class="coedit-bar no-print">
       <div>
-        <div class="xs" style="text-transform:uppercase;letter-spacing:.09em;color:#7DD3FC;font-weight:800">Single-Operator Active Seat · Exclusive to ${esc(sideLabel)}</div>
-        <div class="small" style="margin-top:2px">Active operator: <b>${esc(user.name)}</b>. Counterpart office (${esc(otherSideLabel)}) is locked out unless Dual Simultaneous Co-Work Mode is opened.${pending?` <b>${pending} batch(es)</b> awaiting two-account cross-check.`:''}</div>
+        <div class="xs" style="text-transform:uppercase;letter-spacing:.09em;color:#7DD3FC;font-weight:800">Local solo preference · ${esc(sideLabel)}</div>
+        <div class="small" style="margin-top:2px">Local operator: <b>${esc(user.name)}</b>. This preference does not lock out the counterpart office (${esc(otherSideLabel)}).${pending?` <b>${pending} batch(es)</b> awaiting two-account cross-check.`:''}</div>
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <button class="btn btn-xs coedit-btn-primary" data-act="go" data-v="dualcheck">${ic('check',13)} Co-Work &amp; Cross-Check (${pending})</button>
@@ -704,6 +704,8 @@ const DUALCHECK = {
   },
 
   signBatch(batchId, side, user){
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken)
+      return {ok:false,msg:'Shared two-person approval is paused until the service can verify both signatures. Existing entries are retained.'};
     DUALCHECK.ensureStore();
     const b = DB.db.coWorkBatches.find(x=>x.id===batchId);
     if(!b) return { ok:false, msg:'Comparison batch not found.' };
@@ -720,6 +722,8 @@ const DUALCHECK = {
   },
 
   commitBatch(batchId, user){
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken)
+      return {ok:false,msg:'Shared two-person commit is paused until the service can verify both signatures. Existing entries are retained.'};
     DUALCHECK.ensureStore();
     const b = DB.db.coWorkBatches.find(x=>x.id===batchId);
     if(!b) return { ok:false, msg:'Batch not found.' };
@@ -809,15 +813,17 @@ function renderDualCheck(user){
 
   return `
     ${pageHead('Admin & International Data Exclusivity Lock & Cross-Check',
-      'Enforces single-operator work leases between Administration and International Data, and contrasts every simultaneous edit side-by-side until both accounts verify and sign off.',
+      'Compare Administration and International Data entries and record their claimed cross-checks.',
       `<button class="btn btn-sm btn-ghost" data-act="${st.mode==='concurrent'?'coedit-solo':'coedit-concurrent'}">${ic('key',14)} ${st.mode==='concurrent'?'Restore Solo Lock':'Activate Simultaneous Mode'}</button>
        <button class="btn btn-sm btn-primary" data-act="open-dualcheck-new">${ic('plus',14)} New Compare & Contrast Sheet</button>`)}
+    ${alertBox('warn','Cross-check signatures are not independently verified',
+      'These entries and signatures are supplied by clients. The shared service does not yet verify two independent approvals of the same values; do not treat this screen as proof of an enforced two-person control.')}
 
     <div class="grid g4" style="margin-bottom:16px">
-      ${kpi('Active seat policy', st.mode==='concurrent'?'Dual Co-Work':'Solo Exclusive', st.mode==='concurrent'?'Both offices active - 2/2 sign-off required':`Held by ${st.holderName}`, st.mode==='concurrent'?'warn':'ok', 'key')}
+      ${kpi('Local preference', st.mode==='concurrent'?'Comparison':'Solo', 'Not a shared lock', 'warn', 'key')}
       ${kpi('Awaiting cross-check', num(pending.length), 'Requires Admin + Intl Data sign-off', pending.length?'warn':'ok', 'alert')}
       ${kpi('Contrasted variances', num(variances), 'Side-by-side field diffs detected', 'info', 'layers')}
-      ${kpi('Committed & verified', num(batches.length - pending.length), '2/2 dual-account verified batches', 'ok', 'check')}
+      ${kpi('Claimed committed', num(batches.length - pending.length), 'Historical claims are not verified', 'warn', 'check')}
     </div>
 
     ${batches.map(b=>{
@@ -826,7 +832,7 @@ function renderDualCheck(user){
       return card(`${b.code} · ${b.domain}`, `
         <div class="spread small" style="margin-bottom:10px">
           <span>Reference: <b class="mono">${esc(b.recordRef)}</b> · Admin: <b>${esc(b.adminActor)}</b> · International Data: <b>${esc(b.intlActor)}</b></span>
-          ${isCommitted ? badge('2/2 Verified & Committed','b-ok') : ready ? badge('2/2 Signed - Ready to Commit','b-info') : badge('Awaiting Dual Account Verification','b-warn')}
+          ${isCommitted ? badge('Claimed committed - unverified','b-warn') : ready ? badge('Claimed signatures - unverified','b-warn') : badge('Awaiting claimed signatures','b-warn')}
         </div>
         ${table([
           { label:'Field / Indicator', render:f=>`<b>${esc(f.key)}</b><div class="xs muted">${esc(f.note||'')}</div>` },
@@ -871,7 +877,7 @@ function renderDualCheck(user){
         </div>
 
         ${!isCommitted ? `<div class="spread" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line-2)">
-          <span class="xs muted">Rule: Neither Administration nor International Data can commit concurrent changes alone. Both signatures (2/2) are mandatory.</span>
+          <span class="xs muted">Client workflow requests both signatures. The shared service does not independently verify them.</span>
           <button class="btn btn-sm ${ready?'btn-primary':'btn-ghost'}" data-act="dualcheck-commit" data-id="${b.id}">${ic('lock',14)} Commit 2/2 Cross-Checked Master State</button>
         </div>` : ''}
       `);
@@ -974,6 +980,7 @@ const ROLE_CTX = {
         'Partner & referral':'Government & MoH Partnerships',
         'Patients & field':'Programme Caseload Oversight',
         'People':'Executive HR & Delegation',
+        'System':'Executive Credential Governance',
         'Assurance':'Institutional Risk & Assurance',
         'Hospital operations':'Emergency Referral Escalations',
         'Clinical & pharmacy':'Specialist 120d PDCA Oversight',
@@ -1014,7 +1021,7 @@ const ROLE_CTX = {
         'Patients & field':'Programme Beneficiary Overview',
         'Ministry & teams':'Area Team Coordination',
         'People':'Leave & Coverage Coordination',
-        'System':'Programme Desk Preferences',
+        'System':'Programme Credential & Recovery Desk',
         'Department life':'Programme Office Directory',
         'Hospital operations':'Programme Hospital & Clinic Dates'
       },

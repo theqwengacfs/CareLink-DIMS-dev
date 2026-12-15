@@ -2,17 +2,56 @@
 
 | Field | Value |
 |---|---|
-| Application | CareLink DIMS v6.11.75 |
+| Application | CareLink DIMS v6.11.76 |
 | Organisation | LOMAMO Foundation Kenya |
-| Build date | 2026-11-22 |
+| Build date | 2026-11-23 |
 | Database schema | 6 |
 | Artefact | `v6/LOMAMO-CareLink-DIMS-v6.0.html` and `public/carelink-v6.html` (one file each, no dependencies), regenerated from `src/` by `tools/sync-lovable.mjs` on every build |
 | Source modules | 11 (`src/`) |
 | Offline tooling | `tools/import_engine.py`, `tools/make_master_template.py`, `tools/gen_rbac.py` |
-| Test suites | 321 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`); all passing. `npm run test:all` → 246 steps, 0 failures |
+| Test suites | 334 test files in `v6/test/` (`.js`, `.mjs`, `.cjs`, `.py`). `npm run test:all` → 258 steps; full verification of the current working tree is pending |
 | Authorisation controls verified | 13 / 13 |
 | Central database | `server.py` · SQLite · revision snapshots · 26/26 API checks |
 | Audit pass | 2026-11-22 — suppression audit, leaks 1–37 (this log) |
+
+## v6.11.76 — collection authority and scoped records (work in progress)
+
+The hosted state path now governs Monday agendas, inventory movements, import
+history, counties, areas and security-test results. Household links require
+two visible patient records, and clinic appointments require a visible patient
+and matching request; both use scoped full, paged and delta reads. Monday
+notes and proposals have county-scoped reads, owner-only personal notes and
+server-enforced write authority. Current client-supplied diagnostic, import,
+appointment and unlink histories are not independently attested. The target
+versioning rule brought forward from v6.11.75 now also checks the writer's level
+and area: a county administrator can no longer set a national target, and a
+coordinator is limited to assigned areas. Empty values are not treated as zero.
+The client now uses level-specific authority instead of the legacy blanket
+grant, while respecting explicit denials and the server's county/area and value
+boundaries. Synthetic action tests cover the previously blocked roles; hosted
+end-to-end and real-user acceptance remain unverified. These changes do not
+close the wider collection review or replace clinical and device
+review. A targeted calendar fix also refuses changing or removing the patient
+link to rewrite an out-of-scope existing event; other calendar authority and
+privacy questions remain open. A coarse co-work workspace audience guard now
+blocks caregiver writes without altering reads, but signatures are still
+client-supplied and are not server-verified approvals. Generic writes to the
+legacy `consents` collection are paused for all roles; no shipped client
+consent-recording workflow for that collection was found. Existing rows and
+reads are unchanged, and patient consent fields are separate. A trustworthy
+consent workflow, legacy-record review and read privacy remain open. Generic
+writes to the separately unused `ceremonies` and `workflowActionsLog` collections
+are also paused, without changing reads; the local assistant no longer reports
+the unrelated `ceremonies` count as a verified recovery ledger. Legacy handover
+packets now have scoped summary reads with patient lists and unreviewed free text
+withheld; generic packet writes are paused. Legacy and synthetic/demo clients
+that wrote these collections will receive refusals. Existing cached data cannot
+be recalled and summary names and labels remain unverified. The co-work and recovery
+screens warn that the shared service does not verify claimed
+approvals; these warnings do not implement the missing controls. Full
+regression verification is pending. An earlier run failed when the isolated
+trial's staff session received 401; the isolated trial passed when rerun on
+its own. The cause of that failure has not been established.
 
 ## v6.11.75 — a target could be rewritten after the report read it
 
@@ -4688,3 +4727,49 @@ Modules added: `forms.js`, `pharmacy.js`, `leave.js`, `omaha.js`, `schedule.js`,
 - **Governance.** New capability `patient.ministry.view` (Patients group, sensitive) gates the recorded-decision count. It is held by the Chief System Administrator, President, Country Director and Ministry Area Coordinator; everyone else sees the number of blank records, which is the figure an audit can act on, and no aggregate they are not entitled to.
 - **Register honesty** (`v6/src/data6.js`). Demonstration support issues were drawn from a second, parallel item list ("Enriched nutrition food bag", "Child school uniform & books", …) that no report or costing line recognises, and were all dated exactly 14 days after intake. They are now drawn from the register's own seven items (`SUPPORT_ITEMS`) and dated along the patient's programme, so the weekly page, the costing ledger and the care views count the same thing. The 4,000-patient contract is unchanged: 48,785 visits and 19,665 PDCAs still match every artefact.
 - **Tests:** new `v6/test/v6101-pwa-hardening.js` (26 checks — install button attachment with and without a body, offline strip, reload strip, worker guarantees, manifest) and `v6/test/v6102-weekly-indicators.js` (45 checks — every named indicator, the not-recorded rule, scope, period keys, archive, printed document). `views.js` now renders all eleven report documents for every account (4,866 renders). `npm run test:all` green, `npm run build` green, `npm run build:reference-master` green (sha256 `e02d12e6…`).
+
+#### Pending 6.11.76 co-work containment
+
+Shared generic co-work signatures, commits and deletion are paused for all
+actors; permitted users can still prepare unsigned drafts. Hosted client actions
+refuse signing and committing before local mutation. Existing and offline
+claims remain unverified, and a local seat preference is not a shared lease.
+A server-authoritative two-actor, value-bound, replay-safe workflow remains
+open; separate legacy provisioning and temporary-reissue paths are still under
+review. This residual work is distinct from the four-office shared recovery
+flow recorded below. Synthetic focused checks: collection write authority 85,
+v6.0 177, API security 31, bundle matching 15, and governance warning checks
+passed. Full current-tree release regression and real-user acceptance are still
+required.
+
+#### 6.11.76 shared account recovery hardening — 23 November 2026
+
+- Public `auth/forgot` requests return the same response without revealing an
+  account match or county. The server requires four distinct office votes and
+  a Chief's private-password reauthentication before confirming a ceremony.
+- Issuance is county-scoped and reauthenticated; codes are one-time and
+  time-limited. Redemption revalidates the request, quorum, confirmation,
+  issuer, target identity and credential version before changing credentials
+  and revoking sessions. Credential changes cancel dependent ceremonies and
+  issuer changes revoke issued codes.
+- Browser-local and offline credential resets are refused. Recovery queue,
+  approval, confirmation and issuance responses bind to the current actor and
+  session; a stale or switched session cannot receive target details or codes.
+- The isolated authority/action sweep now runs four accounts at a time. All 62
+  partial-scope authorities returned results across 619 registered actions and
+  up to three probes per action; the 11 sweep checks passed with no out-of-scope
+  patient identity in modal titles, subtitles, bodies, toasts or assistant
+  responses. Recovery workflow, UI contract, fail-closed and local-reset tests
+  passed. The complete `npm run test:all` sequence also passed (258 steps).
+- Repository-only privacy verification passed: 756 UTF-8 text files, zero
+  matching inputs and zero unreadable inputs. The former binary matches were
+  traced to CPython's Punycode digit alphabet compiled into the bundled
+  standard-library bytecode and native executable; an exact allowlist entry and
+  a regression test prevent that known false positive. This limited run did
+  **not** read the authorised patient workbook or run identity matching, so it
+  is not full privacy clearance.
+- No deployment of this commit was confirmed. Vercel still reports production
+  at `main` SHA `9365c1aff83db86281258497d6533b4c73c0bf56`; the latest preview
+  record for this branch is an older commit and does not represent this recovery
+  hardening. Real-user acceptance and production rollout remain separate
+  decisions.

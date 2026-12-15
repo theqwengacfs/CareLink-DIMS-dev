@@ -26,6 +26,10 @@ assert.equal(run('JSON.stringify(DB.db.workflowActionsLog||[])'),run('beforeLog'
 assert.match(run('WORKFLOW_ENGINE.render(AUTH.user,{})'),/Workflow quality estimates unavailable/);
 assert.doesNotMatch(run('WORKFLOW_ENGINE.render(AUTH.user,{})'),/100\.0%|wf-complete-qa-gaps/);
 assert.match((await run(`AI.ask(AUTH.user,'Prioritise my workflow and 100% data completion')`)).text,/estimates.*paused/i);
+run(`DB.db.ceremonies=[{id:'synthetic-forged'}];`);
+const governance=(await run(`AI.ask(AUTH.user,'Summarise governance & executive actions')`)).text;
+assert.match(governance,/Recovery approvals: \*\*not independently verified\*\*/);
+assert.doesNotMatch(governance,/Password recovery ceremonies on ledger/);
 assert.equal(await run('AI.ollamaProbe()'),false);
 run("ACTIONS['ai-save-cfg']()");
 assert.equal(run('calls'),0);

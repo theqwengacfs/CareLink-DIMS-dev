@@ -109,9 +109,18 @@ const directoryRequest=run(`DB.db=DB.blank(); DB.db.settings.globallyActivated=t
     {id:'demo1',name:'Synthetic',username:'synthetic',email:'synthetic@example.invalid',roleId:'caregiver',status:'active',demo:true}
   ]; AUTH.user={id:'chief1',username:'chief.admin',roleId:'chief'};
   download=(filename,content,mime)=>{globalThis.__directory={filename,content,mime};};
-  PROD_SETUP.downloadRoleDirectory();`);
+  SYNC.available=()=>false; SYNC.sessionToken=null;
+  PROD_SETUP.downloadRoleDirectory().then(()=>{
+    globalThis.__offlineDirectoryBlocked=!globalThis.__directory;
+    globalThis.__directory=null;
+    SYNC.available=()=>true; SYNC.sessionToken='synthetic-shared-chief-session';
+    SYNC._json=async()=>({ok:true,body:{ok:true}});
+    ENTRY_ADMIN.request=async()=>({rows:OFFICIAL_ROSTER.map(seat=>({...seat,email:'',mailboxConfirmed:false}))});
+    return PROD_SETUP.downloadRoleDirectory();
+  });`);
 Promise.resolve(directoryRequest).then(()=>{
   const directory = run('globalThis.__directory');
+  ok('offline Chief directory export is refused before exposing local roster data',run('globalThis.__offlineDirectoryBlocked')===true);
   const actualDirectorName=run("OFFICIAL_ROSTER.find(seat=>seat.username==='director').name");
   ok('Chief directory uses actual roster labels, preserves unconfirmed seats and excludes invented people, unattested mail and passwords',
     directory && directory.filename.endsWith('.txt') && directory.content.includes(actualDirectorName) &&

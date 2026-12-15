@@ -125,7 +125,8 @@ for (const collection of ['accountRequests', 'recoveryRequests']) {
     method: 'PUT', token: fixture.tokens[caregiver],
     body: { patches: [{ c: collection, id: 'synthetic-forged-request', set: { id: 'synthetic-forged-request', status: 'open' } }] },
   });
-  assert.deepEqual(reasons(res), ['account_queue_server_owned'],
+  const expectedReason=collection==='recoveryRequests'?'server_state_not_client_owned':'account_queue_server_owned';
+  assert.deepEqual(reasons(res), [expectedReason],
     `${collection} must not accept a client-forged request record`);
 }
 fixture.change((s) => {
@@ -852,7 +853,8 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
    refusing them by name cannot break a real screen.
    --------------------------------------------------------------------------- */
 {
-  const serverState = ['sessions', 'revokedSessions', 'deltas', 'mergeJournal', 'presence', 'weatherCache'];
+  const serverState = ['sessions', 'revokedSessions', 'deltas', 'mergeJournal', 'presence', 'weatherCache',
+    'pendingActivations', 'emergencyCodes'];
   const putPatch = (patch, opId) => fixture.call('state', {
     method: 'PUT', token: fixture.tokens[caregiver], body: { patches: [patch], opId },
   });

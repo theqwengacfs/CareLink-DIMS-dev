@@ -111,23 +111,19 @@ ok('and the shipped sync is sync6.js', shipped.has('sync6.js'));
 
 console.log(`\n${passed} served-path checks passed\n`);
 
-/* ---- the password on the onboarding sheet must be the one that works -----
-   The sheet says "shown once, here". Measured before this: the client sent the
-   password it had just displayed, the server ignored it and minted its own, and
-   the client discarded the reply - so the person was handed a password that
-   could not sign in while the working one was thrown away.
-
-   The server's rule is deliberate and stays: it never accepts a chosen
-   password, so a caller cannot set a reusable one (v6103-entry-security.mjs
-   pins that). What had to change is the client, which must print what the
-   service actually issued. */
+/* ---- onboarding approvals are server-owned and one-time -----------------
+   The ordinary account-approval path must use server-issued ACT activation,
+   not a browser-chosen temporary password, local hash or generic provisioning
+   fallback. The legacy provision API is tested below as a separate, restricted
+   server operation. */
 
 const { clinicalFixture } = await import('./clinical-api-fixture.mjs');
 const fx = await clinicalFixture();
 
 const chosen = 'ChosenByTheClient1';
+fx.change(s => s.db.users.push({id:'fx-fresh-onboarding',username:'synthetic.fresh-onboarding',name:'Synthetic fresh onboarding',roleId:'caregiver',countyId:'kisumu',active:true,status:'active'}));
 const first = await fx.call('credentials/provision',
-  { method: 'POST', token: fx.tokens['kisumu.admin'], body: { username: 'caregiver.nairobird', password: chosen, mustChange: true } });
+  { method: 'POST', token: fx.tokens['kisumu.admin'], body: { id:'fx-fresh-onboarding', username: 'synthetic.fresh-onboarding', roleId:'caregiver', countyId:'kisumu', password: chosen, mustChange: true } });
 ok('provisioning succeeds', first.status === 200 && first.body.ok === true, String(first.status));
 const row = (first.body.issued || [])[0] || {};
 ok('a chosen password is not accepted as the account password',
@@ -137,50 +133,70 @@ ok('the issued password is returned so it can be shown once',
 ok('and the credential still demands a change at first sign-in',
   row.mustChange === true);
 
-/* The client must print the service's answer, not the password it proposed. */
+/* Account approval must issue a server-owned ACT code and must not fall back
+   to browser-generated passwords or a local credential hash. */
 const appSrc = fs.readFileSync(path.join(root, 'v6', 'src', 'app.js'), 'utf8');
-ok('the account sheet reads the provisioning response',
-  /issuedRow\s*=\s*r\s*&&\s*r\.body\s*&&\s*Array\.isArray\(r\.body\.issued\)/.test(appSrc));
-ok('and prints the password the service issued',
-  /if\(issuedRow\.password !== temp\)/.test(appSrc) && /temp = issuedRow\.password/.test(appSrc));
-ok('and warns on the sheet when they differ', /issued a different temporary password/.test(appSrc));
-ok('and does not imply the account is live when the service was unreachable',
-  /could not be reached, so this account exists on this device only/.test(appSrc));
+const approvalStart=appSrc.indexOf("'submit-account-decision':");
+const approvalEnd=appSrc.indexOf("\n  'manage-user':",approvalStart);
+const approvalBody=appSrc.slice(approvalStart,approvalEnd<0?undefined:approvalEnd);
+ok('the account approval uses the dedicated activation route',approvalBody.includes('api/credentials/activation'));
+ok('the approval path contains no generic credential provisioning fallback',!approvalBody.includes('api/credentials/provision'));
+ok('and does not generate local temporary passwords or verifier hashes',
+  !/generateStrongPassword|Math\.random|strongHash\(|DB\.db\.users\.push/.test(approvalBody));
+ok('and tells offline approvers no local account or code was created',
+  /No local account, password, activation code or approval was created/.test(approvalBody));
+const createChiefStart=appSrc.indexOf("'create-chief':");
+const createChiefEnd=appSrc.indexOf("\n  'change-password':",createChiefStart);
+const createChiefBody=appSrc.slice(createChiefStart,createChiefEnd<0?undefined:createChiefEnd);
+ok('legacy create-chief action is a shared-service-only refusal, not a local account creator',
+  /Shared online setup required/.test(createChiefBody) && !/DB\.db\.users\.push|newSalt\(|strongHash\(/.test(createChiefBody));
+const entrySrc=fs.readFileSync(path.join(root,'v6','src','entry6.js'),'utf8');
+const offlineActionStart=entrySrc.indexOf("'login-offline-device-mode':");
+const offlineActionEnd=entrySrc.indexOf("\n  'ob-retry-host':",offlineActionStart);
+const offlineAction=entrySrc.slice(offlineActionStart,offlineActionEnd<0?undefined:offlineActionEnd);
+ok('offline evaluation action cannot seed a dataset or mint a shared-password credential',
+  /Offline Evaluation Locked/.test(offlineAction) && !/DB\.seedSynthetic|strongHash\(|newSalt\(|AUTH\.login/.test(offlineAction));
 
 console.log(`\n${passed} served-path checks passed\n`);
 
-/* ---- the county officer must be told the password that works ------------
-   `countySetPassword` set a local hash, fired provisioning, and discarded the
-   reply, reporting "password reset complete". The service generates its own
-   temporary password, so the one the officer was told to hand over was not the
-   one the account held. This drives the real function and asks the service
-   which password actually works. */
-
+/* Hosted county recovery and onboarding cannot turn local ceremony claims into authority. */
 const hubSrc = fs.readFileSync(path.join(root, 'v6', 'src', 'hub6.js'), 'utf8');
-ok('the county reset waits for the service',
-  /async countySetPassword\(/.test(hubSrc) && /const r = await SYNC\._json\('api\/credentials\/provision'/.test(hubSrc));
-ok('and refuses to call it complete when the service did not confirm',
-  /localOnly:true/.test(hubSrc) && /do not tell the staff member a password until it is confirmed online/.test(hubSrc));
-ok('and returns the issued password rather than the typed one',
-  /issuedPassword:row\.password/.test(hubSrc));
-ok('and the screen shows the issued password',
-  /esc\(r\.issuedPassword\)/.test(hubSrc));
-
-/* Which of the two candidate passwords the service actually accepts. The
-   fixture records an identity-consistency refusal rather than a wrong-password
-   refusal when the credential matches, so a wrong password is 401
-   invalid_credentials and a right one is anything else. */
-const pw = 'TypedOnThisDevice1';
+ok('county reset no longer mutates a local password hash',
+  !/target\.salt\s*=\s*newSalt|target\.hash\s*=\s*strongHash/.test(hubSrc));
+ok('county activation no longer creates local pending codes',
+  !/DB\.db\.pendingActivations\s*=|DB\.db\.emergencyCodes\s*=/.test(hubSrc));
+ok('legacy master credential generation is explicitly disabled',
+  /Browser-local master credential generation is disabled/.test(hubSrc));
+const beforeCred=JSON.stringify(fx.state().creds['caregiver.nairobird']);
 const provisioned = await fx.call('credentials/provision',
-  { method: 'POST', token: fx.tokens['kisumu.admin'], body: { username: 'caregiver.nairobird', password: pw, mustChange: true } });
-const issuedPw = (provisioned.body.issued || [])[0]?.password;
-const triesTyped = await fx.call('auth/login', { method: 'POST', body: { username: 'caregiver.nairobird', password: pw } });
-const triesIssued = await fx.call('auth/login', { method: 'POST', body: { username: 'caregiver.nairobird', password: issuedPw } });
-ok('the typed password is not the credential the service holds',
-  triesTyped.body && triesTyped.body.code === 'invalid_credentials',
-  JSON.stringify(triesTyped.body && triesTyped.body.code));
-ok('the issued password is the credential the service holds',
-  !(triesIssued.body && triesIssued.body.code === 'invalid_credentials'),
-  JSON.stringify(triesIssued.body && triesIssued.body.code));
-
+  {method:'POST',token:fx.tokens['kisumu.admin'],body:{username:'caregiver.nairobird',password:'TypedOnThisDevice1'}});
+ok('legacy provisioning refuses to replace an existing credential',
+  provisioned.status===409 && provisioned.body.code==='credential_recovery_unverified');
+ok('the existing credential is unchanged', JSON.stringify(fx.state().creds['caregiver.nairobird'])===beforeCred);
+for (const actor of ['chief','kisumu.admin']) {
+  const before=JSON.stringify(fx.state().creds['caregiver.nairobird']);
+  const response=await fx.call('credentials/provision',{method:'POST',token:fx.tokens[actor],body:{username:'CAREGIVER.NAIROBIRD',roleId:'caregiver',countyId:'kisumu'}});
+  ok('existing credentials are protected even from an authorized '+actor,response.status===409 && response.body.code==='credential_recovery_unverified');
+  ok('refusal preserves the credential and session epoch',JSON.stringify(fx.state().creds['caregiver.nairobird'])===before);
+}
+const beforeTemp=JSON.stringify(fx.state().creds['caregiver.nairobird']);
+const legacyTemp=await fx.call('credentials/temp',{method:'POST',token:fx.tokens.chief,body:{username:'caregiver.nairobird'}});
+ok('single-actor temporary reissue is paused',legacyTemp.status===409 && legacyTemp.body.code==='credential_recovery_unverified');
+ok('temporary reissue leaves the credential unchanged',JSON.stringify(fx.state().creds['caregiver.nairobird'])===beforeTemp);
+const stillSignedIn=await fx.call('session/whoami',{token:fx.tokens['caregiver.nairobird']});
+ok('the refused replacement does not invalidate the existing session',stillSignedIn.status===200);
+for(const status of ['temporary','revoked']) {
+  fx.change(s=>{const c=s.creds['synthetic.fresh-onboarding']; if(status==='revoked') c.revokedAt='2026-01-01T00:00:00.000Z';});
+  const before=JSON.stringify(fx.state().creds['synthetic.fresh-onboarding']);
+  const response=await fx.call('credentials/provision',{method:'POST',token:fx.tokens.chief,body:{username:'synthetic.fresh-onboarding'}});
+  ok(status+' credentials are not replaced through legacy provisioning',response.status===409 && JSON.stringify(fx.state().creds['synthetic.fresh-onboarding'])===before);
+}
+const batch=await fx.call('credentials/provision',{method:'POST',token:fx.tokens.chief,body:{accounts:[{username:'synthetic.not-issued',roleId:'caregiver'},{username:'caregiver.nairobird'}]}});
+ok('a mixed pack cannot partially issue before encountering an existing account',batch.status===409 && !fx.state().creds['synthetic.not-issued']);
+const dup=await fx.call('credentials/provision',{method:'POST',token:fx.tokens.chief,body:{accounts:[{username:'synthetic.duplicate',roleId:'caregiver'},{username:'SYNTHETIC.DUPLICATE',roleId:'caregiver'}]}});
+ok('case-folded duplicate pack entries are refused without issuing a credential',dup.status===409 && !fx.state().creds['synthetic.duplicate']);
+fx.change(s=>{s.creds['caregiver.nairobird'].revokedAt='2026-01-01T00:00:00.000Z';});
+const revoked=JSON.stringify(fx.state().creds['caregiver.nairobird']);
+const activation=await fx.call('setup/activate-global',{method:'POST',token:fx.tokens.chief,body:{accounts:[{username:'caregiver.nairobird',roleId:'caregiver',countyId:'kisumu'}]}});
+ok('repeated global activation preserves revoked private credentials',activation.status===200 && activation.body.preserved.includes('caregiver.nairobird') && JSON.stringify(fx.state().creds['caregiver.nairobird'])===revoked);
 console.log(`\n${passed} served-path checks passed\n`);

@@ -18,14 +18,14 @@
    authority, and no denial recorded anywhere.
 
    The county path (`county-approve-req`) was always guarded with `user.approve`,
-   so this was not a design position - it was two actions that were missed. Both
-   now enforce the same bar as the path that always worked, and a refusal is
-   written to the audit rather than being silent.
+   so this was not a design position - it was two actions that were missed. The
+   approval path now also requires an online server-issued activation code; an
+   authorised but offline browser must not create a local password or account.
 
    What this suite pins:
      * an unprivileged caller creates nothing and changes no status;
      * the refusal is recorded, so an attempt is visible afterwards;
-     * an authorised caller still works, so the guard is not a wall;
+     * an authorised offline caller still creates nothing; a server-owned path is required;
      * every action that can create an account is guarded, enumerated from the
        source rather than from a list somebody remembered to update.
    ============================================================================ */
@@ -96,24 +96,28 @@ console.log('\nThe refusal is recorded, not silent\n');
     r.last && JSON.stringify(r.last).includes('user.approve'), JSON.stringify(r.last || {}).slice(0, 120));
 }
 
-console.log('\nAnd an authorised approver still works\n');
+console.log('\nAn authorised approver still cannot issue credentials offline\n');
 
 {
   const { run, ctx } = fresh();
   ctx.__form = { id: SEED_REQUEST, decision: 'approved', note: 'ok' };
+  run("SYNC.available=()=>false;SYNC.sessionToken='';");
   const r = run(`
     (function(){
       const admin = (DB.db.users||[]).find(u => u.roleId === 'countyadmin');
       AUTH.user = admin;
-      const before = DB.db.users.length;
-      const req = (DB.db.accountRequests||[]).find(a => a.id === '${SEED_REQUEST}');
-      try { ACTIONS['submit-account-decision'](); } catch (e) {}
+      const beforeUsers = DB.db.users.length;
+      const beforeRequest = JSON.stringify((DB.db.accountRequests||[]).find(a => a.id === '${SEED_REQUEST}'));
+      ACTIONS['submit-account-decision']();
       return { holdsApprove: RBAC.has(admin,'user.approve'),
-               created: DB.db.users.length - before, status: req.status };
+        created: DB.db.users.length - beforeUsers,
+        request: JSON.stringify((DB.db.accountRequests||[]).find(a => a.id === '${SEED_REQUEST}')),
+        beforeRequest, hasLocalActivation:Array.isArray(DB.db.pendingActivations)&&DB.db.pendingActivations.length>0 };
     })()`);
   ok('a county administrator holds user.approve', r.holdsApprove === true);
-  ok('the approval creates the account', r.created === 1, `${r.created} created`);
-  ok('the request is marked approved', r.status === 'approved', String(r.status));
+  ok('offline approval creates no local user', r.created === 0, `${r.created} created`);
+  ok('offline approval leaves the request unchanged', r.request === r.beforeRequest);
+  ok('offline approval creates no local activation proof', r.hasLocalActivation === false);
 }
 
 console.log('\nThe review screen is guarded too, not only the submit\n');
@@ -148,6 +152,12 @@ console.log('\nEvery account-creating action carries a guard in source\n');
   };
   ok('submit-account-decision checks user.approve', guarded('submit-account-decision') === true);
   ok('review-account checks user.approve', guarded('review-account') === true);
+  const approvalStart=appSrc.indexOf("'submit-account-decision':");
+  const approvalEnd=appSrc.indexOf("\n  'manage-user':",approvalStart);
+  const approvalBody=appSrc.slice(approvalStart,approvalEnd<0?undefined:approvalEnd);
+  ok('approved accounts require the server-owned activation route',approvalBody.includes('api/credentials/activation'));
+  ok('approval contains no local password or user issuance fallback',
+    !/DB\.db\.users\.push|pendingActivations|strongHash\(temp/i.test(approvalBody));
 
   /* Both actions must guard at ENTRY, not only deeper in the body.
 

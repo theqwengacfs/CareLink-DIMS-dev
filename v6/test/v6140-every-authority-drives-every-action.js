@@ -9,7 +9,7 @@
       - counted as clean. Fixed in v6.11.42.
    2. One account per roleId, on the theory that a role is an authority. There
       are 93 usernames, 36 role ids and 65 distinct authorities. Fixed for the
-      render sweep in v6.11.43 and for this sweep here: 61 of those 65
+      render sweep in v6.11.43 and for this sweep here: 62 of those 65
       authorities may open only part of the register, and every one of them is
       driven.
 
@@ -24,12 +24,13 @@
    sweep accumulated every modal body in a single string and died at the limit
    after forty minutes of work, having printed nothing.
 
-   Recorded result at the time of writing: 2 offending actions found
-   (`open-discharge-summary`, `pdca-sheet-mode`), both closed, 0 remaining
-   across 61 accounts x 614 actions x 3 probes.
+   Current sweep result: no offending actions across all 62 partial-scope
+   authorities, 619 registered actions and up to 3 probes per action; every
+   account child returned a result and the action, assistant and detector
+   positive-control checks passed.
    ========================================================================== */
 process.on('unhandledRejection', () => {});
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
 const { makeCtx } = require('./dom');
 
 let passed = 0;
@@ -81,6 +82,7 @@ if (process.env.V6140_ACCOUNT) {
 }
 
 /* ---- the parent ----------------------------------------------------------- */
+async function runParent() {
 const { run } = makeCtx({ setTimeout: () => 0 });
 run('DB.load(); DB.seedDemo();');
 
@@ -109,20 +111,40 @@ ok('most authorities may open only part of the register, so most of them can lea
 
 console.log('\nEvery one of those authorities drives every action\n');
 
-/* One pass over the accounts, each in its own process. This is the slowest
-   suite in the repository; it is also the only one that has ever found a leak
-   that a two-account sweep missed. */
+/* Each account stays in its own process, but we schedule four isolated
+   accounts at a time. The earlier serial loop could spend up to four minutes
+   per account before returning any progress; batches keep the same coverage,
+   bound per-child heap, and give the operator a visible completion record. */
 const results = [];
-for (const acct of meta.partial) {
+const ACCOUNTS_PER_BATCH = 4;
+let completedAccounts = 0;
+async function runAccount(acct) {
   let out = '';
-  try {
-    out = execFileSync(process.execPath, ['--max-old-space-size=2048', __filename], {
-      encoding: 'utf8', timeout: 240000, env: { ...process.env, V6140_ACCOUNT: acct }, killSignal: 'SIGKILL'
+  let childError = null;
+  await new Promise(resolve => {
+    execFile(process.execPath, ['--max-old-space-size=768', __filename], {
+      encoding: 'utf8', timeout: 240000, maxBuffer: 2 * 1024 * 1024,
+      env: { ...process.env, V6140_ACCOUNT: acct }, killSignal: 'SIGKILL'
+    }, (error, stdout) => {
+      childError = error;
+      out = String(stdout || '');
+      resolve();
     });
-  } catch (e) { out = String((e.stdout || '') + ''); }
+  });
   const line = (out.match(/^V6140 (\{.*\})$/m) || [])[1];
-  if (!line) { ok('the sweep completed for ' + acct, false, 'the child produced no result'); continue; }
-  results.push(JSON.parse(line));
+  if (!line) {
+    ok('the sweep completed for ' + acct, false,
+      childError ? String(childError.message || childError) : 'the child produced no result');
+    return null;
+  }
+  completedAccounts++;
+  console.log(`  completed ${completedAccounts}/${meta.partial.length}: ${acct}`);
+  return JSON.parse(line);
+}
+for (let start = 0; start < meta.partial.length; start += ACCOUNTS_PER_BATCH) {
+  const batch = meta.partial.slice(start, start + ACCOUNTS_PER_BATCH);
+  const batchResults = await Promise.all(batch.map(runAccount));
+  results.push(...batchResults.filter(Boolean));
 }
 
 console.log('  (' + results.length + ' of ' + meta.partial.length + ' accounts returned a result)');
@@ -218,3 +240,9 @@ ok('some accounts can open records and still have names withheld from them',
 
 console.log(passed + ' checks passed');
 if (process.exitCode) console.error('FAILURES ABOVE');
+}
+
+runParent().catch(error => {
+  console.error('v6140 sweep error:', error && error.message ? error.message : String(error));
+  process.exitCode = 1;
+});

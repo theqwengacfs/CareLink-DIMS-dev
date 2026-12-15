@@ -101,7 +101,8 @@ assert.ok(stored.rebuildRevision>0);
 assert.equal(stored.db.patients[0].id,'patient-1');
 assert.equal(stored.db.employees.find(e=>e.id==='old-employee').name,'Martin Mito Chamah');
 assert.equal(stored.db.employees.some(e=>e.id==='concurrent'),true);
-assert.deepEqual(stored.db.pendingActivations.map(e=>e.username),['chief.admin'],'chief recovery is preserved and stale staff codes removed');
+assert.equal(Object.hasOwn(stored.db,'pendingActivations'),false,'legacy browser-issued activation rows are removed from the client database');
+assert.deepEqual(stored.activations,[],'hierarchy rebuild invalidates all earlier server activation codes');
 assert.equal((await api('session/whoami','GET',{},chief)).status,200,'Chief session preserved');
 assert.equal((await api('session/whoami','GET',{},oldDirector)).status,401,'old signed session revoked');
 assert.equal((await api('session/whoami','GET',{},obsolete)).status,401,'removed account cannot use signed fallback');
@@ -153,7 +154,7 @@ assert.equal(r.body.mustChange,false,'the personal password is not a temporary o
 const liveToken=r.body.token;
 assert.equal((await api('state','GET',{},token)).status,401,'the replaced session is dead');
 const attack=await api('state','PUT',{baseRev:stored.rebuildRevision,patches:[{c:'emergencyCodes',id:'forged',set:{id:'forged',username:'chief.admin',code:'EMG-FORGED',expiresAt:'2099-01-01'}}]},liveToken);
-assert.equal(attack.body.rejected[0].reason,'account_recovery_scope_denied');
+assert.equal(attack.body.rejected[0].reason,'server_state_not_client_owned');
 r=await api('admin/reactivation-pack','POST',{password:chiefPass},chief);assert.equal(r.status,200);
 assert.equal(r.body.issued.some(x=>x.username==='director'),false,'personalised credentials not recovered');
 // A damaged post-rebuild shard must not recover an intact pre-rebuild snapshot

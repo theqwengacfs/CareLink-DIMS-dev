@@ -249,13 +249,13 @@ function navModel(user){
       { id:'interop', label:'KHIS, DHIS2 & APIs', icon:'flow',
         show:has('system.config')||has('indicator.manage') }
     ]},
-    { label:'System', show:isSystemAdmin||has('dev.console'), items:[
+    { label:'System', show:isSystemAdmin||has('dev.console')||['director','chief','program.admin','program.assistant'].includes(user.roleId), items:[
       { id:'devconsole', label:'Development console', icon:'flow', show:has('dev.console') },
       { id:'devices', label:'Devices', icon:'shield', show:user.roleId==='chief' },
       { id:'staffaccounts', label:'Staff credential export', icon:'key', show:user.roleId==='chief' },
       { id:'users', label:'Users & accounts', icon:'userplus', show:has('user.view') },
       { id:'roles', label:'Roles & permissions', icon:'key', show:has('role.manage')||has('user.approve') },
-      { id:'governance', label:'Credentials & recovery', icon:'lock', show:has('user.approve')||has('system.config') },
+      { id:'governance', label:'Credentials & recovery', icon:'lock', show:has('user.approve')||has('system.config')||['director','chief','program.admin','program.assistant'].includes(user.roleId) },
       { id:'org', label:'Organisation', icon:'building', show:has('org.manage') },
       { id:'registry', label:'Organisational registry', icon:'building2', show:has('org.manage')||has('user.view') },
       { id:'workflows', label:'Workflow config', icon:'flow', show:has('system.config') },

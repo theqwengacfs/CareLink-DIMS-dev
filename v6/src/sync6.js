@@ -1850,7 +1850,10 @@ const SYNC = {
     const db = DB.db || {};
     for(const [c,val] of Object.entries(db)){
       if(!Array.isArray(val)) continue;
-      if(['audit','mergeJournal','presence','weatherCache'].includes(c)) continue;
+      /* Activation and emergency recovery codes are device-local only when
+         explicitly used offline. Hosted code issuance/redemption is server-owned;
+         never serialize a browser's code array into a shared-state patch. */
+      if(['audit','mergeJournal','presence','weatherCache','pendingActivations','emergencyCodes'].includes(c)) continue;
       const prev = this._shadow[c] || {};
       const seen = new Set();
       for(const rec of val){

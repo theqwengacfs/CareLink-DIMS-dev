@@ -114,7 +114,7 @@ const {makeCtx}=require('./dom');
   // a person added by a browser. Unconfirmed real seats remain visibly so.
   {
     const {run:directory}=makeCtx();
-    directory(`DB.db=DB.blank();seedOfficial(DB.db,new Date('2026-11-22T00:00:00Z'),{patients:1});AUTH.user=DB.db.users.find(u=>u.roleId==='chief');DB.db.settings.globallyActivated=true;SYNC.available=()=>true;
+    directory(`DB.db=DB.blank();seedOfficial(DB.db,new Date('2026-11-22T00:00:00Z'),{patients:1});AUTH.user=DB.db.users.find(u=>u.roleId==='chief');DB.db.settings.globallyActivated=true;SYNC.available=()=>true;SYNC.sessionToken='fixture-session';
       DB.db.users.push({username:'invented.person',name:'Browser Invented',email:'guessed@lomamofoundation.org'});
       ENTRY_ADMIN.request=async()=>({rows:[{username:'director',name:'Actual roster label',roleId:'director',email:'confirmed@lomamofoundation.org',mailboxConfirmed:true},{username:'president',name:'Unconfirmed seat label',roleId:'president',unconfirmed:true,email:'guessed@lomamofoundation.org',mailboxConfirmed:false}]});
       PROD_SETUP.deliverExport=(_format,_rows,deliver)=>deliver();globalThis.__directory='';download=(_name,text)=>{__directory=text};`);

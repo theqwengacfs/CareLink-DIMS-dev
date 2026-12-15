@@ -114,43 +114,6 @@ function passwordStrength(pw){
 }
 function orgName(){ return (DB.db && DB.db.settings && DB.db.settings.org && DB.db.settings.org.name) || 'LOMAMO Foundation Kenya'; }
 
-function credMasterText(issued, host){
-  const line = '='.repeat(78);
-  const rows = issued.map((a,i)=>
-    `${String(i+1).padStart(2,' ')}. ${a.name || a.username}\n` +
-    `    Role       ${a.role || '-'}\n` +
-    `    Username   ${a.username}\n` +
-    `    Password   ${a.password}\n` +
-    (a.activation ? `    Activation ${a.activation}\n` : '')
-  ).join('\n');
-  return `${line}\n  LOMAMO FOUNDATION · CARELINK C-DIMS v${APP.version}\n  OFFICIAL ACCOUNT MASTER FILE  -  CONFIDENTIAL\n${line}\n
-Generated      ${fmtDateTime(new Date().toISOString())}
-Organisation   ${orgName()}
-Host computer  ${host || 'the computer running server.py'}
-Accounts       ${issued.length}
-
-HOW TO USE THIS FILE
-  1. Print it, or copy it to a password manager, then delete it from the
-     Downloads folder. It is the only copy that contains these passwords.
-  2. Give each person their own line. Do not send the whole sheet.
-  3. Each person signs in and is required to choose a new password before
-     the console opens. Their new password is stored on the host as a
-     salted PBKDF2 hash and cannot be read back by anyone.
-  4. If a password must be recovered, the four senior offices (Country
-     Director, Chief System Administrator, Chief Program Administrator and
-     Program Administrator Assistant) must each approve in their own
-     console. The system then replaces the password with a new temporary
-     one; the old one is never revealed.
-  5. Losing this sheet does not lock anyone out: the administrator can
-     re-issue a temporary password from Users & accounts.
-
-${line}\n  ACCOUNTS\n${line}\n
-${rows}
-${line}
-Every password above is temporary and must be changed at first sign-in.
-This file contains credentials. Store it as you would store a key.
-${line}\n`;
-}
 function downloadText(name, text, mime='text/plain'){
   const b = new Blob([text], {type:mime});
   const a = document.createElement('a');
@@ -576,11 +539,11 @@ function renderLogin6(){
 
 
   const activate = `
-    <p class="lg-note">Received a WhatsApp temporary password? Simply use the <b>Sign in</b> tab to activate immediately, or redeem a legacy ACT code below.</p>
+    <p class="lg-note">If an authorised administrator issued a shared ACT code, enter it here to set your private password. The shared service accepts only its own one-time codes; browser-created codes cannot activate an online account.</p>
     <form data-form="activate6">
       <div class="grid g2" style="gap:6px">
         <div class="field"><label for="lg-activate6-username">Username</label><input class="input" id="lg-activate6-username" name="username" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. caregiver.nyalenda"></div>
-        <div class="field"><label for="lg-activate6-code">Activation code</label><input class="input mono" id="lg-activate6-code" name="code" placeholder="ACT-XXXXXX" required autocapitalize="characters" style="text-transform:uppercase"></div>
+        <div class="field"><label for="lg-activate6-code">Activation code</label><input class="input mono" id="lg-activate6-code" name="code" placeholder="ACT-XXXXXXXXXXXXXXXX" required autocapitalize="characters" style="text-transform:uppercase"></div>
         <div class="field"><label for="lg-activate6-password">New password (12+ chars)</label><div class="pw-wrap"><input class="input" id="lg-activate6-password" name="password" type="password" minlength="12" required autocomplete="new-password" placeholder="A-Z, a-z, 0-9 &amp; symbol"><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
         <div class="field"><label for="lg-activate6-password2">Confirm password</label><div class="pw-wrap"><input class="input" id="lg-activate6-password2" name="password2" type="password" minlength="12" required autocomplete="new-password" placeholder="Repeat password"><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
       </div>
@@ -602,7 +565,7 @@ function renderLogin6(){
     </form>`;
 
   const forgot = `
-    <p class="lg-note">Submit an <b>urgent password recovery request</b> directly to your <b>County Office Administrator</b>, or redeem an issued 24-hour emergency code below.</p>
+    <p class="lg-note">Send an <b>urgent password recovery request</b> to the shared service. The service resolves account eligibility and county from its own directory; the selected county is only a routing hint if no verified match is found. For privacy, this screen does not reveal whether an account exists. Any reset requires shared office approvals and county-scoped issuance.</p>
     <form data-form="forgot6" style="margin-bottom:7px">
       <div class="grid g3" style="gap:6px;align-items:flex-end">
         <div class="field" style="margin:0"><label for="lg-forgot6-username">Username / Email *</label><input class="input" id="lg-forgot6-username" name="username" required autocomplete="username" placeholder="Username"></div>
@@ -610,14 +573,7 @@ function renderLogin6(){
         <button class="btn btn-primary" type="submit" style="white-space:nowrap;padding:7px 10px">Alert County Admin</button>
       </div>
     </form>
-    <form data-form="emergency6">
-      <div class="grid g3" style="gap:6px">
-        <div class="field"><label for="lg-emergency6-code">EMG code</label><input class="input mono" id="lg-emergency6-code" name="code" placeholder="EMG-XXXX" required autocapitalize="characters" style="text-transform:uppercase"></div>
-        <div class="field"><label for="lg-emergency6-username">Username</label><input class="input" id="lg-emergency6-username" name="username" required autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Username"></div>
-        <div class="field"><label for="lg-emergency6-password">New password</label><div class="pw-wrap"><input class="input" id="lg-emergency6-password" name="password" type="password" minlength="12" required placeholder="12+ chars"><button type="button" class="pw-eye" data-act="toggle-pw" aria-label="Show password">${ic('eye',15)}</button></div></div>
-      </div>
-      <button class="btn btn-ghost btn-block" type="submit">Redeem 24h Emergency Code</button>
-    </form>`;
+    <div class="alert info"><div><b>Shared review is required before a reset</b><span class="small">The shared service requires four independent office approvals, Chief reauthentication, and a county-scoped issuer. This public form only submits a request; it never issues a code or changes a password.</span></div></div>`;
 
   const body = t==='activate' ? activate : t==='request' ? request : t==='forgot' ? forgot : signIn;
 
@@ -788,6 +744,9 @@ function renderOnboarding6(){
     LOGIN6.tab = 'signin';
     return renderLogin6();
   }
+  if(!hostedSetup){
+    return `<div class="lg6 one"><main class="lg6-panel"><div class="lg6-card">${setupBanner}<div class="lg6-head"><div><div class="lg6-kicker">Shared Online Setup Required</div><h2>Connect to the shared service</h2></div></div><p class="lg-note">First-run setup, account creation, global activation and credential issuance require the verified shared service. Device-only setup cannot create a Chief account, password, activation code or staff credential. Existing device data has not been changed.</p><button class="btn btn-ghost" data-act="goto-landing" type="button">Back to front page</button></div></main></div>`;
+  }
   if(hostedEntryPending()){
     return `<div class="lg6 one"><main class="lg6-panel"><div class="lg6-card">${setupBanner}<div class="lg6-head"><div><div class="lg6-kicker">CareLink Online Setup</div><h2>Checking the shared online source</h2></div></div><p class="lg-note">This browser is checking the existing Vercel/KV installation before offering any setup or demonstration action. No device-local installation will be created.</p><button class="btn btn-primary" data-act="ob-retry-host" type="button" ${ONB.busy?'disabled':''}>${ONB.busy?'Checking…':'Check again'}</button></div></main></div>`;
   }
@@ -804,12 +763,12 @@ function renderOnboarding6(){
   const head = `<div class="ob-head">
       <img src="${window.LOGO||''}" alt="" class="lg6-mark">
       <div><div class="lg6-kicker">First-Run Production Setup · CareLink C-DIMS v${APP.version}</div>
-        <h2>Commission Chief System Administrator &amp; SMS Credentials</h2></div>
+        <h2>Shared First-Run Setup &amp; Account Activation</h2></div>
       <div class="ob-dots">${dots}</div></div>`;
 
   let body = '';
   if(step===1){
-    body = `<p class="lg-note">Run the <b>4-Step Online Setup</b> to establish CareLink's institutional host &amp; organogram structure. Upon completion you return to the <b>Official Sign-In screen</b>, sign in as Chief System Administrator, change your password, and click <b>Activate System Globally</b> to generate the Team WhatsApp Credential Sheet.</p>
+    body = `<p class="lg-note">Run the <b>4-Step Online Setup</b> to commission one shared CareLink installation and its Chief System Administrator account. After the shared service confirms setup, sign in, set your private password, and request global activation. The service—not this browser—owns account credentials and any confidential handoff.</p>
       <div class="grid g2" style="gap:10px">
         <div class="field"><label>Organisation name</label><input class="input" id="ob-org" value="${esc(ONB.org.name)}"></div>
         <div class="field"><label>Official staff email domain</label><input class="input mono" id="ob-domain" value="${esc(OFFICIAL_EMAIL_DOMAIN)}" readonly><div class="hint">Fixed for the Foundation: every account alias is <code>username@${esc(OFFICIAL_EMAIL_DOMAIN)}</code>. No mailbox is provisioned and CareLink does not send email.</div></div>
@@ -821,12 +780,12 @@ function renderOnboarding6(){
       <div class="ob-host ${host?'ok':'info'}">
         ${host ? `${ic('database',16)}<div><b>Unified Online Site Database connected at this address</b>
             <span>Revision ${host.rev}. Completing Steps 1–4 establishes global user structures and prepares Official Sign-In.</span></div>`
-              : `${ic('database',16)}<div><b>4-Step Live Host Commissioning Ready</b>
-            <span>Establishes global organogram accounts (including applicable Secretaries, Deputies &amp; Clerks), returns to Official Sign-In for Chief Admin password change, then enables <b>Activate System Globally</b>.</span></div>`}
+              : `${ic('database',16)}<div><b>Shared service will verify this installation before commissioning</b>
+            <span>First-run setup can create only shared-service accounts. This browser cannot create local administrator credentials or activate accounts offline.</span></div>`}
       </div>`;
   }
   if(step===2){
-    body = `<p class="lg-note">Establish the <b>Chief System Administrator</b> commissioning account and initial setup password. Immediately after Step 4 returns you to the <b>Official Sign-In screen</b>, you will sign in with this initial setup password and be prompted to set your private personal password before clicking <b>Activate System Globally</b>.</p>
+    body = `<p class="lg-note">Provide the initial password for the <b>Chief System Administrator</b> account that the shared setup service will create. After setup is confirmed, sign in with it once and replace it with your private password before requesting global activation. This password is sent only to the shared setup service; it is never used to create a device-only account.</p>
       <div class="grid g2" style="gap:10px">
         <div class="field"><label>Chief System Administrator full name</label><input class="input" id="ob-name" value="${esc(ONB.admin.name||'Chief System Administrator')}" placeholder="e.g. Chief System Administrator"></div>
         <div class="field"><label>Username</label><input class="input" id="ob-user" value="${esc(ONB.admin.username||'system.admin')}" placeholder="system.admin"><div class="hint">Both <b>system.admin</b> and <b>chief.admin</b> are accepted for Chief System Administrator sign-in.</div></div>
@@ -851,15 +810,15 @@ function renderOnboarding6(){
           <button class="ob-choice" type="button" data-act="ob-attach-request">
             <b>2 · Ask the administrator for an account</b>
             <span>Writes a request to the host. ${esc(hs.admins&&hs.admins.length? 'The senior offices who can approve it: '+hs.admins.join(', ')+'.':'The Chief Administrator approves it from Users & accounts.')}</span></button>
-          <button class="ob-choice" type="button" data-act="ob-attach-device">
-            <b>3 · Continue on this device only</b>
-            <span>Local synthetic demonstration only. This is not secure offline clinical access, and it does not save to the shared installation.</span></button>
+          <div class="ob-choice">
+            <b>3 · Device-only account access is disabled</b>
+            <span>Offline account creation, sign-in and recovery are not supported. Connect to the shared service; no local credential can authorize access.</span></div>
           ${!isActivated ? `<div class="ob-choice"><b>Existing or interrupted setup</b>
             <span>Reset is paused to preserve records. Keep online and browser data intact and arrange authorized recovery review.</span></div>` : ''}
         </div>
         ${ONB.advice?`<div class="alert info lg6-alert">${ic('info',15)}<span>${esc(ONB.advice)}</span></div>`:''}
       </div>`
-    : `<p class="lg-note">The official roster of ${roster.length} leadership, county, clinical, departmental and ministry-area accounts will be provisioned. On a live host, unique temporary passwords are saved once into your confidential master sheet.</p>
+    : `<p class="lg-note">Review the ${roster.length} official leadership, county, clinical, departmental and ministry-area roster seats. The shared service creates or updates account records and issues any temporary credentials only after authenticated global activation; this browser never generates or stores account passwords.</p>
       <div class="ob-roster">
         ${roster.slice(0,10).map(r=>`<div class="ob-r"><b>${esc(r.name)}</b><span>${esc(r.username)}</span><i>${esc((ROLE(r.roleId)||{}).name||r.roleId)}</i></div>`).join('')}
         <div class="ob-r more">plus ${roster.length-10} additional accounts across Kisumu &amp; Homa Bay</div>
@@ -870,8 +829,8 @@ function renderOnboarding6(){
       ? `<p class="lg-note">Live Vercel commissioning starts with an <b>empty production register</b>. After these four steps, the Chief can open <b>Master data import</b> before global activation to download and upload the complete reference master in verified chunks. The large package is deliberately not part of this initial request because of Vercel's 4.5 MB Function request limit.</p>`
       : `<p class="lg-note">Choose whether to start with the full ${num(DEMO_REGISTER.patients)}-patient synthetic reference register across all 10 ministry areas and 11 major departments, or an empty production register ready for live intake.</p>`}
       <div class="alert info" style="margin-bottom:12px">${ic('info',16)}<div>
-        <b>Staff credential downloads follow global activation</b>
-        <span class="small">Finish setup, sign in as Chief System Administrator and change your password. After you activate the system globally, download the confidential SMS CSV or text pack from the activation screen.</span>
+        <b>Credential handoff follows shared global activation</b>
+        <span class="small">Finish setup, sign in as the shared Chief System Administrator and set your private password. Only after the shared service confirms global activation may it return one-time credentials for authorised handoff. This browser does not generate local passwords or a master sheet.</span>
       </div></div>
       ${hostedSetup ? '' : `<div class="ob-choice ${ONB.seed==='reference'?'on':''}" data-act="ob-seed" data-seed="reference">
         <b>Load full ${num(DEMO_REGISTER.patients)}-patient &amp; full-department dataset</b>
@@ -894,7 +853,7 @@ function renderOnboarding6(){
       ${step===3 && ONB.hostSetup
         ? `<button class="btn btn-primary" data-act="ob-attach-signin" type="button">Go to sign-in ${ic('chevron',15)}</button>`
         : `<button class="btn btn-primary" data-act="ob-next" type="button" ${ONB.busy?'disabled':''}>
-        ${step===3?(host?'Issue credentials & continue':'Continue'):step===4?'Finish setup':'Continue'} ${ic('chevron',15)}</button>`}
+        ${step===3?'Review roster & continue':step===4?'Finish shared setup':'Continue'} ${ic('chevron',15)}</button>`}
     </div>`;
 
   return `<div class="lg6 one ob-scroll"><main class="lg6-panel wide"><div class="lg6-card ob-card">
@@ -942,7 +901,11 @@ Object.assign(ACTIONS, {
   },
 
   'ob-seed': d => {
-    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() && d.seed !== 'empty'){
+    if(typeof SYNC === 'undefined' || typeof SYNC.available!=='function' || !SYNC.available()){
+      ONB.seed='empty';
+      return toast('Shared service required','Device-only setup cannot create or seed an installation. Connect to the shared service first.','warn');
+    }
+    if(SYNC.available() && d.seed !== 'empty'){
       ONB.seed = 'empty';
       toast('Live production register', 'Complete the four steps with an empty register, then use Master data import before global activation to upload the full reference master in verified chunks.', 'warn');
       return render();
@@ -959,16 +922,16 @@ Object.assign(ACTIONS, {
   },
   'ob-attach-request': () => {
     ONB.error=''; APPX.screen='login'; LOGIN6.tab='request'; LOGIN6.busy=false; ONB.busy=false;
-    LOGIN6.notice = 'Ask for an account on this host. The Chief Administrator, the County Office Administrator, the Country Director or the Chief Program Administrator approves it from Users & accounts, and your temporary password is issued there - never by email.';
+    LOGIN6.notice = 'Ask for an account on this host. An authorised administrator reviews it in Users & accounts; if approved, the shared service issues a one-time ACT code so you can set your own private password. No browser-local code is accepted.';
     render(); window.scrollTo({top:0});
   },
-  'ob-attach-device': () => {
-    ONB.error=''; ONB.mode='device'; ONB.hostSetup=null; ONB.host=null; ONB.step=4; ONB.busy=false;
-    ONB.advice='This device will keep its own record. It is not joined to the host installation, and joining it later is a merge, not an overwrite.';
-    render(); window.scrollTo({top:0});
+  'ob-attach-device': () => toast('Device-only setup disabled','Accounts and credentials can be created only by the shared service. No local setup was started.','warn'),
+  'ob-device': () => toast('Device-only setup disabled','First-run setup, account creation and data seeding require the shared service. No local setup was started.','warn'),
+  'ob-toggle-autofeed': () => {
+    if(typeof SYNC==='undefined' || typeof SYNC.available!=='function' || !SYNC.available())
+      return toast('Shared service required','Evaluation data cannot be loaded by a device-only installation.','warn');
+    ONB.autoFeedCloudMaster = ONB.autoFeedCloudMaster === false ? true : false; render();
   },
-  'ob-device': () => { ONB.mode='device'; ONB.step=2; render(); },
-  'ob-toggle-autofeed': () => { ONB.autoFeedCloudMaster = ONB.autoFeedCloudMaster === false ? true : false; render(); },
   'reset-first-run-fresh': async () => {
     return toast('Reset paused', 'Keep online and browser data intact and arrange authorized recovery review.', 'warn');
   },
@@ -1081,63 +1044,9 @@ Object.assign(ACTIONS, {
     toast('Credential removed','This device will no longer offer an offline sign-in for that account.','ok');
     render();
   },
-  'login-offline-device-mode': async () => {
-    if (demoEntryBlocked()) {
-      return toast('Offline Evaluation Locked', 'This installation is globally activated and requires the shared online KV store.', 'err');
-    }
-    const typedUser = String((($('#lg-u') || {}).value) || LOGIN6.usernameDraft || 'director').trim().toLowerCase();
-    if (typeof SYNC !== 'undefined') {
-      clearTimeout(SYNC._timer);
-      if (SYNC.stopPolling) SYNC.stopPolling();
-      if (SYNC.storeToken) SYNC.storeToken(null);
-      SYNC.deviceOnlyOverride = true;
-      SYNC.state = 'device';
-      SYNC.message = 'Offline/static mode — local records only';
-      SYNC.bump();
-    }
-    if (!(DB.db && Array.isArray(DB.db.patients) && DB.db.patients.length >= 100)) {
-      DB.seedSynthetic({ patients: DEMO_REGISTER.patients, mustChange: false });
-    } else if (DB.db && Array.isArray(DB.db.users)) {
-      DB.db.users.forEach(u => {
-        if (u && !u.hash) {
-          u.salt = u.salt || newSalt();
-          u.hash = strongHash('LOMAMO2026', u.salt);
-          u.status = 'active';
-          u.active = true;
-          u.mustChange = false;
-        }
-      });
-    }
-    const users = (DB.db && Array.isArray(DB.db.users)) ? DB.db.users : [];
-    const target = users.find(u =>
-      String(u.username || '').toLowerCase() === typedUser ||
-      String(u.email || '').toLowerCase() === typedUser ||
-      String(u.roleId || '').toLowerCase() === typedUser
-    ) || users.find(u => u.username === 'director') || users[0];
-    if (!target) {
-      return toast('No Local Account Found', 'Could not provision local evaluation accounts.', 'err');
-    }
-    if (!target.hash || !target.salt) {
-      target.salt = newSalt();
-      target.hash = strongHash('LOMAMO2026', target.salt);
-    }
-    target.mustChange = false;
-    target.mustChangePassword = false;
-    target.status = 'active';
-    target.active = true;
-    const localRes = AUTH.login(target.username, 'LOMAMO2026');
-    if (!localRes.ok) {
-      LOGIN6.error = '';
-      LOGIN6.notice = `Switched this tab to Offline Device Mode (${num(DEMO_REGISTER.patients)} patients). Sign in with demonstration password LOMAMO2026 (e.g. ${target.username}).`;
-      return render();
-    }
-    LOGIN6.error = '';
-    LOGIN6.busy = false;
-    APPX.screen = 'app';
-    SESSION.start();
-    NAVH.reset(); NAVH.push('home', {}); APPX.view = 'home'; APPX.params = {};
-    render();
-    toast('Offline Device Console Opened', `Signed in as ${target.jobTitle || target.name} on this device only while Cloud KV is offline.`, 'warn');
+  'login-offline-device-mode': () => {
+    LOGIN6.forceOffline = false;
+    toast('Offline Evaluation Locked', 'Offline account creation and credential login are disabled. Connect to the shared service; existing device data was left intact.', 'err');
   },
   'ob-retry-host': async () => {
     ONB.busy = true; ONB.error = ''; render();
@@ -1160,6 +1069,10 @@ Object.assign(ACTIONS, {
   },
   'ob-next': async () => {
     ONB.error='';
+    if(typeof SYNC==='undefined' || typeof SYNC.available!=='function' || !SYNC.available()){
+      ONB.busy=false;
+      return toast('Shared online setup required','First-run setup cannot continue offline. No local account, password, activation record or dataset was created.','warn');
+    }
     const step = ONB.step;
     if(step===1){
       const name = ($('#ob-org')||{}).value || ONB.org.name;
@@ -1554,34 +1467,20 @@ Object.assign(FORMS, {
     const policyErr = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.validatePrivacyPassword) ? PROD_SETUP.validatePrivacyPassword(pw, { username: rawUser }) : '';
     if(policyErr){ LOGIN6.error = policyErr; render(); return toast('Privacy password requirement', policyErr, 'err'); }
     if(passwordStrength(pw).n < 2) return toast('Choose a stronger password','At least 12 characters with uppercase, lowercase, digits and a symbol.','err');
-    let r = { ok:false };
-    try {
-      if(typeof SYNC !== 'undefined' && SYNC._json){
-        r = await SYNC._json('api/public/activate', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({username:rawUser, code, password: pw})});
-      }
-    } catch(_e) { r = { ok:false }; }
-    if(r && r.ok){
+    if(typeof SYNC==='undefined' || !SYNC._json || !SYNC.available || !SYNC.available()){
+      LOGIN6.error='The shared service is unavailable. Browser-local activation is disabled; no account or password was changed.';
+      return render();
+    }
+    let response;
+    try{
+      response=await SYNC._json('api/public/activate',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({username:rawUser,code,password:pw})});
+    }catch(_e){ response={ok:false,body:{error:'The shared service could not confirm activation. No local account or password was changed.'}}; }
+    if(response?.ok){
       LOGIN6.tab='signin'; LOGIN6.error=''; LOGIN6.notice='Account activated. Sign in with your new password.';
       return render();
     }
-    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()){
-      LOGIN6.error = (r && r.body && r.body.error) || 'The shared online source could not activate this account. No device-local activation was made.';
-      return render();
-    }
-    const usr = (DB.db.users||[]).find(u=>u.username.toLowerCase()===rawUser || String(u.email||'').toLowerCase()===rawUser);
-    const uname = usr ? usr.username.toLowerCase() : rawUser;
-    const act = (DB.db.pendingActivations||[]).find(a=>String(a.username||'').toLowerCase()===uname && a.code===code && !a.used && new Date(a.expiresAt)>new Date());
-    if(act && usr){
-      act.used = true; act.usedAt = new Date().toISOString();
-      usr.salt = newSalt(); usr.hash = strongHash(pw, usr.salt); usr.active = true; usr.status = 'active';
-      usr.mustChange = false; usr.mustChangePassword = false; usr.dpaFirstLoginRequired = false; usr.failedLogins = 0;
-      AUDIT.append({ actor:usr.id, action:'account.activated', entity:'user', entityId:usr.id, detail:`Activated via code ${code}` });
-      DB.save();
-      LOGIN6.tab='signin'; LOGIN6.error=''; LOGIN6.notice='Account activated. Sign in now with your chosen password.';
-      return render();
-    }
-    LOGIN6.error = (r && r.body && r.body.error) || 'Invalid or expired activation code for that username.';
+    LOGIN6.error=response?.body?.error||'The shared service could not activate this account. Browser-local activation is disabled; no local account or password was changed.';
     render();
   },
 
@@ -1590,104 +1489,53 @@ Object.assign(FORMS, {
     ['name','jobTitle','departmentId','countyId','phone','justification'].forEach(k=>body[k]=String(d.get(k)||'').trim());
     if(!body.name || !body.phone){ LOGIN6.error = 'Enter your full name and phone/WhatsApp number.'; return render(); }
     const cId = body.countyId || 'kisumu';
-    const assignedAdminUsername = cId === 'homabay' ? 'homabay.admin' : 'kisumu.admin';
-    const countyLabel = countyName(cId);
-    const payload = { ...body, countyId:cId, assignedCountyId:cId, assignedAdminUsername, urgent:true, priority:'urgent' };
-    let r = { ok:false };
-    try {
-      if(typeof SYNC !== 'undefined' && SYNC._json){
-        r = await SYNC._json('api/public/account-request', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify(payload)});
-      }
-    } catch(_e) { r = { ok:false }; }
-    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() && (!r || !r.ok)){
-      LOGIN6.error = (r && r.body && r.body.error) || 'The shared online source could not receive the account request. It was not saved only on this device.';
+    if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available() || !SYNC._json){
+      LOGIN6.error='The shared service is unavailable. This request was not sent or saved locally; no account or credential was created.';
       return render();
     }
-    const ref = (r && r.ok && r.body && r.body.ref) ? r.body.ref : ('REQ-' + Math.floor(100000 + Math.random()*900000));
-    DB.db.accountRequests = DB.db.accountRequests || [];
-    DB.db.accountRequests.unshift({
-      id:uid('arq'), ref, ...payload, contact:body.phone, reason:body.justification,
-      status:'open', at:new Date().toISOString(), submittedAt:new Date().toISOString()
-    });
-    AUDIT.append({ actor:'public', action:'account.requested.county_urgent', entity:'accountRequest', entityId:ref,
-      detail:`URGENT -> ${assignedAdminUsername} (${countyLabel}): ${body.name} (${body.jobTitle})` });
-    DB.save();
+    const payload = { ...body, countyId:cId, assignedCountyId:cId, urgent:true, priority:'urgent' };
+    let response;
+    try{
+      response=await SYNC._json('api/public/account-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    }catch(_e){ response={ok:false,body:{error:'The shared service could not confirm receipt. No local account or credential was created.'}}; }
+    if(!response?.ok || !response.body?.ref){
+      LOGIN6.error=response?.body?.error||'The shared service did not confirm receipt. The request was not saved locally and no account or credential was created.';
+      return render();
+    }
+    const ref=response.body.ref;
+    const countyLabel=countyName(response.body.assignedCountyId||cId);
     LOGIN6.tab='signin'; LOGIN6.error='';
-    LOGIN6.notice = `Urgent request ${ref} routed directly to the ${countyLabel} County Office Administrator (${assignedAdminUsername}) for immediate verification & credential issuance.`;
+    LOGIN6.notice=`Urgent account request ${ref} was received by the shared service and routed to the ${countyLabel} County Office Administrator (${response.body.assignedAdminUsername||'the assigned administrator'}). Approval is required; no password or activation code was issued.`;
     render();
   },
 
   forgot6: async (d) => {
     const rawId = String(d.get('username')||'').trim().toLowerCase();
     if(!rawId){ LOGIN6.error = 'Enter your username or official email.'; return render(); }
-    const matchedUser = (DB.db && DB.db.users || []).find(u => String(u.username||'').toLowerCase()===rawId || String(u.email||'').toLowerCase()===rawId);
-    const cId = String(d.get('countyId') || (matchedUser && matchedUser.countyId) || 'kisumu').trim();
-    const assignedAdminUsername = cId === 'homabay' ? 'homabay.admin' : 'kisumu.admin';
-    const countyLabel = countyName(cId);
-    const username = matchedUser ? matchedUser.username : rawId;
-    const payload = { username, identifier:rawId, countyId:cId, assignedCountyId:cId, assignedAdminUsername, urgent:true, priority:'urgent' };
-    let r = { ok:false };
-    try {
-      if(typeof SYNC !== 'undefined' && SYNC._json){
-        r = await SYNC._json('api/auth/forgot', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify(payload)});
-      }
-    } catch(_e) { r = { ok:false }; }
-    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available() && (!r || !r.ok)){
-      LOGIN6.error = (r && r.body && r.body.error) || 'The shared online source could not receive the recovery request. It was not saved only on this device.';
+    const cId = String(d.get('countyId') || 'kisumu').trim();
+    if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available() || !SYNC._json){
+      LOGIN6.error='The shared service is unavailable. This recovery request was not sent or saved locally; no password or code was issued.';
       return render();
     }
-    const ref = (r && r.ok && r.body && r.body.reference) ? r.body.reference : ('REC-' + Math.floor(10000 + Math.random()*90000));
-    DB.db.recoveryRequests = DB.db.recoveryRequests || [];
-    DB.db.recoveryRequests.unshift({
-      id:uid('rec'), reference:ref, ...payload, at:new Date().toISOString(), status:'open'
-    });
-    AUDIT.append({ actor:username||'unknown', action:'auth.recovery_requested.county_urgent', entity:'user', entityId:username,
-      detail:`URGENT -> ${assignedAdminUsername} (${countyLabel}) · Reference ${ref}` });
-    DB.save();
+    const payload = { username:rawId, identifier:rawId, countyId:cId, assignedCountyId:cId, urgent:true, priority:'urgent' };
+    let response;
+    try{
+      response=await SYNC._json('api/auth/forgot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    }catch(_e){ response={ok:false,body:{error:'The shared service could not confirm receipt. No local recovery request or credential was changed.'}}; }
+    if(!response?.ok || !response.body?.reference){
+      LOGIN6.error=response?.body?.error||'The shared service did not confirm receipt. This request was not saved locally and no credential was changed.';
+      return render();
+    }
+    const ref=response.body.reference;
     LOGIN6.error='';
-    LOGIN6.notice = `Urgent recovery request ${ref} routed directly to your ${countyLabel} County Office Administrator (${assignedAdminUsername}), who can issue an immediate reset or 24-hour EMG code.`;
+    LOGIN6.notice=`Urgent recovery request ${ref} was received by the shared service. For privacy, this response does not identify a matching account or county. If the account is eligible, its county office will review it through the shared approval process. No reset or code was issued.`;
     LOGIN6.tab='forgot';
     render();
   },
 
-  emergency6: async (d) => {
-    const rawUser = String(d.get('username')||'').trim().toLowerCase();
-    const code = String(d.get('code')||'').trim().toUpperCase();
-    const password = String(d.get('password')||'');
-    const policyErr = (typeof PROD_SETUP!=='undefined' && PROD_SETUP.validatePrivacyPassword) ? PROD_SETUP.validatePrivacyPassword(password, { username: rawUser }) : '';
-    if(policyErr){ LOGIN6.error = policyErr; render(); return toast('Privacy password requirement', policyErr, 'err'); }
-    if(passwordStrength(password).n < 2) return toast('Choose a stronger password','Use at least 12 characters with uppercase, lowercase, digits and a symbol.','err');
-    let r = { ok:false };
-    try {
-      if(typeof SYNC !== 'undefined' && SYNC._json){
-        r = await SYNC._json('api/auth/emergency', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({username:rawUser, code, password})});
-      }
-    } catch(_e) { r = { ok:false }; }
-    if(r && r.ok){
-      LOGIN6.tab='signin'; LOGIN6.notice='Password reset with emergency code. Sign in now.'; LOGIN6.error='';
-      return render();
-    }
-    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()){
-      LOGIN6.error = (r && r.body && r.body.error) || 'The shared online source could not reset this password. No device-local reset was made.';
-      return render();
-    }
-    const usr = (DB.db.users||[]).find(u=>u.username.toLowerCase()===rawUser || String(u.email||'').toLowerCase()===rawUser);
-    const uname = usr ? usr.username.toLowerCase() : rawUser;
-    const emg = (DB.db.emergencyCodes||[]).find(e=>String(e.username||'').toLowerCase()===uname && e.code===code && !e.used && new Date(e.expiresAt)>new Date());
-    if(emg && usr){
-      emg.used = true; emg.usedAt = new Date().toISOString();
-      usr.salt = newSalt(); usr.hash = strongHash(password, usr.salt);
-      usr.mustChange = false; usr.mustChangePassword = false; usr.dpaFirstLoginRequired = false;
-      usr.failedLogins = 0; usr.status = 'active'; usr.active = true;
-      AUDIT.append({ actor:usr.id, action:'auth.emergency_reset', entity:'user', entityId:usr.id, detail:'Reset via 24h emergency code' });
-      DB.save();
-      LOGIN6.tab='signin'; LOGIN6.notice='Password reset with emergency code. Sign in now.'; LOGIN6.error='';
-      return render();
-    }
-    LOGIN6.error = (r && r.body && r.body.error) || 'Invalid or expired emergency code.';
+  emergency6: async () => {
+    LOGIN6.tab='forgot';
+    LOGIN6.error='A shared recovery code is accepted only after the server verifies four office approvals, Chief confirmation and county-scoped issuance. Submit a recovery request; no local or shared password was changed.';
     render();
   }
 });

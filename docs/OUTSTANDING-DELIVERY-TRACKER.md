@@ -794,6 +794,177 @@ published on the one host that is reachable. This is a real environment limit wi
 a reproducible trace, not an assumption. Any future session can retry it quickly by
 re-running that sequence.
 
+## Collection write-authority review: partial work in progress
+
+The hosted generic state path previously accepted a caregiver's Monday agenda,
+inventory movement, import-history, county and ministry-area patches. The
+working tree now checks Monday agenda writes against `monday.manage`, movement
+writes against the same inventory write authority used for inventory items,
+generic import-history writes against system-administrator authority,
+county and area reference writes against `org.manage`, and security-test
+history writes against the audit, system-health or developer capabilities
+used by its diagnostic entry points. Synthetic API tests cover permitted
+writes, refused create/edit/delete attempts and explicit permission denials;
+agenda and reference-data tests also check that staff retain read access.
+Inventory movement edits remain possible for an authorized writer: this is not
+an append-only or atomic inventory workflow. Similarly, restricting who may
+write import history or self-test results does not verify that an import or
+security check actually occurred.
+
+Household links now require `household.manage` and two distinct, unambiguous
+patients within the writer's server scope. Full and paged reads withhold links
+unless both patients are visible; scoped deltas send only the current visible
+row and request a refresh when a link is withheld or removed. This does not
+make the existing client-supplied unlink reason or history server-attested.
+
+Clinic appointment writes now require an eligible role, a visible patient and
+a unique matching hospital request. They cannot be deleted or rebound to a
+different patient/request through this path; invalid calendar dates, clinic
+codes and duplicate active appointments are refused. Full, paged and delta
+reads are patient-scoped. Existing client-supplied history and timestamps remain
+unverified; this is not a server-controlled correction ledger.
+
+Monday personal notes are now owner-only in full, paged and incremental reads;
+team notes follow the selected county or a global meeting role. A meeting
+attendee may create a note for themselves and update a visible action's status,
+but cannot forge an author, edit a note's content or delete it through the
+generic path. Current notes are returned instead of historical delta payloads;
+withheld or deleted rows request a scoped refresh. This does not erase content
+already cached or downloaded by a client before the change; free-text team
+notes are not automatically screened for confidential information. County-scoped
+Monday proposals now require an eligible meeting participant, and only a
+meeting manager may mark one included. New concern-derived proposals use a
+fixed title and rationale and hide the concern reference from readers who cannot
+see its patient; other submitted fields, ordinary free text and legacy records
+remain unverified.
+
+The v6.11.75 target gate was also found to accept a county administrator's
+national target. The working tree checks level-specific roles, county and area,
+and rejects empty numeric values. The client now uses level-specific authority
+instead of requiring the legacy blanket grant, honors explicit denials and
+limits the form to the server's current county/area rules. Synthetic tests drive
+the actual submit action; a hosted end-to-end and real-user acceptance review
+remain open, including whether a national target should be county-bound.
+
+This does **not** close the wider collection review: the other measured
+collections still require individual workflow and authority analysis. These
+changes are not yet released or deployed.
+
+### Legacy handovers: scope and generic-write containment
+
+In a synthetic hosted fixture, a caregiver could read patient handover details
+from another county and rewrite the legacy packet. Generic client writes to
+`handoverPackets` are now paused for all roles; existing rows remain at rest.
+Full, paged, fast and delta reads now use the existing handover audience and
+county/global scope, return only summary fields used by the legacy screen, and
+withhold nested patient lists and unreviewed free-text details. Hidden deltas
+request a scoped refresh. Summary names and labels are still client-supplied
+and have not been independently privacy-reviewed. Data previously downloaded
+or cached cannot be recalled. Synthetic/demo clients that try to sync seeded
+legacy packets will receive a refusal; a reviewed migration and replacement
+workflow remain open. This does not change the separate delegation workflow or
+make historical packets authoritative.
+
+### Legacy ceremony and workflow claims: generic writes paused
+
+The shipped client has no interactive writer for the legacy `ceremonies` and
+`workflowActionsLog` collections. Generic client writes to both are now paused;
+existing rows and reads remain unchanged. This does not verify legacy records or
+replace the separate password-recovery workflow. The local assistant no longer
+counts the unrelated `ceremonies` collection as proof of password-recovery
+activity; it reports that recovery approvals are not independently verified.
+Older clients that write these legacy collections will receive a refusal. A
+trusted workflow and legacy-record privacy review remain open.
+
+### Legacy consent registry: generic writes paused, workflow still open
+
+The shipped source reads the legacy `consents` collection but no interactive
+client writer for it was found. Generic create, edit and delete patches for
+that collection are now refused for every role, including the Chief, so an
+ordinary state patch cannot manufacture or erase a legacy consent claim.
+Existing rows and read behavior are preserved. This does not govern the separate
+patient consent field, prove any existing consent, provide a consent-recording
+workflow, or establish privacy of legacy rows; those require separate review.
+Legacy clients that attempted to write this collection will receive a refusal.
+Synthetic tests cover refused writes, retained rows and unchanged reads.
+
+### Open security finding: dual cross-check claims are client-writable
+
+In an isolated synthetic hosted fixture, an ordinary caregiver submitted a new
+`coWorkBatches` row already marked `committed`, with both administrative and
+international verification identities supplied in the patch. The server accepted
+and stored those claims without verifying either signer. A new write-only
+workspace-audience gate now rejects that caregiver write and preserves existing
+read behavior, while permitting synthetic administration and international data
+writers. This is only a partial mitigation: members of the permitted audience
+can still submit signature claims. The client presents this as a two-account
+cross-check, but the stored claims are not proof of two server-verified approvals.
+This was tested only against synthetic data; no production record was changed.
+The cross-check screen now warns that signatures are not independently verified.
+A role gate alone would not prove that two independent authorized accounts
+approved the same values. A safe replacement
+needs authenticated, revision-bound sign and commit operations, actor/time
+attribution, and retry/concurrency tests. This remains open.
+
+### Calendar scope bypass partially closed
+
+A synthetic caregiver could rewrite another county's patient calendar event by
+removing or changing its patient link in the same patch. The server now checks
+the stored link as well as the proposed link, preserving `clinical_scope_denied`
+and the separate meeting-manager refusal. Focused tests exercise both bypasses
+and an in-scope update. This does not complete the calendar authority or
+privacy review; free-text events and other calendar workflows remain open.
+
+### Open security finding: recovery ceremony is not enforced by provisioning
+
+In an isolated synthetic hosted fixture, `POST credentials/vote` returned 404,
+while `POST credentials/provision` by an authorized county administrator for
+an existing account in that county returned one issued credential and changed
+that account's credential epoch without any recorded four-office votes. The
+client's ceremony vote call discards failures and its ceremony state is still a
+client-writable collection. Thus the visible four-office ceremony is **not
+proof of four server-verified approvals**, and the current collection-guard PR
+does not close this issue. The governance screen and reset dialog now explain
+this limitation rather than asserting that the service checked the votes. This
+test used synthetic accounts only and did not contact or change the deployed
+system.
+
+A safe correction needs an authoritative, session-bound recovery workflow,
+replay-safe approval and reset commands, a clear distinction between first
+provisioning and recovery of an existing account, and client behavior that does
+not claim completion on an unconfirmed response. It must preserve legitimate
+account recovery and protect existing sessions; a collection-only role gate
+would not enforce the four approvals. Security review and recovery testing are
+still required.
+
 ## Completion evidence for each item
 
 Record the decision-maker and approved requirements; implementation PR/commit and deployment; synthetic positive, refusal and scope tests; migration/rollback and audit behavior; browser/device/clinical/privacy acceptance as applicable; and explicit remaining limitations. Do not close an item based only on a preview URL or a passing build. Track external decisions and private documents by reference, not by storing sensitive contents here.
+
+### Co-work approval containment (6.11.76, pending release)
+
+The shared generic patch endpoint now refuses co-work signatures, committed
+states and deletions even from the permitted co-work audience; unsigned draft
+creation and edits remain available. Hosted signing/commit controls refuse
+before changing the local draft. Existing claims remain visible but unverified;
+local/offline simulation is not an authoritative approval. The local seat
+preference is not a shared lock. This is containment, not two-person approval:
+server-bound, distinct-actor, value-bound and replay-safe approvals and a real
+shared lease are still required. Cached clients may see rejected writes and
+need held-work review. Reads and historical claims have not been certified.
+Credential provisioning/recovery bypass remains a separate release blocker.
+
+### Credential recovery containment (6.11.76, pending release)
+
+The previously reproduced county-administrator replacement through legacy
+`credentials/provision` is now refused for any existing credential; mixed packs
+and duplicate names fail before issuance. Legacy `credentials/temp` is paused,
+and hosted county reset refuses before touching the local user or ceremony.
+Roster export and repeated global activation preserve credentials marked with
+`privateSetAt` even if revoked. First-time legacy issuance and Chief reissue of
+unused temporary credentials remain available. A revoked private account may be
+locked out: the UI and credential handoff now say so. Older credentials may
+lack private-set metadata; activation/emergency-code and owner-maintenance
+paths need separate review. Four-office recovery is still not server-attested;
+this is containment rather than a replacement recovery workflow. No production
+operator acceptance or full release verification is claimed.

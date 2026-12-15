@@ -814,48 +814,7 @@ function renderOnboarding(){ return renderOnboarding6(); }
 function renderLanding(){ return renderLanding6(); }
 function renderArchitecture(){ return typeof renderArchitecture6==='function' ? renderArchitecture6() : renderLanding6(); }
 
-function renderLoginLegacy(){
-  if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) return renderLogin6();
-  const demo = DB.db.users.filter(u=>u.demo);
-  const groups = [
-    ['Leadership','chief,president,director'],
-    ['Administration','countyadmin,assistant'],
-    ['Field','coordinator,caregiver'],
-    ['Medical','mcm,liaison,nurse'],
-    ['Specialist','finance,mediahead,auditor,hr']
-  ];
-  return `<div class="login-wrap">
-    <div class="login-brand">
-      <div>
-        <img class="login-logo" src="${window.LOGO||''}" alt="LOMAMO Foundation">
-        <div class="login-hero">
-          <h1>One foundation.<br><em>One operating system.</em></h1>
-          <p>LOMAMO C-DIMS gives every department a purpose-built workspace, enforces least-privilege access at the data layer, and keeps patient information confidential by design.</p>
-        </div>
-        <div class="login-points">
-          <div class="login-point">${ic('shield',20)}<div><b>Governed information</b><span>Clinical, financial, HR and media records are separated by capability, county and ministry area - enforced by the database layer, not by hidden buttons.</span></div></div>
-          <div class="login-point">${ic('route',20)}<div><b>Connected workflows</b><span>Assessment → verification → enrolment → hospital request → clinical approval → transport → reconciliation, with the correct people at every step.</span></div></div>
-          <div class="login-point">${ic('pulse',20)}<div><b>Offline-first intelligence</b><span>Master workbook import, Monday 08:00 management reports and a local AI assistant that never sends patient data to a cloud service.</span></div></div>
-        </div>
-      </div>
-      <div class="login-foot">
-        <div class="spread"><span>${esc(APP.full)}</span><span>v${APP.version} · schema ${APP.schema}</span></div>
-        <div style="margin-top:8px;opacity:.75">Love Matters Most · Serving our neighbours in love</div>
-      </div>
-    </div>
-    <div class="login-panel"><div class="login-card">
-      ${renderLoginBack()}
-      <div class="brand-line"></div>
-      <h2>Sign in</h2>
-      <div class="sub">Use the credentials issued to you by your County Office Administrator.</div>
-      <form data-form="login">
-        <div class="field"><label for="u">Username</label><input class="input" id="u" name="username" autocomplete="username" placeholder="e.g. caregiver.nyalenda" required></div>
-        <div class="field"><label for="p">Password</label><input class="input" id="p" name="password" type="password" autocomplete="current-password" placeholder="••••••••••" required></div>
-        <button class="btn btn-primary btn-block" type="submit">Sign in ${ic('chevron',16)}</button>
-      </form>
-    </div></div>
-  </div>`;
-}
+function renderLoginLegacy(){ return renderLogin6(); }
 function renderLocked(){
   return `<div style="min-height:100dvh;display:grid;place-items:center;padding:18px;background:var(--bg,#0E1013)">
     <div class="paper" style="background:var(--surface,#fff);color:var(--ink,#101828);border:1px solid var(--line,#D8DFE8);border-radius:20px;padding:30px 26px;max-width:410px;width:100%;box-shadow:var(--shadow-lg)">
@@ -874,47 +833,7 @@ function renderLocked(){
 }
 
 /* ---------------- Onboarding (legacy reference) ---------------- */
-function renderOnboardingLegacy(){
-  if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) return renderLogin6();
-  const step = DB.db.settings.onboarding.step||1;
-  const wrap = (body)=>`<div style="min-height:100vh;background:linear-gradient(160deg,#0E1013,#191C22);display:grid;place-items:center;padding:24px">
-    <div class="paper" style="background:#FFFFFF;color:#0F172A;border-radius:22px;max-width:760px;width:100%;padding:34px;box-shadow:var(--shadow-lg)">${body}</div></div>`;
-  if(step===1) return wrap(`
-    <div class="row" style="gap:14px;margin-bottom:6px"><img src="${window.LOGO||''}" style="width:52px;border-radius:10px;border:1px solid var(--line)" alt="">
-      <div><div class="xs muted" style="letter-spacing:.14em;text-transform:uppercase">First-run configuration</div><h2 style="font-size:22px">Welcome to LOMAMO C-DIMS</h2></div></div>
-    <p class="muted small" style="margin:14px 0 20px">This installation has no accounts yet. A controlled bootstrap is required: create the Chief System Administrator, confirm the organisational structure, then issue accounts through the approval workflow. Nothing is silently granted.</p>
-    <div class="col" style="gap:10px;margin-bottom:20px">
-      ${['Chief System Administrator account created securely','Organisational structure confirmed','Roles and permission templates established','County offices and departments configured','Further accounts created through approval - never automatically'].map((s,i)=>`<div class="row" style="gap:10px"><span class="badge b-neutral nodot">${i+1}</span><span class="small">${esc(s)}</span></div>`).join('')}
-    </div>
-    <div class="row">
-      <button class="btn btn-primary" data-act="onboard-start">Begin setup ${ic('chevron',15)}</button>
-    </div>
-    <div class="note" style="margin-top:16px">${ic('info',14)}<span>The demonstration dataset is synthetic and clearly labelled. It is intended for evaluation, training and acceptance testing only.</span></div>`);
-  if(step===2) return wrap(`
-    <div class="xs muted" style="letter-spacing:.14em;text-transform:uppercase">Step 1 of 2</div>
-    <h2 style="font-size:21px;margin:4px 0 6px">Create the Chief System Administrator</h2>
-    <p class="muted small" style="margin-bottom:18px">This account configures the platform. It does not carry clinical authority by default.</p>
-    <form data-form="create-chief">
-      <div class="grid g2">
-        <div class="field"><label>Full name</label><input class="input" name="name" required placeholder="e.g. J. Ochieng"></div>
-        <div class="field"><label>Username</label><input class="input" name="username" required value="chief.admin"></div>
-        <div class="field"><label>Password</label><input class="input" type="password" name="password" required minlength="12"><div class="hint">Minimum 12 characters. Stored only as a salted hash.</div></div>
-        <div class="field"><label>Confirm password</label><input class="input" type="password" name="password2" required></div>
-      </div>
-      <div class="row"><button class="btn btn-primary" type="submit">Create account ${ic('chevron',15)}</button>
-    </div>
-    </form>`);
-  return wrap(`
-    <div class="xs muted" style="letter-spacing:.14em;text-transform:uppercase">Step 2 of 2</div>
-    <h2 style="font-size:21px;margin:4px 0 6px">Confirm the organisational structure</h2>
-    <p class="muted small" style="margin-bottom:16px">These are seeded from the supplied organisational records. Confirm before proceeding; you can edit them later in Organisation Configuration.</p>
-    <div class="grid g2" style="margin-bottom:16px">
-      ${COUNTIES.map(c=>`<div class="card"><div class="card-h"><h3 style="font-size:13px">${esc(c.name)}</h3><div class="r">${badge(c.areas.length+' areas','b-neutral','nodot')}</div></div>
-        <div class="card-b"><div class="row" style="gap:6px">${c.areas.map(a=>`<span class="chip">${esc(a.name)}</span>`).join('')}</div></div></div>`).join('')}
-    </div>
-    ${alertBox('warn','Homa Bay areas require verification','<span class="small">Only the three named areas are loaded. Add verified service areas before importing Homa Bay field data.</span>')}
-    <div class="row" style="margin-top:18px"><button class="btn btn-primary" data-act="onboard-finish">Confirm and enter ${ic('chevron',15)}</button></div>`);
-}
+function renderOnboardingLegacy(){ return renderOnboarding6(); }
 
 /* ---------------- Shell ---------------- */
 /* Tab semantics, applied once to whatever a template drew.
@@ -1199,7 +1118,7 @@ function contentFor(view, params, user, options = {}){
       case 'indicators': return renderIndicators(user);
       case 'analytics': return (RBAC.has(user,'report.patient_days')||RBAC.has(user,'report.patient_figures')||RBAC.has(user,'report.executive')||RBAC.has(user,'report.departmental')) ? renderAnalyticsHub(user, APPX.params) : deniedPanel('report.departmental');
       case 'interop': return (RBAC.has(user,'system.config')||RBAC.has(user,'indicator.manage')||RBAC.has(user,'report.executive')) ? renderInteropHub(user, APPX.params) : deniedPanel('system.config');
-      case 'governance': return (RBAC.has(user,'user.approve')||RBAC.has(user,'exec.agenda')||RBAC.has(user,'system.config')) ? renderGovernanceHub(user) : deniedPanel('user.approve');
+      case 'governance': return (RBAC.has(user,'user.approve')||RBAC.has(user,'exec.agenda')||RBAC.has(user,'system.config')||['director','chief','program.admin','program.assistant','countyadmin'].includes(user.roleId)) ? renderGovernanceHub(user) : deniedPanel('user.approve');
       case 'visitplan': return (RBAC.has(user,'visit.create')||RBAC.has(user,'pdca.create')) ? renderVisitPlanner(user) : deniedPanel('visit.create');
       case 'teams': return guard('team.view')||TEAMX.render(user);
       case 'households': return guard('household.view')||HOUSEHOLD.render(user, params);
@@ -2816,21 +2735,21 @@ const ACTIONS = {
     toast('Feedback acknowledged', 'Caregiver clinic follow-up confirmed on Hospital Department register.', 'ok');
     render();
   },
-  'coedit-solo':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Single-operator lock active', `${AUTH.user.name} now holds the exclusive work lease.`, 'ok'); render(); },
-  'coedit-claim':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Solo seat claimed', `${AUTH.user.name} now holds the exclusive work lease.`, 'ok'); render(); },
-  'coedit-concurrent':()=>{ DUALCHECK.enableConcurrent(AUTH.user); toast('Simultaneous mode active', 'Compare & Contrast 2/2 cross-check is now enforced on all shared edits.', 'warn'); render(); },
+  'coedit-solo':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Local solo preference recorded', 'This does not establish a shared exclusive lease.', 'warn'); render(); },
+  'coedit-claim':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Local solo preference recorded', 'This does not establish a shared exclusive lease.', 'warn'); render(); },
+  'coedit-concurrent':()=>{ DUALCHECK.enableConcurrent(AUTH.user); toast('Local comparison mode recorded', 'The shared service does not enforce two-person approval for these entries.', 'warn'); render(); },
   'open-dualcheck-new':()=>{ DUALCHECK.openNewBatchModal(AUTH.user); },
   'dualcheck-pick':(d)=>{ DUALCHECK.pickResolution(d.id, Number(d.idx)||0, d.choice, AUTH.user); render(); },
   'dualcheck-sign':(d)=>{
     const r = DUALCHECK.signBatch(d.id, d.side, AUTH.user);
     if(!r.ok) return toast('Signature blocked', r.msg, 'warn');
-    toast('Cross-check signed', r.bothReady ? 'Both offices have signed (2/2). Ready to commit master state.' : '1/2 signed - awaiting counterpart office verification.', 'ok');
+    toast('Local signature claim recorded', r.bothReady ? 'Both claims are local and are not independent server verification.' : 'The local claim is not independently verified.', 'warn');
     render();
   },
   'dualcheck-commit':(d)=>{
     const r = DUALCHECK.commitBatch(d.id, AUTH.user);
     if(!r.ok) return toast('Cannot commit yet', r.msg, 'err');
-    toast('2/2 Verified & Committed', 'Both Administration and International Data signatures recorded.', 'ok');
+    toast('Local commit claim recorded', 'The shared service has not verified two independent signatures.', 'warn');
     render();
   },
   'prompt-switch-account':(d)=>{
@@ -3422,12 +3341,13 @@ function financeActions(){ return {
          <p class="small" style="margin-top:10px">Measurement and target setting are separate duties. An M&amp;E or Data Officer reads targets, reports against them and raises a data-quality exception; the County Office Administrator sets county targets and baselines, a Ministry Area Coordinator proposes area targets, and only the Director, the President or the Chief Program Administrator sets a national target.</p>`),
         footer:`<button class="btn btn-primary" data-act="close-modal">Understood</button>`});
     }
-    const counties = levels.includes('national')? COUNTIES : COUNTIES.filter(c=>c.id===AUTH.user.countyId);
-    const areas = COUNTIES.flatMap(c=>c.areas).filter(a=>!counties.length || counties.some(c=>c.id===a.id))
-      .filter(a=> levels.includes('national') || counties.some(c=>c.id===AUTH.user.countyId));
+    /* The hosted target ledger currently binds every level to the actor's
+       county, including national targets. Do not offer choices it will refuse. */
+    const counties = COUNTIES.filter(c=>c.id===AUTH.user.countyId);
+    const areas = counties.flatMap(c=>c.areas);
     openModal({title:'Set target or baseline', sub:'Levels available to you: '+levels.map(titleCase).join(', '), body:`<form data-form="target" id="tgtForm">
       ${field('Level','level','select',{options:levels.map(l=>({v:l,l:l==='area'?'Ministry area (proposal)':l==='county'?'County office':'National'}))})}
-      ${levels.includes('area')? field('Ministry area (area level only)','areaId','select',{options:(AUTH.user.areaIds||[]).map(a=>({v:a,l:areaName(a)})).concat(areas.filter(a=>(AUTH.user.areaIds||[]).includes(a.id)).length?[]:areas.map(a=>({v:a.id,l:a.name})).filter(o=>levels.includes('county')||levels.includes('national')))}):''}
+      ${levels.includes('area')? field('Ministry area (area level only)','areaId','select',{options:areas.filter(a=>AUTH.user.roleId!=='coordinator' || (AUTH.user.areaIds||[]).includes(a.id)).map(a=>({v:a.id,l:a.name}))}):''}
       ${field('County office','countyId','select',{options:counties.map(c=>({v:c.id,l:c.name}))})}
       ${field('Indicator','indicator','select',{options:Object.keys(INDICATORS).map(k=>({v:k,l:INDICATORS[k].l}))})}
       ${field('Period (YYYY-MM)','period','text',{value:new Date().toISOString().slice(0,7)})}
@@ -3443,18 +3363,29 @@ function financeActions(){ return {
     const areaId = String(d.get('areaId')||'');
     /* The gate, not the form, decides. A target is versioned only if the
        account holds the level and the geography it is written for. */
-    const cap = level==='national'? 'report.targets.national' : level==='area'? 'report.targets.area' : 'report.targets.county';
+    if(!['national','county','area'].includes(level)) return toast('Target not saved','Choose a valid target level.','err');
+    const cap = `report.targets.${level}`;
+    const roles = {national:['director','president','program.admin'],county:['countyadmin','director','program.admin'],area:['coordinator','countyadmin','director','program.admin']};
+    if(!roles[level].includes(AUTH.user.roleId)) return toast('Target not saved','This office cannot set that target level.','err');
+    const denied = AUTH.user.permOverrides?.deny;
+    if(Array.isArray(denied) && denied.some(p=>p==='*' || p==='report.*' || p==='report.targets.manage' || p===cap))
+      return toast('Target not saved','Target setting is explicitly denied for this account.','err');
     const chk = RBAC.can(AUTH.user, cap, {countyId, areaId, level});
     if(!chk.ok){
       AUDIT.deny(AUTH.user, cap, {countyId, areaId, level}, chk.reason);
       return toast('Target not saved', chk.reason, 'err');
     }
-    const legacy = RBAC.can(AUTH.user,'report.targets.manage',{countyId, areaId, level});
-    if(!legacy.ok) return toast('Target not saved', legacy.reason, 'err');
-    if(level==='area' && !areaId) return toast('Choose a ministry area','An area-level target names the area it belongs to.','err');
+    if(countyId!==AUTH.user.countyId) return toast('Target not saved','Choose your assigned county.','err');
+    const county=COUNTIES.find(c=>c.id===countyId);
+    if(level==='area' && (!areaId || !county?.areas.some(a=>a.id===areaId)))
+      return toast('Choose a ministry area','Choose an area belonging to your county.','err');
+    const rawValue=d.get('value');
+    const value=Number(rawValue);
+    if(rawValue==null || String(rawValue).trim()==='' || !Number.isFinite(value) || value<0)
+      return toast('Target not saved','Enter a non-negative target value.','err');
     const v=DB.db.targets.filter(t=>t.countyId===countyId&&(t.areaId||'')===(level==='area'?areaId:'')&&t.indicator===d.get('indicator')&&t.period===d.get('period')).length+1;
     DB.db.targets.push({id:uid('t'),level,countyId,areaId:level==='area'?areaId:'',indicator:d.get('indicator'),period:d.get('period'),
-      value:+d.get('value'),version:v,note:d.get('note'),setBy:AUTH.user.id,setAt:todayISO()});
+      value,version:v,note:d.get('note'),setBy:AUTH.user.id,setAt:todayISO()});
     AUDIT.append({actor:AUTH.user.id,action:'target.versioned',entity:'target',entityId:d.get('indicator'),
       detail:`${level} level · ${countyName(countyId)}${level==='area'?' · '+areaName(areaId):''} · ${d.get('period')} v${v} = ${d.get('value')} · ${d.get('note')}`});
     DB.save(); closeModal(); toast('Target saved',`${titleCase(level)}-level target versioned and dated.`, 'ok'); render();
@@ -3862,70 +3793,37 @@ function systemActions(){ return {
     if(!actor || !RBAC.has(actor,'user.approve')){ AUDIT.deny(actor,'user.approve',{},'account decision submission'); return toast('Unauthorised','Recording an account decision needs approval authority.','err'); }
     const d=new FormData($('#aaForm')); const a=DB.db.accountRequests.find(x=>x.id===d.get('id'));
     if(!a) return;
-    /* An approval that would create an account is refused unless the same
-       authority that guards the county path is held. Belt and braces: the check
-       above is the gate, this is the invariant at the point of creation. */
-    if(d.get('decision')==='approved' && !RBAC.has(actor,'user.approve')){
-      AUDIT.deny(actor,'user.approve',{requestId:a.id},'account creation'); return; }
-    a.status=d.get('decision'); a.reviewedBy=AUTH.user.id; a.reviewedAt=todayISO(); a.note=d.get('note');
     if(d.get('decision')==='approved'){
-      const username=(a.name||'user').toLowerCase().replace(/[^a-z ]/g,'').split(' ').filter(Boolean).slice(0,2).join('.')+'.'+a.roleId;
-      const salt=newSalt(); let temp='DIMS-'+Math.random().toString(36).slice(2,8).toUpperCase()+'!9a';
-      const newId=uid('u');
-      const isDemoInstall = !(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated());
-      DB.db.users.push({ id:newId, name:a.name, username, roleId:a.roleId, jobTitle:a.jobTitle, departmentId:a.departmentId,
-        countyId:a.countyId, areaIds:a.areaIds||[], reportsTo:a.reportsTo, status:'active', active:true, createdBy:a.requestedBy,
-        approvedBy:AUTH.user.id, created:todayISO(), salt, hash:strongHash(temp,salt), mustChange:true, demo:isDemoInstall });
-      a.generatedUsername=username;
-      AUDIT.append({actor:AUTH.user.id,action:'account.created',entity:'user',entityId:username,detail:a.name+' · '+a.roleId});
-      DB.save();
-      /* The sheet below says "the password is shown once, here, and is never
-         stored in readable form". That was only true of this browser: the server
-         minted its own temporary password and returned it, and the response was
-         discarded, so the person was given one password while the account held
-         another. The response is now read, and what it states is what is printed.
-         If the call fails the sheet says so rather than implying the account is
-         ready on the shared service. */
-      let sharedNote = '';
-      if(typeof SYNC!=='undefined' && SYNC.available && SYNC.available() && SYNC.sessionToken){
-        try{
-          const r = await SYNC._json('api/credentials/provision', {
-            method:'POST',
-            headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({ id:newId, username, name:a.name, roleId:a.roleId, countyId:a.countyId, password:temp, mustChange:true })
-          });
-          const issuedRow = r && r.body && Array.isArray(r.body.issued)
-            ? r.body.issued.find(x=>String(x.username||'').toLowerCase()===String(username).toLowerCase()) : null;
-          if(r && r.ok && issuedRow && issuedRow.password){
-            /* Prefer the server's answer: it is the password the account holds. */
-            if(issuedRow.password !== temp){
-              temp = issuedRow.password;
-              sharedNote = 'The shared service issued a different temporary password from the one this page proposed. The password below is the one the account holds and the one that works; it is shown here once.';
-            }
-          } else {
-            sharedNote = (r && r.body && r.body.error) || 'The shared service did not confirm this account. It exists on this device only until the service accepts it.';
-          }
-        }catch(_e){
-          sharedNote = 'The shared service could not be reached, so this account exists on this device only. Do not give this sheet to the staff member until it is confirmed online.';
-        }
-      }
+      /* An approval must be committed by the shared service before this client
+         can mark it approved or hand out an activation proof. Offline local
+         hashes, passwords and ACT codes are never created by this path. */
+      if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available())
+        return toast('Shared approval unavailable','Reconnect to the shared service before approving this request. No local account, password, activation code or approval was created.','warn');
+      if(!SYNC.sessionToken)
+        return toast('Shared sign-in required','Sign in to the shared service before approving this request. No local account, password, activation code or approval was created.','err');
+      const base=String(a.name||'staff').trim().toLowerCase().replace(/[^a-z0-9]+/g,'.').replace(/^\.+|\.+$/g,'').slice(0,48)||'staff.member';
+      let response;
+      try{
+        response=await SYNC._json('api/credentials/activation',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({requestId:String(a.id),username:base,roleId:a.roleId||'caregiver'})});
+      }catch(_e){ response={ok:false,body:{error:'The shared service could not confirm approval. No local account or activation code was created.'}}; }
+      if(!response?.ok || !response.body?.code)
+        return toast('Approval not confirmed',response?.body?.error||'The shared service did not issue a code. No local account or approval was created.','err');
+      try{ await SYNC.pullFull({minRev:Number(response.body.rev)||0}); }catch(_e){}
       closeModal();
-      openModal({title:'Account approved - onboarding sheet', narrow:true, body:`
-        <div class="alert ok">${ic('check',17)}<div><b>Account created</b><span class="small">The password is shown once, here, and is never stored in readable form.</span></div></div>
-        ${sharedNote?`<div class="alert warn">${ic('alert',17)}<div><b>Check this before printing</b><span class="small">${esc(sharedNote)}</span></div></div>`:''}
-        <dl class="dl" style="margin-top:14px">
-          <dt>Username</dt><dd class="mono">${esc(username)}</dd>
-          <dt>Temporary password</dt><dd class="mono">${esc(temp)}</dd>
-          <dt>Role</dt><dd>${esc(roleObj(a.roleId)?.name)}</dd>
-          <dt>County</dt><dd>${esc(countyName(a.countyId))}</dd>
-        </dl>
-        <div class="note" style="margin-top:12px">${ic('info',14)}<span>Print this sheet for the staff member. They must change the password at first sign-in.</span></div>`,
-        footer:`<button class="btn btn-primary" data-act="print">Print sheet</button><button class="btn btn-ghost" data-act="close-modal">Done</button>`});
+      openModal({title:'One-time account activation',sub:response.body.name||a.name,narrow:true,body:`
+        <div class="alert ok">${ic('check',17)}<div><b>Shared account approved</b><span class="small">The activation code is shown once; the shared service stores only a one-way digest.</span></div></div>
+        <dl class="dl" style="margin-top:14px"><dt>Username</dt><dd class="mono">${esc(response.body.username)}</dd>
+          <dt>Activation code</dt><dd class="mono" style="user-select:all">${esc(response.body.code)}</dd>
+          <dt>Expires</dt><dd>${esc(response.body.expiresAt)}</dd></dl>
+        <div class="note" style="margin-top:12px">Give the code directly to the verified applicant. They will set their own private password during activation.</div>`,
+        footer:`<button class="btn btn-primary" data-act="close-modal">Done</button>`});
       render();
       return;
     }
-    AUDIT.append({actor:AUTH.user.id,action:'account.rejected',entity:'account',entityId:a.id,detail:d.get('note')||''});
-    DB.save(); closeModal(); toast('Decision recorded','','ok'); render();
+    a.status='rejected'; a.reviewedBy=actor.id; a.reviewedAt=todayISO(); a.note=d.get('note');
+    AUDIT.append({actor:actor.id,action:'account.rejected',entity:'account',entityId:a.id,detail:d.get('note')||''});
+    DB.save(); closeModal(); toast('Decision recorded','Account request declined.','ok'); render();
   },
   'manage-user':(d)=>{
     const u=DB.db.users.find(x=>x.id===d.id);
@@ -4439,20 +4337,8 @@ const FORMS = {
     if(!r.ok) return toast('Unlock not confirmed', r.msg || '', 'err');
     render();
   },
-  'create-chief':(d)=>{
-    if(typeof PROD_SETUP !== 'undefined' && PROD_SETUP.isGloballyActivated && PROD_SETUP.isGloballyActivated()) return toast('Setup locked', 'This installation is already globally activated.', 'err');
-    if(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available()) return toast('Use the shared online setup', 'A hosted client cannot create a separate device-local Chief Administrator.', 'err');
-    if(d.get('password')!==d.get('password2')) return toast('Passwords do not match','','err');
-    if((d.get('password')||'').length<12) return toast('Password too short','Use at least 12 characters.','err');
-    const salt=newSalt();
-    DB.db.users.push({ id:'u-chief', name:d.get('name'), username:d.get('username'), roleId:'chief', jobTitle:'Chief System Administrator',
-      departmentId:'admin', countyId:'kisumu', areaIds:[], status:'active', created:todayISO(), salt,
-      hash:strongHash(d.get('password'),salt), mustChange:false, demo:false });
-    DB.db.settings.onboarding.step=3;
-    AUDIT.append({actor:'u-chief',action:'system.bootstrap',entity:'user',entityId:'u-chief',detail:'Chief System Administrator created'});
-    DB.save();
-    const r=AUTH.login(d.get('username'), d.get('password'));
-    render(); toast('Administrator created', 'Confirm the organisational structure to finish setup.','ok');
+  'create-chief':()=>{
+    return toast('Shared online setup required','Device-only commissioning cannot create a Chief account or credential. Use the authenticated shared setup service; no local account was created.','warn');
   },
   'change-password':(d)=>{ /* Enter inside the password modal */ if(d && d.get && d.get('current')!==undefined){ ACTIONS['submit-pw'](); } },
   'wf':(d)=>{ if(d && d.get && d.get('kind')) ACTIONS['submit-wf'](); },
