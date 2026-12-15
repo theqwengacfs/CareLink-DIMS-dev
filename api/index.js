@@ -8322,6 +8322,15 @@ async function handleRequest(req, res) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
+      /* Match the legacy cross-check workspace's existing access audience, not
+         an arbitrary signed-in account. This is only a coarse boundary: rows
+         and signatures remain client claims, not server-attested approvals. */
+      if(p.c==='coWorkBatches'){
+        const scope=principalScope(state,sess);
+        if(!scope.userId || !(['chief','countyadmin','intldata','auditor','director','president','me'].includes(scope.roleId) || scope.username.startsWith('intl.'))){
+          rejected.push({index,c:p.c,id:p.id,reason:'cowork_access_required'});continue;
+        }
+      }
       if(p.c==='mcmNotes'){rejected.push({index, c:p.c,id:p.id,reason:'clinical_command_required'});continue;}
       if(p.c==='execIssues'){rejected.push({index, c:p.c,id:p.id,reason:'coordination_command_required'});continue;}
       if(p.c==='execMeetings'&&(!executiveMember(state.db,sess,officialStructure.exec)||!['chief','director','program.admin'].includes(sess.roleId))){rejected.push({index, c:p.c,id:p.id,reason:'executive_scope_denied'});continue;}

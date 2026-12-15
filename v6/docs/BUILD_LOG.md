@@ -33,7 +33,10 @@ end-to-end and real-user acceptance remain unverified. These changes do not
 close the wider collection review or replace clinical and device
 review. A targeted calendar fix also refuses changing or removing the patient
 link to rewrite an out-of-scope existing event; other calendar authority and
-privacy questions remain open. Full regression verification is pending.
+privacy questions remain open. A coarse co-work workspace audience guard now
+blocks caregiver writes without altering reads, but signatures are still
+client-supplied and are not server-verified approvals. Full regression
+verification is pending.
 
 ## v6.11.75 — a target could be rewritten after the report read it
 

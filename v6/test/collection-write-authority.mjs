@@ -252,6 +252,19 @@ if (allowMatch) {
     !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
 }
 
+/* The co-work screen has a defined audience. This coarse guard does not
+   attest either signature; it only blocks outsiders from writing the row. */
+const coworkPatch={c:'coWorkBatches',id:'synthetic-cowork',set:{id:'synthetic-cowork',domain:'Synthetic batch',status:'pending_crosscheck',fields:[],verifiedAdmin:null,verifiedIntl:null}};
+const coworkDenied=await put(f.tokens['caregiver.nairobird'],coworkPatch);
+ok('a caregiver cannot create a co-work batch', coworkDenied.includes('cowork_access_required'), JSON.stringify(coworkDenied));
+ok('the refused co-work batch was not stored', !(f.state().db.coWorkBatches||[]).some(x=>x.id==='synthetic-cowork'));
+const coworkAllowed=await put(f.tokens.chief,coworkPatch);
+ok('the administration-side co-work audience can still create a batch', coworkAllowed.length===0, JSON.stringify(coworkAllowed));
+const coworkRead=await f.call('state',{method:'GET',token:f.tokens['caregiver.nairobird']});
+ok('the write-only co-work guard does not change existing reads',JSON.stringify(coworkRead.body).includes('Synthetic batch'));
+const coworkRewrite=await put(f.tokens['caregiver.nairobird'],{c:'coWorkBatches',id:'synthetic-cowork',set:{status:'committed',verifiedAdmin:{by:'forged'},verifiedIntl:{by:'forged'}}});
+ok('a caregiver cannot forge a committed batch and its two signatures',coworkRewrite.includes('cowork_access_required'),JSON.stringify(coworkRewrite));
+ok('the original batch remains pending', f.state().db.coWorkBatches.find(x=>x.id==='synthetic-cowork')?.status==='pending_crosscheck');
 /* An existing patient calendar row must not lose its scope just because the
    incoming patch removes or substitutes its patient link. */
 f.change(s => { s.db.calendarEvents.push(
@@ -267,5 +280,9 @@ const ownCalendar = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvent
 ok('an in-scope clinical writer may update an in-scope calendar event', ownCalendar.length===0, JSON.stringify(ownCalendar));
 const meetingRefusal = await put(f.tokens['caregiver.nairobird'], {c:'calendarEvents',id:'synthetic-meeting',set:{kind:'meeting'}});
 ok('the existing meeting manager refusal remains distinct', meetingRefusal.includes('meeting_manager_required'), JSON.stringify(meetingRefusal));
+
+const fxIntl=await clinicalFixture({extraAccounts:[{id:'fx-intldata',username:'synthetic-intldata.localtest',roleId:'intldata',countyId:'kisumu',areaIds:[]}]});
+const intlResult=await fxIntl.call('state',{method:'PUT',token:fxIntl.tokens['synthetic-intldata.localtest'],body:{patches:[coworkPatch]}});
+ok('the international data workspace audience can still create a batch',(intlResult.body.rejected||[]).length===0,JSON.stringify(intlResult.body.rejected));
 
 console.log(`\n${passed} collection write authority checks passed\n`);

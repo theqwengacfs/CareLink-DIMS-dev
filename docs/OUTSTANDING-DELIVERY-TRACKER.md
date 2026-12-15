@@ -855,11 +855,15 @@ changes are not yet released or deployed.
 In an isolated synthetic hosted fixture, an ordinary caregiver submitted a new
 `coWorkBatches` row already marked `committed`, with both administrative and
 international verification identities supplied in the patch. The server accepted
-and stored those claims without verifying either signer. The client presents
-this as a two-account cross-check, so the stored claims are not proof of two
-server-verified approvals. This was tested only against synthetic data; no
-production record was changed. A role gate alone would not prove that two
-independent authorized accounts approved the same values. A safe replacement
+and stored those claims without verifying either signer. A new write-only
+workspace-audience gate now rejects that caregiver write and preserves existing
+read behavior, while permitting synthetic administration and international data
+writers. This is only a partial mitigation: members of the permitted audience
+can still submit signature claims. The client presents this as a two-account
+cross-check, but the stored claims are not proof of two server-verified approvals.
+This was tested only against synthetic data; no production record was changed.
+A role gate alone would not prove that two independent authorized accounts
+approved the same values. A safe replacement
 needs authenticated, revision-bound sign and commit operations, actor/time
 attribution, and retry/concurrency tests. This remains open.
 
