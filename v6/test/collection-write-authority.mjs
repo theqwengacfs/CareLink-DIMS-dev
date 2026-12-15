@@ -252,6 +252,22 @@ if (allowMatch) {
     !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
 }
 
+/* Neither of these legacy collections has an interactive writer in this
+   client. Their old contents are retained and generic claims are paused. */
+f.change(s=>{s.db.ceremonies=[{id:'synthetic-ceremony',note:'Synthetic retained ceremony'}];s.db.workflowActionsLog=[{id:'synthetic-workflow',note:'Synthetic retained workflow log'}];});
+for(const collection of ['ceremonies','workflowActionsLog']) {
+  const id=collection==='ceremonies'?'synthetic-ceremony':'synthetic-workflow';
+  for(const patch of [{c:collection,id:'synthetic-fake',set:{note:'Synthetic forged'}},{c:collection,id,set:{note:'Synthetic rewrite'}},{c:collection,id,del:true}]) {
+    const refusal=await put(f.tokens['caregiver.nairobird'],patch);
+    ok('generic legacy evidence mutation is paused',refusal.includes('legacy_claim_workflow_paused'),JSON.stringify(refusal));
+  }
+  const chiefRefusal=await put(f.tokens.chief,{c:collection,id:'synthetic-chief-forgery',set:{note:'Synthetic forged'}});
+  ok('the Chief cannot manufacture legacy evidence through generic writes',chiefRefusal.includes('legacy_claim_workflow_paused'),JSON.stringify(chiefRefusal));
+  ok('the existing legacy evidence is retained',f.state().db[collection].length===1 && /retained/.test(f.state().db[collection][0].note));
+}
+const legacyRead=await f.call('state',{method:'GET',token:f.tokens['caregiver.nairobird']});
+ok('pausing legacy evidence writes leaves existing reads unchanged',/Synthetic retained ceremony/.test(JSON.stringify(legacyRead.body)) && /Synthetic retained workflow log/.test(JSON.stringify(legacyRead.body)));
+
 /* No shipped workflow writes the legacy consent collection; generic patches
    must not manufacture or erase consent evidence, even for a privileged user. */
 f.change(s=>{s.db.consents=[{id:'synthetic-consent',status:'legacy',note:'Synthetic retained consent'}];});

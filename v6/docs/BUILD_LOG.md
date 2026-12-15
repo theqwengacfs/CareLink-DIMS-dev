@@ -39,8 +39,12 @@ client-supplied and are not server-verified approvals. Generic writes to the
 legacy `consents` collection are paused for all roles; no shipped client
 consent-recording workflow for that collection was found. Existing rows and
 reads are unchanged, and patient consent fields are separate. A trustworthy
-consent workflow, legacy-record review and read privacy remain open. The co-work
-and recovery screens warn that the shared service does not verify claimed
+consent workflow, legacy-record review and read privacy remain open. Generic
+writes to the separately unused `ceremonies` and `workflowActionsLog` collections
+are also paused, without changing reads; the local assistant no longer reports
+the unrelated `ceremonies` count as a verified recovery ledger. Legacy clients
+that wrote these collections will receive refusals. The co-work and recovery
+screens warn that the shared service does not verify claimed
 approvals; these warnings do not implement the missing controls. Full
 regression verification is pending. An earlier run failed when the isolated
 trial's staff session received 401; the isolated trial passed when rerun on

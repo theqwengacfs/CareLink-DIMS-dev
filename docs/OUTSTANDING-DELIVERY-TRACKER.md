@@ -850,6 +850,17 @@ This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
 changes are not yet released or deployed.
 
+### Legacy ceremony and workflow claims: generic writes paused
+
+The shipped client has no interactive writer for the legacy `ceremonies` and
+`workflowActionsLog` collections. Generic client writes to both are now paused;
+existing rows and reads remain unchanged. This does not verify legacy records or
+replace the separate password-recovery workflow. The local assistant no longer
+counts the unrelated `ceremonies` collection as proof of password-recovery
+activity; it reports that recovery approvals are not independently verified.
+Older clients that write these legacy collections will receive a refusal. A
+trusted workflow and legacy-record privacy review remain open.
+
 ### Legacy consent registry: generic writes paused, workflow still open
 
 The shipped source reads the legacy `consents` collection but no interactive

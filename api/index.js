@@ -8326,6 +8326,11 @@ async function handleRequest(req, res) {
          the shipped client. Preserve existing rows, but do not accept generic
          client claims as consent evidence. Patient consent fields are separate. */
       if(p.c==='consents'){rejected.push({index,c:p.c,id:p.id,reason:'consent_registry_workflow_paused'});continue;}
+      /* These legacy collections have no interactive writer in this client.
+         A generic patch cannot establish recovery or workflow evidence. */
+      if(['ceremonies','workflowActionsLog'].includes(p.c)){
+        rejected.push({index,c:p.c,id:p.id,reason:'legacy_claim_workflow_paused'});continue;
+      }
       /* Match the legacy cross-check workspace's existing access audience, not
          an arbitrary signed-in account. This is only a coarse boundary: rows
          and signatures remain client claims, not server-attested approvals. */
