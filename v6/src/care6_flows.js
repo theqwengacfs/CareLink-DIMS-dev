@@ -809,9 +809,11 @@ function renderDualCheck(user){
 
   return `
     ${pageHead('Admin & International Data Exclusivity Lock & Cross-Check',
-      'Enforces single-operator work leases between Administration and International Data, and contrasts every simultaneous edit side-by-side until both accounts verify and sign off.',
+      'Compare Administration and International Data entries and record their claimed cross-checks.',
       `<button class="btn btn-sm btn-ghost" data-act="${st.mode==='concurrent'?'coedit-solo':'coedit-concurrent'}">${ic('key',14)} ${st.mode==='concurrent'?'Restore Solo Lock':'Activate Simultaneous Mode'}</button>
        <button class="btn btn-sm btn-primary" data-act="open-dualcheck-new">${ic('plus',14)} New Compare & Contrast Sheet</button>`)}
+    ${alertBox('warn','Cross-check signatures are not independently verified',
+      'These entries and signatures are supplied by clients. The shared service does not yet verify two independent approvals of the same values; do not treat this screen as proof of an enforced two-person control.')}
 
     <div class="grid g4" style="margin-bottom:16px">
       ${kpi('Active seat policy', st.mode==='concurrent'?'Dual Co-Work':'Solo Exclusive', st.mode==='concurrent'?'Both offices active - 2/2 sign-off required':`Held by ${st.holderName}`, st.mode==='concurrent'?'warn':'ok', 'key')}
@@ -871,7 +873,7 @@ function renderDualCheck(user){
         </div>
 
         ${!isCommitted ? `<div class="spread" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line-2)">
-          <span class="xs muted">Rule: Neither Administration nor International Data can commit concurrent changes alone. Both signatures (2/2) are mandatory.</span>
+          <span class="xs muted">Client workflow requests both signatures. The shared service does not independently verify them.</span>
           <button class="btn btn-sm ${ready?'btn-primary':'btn-ghost'}" data-act="dualcheck-commit" data-id="${b.id}">${ic('lock',14)} Commit 2/2 Cross-Checked Master State</button>
         </div>` : ''}
       `);

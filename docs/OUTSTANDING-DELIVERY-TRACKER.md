@@ -862,6 +862,7 @@ writers. This is only a partial mitigation: members of the permitted audience
 can still submit signature claims. The client presents this as a two-account
 cross-check, but the stored claims are not proof of two server-verified approvals.
 This was tested only against synthetic data; no production record was changed.
+The cross-check screen now warns that signatures are not independently verified.
 A role gate alone would not prove that two independent authorized accounts
 approved the same values. A safe replacement
 needs authenticated, revision-bound sign and commit operations, actor/time
@@ -885,8 +886,10 @@ that account's credential epoch without any recorded four-office votes. The
 client's ceremony vote call discards failures and its ceremony state is still a
 client-writable collection. Thus the visible four-office ceremony is **not
 proof of four server-verified approvals**, and the current collection-guard PR
-does not close this issue. This test used synthetic accounts only and did not
-contact or change the deployed system.
+does not close this issue. The governance screen and reset dialog now explain
+this limitation rather than asserting that the service checked the votes. This
+test used synthetic accounts only and did not contact or change the deployed
+system.
 
 A safe correction needs an authoritative, session-bound recovery workflow,
 replay-safe approval and reset commands, a clear distinction between first

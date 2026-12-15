@@ -741,10 +741,12 @@ function renderGovernanceHub(user){
   const chain = AUDIT.verify();
 
   return pageHead('Credentials, Four-Office Recovery & Sync Policy',
-    'Official credential provisioning, one-time activation codes, 24-hour emergency recovery codes, unanimous four-office password overwrite governance, real-time sync policy and audit chain verification.',
+    'Credential provisioning, activation and emergency recovery codes, the four-office recovery workflow, sync policy and audit chain status.',
     `${isChief ? `<button class="btn btn-sm btn-primary" data-act="gov-export-master">${ic('download',15)} Export official master credentials (.txt)</button>` : ''}
      <button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('shieldcheck',15)} Verify audit chain (${chain.unavailable?'unavailable':chain.ok?'intact':'alert'})</button>`)
 
+  + alertBox('warn','Four-office approval is not verified by the shared service',
+      'The recovery ceremony and votes shown here are client records. The shared credential service can reissue an existing credential without checking four server-verified approvals. Do not use this screen as proof that unanimous approval was enforced.')
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Official accounts', num((DB.db.users||[]).length), `${(DB.db.users||[]).filter(u=>u.mustChange).length} awaiting first-login password change`, 'info', 'users')}
       ${kpi('Pending account requests', num(openReqs.length), `${(DB.db.pendingActivations||[]).filter(a=>!a.used).length} active ACT codes`, openReqs.length?'warn':'ok', 'userplus')}
@@ -753,7 +755,7 @@ function renderGovernanceHub(user){
     </div>`
 
   + card('Four-Office Unanimous Password Governance Protocol', `
-      <div class="note" style="margin-bottom:12px">${ic('lock',15)}<span>Once a user sets their own password on first sign-in, it is stored exclusively as a salted hash. Overwriting a changed password requires all four highest hierarchy offices (<b>Country Director</b>, <b>Chief System Administrator</b>, <b>Chief Program Administrator</b>, and <b>Chief Program Administrator Assistant</b>) to vote from their own consoles, followed by <b>System Administrator overwrite</b>, after which the <b>County Administrator</b> for that user's county sets the replacement password.</span></div>
+      <div class="note" style="margin-bottom:12px">${ic('lock',15)}<span>The intended recovery workflow asks four offices (<b>Country Director</b>, <b>Chief System Administrator</b>, <b>Chief Program Administrator</b>, and <b>Chief Program Administrator Assistant</b>) to vote before the Chief's overwrite and the county administrator's replacement step. These client records are not server-verified approvals, and the shared provisioning service does not enforce this sequence.</span></div>
       ${(canApprove || office) ? `<form data-form="gov-open-ceremony" class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px">
         <div class="field" style="margin:0;min-width:220px"><label>Account requiring overwrite</label>
           <select class="input" name="username">${(DB.db.users||[]).map(u=>`<option value="${esc(u.username)}">${esc(u.name)} (${esc(u.username)})</option>`).join('')}</select></div>
@@ -903,7 +905,7 @@ Object.assign(ACTIONS, {
     openModal({ title:'Assign Replacement Password (County Admin)', narrow:true,
       body:`<form data-form="gov-county-reset">
         <input type="hidden" name="id" value="${esc(d.id)}">
-        <p class="small">All four hierarchy offices voted in favour and the Chief System Administrator cleared the previous hash. Enter a temporary password; the staff member will be required to change it immediately on first login.</p>
+        <p class="small">The local ceremony reports four votes and an overwrite. The shared service has not independently verified those approvals or cleared the previous hash at that step. If the service issues a temporary password, the staff member must change it on first login.</p>
         <div class="field"><label>Replacement temporary password</label><input class="input" type="password" name="password" minlength="10" required placeholder="At least 10 characters"></div>
       </form>`,
       footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>

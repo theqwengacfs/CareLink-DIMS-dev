@@ -19,4 +19,13 @@ assert.match(nodes.at(-1).innerHTML,/id="formDoc"/);assert.ok(!nodes.at(-1).inne
 for(const roleId of BOARD_ROLES){const snapshot=boardSnapshot({patients:[{name:'SYNTHETIC SECRET',countyId:'kisumu',status:'active'}],users:[],presence:{},transactions:[{amount:100,patientName:'SYNTHETIC SECRET'}]},{roleId,countyId:'kisumu',userId:'synthetic-user'});assert.deepEqual(snapshot.patients,[]);assert.deepEqual(snapshot.transactions,[]);assert.ok(!JSON.stringify(snapshot).includes('SYNTHETIC SECRET'));}
 assert.equal(executiveMember({users:[{username:'synthetic',status:'active'}]},{username:'synthetic',roleId:'caregiver'}),false);
 for(const roleId of ['ccc.clinician','mcm','caregiver','coordinator','assistant'])assert.equal(referralVisible({countyId:'kisumu',areaId:'nairobird',referredByUsername:'synthetic'}, {username:'synthetic',roleId,countyId:'kisumu'},{users:[{username:'synthetic',areaIds:['nairobird']}]}),false);
-console.log('Governance/referral/forms: 13 named partners, 7 separate oversight role types, unique seats, read-only aggregate scope, conditional forms and canonical home-visit routing passed.');
+run('AUTH.user=DB.db.users.find(u=>u.username==="chief.admin");');
+const governance=run('renderGovernanceHub(AUTH.user)');
+assert.match(governance,/Four-office approval is not verified by the shared service/);
+assert.match(governance,/does not enforce this sequence/);
+const dual=run('renderDualCheck(AUTH.user)');
+assert.match(dual,/Cross-check signatures are not independently verified/);
+assert.match(dual,/does not yet verify two independent approvals/);
+run('openModal=c=>{globalThis.__recoveryModal=c}; ACTIONS["gov-county-reset-modal"]({id:"synthetic"});');
+assert.match(run('globalThis.__recoveryModal.body'),/has not independently verified those approvals/);
+console.log('Governance/referral/forms: scoped oversight, canonical forms and honest recovery and cross-check warnings passed.');

@@ -35,7 +35,9 @@ review. A targeted calendar fix also refuses changing or removing the patient
 link to rewrite an out-of-scope existing event; other calendar authority and
 privacy questions remain open. A coarse co-work workspace audience guard now
 blocks caregiver writes without altering reads, but signatures are still
-client-supplied and are not server-verified approvals. Full regression
+client-supplied and are not server-verified approvals. The co-work and recovery
+screens now warn that the shared service does not verify the claimed approvals;
+these warnings do not implement the missing controls. Full regression
 verification is pending.
 
 ## v6.11.75 — a target could be rewritten after the report read it
