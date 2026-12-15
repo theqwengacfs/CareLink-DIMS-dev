@@ -4768,6 +4768,8 @@ required.
   a regression test prevent that known false positive. This limited run did
   **not** read the authorised patient workbook or run identity matching, so it
   is not full privacy clearance.
-- No deployment of this branch was confirmed. Vercel still reports production
-  at `main` SHA `9365c1aff83db86281258497d6533b4c73c0bf56`; real-user acceptance
-  and production rollout remain separate decisions.
+- No deployment of this commit was confirmed. Vercel still reports production
+  at `main` SHA `9365c1aff83db86281258497d6533b4c73c0bf56`; the latest preview
+  record for this branch is an older commit and does not represent this recovery
+  hardening. Real-user acceptance and production rollout remain separate
+  decisions.
