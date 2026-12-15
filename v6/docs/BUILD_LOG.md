@@ -4735,20 +4735,39 @@ actors; permitted users can still prepare unsigned drafts. Hosted client actions
 refuse signing and committing before local mutation. Existing and offline
 claims remain unverified, and a local seat preference is not a shared lease.
 A server-authoritative two-actor, value-bound, replay-safe workflow remains
-open, as does the credential provisioning/recovery bypass. Synthetic focused
-checks: collection write authority 85, v6.0 177, API security 31, bundle
-matching 15, and governance warning checks passed. Full current-tree release
-regression and real-user acceptance are still required.
+open; separate legacy provisioning and temporary-reissue paths are still under
+review. This residual work is distinct from the four-office shared recovery
+flow recorded below. Synthetic focused checks: collection write authority 85,
+v6.0 177, API security 31, bundle matching 15, and governance warning checks
+passed. Full current-tree release regression and real-user acceptance are still
+required.
 
-#### Pending 6.11.76 credential recovery containment
+#### 6.11.76 shared account recovery hardening — 23 November 2026
 
-Legacy provisioning is first-issue-only and rejects mixed existing/duplicate
-packs atomically; legacy single-actor temporary reissue is paused. Hosted county
-reset stops before local changes. Roster export and repeated global activation
-preserve private-set credentials even when revoked. Handoffs and revoke dialogs
-warn about the resulting possible lockout. Older credentials lacking metadata,
-temporary credential reissue, activation/emergency codes and owner recovery
-remain to be reviewed. No authoritative four-office recovery or user acceptance
-is claimed. Focused synthetic checks passed: served-path 34, entry security 27,
-API security 31, county recovery 11, v6.0 177, bundle matching 15, isolated
-trial and reactivation; a complete current-tree regression remains necessary.
+- Public `auth/forgot` requests return the same response without revealing an
+  account match or county. The server requires four distinct office votes and
+  a Chief's private-password reauthentication before confirming a ceremony.
+- Issuance is county-scoped and reauthenticated; codes are one-time and
+  time-limited. Redemption revalidates the request, quorum, confirmation,
+  issuer, target identity and credential version before changing credentials
+  and revoking sessions. Credential changes cancel dependent ceremonies and
+  issuer changes revoke issued codes.
+- Browser-local and offline credential resets are refused. Recovery queue,
+  approval, confirmation and issuance responses bind to the current actor and
+  session; a stale or switched session cannot receive target details or codes.
+- The isolated authority/action sweep now runs four accounts at a time. All 62
+  partial-scope authorities returned results across 619 registered actions and
+  up to three probes per action; the 11 sweep checks passed with no out-of-scope
+  patient identity in modal titles, subtitles, bodies, toasts or assistant
+  responses. Recovery workflow, UI contract, fail-closed and local-reset tests
+  passed. The complete `npm run test:all` sequence also passed (258 steps).
+- Repository-only privacy verification passed: 756 UTF-8 text files, zero
+  matching inputs and zero unreadable inputs. The former binary matches were
+  traced to CPython's Punycode digit alphabet compiled into the bundled
+  standard-library bytecode and native executable; an exact allowlist entry and
+  a regression test prevent that known false positive. This limited run did
+  **not** read the authorised patient workbook or run identity matching, so it
+  is not full privacy clearance.
+- No deployment of this branch was confirmed. Vercel still reports production
+  at `main` SHA `9365c1aff83db86281258497d6533b4c73c0bf56`; real-user acceptance
+  and production rollout remain separate decisions.

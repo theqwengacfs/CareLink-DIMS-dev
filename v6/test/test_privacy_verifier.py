@@ -123,6 +123,12 @@ class PrivacyVerifierTests(unittest.TestCase):
         for rx in (name_rx, phone_rx):
             self.assertEqual(rx.findall("Ordinary text and 42 records."), [])
 
+    def test_punycode_digit_alphabet_is_not_a_contact_number(self):
+        # CPython's encodings.punycode module embeds this sequence in stdlib
+        # bytecode, which PyInstaller copies into the tracked native executable.
+        # Its shape triggers both Kenyan number patterns but is not a contact.
+        self.assertEqual(verifier._hits("0123456789"), {})
+
     def test_names_only_corpus_can_finish_without_false_phone_matches(self):
         report = self.fixture_full_report(names={"Unpublished Fixture Identity"}, phones=set())
         self.assertTrue(report["clean"], report)
