@@ -850,6 +850,18 @@ This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
 changes are not yet released or deployed.
 
+### Legacy consent registry: generic writes paused, workflow still open
+
+The shipped source reads the legacy `consents` collection but no interactive
+client writer for it was found. Generic create, edit and delete patches for
+that collection are now refused for every role, including the Chief, so an
+ordinary state patch cannot manufacture or erase a legacy consent claim.
+Existing rows and read behavior are preserved. This does not govern the separate
+patient consent field, prove any existing consent, provide a consent-recording
+workflow, or establish privacy of legacy rows; those require separate review.
+Legacy clients that attempted to write this collection will receive a refusal.
+Synthetic tests cover refused writes, retained rows and unchanged reads.
+
 ### Open security finding: dual cross-check claims are client-writable
 
 In an isolated synthetic hosted fixture, an ordinary caregiver submitted a new

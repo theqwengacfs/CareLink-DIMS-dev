@@ -8322,6 +8322,10 @@ async function handleRequest(req, res) {
         rejected.push({index, c:p.c, id:p.id, reason:'server_owned_security'}); continue;
       }
       if(p.c==='backups'){rejected.push({index, c:p.c,id:p.id,reason:'backup_service_required'});continue;}
+      /* This legacy consent collection has no consent-recording workflow in
+         the shipped client. Preserve existing rows, but do not accept generic
+         client claims as consent evidence. Patient consent fields are separate. */
+      if(p.c==='consents'){rejected.push({index,c:p.c,id:p.id,reason:'consent_registry_workflow_paused'});continue;}
       /* Match the legacy cross-check workspace's existing access audience, not
          an arbitrary signed-in account. This is only a coarse boundary: rows
          and signatures remain client claims, not server-attested approvals. */

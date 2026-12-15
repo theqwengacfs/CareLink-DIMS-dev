@@ -252,6 +252,23 @@ if (allowMatch) {
     !allow.has('totallyNewCollection') && !allow.has('syntheticRows'));
 }
 
+/* No shipped workflow writes the legacy consent collection; generic patches
+   must not manufacture or erase consent evidence, even for a privileged user. */
+f.change(s=>{s.db.consents=[{id:'synthetic-consent',status:'legacy',note:'Synthetic retained consent'}];});
+for(const user of ['caregiver.nairobird','chief']) {
+  for(const p of [
+    {c:'consents',id:'forged-consent',set:{id:'forged-consent',status:'active'}},
+    {c:'consents',id:'synthetic-consent',set:{status:'withdrawn'}},
+    {c:'consents',id:'synthetic-consent',del:true}
+  ]){
+    const refusal=await put(f.tokens[user],p);
+    ok('generic legacy consent writes are paused for every tested role',refusal.includes('consent_registry_workflow_paused'),JSON.stringify(refusal));
+  }
+}
+ok('the existing legacy consent is retained unchanged',f.state().db.consents.length===1 && f.state().db.consents[0].status==='legacy');
+const consentRead=await f.call('state',{method:'GET',token:f.tokens['caregiver.nairobird']});
+ok('pausing legacy consent writes does not silently alter reads',JSON.stringify(consentRead.body).includes('Synthetic retained consent'));
+
 /* The co-work screen has a defined audience. This coarse guard does not
    attest either signature; it only blocks outsiders from writing the row. */
 const coworkPatch={c:'coWorkBatches',id:'synthetic-cowork',set:{id:'synthetic-cowork',domain:'Synthetic batch',status:'pending_crosscheck',fields:[],verifiedAdmin:null,verifiedIntl:null}};

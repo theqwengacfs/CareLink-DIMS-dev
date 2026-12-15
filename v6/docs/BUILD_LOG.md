@@ -35,10 +35,16 @@ review. A targeted calendar fix also refuses changing or removing the patient
 link to rewrite an out-of-scope existing event; other calendar authority and
 privacy questions remain open. A coarse co-work workspace audience guard now
 blocks caregiver writes without altering reads, but signatures are still
-client-supplied and are not server-verified approvals. The co-work and recovery
-screens now warn that the shared service does not verify the claimed approvals;
-these warnings do not implement the missing controls. Full regression
-verification is pending.
+client-supplied and are not server-verified approvals. Generic writes to the
+legacy `consents` collection are paused for all roles; no shipped client
+consent-recording workflow for that collection was found. Existing rows and
+reads are unchanged, and patient consent fields are separate. A trustworthy
+consent workflow, legacy-record review and read privacy remain open. The co-work
+and recovery screens warn that the shared service does not verify claimed
+approvals; these warnings do not implement the missing controls. Full
+regression verification is pending. An earlier run failed when the isolated
+trial's staff session received 401; the isolated trial passed when rerun on
+its own. The cause of that failure has not been established.
 
 ## v6.11.75 — a target could be rewritten after the report read it
 
