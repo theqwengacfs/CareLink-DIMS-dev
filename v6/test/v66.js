@@ -313,86 +313,61 @@ test('7. Symmetrical Executive Console, Global Expenditure Against Budget, C-DIM
 
 });
 
-/* 8. Full 4-Step Live Host Setup -> Official Login -> Password Change -> Activate System Globally -> WhatsApp Sheet -> Demo Removal & County Urgent Requests */
-test('8. 4-Step Live Host Setup -> Official Login -> Must-Change Password -> Activate System Globally -> WhatsApp Sheet & Demo Removal', async () => {
-  /* First-run commissioning only happens on a browser with no session and no
-     held work: it refuses to run beside an active sign-in rather than replacing
-     the workspace underneath it. Clear the state the earlier tests left behind,
-     which is what a fresh commissioning browser actually looks like. */
+/* 8. Device-only setup, activation and credential issuance fail closed */
+test('8. Device-only setup, activation, credential-pack generation and export are disabled', async () => {
   run(`AUTH.user=null; AUTH.session=null; AUTH.online=false; AUTH.mustChange=false;
-       SYNC.sessionToken=null; SYNC._inflight=false; SYNC._pulling=false;
+       SYNC.sessionToken=null; SYNC.available=()=>false; SYNC._inflight=false; SYNC._pulling=false;
        SYNC._clinicalBusy=false; SYNC._activationBusy=false; APPX.dirty=false;
        PROD_SETUP._setupUnconfirmed=false; PROD_SETUP._setupBusy=false;`);
-  /* Step A: Run 4-Step Live Host Setup */
-  const setupRes = await JA(`PROD_SETUP.completeFourStepHostSetup({
-    orgName: 'LOMAMO Foundation Kenya',
-    emailDomain: 'lomamo.org', /* ignored: the domain is fixed for the organisation */
-    portalUrl: 'https://carelink.lomamo.org',
-    chiefName: 'Chief System Administrator',
-    chiefUsername: 'chief.admin',
-    chiefTempPassword: 'TempSetup#2026!'
-  })`);
-  ok('4-Step Live Host Setup establishes Chief Admin awaiting official sign-in & password change',
-    setupRes.ok === true && run('PROD_SETUP.isAwaitingGlobalActivation()') === true && run('PROD_SETUP.isGloballyActivated()') === false);
+  const before=run('JSON.stringify(DB.db)');
+  const raw=run('localStorage.getItem(DB.KEY)');
+  let setupError='';
+  try{
+    await run(`PROD_SETUP.completeFourStepHostSetup({
+      orgName:'LOMAMO Foundation Kenya',seedMode:'empty',chiefName:'Chief System Administrator',
+      chiefUsername:'synthetic.local.chief',chiefPassword:'Synthetic#Setup2027'
+    })`);
+  }catch(e){setupError=String(e&&e.message||e);}
+  ok('Offline setup refuses before creating a local administrator or sending a request',
+    /requires the shared online service/i.test(setupError) && run('JSON.stringify(DB.db)')===before && run('localStorage.getItem(DB.KEY)')===raw &&
+    !run(`DB.db.users.some(u=>u.username==='synthetic.local.chief')`));
+  ok('Offline setup screen explains shared-service-only commissioning',/Shared Online Setup Required/.test(run('renderOnboarding6()')));
+  run(`ONB.step=1; ONB.seed='empty';`);
+  await run(`ACTIONS['ob-next']()`);
+  ok('A stale offline Continue action cannot advance first-run setup',run('ONB.step')===1 && run('JSON.stringify(DB.db)')===before && run('localStorage.getItem(DB.KEY)')===raw);
+  const beforeMode=run('ONB.mode');
+  run(`ACTIONS['ob-device']()`);
+  ok('A stale device-mode action cannot open local onboarding',run('ONB.step')===1 && run('ONB.mode')===beforeMode);
 
-  /* Step B: Official Sign-In prompts Chief Admin to change temporary password */
-  const login1 = J(`AUTH.login('chief.admin', 'TempSetup#2026!')`);
-  ok('Chief Admin signs in on official login screen and is prompted to change password (mustChange=true)',
-    login1.ok === true && Boolean(login1.user.mustChange) === true);
+  as('chief.admin');
+  const beforeActivation=run('JSON.stringify(DB.db)');
+  const activation=await JA(`PROD_SETUP.activateSystemGlobally({portalUrl:'https://carelink.lomamo.org'})`);
+  ok('Offline global activation returns no pack and changes no local activation, user, or password state',
+    activation===null && run('JSON.stringify(DB.db)')===beforeActivation && run('PROD_SETUP.lastPack')===null &&
+    run('PROD_SETUP.isGloballyActivated()')===false);
+  const provisioning=await run(`PROD_SETUP.provisionProductionPack({adminName:'Synthetic',adminUsername:'synthetic.admin',adminPassword:'Synthetic#Pass2027',seedMode:'empty'})`);
+  ok('Legacy production-pack API refuses browser-local account and password creation',
+    provisioning===null && run('JSON.stringify(DB.db)')===beforeActivation && run('PROD_SETUP.lastPack')===null);
+  ok('The current client has no local temporary-password generator',run(`typeof PROD_SETUP.generateStrongPassword`)==='undefined');
 
-  /* Step C: Chief Admin changes password and sees prominent Activate System Globally banner */
-  run(`(()=>{
-    const u = AUTH.user;
-    u.salt = newSalt();
-    u.hash = strongHash('ChiefPrivate#2026!', u.salt);
-    u.mustChange = false; u.mustChangePassword = false; AUTH.mustChange = false;
-    DB.save();
-  })()`);
-  const homeWithBanner = String(run(`contentFor('home', {}, AUTH.user)`));
-  ok('Prominent Activate System Globally button appears immediately after Chief Admin password change',
-    homeWithBanner.includes('Activate System Globally') && homeWithBanner.includes('open-global-activate'));
+  run(`download=(...args)=>{globalThis.__credentialDownload=args;return true};
+       PROD_SETUP.lastPack={chiefUsername:AUTH.user.username,hostedSource:false,count:1,rows:[{username:'synthetic.staff',tempPassword:'SYNTHETIC-SECRET'}]};`);
+  run('PROD_SETUP.downloadCredentialDocument()');
+  const saved=run('globalThis.__credentialDownload||null');
+  ok('An offline or locally constructed credential sheet cannot be downloaded',saved===null);
+  run('PROD_SETUP.clearCredentialPack()');
 
-  /* Step D: Chief Admin clicks Activate System Globally -> generates WhatsApp sheet for all organogram accounts */
-  const actRes = await JA(`PROD_SETUP.activateSystemGlobally({ emailDomain:'lomamo.org', portalUrl:'https://carelink.lomamo.org' })`);
-  const issuable = J(`OFFICIAL_ROSTER.filter(r=>!r.unconfirmed && r.roleId!=='chief').map(r=>r.username)`);
-  ok('Activation issues only confirmed actual-roster staff, never the Chief or unconfirmed seats',
-    actRes.ok === true && actRes.count === issuable.length && actRes.rows.every(r=>issuable.includes(r.username)) &&
-    /Temporary Password/i.test(actRes.whatsappText), `issued=${actRes.count}, confirmed non-Chief seats=${issuable.length}`);
-  ok('System is now permanently marked Globally Activated', run('PROD_SETUP.isGloballyActivated()') === true);
-
-  /* Step E: Verify ALL demo & setup UI is permanently removed from Landing & Sign-In */
-  run('AUTH.logout()');
-  const postLanding = String(run('renderLanding6()'));
-  const postLogin = String(run('renderLogin6()'));
-  ok('Globally activated Sign-In page permanently removes Demo tab, Explore Demo Accounts & Live Host Setup',
-    !postLogin.includes('data-tab="demo"') && !/Explore demo accounts/i.test(postLogin) && !/Live host setup/i.test(postLogin));
-  ok('Globally activated Landing page contains zero demo banners', !/Explore demo/i.test(postLanding));
-
-  /* Step F: Staff member logs in with issued temporary password from WhatsApp sheet and activates their individual account upon changing password */
-  const sampleCred = actRes.pack.find(c => c.username === 'deputy.procurement') || actRes.pack[1];
-  const staffLogin1 = J(`AUTH.login('${sampleCred.username}', '${sampleCred.tempPassword}')`);
-  ok('Staff member logs in with WhatsApp-issued temporary password and is prompted to set private password',
-    staffLogin1.ok === true && Boolean(staffLogin1.user.mustChange) === true);
-  run(`(()=>{
-    const u = AUTH.user;
-    u.salt = newSalt(); u.hash = strongHash('JohnPrivate#2026!', u.salt);
-    u.mustChange = false; u.mustChangePassword = false; u.status = 'active';
-    DB.save();
-  })()`);
-  const staffActive = J(`AUTH.login('${sampleCred.username}', 'JohnPrivate#2026!')`);
-  ok('Staff account transitions to active after first-login password change', staffActive.ok === true && staffActive.user.status === 'active' && !staffActive.user.mustChange);
-
-  /* Step G: Sign-In Account Request & Password Recovery route directly to respective County Office Admins for urgent action */
-  run(`DB.db.accountRequests.unshift({ id:'req-hb-test', name:'Grace Akinyi', phone:'0700199888', jobTitle:'Supporting Caregiver', departmentId:'ministry', countyId:'homabay', assignedCountyId:'homabay', priority:'urgent', status:'pending', submittedAt:todayISO() });
+  /* The local synthetic fixtures remain available for the non-authoritative UI
+     queue presentation, but do not create or approve shared accounts. */
+  run(`DB.db.accountRequests.unshift({ id:'req-hb-test', name:'Synthetic Requester', phone:'0700000000', jobTitle:'Synthetic Caregiver', departmentId:'ministry', countyId:'homabay', assignedCountyId:'homabay', priority:'urgent', status:'pending', submittedAt:todayISO() });
        DB.db.recoveryRequests.unshift({ id:'rec-hb-test', username:'caregiver.sofia', countyId:'homabay', assignedCountyId:'homabay', priority:'urgent', status:'pending', submittedAt:todayISO() });
        DB.save();`);
-  const hbAdminCred = actRes.pack.find(c => c.username === 'homabay.admin');
-  run(`(()=>{ const u = DB.db.users.find(x=>x.username==='homabay.admin'); u.mustChange=false; u.status='active'; DB.save(); })()`);
-  run(`AUTH.logout(); AUTH.login('homabay.admin', '${hbAdminCred.tempPassword}')`);
+  as('homabay.admin');
   const hbQueue = J(`COUNTY_URGENT_QUEUE.itemsFor(AUTH.user)`);
   const usersViewHtml = String(run(`renderUsers(AUTH.user)`));
-  ok('Homa Bay County Admin receives Homa Bay Sign-In Account Request & Password Recovery for urgent action',
-    hbQueue.acct.some(a => a.id === 'req-hb-test') && hbQueue.rec.some(r => r.id === 'rec-hb-test') && usersViewHtml.includes('county-approve-req') && usersViewHtml.includes('county-resolve-rec'));
+  ok('Homa Bay queue remains visible while credential approval stays server-owned',
+    hbQueue.acct.some(a => a.id === 'req-hb-test') && hbQueue.rec.some(r => r.id === 'rec-hb-test') &&
+    usersViewHtml.includes('county-approve-req') && usersViewHtml.includes('county-resolve-rec'));
 });
 
 /* 11. Compiled Single-File Browser Bundle (public/carelink-v6.html) Boot & Screen Render Guard */

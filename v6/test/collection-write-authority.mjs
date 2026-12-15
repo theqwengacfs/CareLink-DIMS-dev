@@ -236,15 +236,21 @@ ok('every collection the shipped code writes is accounted for',
    capability table, so any invented name was stored: measured, a caregiver
    wrote `totallyNewCollection` and it landed. The gate is now
    CLIENT_WRITABLE_COLLECTIONS, and this is the check that keeps it honest in
-   both directions - nothing the shipped modules write may fall outside it, and
-   it may not quietly shrink to a handful of names. */
+   both directions - every shipped write is either intentionally client-writable
+   or named as server-owned, and the client allow-list cannot quietly shrink to
+   a handful of names. */
 const allowMatch = server.match(/const CLIENT_WRITABLE_COLLECTIONS = new Set\(\[([\s\S]*?)\]\);/);
-ok('the allow-list is present in the server', Boolean(allowMatch));
+const serverOnlyMatch = server.match(/const SERVER_STATE_ONLY = new Set\(\[([\s\S]*?)\]\);/);
+ok('the client allow-list is present in the server', Boolean(allowMatch));
+ok('the server-only list is present', Boolean(serverOnlyMatch));
 if (allowMatch) {
   const allow = new Set([...allowMatch[1].matchAll(/'([A-Za-z]\w*)'/g)].map((m) => m[1]));
-  const left = [...writes].filter((c) => !allow.has(c)).sort();
-  ok('every collection the shipped modules write is admitted by the allow-list',
+  const serverOnly = new Set(serverOnlyMatch ? [...serverOnlyMatch[1].matchAll(/'([A-Za-z]\w*)'/g)].map((m) => m[1]) : []);
+  const left = [...writes].filter((c) => !allow.has(c) && !serverOnly.has(c)).sort();
+  ok('every shipped write is classified as client-writable or server-owned',
     left.length === 0, left.join(', '));
+  ok('activation and emergency codes are server-owned, not client-writable',
+    ['pendingActivations','emergencyCodes'].every(c => serverOnly.has(c) && !allow.has(c)));
   ok('the allow-list is a list of this tree, not a stub', allow.size > 50, `${allow.size} names`);
   ok('it names the three collections that had no rule before',
     ['delegations', 'mondayDepartmentUpdates', 'meta'].every((c) => allow.has(c)),

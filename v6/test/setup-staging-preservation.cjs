@@ -127,28 +127,25 @@ function fixture({hosted=true}={}){
   assert.equal(c.run('APPX.dirty'),false);
  }
 
- /* 7. Device-only commissioning still works, but writes once, at the end, and
-       only over a workspace that has not moved. */
+ /* 7. Device-only commissioning is closed: even a strong supplied password
+       cannot create an administrator or rewrite the retained device document. */
  {
   const c=fixture({hosted:false}); const before=c.run('JSON.stringify(DB.db)'), raw=c.run('localStorage.getItem(DB.KEY)');
-  const result=await c.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`);
-  assert.equal(result.ok,true); assert.equal(result.cloudVerified,false); assert.equal(c.run('__sent'),0);
-  assert.notEqual(c.run('JSON.stringify(DB.db)'),before,'device-only setup did not install its candidate');
-  assert.notEqual(c.run('localStorage.getItem(DB.KEY)'),raw);
-  assert.equal(c.run('PROD_SETUP.isAwaitingGlobalActivation()'),true);
-  assert.equal(c.run(`DB.db.users.some(u=>u.roleId==='chief'&&u.mustChange===true)`),true);
-  assert.equal(c.run('AUTH.user'),null);
+  await rejects(c.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`),/requires the shared online service/i,'offline setup');
+  assert.equal(c.run('__sent'),0,'offline setup sent a request');
+  assert.equal(c.run('JSON.stringify(DB.db)'),before,'offline setup changed the live document');
+  assert.equal(c.run('localStorage.getItem(DB.KEY)'),raw,'offline setup rewrote device storage');
+  assert.equal(c.run(`DB.db.users.some(u=>u.roleId==='chief')`),false,'offline setup created a Chief account');
+  assert.equal(c.run('PROD_SETUP.isAwaitingGlobalActivation()'),false,'offline setup set an activation marker');
+  assert.match(c.run('renderOnboarding6()'),/Shared Online Setup Required/,'the offline setup page did not explain the shared-service boundary');
  }
  {
-  /* A refusal on the device-only path must also leave the retained document
-     untouched: the candidate is built in memory and never installed. */
-  const c=fixture({hosted:false});
-  const before=c.run('JSON.stringify(DB.db)'), raw=c.run('localStorage.getItem(DB.KEY)');
+  const c=fixture({hosted:false}); const before=c.run('JSON.stringify(DB.db)'), raw=c.run('localStorage.getItem(DB.KEY)');
   c.run(`SYNC.hasPendingLocal=()=>true;`);
-  await rejects(c.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`),/pending work/i,'setup refusal');
-  assert.equal(c.run('JSON.stringify(DB.db)'),before,'the retained document was replaced after a refusal');
-  assert.equal(c.run('localStorage.getItem(DB.KEY)'),raw,'device storage was rewritten after a refusal');
-  assert.equal(c.run(`DB.db.users.some(u=>u.roleId==='chief')`),false,'a Chief account was created by a refused attempt');
+  await rejects(c.run(`PROD_SETUP.completeFourStepHostSetup(${opts})`),/requires the shared online service/i,'offline setup with pending work');
+  assert.equal(c.run('JSON.stringify(DB.db)'),before,'pending-work refusal replaced the retained document');
+  assert.equal(c.run('localStorage.getItem(DB.KEY)'),raw,'pending-work refusal rewrote device storage');
+  assert.equal(c.run(`DB.db.users.some(u=>u.roleId==='chief')`),false,'pending-work refusal created a Chief account');
  }
 
  /* 8. The unconfirmed fence is durable: a fresh page in the same browser is

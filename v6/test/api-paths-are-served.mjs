@@ -111,16 +111,11 @@ ok('and the shipped sync is sync6.js', shipped.has('sync6.js'));
 
 console.log(`\n${passed} served-path checks passed\n`);
 
-/* ---- the password on the onboarding sheet must be the one that works -----
-   The sheet says "shown once, here". Measured before this: the client sent the
-   password it had just displayed, the server ignored it and minted its own, and
-   the client discarded the reply - so the person was handed a password that
-   could not sign in while the working one was thrown away.
-
-   The server's rule is deliberate and stays: it never accepts a chosen
-   password, so a caller cannot set a reusable one (v6103-entry-security.mjs
-   pins that). What had to change is the client, which must print what the
-   service actually issued. */
+/* ---- onboarding approvals are server-owned and one-time -----------------
+   The ordinary account-approval path must use server-issued ACT activation,
+   not a browser-chosen temporary password, local hash or generic provisioning
+   fallback. The legacy provision API is tested below as a separate, restricted
+   server operation. */
 
 const { clinicalFixture } = await import('./clinical-api-fixture.mjs');
 const fx = await clinicalFixture();
@@ -138,23 +133,40 @@ ok('the issued password is returned so it can be shown once',
 ok('and the credential still demands a change at first sign-in',
   row.mustChange === true);
 
-/* The client must print the service's answer, not the password it proposed. */
+/* Account approval must issue a server-owned ACT code and must not fall back
+   to browser-generated passwords or a local credential hash. */
 const appSrc = fs.readFileSync(path.join(root, 'v6', 'src', 'app.js'), 'utf8');
-ok('the account sheet reads the provisioning response',
-  /issuedRow\s*=\s*r\s*&&\s*r\.body\s*&&\s*Array\.isArray\(r\.body\.issued\)/.test(appSrc));
-ok('and prints the password the service issued',
-  /if\(issuedRow\.password !== temp\)/.test(appSrc) && /temp = issuedRow\.password/.test(appSrc));
-ok('and warns on the sheet when they differ', /issued a different temporary password/.test(appSrc));
-ok('and does not imply the account is live when the service was unreachable',
-  /could not be reached, so this account exists on this device only/.test(appSrc));
+const approvalStart=appSrc.indexOf("'submit-account-decision':");
+const approvalEnd=appSrc.indexOf("\n  'manage-user':",approvalStart);
+const approvalBody=appSrc.slice(approvalStart,approvalEnd<0?undefined:approvalEnd);
+ok('the account approval uses the dedicated activation route',approvalBody.includes('api/credentials/activation'));
+ok('the approval path contains no generic credential provisioning fallback',!approvalBody.includes('api/credentials/provision'));
+ok('and does not generate local temporary passwords or verifier hashes',
+  !/generateStrongPassword|Math\.random|strongHash\(|DB\.db\.users\.push/.test(approvalBody));
+ok('and tells offline approvers no local account or code was created',
+  /No local account, password, activation code or approval was created/.test(approvalBody));
+const createChiefStart=appSrc.indexOf("'create-chief':");
+const createChiefEnd=appSrc.indexOf("\n  'change-password':",createChiefStart);
+const createChiefBody=appSrc.slice(createChiefStart,createChiefEnd<0?undefined:createChiefEnd);
+ok('legacy create-chief action is a shared-service-only refusal, not a local account creator',
+  /Shared online setup required/.test(createChiefBody) && !/DB\.db\.users\.push|newSalt\(|strongHash\(/.test(createChiefBody));
+const entrySrc=fs.readFileSync(path.join(root,'v6','src','entry6.js'),'utf8');
+const offlineActionStart=entrySrc.indexOf("'login-offline-device-mode':");
+const offlineActionEnd=entrySrc.indexOf("\n  'ob-retry-host':",offlineActionStart);
+const offlineAction=entrySrc.slice(offlineActionStart,offlineActionEnd<0?undefined:offlineActionEnd);
+ok('offline evaluation action cannot seed a dataset or mint a shared-password credential',
+  /Offline Evaluation Locked/.test(offlineAction) && !/DB\.seedSynthetic|strongHash\(|newSalt\(|AUTH\.login/.test(offlineAction));
 
 console.log(`\n${passed} served-path checks passed\n`);
 
-/* Hosted county recovery must not turn local ceremony claims into authority. */
+/* Hosted county recovery and onboarding cannot turn local ceremony claims into authority. */
 const hubSrc = fs.readFileSync(path.join(root, 'v6', 'src', 'hub6.js'), 'utf8');
-ok('hosted county reset is paused before local credential mutation',
-  /SYNC.sessionToken[\s\S]*Shared recovery is paused[\s\S]*target.salt = newSalt/.test(hubSrc));
-ok('local-only password display remains explicitly labelled', /This device only/.test(hubSrc));
+ok('county reset no longer mutates a local password hash',
+  !/target\.salt\s*=\s*newSalt|target\.hash\s*=\s*strongHash/.test(hubSrc));
+ok('county activation no longer creates local pending codes',
+  !/DB\.db\.pendingActivations\s*=|DB\.db\.emergencyCodes\s*=/.test(hubSrc));
+ok('legacy master credential generation is explicitly disabled',
+  /Browser-local master credential generation is disabled/.test(hubSrc));
 const beforeCred=JSON.stringify(fx.state().creds['caregiver.nairobird']);
 const provisioned = await fx.call('credentials/provision',
   {method:'POST',token:fx.tokens['kisumu.admin'],body:{username:'caregiver.nairobird',password:'TypedOnThisDevice1'}});

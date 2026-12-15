@@ -1,12 +1,12 @@
 /* ============================================================
    dev_console6.js — CareLink Development Console, Production
-   First-Run SMS Credential Provisioning, DPA First-Login Privacy
-   Password Enforcement & Audited Chief Admin Silent Override (v6.4)
+   Shared-Service Commissioning, DPA First-Login Privacy
+   Server-Owned Account Activation, Audited Credential Handoff & Chief Admin Override
    ============================================================ */
 
 /* ---------------- 1. Production Setup & DPA Password Policy ---------------- */
 const PROD_SETUP = {
-  lastPack: null, /* One-time in-memory credential pack for immediate SMS/WhatsApp export; never stored in DB */
+  lastPack: null, /* One-time in-memory credential pack returned by the shared service; never stored in DB */
   lastWhatsappSheet: '',
 
   isGloballyActivated() {
@@ -38,13 +38,6 @@ const PROD_SETUP = {
     return String(cfg || OFFICIAL_EMAIL_DOMAIN).replace(/^@+/, '').trim().toLowerCase() || OFFICIAL_EMAIL_DOMAIN;
   },
 
-  hasHostedContext() {
-    // A temporarily unavailable hosted workspace must never silently become
-    // a device-only credential issuer or unaudited exporter.
-    return Boolean((typeof SYNC !== 'undefined' && (SYNC.sessionToken || SYNC.server?.setup)) ||
-      (typeof APPX !== 'undefined' && APPX.host?.setup) || this.lastPack?.hostedSource);
-  },
-
   ownsCredentialPack(actor = (typeof AUTH !== 'undefined' ? AUTH.user : null)) {
     const pack = this.lastPack;
     return Boolean(actor && actor.roleId === 'chief' && pack &&
@@ -72,8 +65,8 @@ const PROD_SETUP = {
      restores an old snapshot over work someone else has since done. On a hosted
      installation the candidate never becomes the local document at all - the
      shared source is the only authority - so there is nothing here to roll back.
-     A device-only installation still commissions itself, but writes once, at the
-     end, and only if the workspace is unchanged from when it started. */
+     Device-only commissioning is disabled; no local fallback can create an
+     administrator, credential, or activation record. */
   /* The unconfirmed outcome is a property of this device, not of the page. It is
      written to durable storage the moment an attempt cannot be verified, so a
      reload, a second tab or a reopened browser cannot offer first-run setup
@@ -105,7 +98,8 @@ const PROD_SETUP = {
   async completeFourStepHostSetup({ orgNameVal, orgName, shortNameVal, shortName, emailDomain, loginUrl, portalUrl, primaryCounty, chiefName, chiefUsername, chiefPassword, chiefTempPassword, seedMode }) {
     if(this.isGloballyActivated()) throw new Error('First-run setup is locked after global activation.');
     const hosted = Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available());
-    if(hosted && seedMode !== 'empty'){
+    if(!hosted) throw new Error('First-run setup requires the shared online service. Device-only setup cannot create an account, credential, or activation record.');
+    if(seedMode !== 'empty'){
       throw new Error('Live Vercel setup must start with an empty patient register. After setup, use Master data import before global activation to upload the complete reference master in verified chunks; the full package exceeds Vercel\'s 4.5 MB Function request limit.');
     }
     if(this._setupBusy) throw new Error('Setup is already pending. Wait for the current attempt to finish; nothing has been sent twice.');
@@ -157,7 +151,7 @@ const PROD_SETUP = {
         if (SYNC.stopPolling) SYNC.stopPolling();
         if (SYNC.storeToken) SYNC.storeToken(null);
       }
-      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:!hosted});
+      if (typeof AUTH !== 'undefined' && AUTH.logout) AUTH.logout({persist:false});
       if (typeof APPX !== 'undefined') APPX.dirty = false;
     };
 
@@ -166,10 +160,9 @@ const PROD_SETUP = {
       /* Build a detached candidate. DB.reset()/DB.save() on the live document is
          what used to rewrite retained storage before the request. */
       const staged = DB.blank();
-      /* Hosted commissioning is forced to an empty register above; a device-only
-         installation keeps the historical seed choice. Either way it is seeded
-         into the detached candidate, never into the live document. */
-      seedOfficial(staged, new Date(), { patients: seedMode === 'empty' ? 0 : DEMO_REGISTER.patients, mustChange: true });
+      /* Commissioning is shared-service-only and always starts empty. Synthetic
+         reference data belongs to a separately authorized evaluation workflow. */
+      seedOfficial(staged, new Date(), { patients: 0, mustChange: true });
       let admin = (staged.users || []).find(u => u && (u.username === chiefUser || u.roleId === 'chief'));
       if (!admin) {
         admin = { id: 'u-chief', username: chiefUser, name: chiefFull, roleId: 'chief',
@@ -177,7 +170,7 @@ const PROD_SETUP = {
         staged.users.unshift(admin);
       }
       Object.assign(admin, {
-        name: chiefFull, username: chiefUser, email: hosted ? '' : `${chiefUser}@lomamo.example`,
+        name: chiefFull, username: chiefUser, email: '',
         status: 'pending_activation', active: true, mustChange: true, mustChangePassword: true,
         dpaFirstLoginRequired: true, demo: false, execTeam: true
       });
@@ -196,34 +189,6 @@ const PROD_SETUP = {
         setupComplete: true, hostCommissionedAt: todayISO(), globallyActivated: false,
         label: 'Host Commissioned · Awaiting Global Activation'
       });
-
-      if (!hosted) {
-        /* Device-only commissioning is the only authority on this device, so the
-           candidate carries its own credential - but it is installed once, at the
-           end, and never over a workspace that changed underneath it. */
-        const cSalt = newSalt();
-        admin.salt = cSalt;
-        admin.hash = strongHash(effectivePw, cSalt);
-        if (!unchanged()) throw new Error('Setup paused because the workspace changed. No credential or account was created; keep device data intact.');
-        const previousDb = DB.db;
-        try {
-          DB.db = staged;
-          DB.migrate();
-          AUDIT.append({
-            actor: admin.id,
-            action: 'system.host_setup_completed',
-            entity: 'system',
-            entityId: 'four-step-host-setup',
-            detail: `4-Step Online Setup completed for ${effectiveOrg}. Returning to Official Sign-In for Chief Admin (${chiefUser}) password change & Global System Activation.`
-          });
-          DB.save();
-        } catch (e) {
-          DB.db = previousDb;
-          throw new Error('The commissioning account could not be written on this device. Nothing was replaced; keep device data intact. ' + (e && e.message ? e.message : ''));
-        }
-        finish();
-        return { ok: true, chiefUsername: chiefUser, chiefEmail: admin.email, loginUrl: portal, cloudVerified: false, rev: 0 };
-      }
 
       /* Server-side credential derivation is authoritative; a client-generated
          hash in the candidate is neither needed nor trusted. */
@@ -312,37 +277,25 @@ const PROD_SETUP = {
     const domain = OFFICIAL_EMAIL_DOMAIN;
     const portalUrl = String(opts.loginUrl || opts.portalUrl || this.defaultPortalUrl()).trim();
     const roster = (typeof OFFICIAL_ROSTER !== 'undefined' && Array.isArray(OFFICIAL_ROSTER)) ? OFFICIAL_ROSTER : [];
-    const hosted = typeof SYNC !== 'undefined' && SYNC.available && SYNC.available();
-    if(!hosted && this.hasHostedContext()){
-      toast('Global activation paused', 'Reconnect and sign in to the shared source; no device-only activation was performed.', 'err');
+    const hosted = Boolean(typeof SYNC !== 'undefined' && SYNC.available && SYNC.available());
+    if(!hosted){
+      this.clearCredentialPack();
+      toast('Shared service required', 'Global activation is disabled on this device. No local account, password, activation, or credential sheet was created.', 'err');
       return null;
     }
-    if(hosted && !SYNC.sessionToken){
+    if(!SYNC.sessionToken){
       toast('Sign in required', 'Global activation must be confirmed by the shared online Chief Administrator session.', 'err');
       return null;
     }
-    if(hosted && (SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal())){
+    if(SYNC._inflight || SYNC._pulling || SYNC._clinicalBusy || SYNC._activationBusy || SYNC.unconfirmedOutbox() || SYNC.hasPendingLocal()){
       toast('Global activation paused', 'The workspace has pending or unconfirmed work. Save it or arrange authorized review before activation; no activation was sent.', 'warn');
       return null;
     }
     const previousRaw = JSON.stringify(DB.db || DB.blank());
     const previousHost = typeof APPX !== 'undefined' ? APPX.host : null;
-    const previousServer = typeof SYNC !== 'undefined' ? SYNC.server : null;
-    const previousDirty = typeof APPX !== 'undefined' ? APPX.dirty : false;
-    const rollback = () => {
-      // Hosted staging is isolated; restoring a pre-request snapshot here
-      // would discard edits made while the network request was in flight.
-      if(hosted) return;
-      try{ DB.db = JSON.parse(previousRaw); DB.migrate(); Store.set(DB.KEY, previousRaw); }catch(_e){}
-      if(typeof APPX !== 'undefined'){ APPX.host = previousHost; APPX.dirty = previousDirty; }
-      if(typeof SYNC !== 'undefined') SYNC.server = previousServer;
-    };
-
-    const liveDb=DB.db, stagedDb=hosted?JSON.parse(previousRaw):DB.db;
-    if(hosted){
-      DB.db=stagedDb;
-      actor=(stagedDb.users||[]).find(u=>u && u.id===actor.id) || {...actor};
-    }
+    const liveDb=DB.db, stagedDb=JSON.parse(previousRaw);
+    DB.db=stagedDb;
+    actor=(stagedDb.users||[]).find(u=>u && u.id===actor.id) || {...actor};
     const packRows = [];
     try{
     DB.db.users = DB.db.users || [];
@@ -364,10 +317,8 @@ const PROD_SETUP = {
       const deptId = r.dept || (roleObj(r.roleId) || {}).dept || 'admin';
       const jobTitle = r.job || r.title || (roleObj(r.roleId) || {}).name || r.roleId;
       const cleanName = String(r.name || (u && u.name) || uname).replace(/^Demo - /, '');
-      const officialEmail = hosted ? ((u && u.mailboxConfirmed && u.email) || '') : uname+'@lomamo.example';
-      const tempPassword = hosted ? '' : this.generateStrongPassword(12);
-      const salt = newSalt();
-      const hash = strongHash(tempPassword, salt);
+      const officialEmail = (u && u.mailboxConfirmed && u.email) || '';
+      const tempPassword = '';
 
       if (!u) {
         u = {
@@ -396,7 +347,8 @@ const PROD_SETUP = {
       u.dpaFirstLoginRequired = true;
       u.provisionedAt = todayISO();
       u.loginUrl = portalUrl;
-      if(hosted){delete u.salt;delete u.hash;}else{u.salt=salt;u.hash=hash;}
+      delete u.salt;
+      delete u.hash;
       if(r.unconfirmed){u.status='unconfirmed';u.active=false;u.mustChange=false;u.mustChangePassword=false;continue;}
 
       const deptLabel = (typeof deptName === 'function' ? deptName(deptId) : deptId) || 'Foundation';
@@ -417,7 +369,7 @@ const PROD_SETUP = {
           `*${cleanName}*\n` +
           `• Seat / Role: ${jobTitle} (${countyLabel})\n` +
           `• Portal URL: ${portalUrl}\n` +
-          `• Username: \`${uname}\`  |  Mock Email Alias: \`${officialEmail}\`\n` +
+          `• Username: \`${uname}\`  |  Confirmed work email: \`${officialEmail}\`\n` +
           `• Temporary Password: \`${tempPassword}\`\n` +
           `• Activation: Sign in at the Portal URL and set your private 12+ character password to activate your account.`,
         smsText: `CareLink C-DIMS (${portalUrl}): ${cleanName} | Username: ${uname} | Email: ${officialEmail} | Temp Password: ${tempPassword} — Sign in & change password to activate your account.`
@@ -443,10 +395,6 @@ const PROD_SETUP = {
       productionMode: true,
       label: 'Globally Activated Official Production System'
     });
-    if (!hosted && typeof APPX !== 'undefined' && APPX.host) {
-      APPX.host.globallyActivated = true;
-    }
-
     AUDIT.append({
       actor: actor.id,
       action: 'system.activated_globally',
@@ -456,16 +404,14 @@ const PROD_SETUP = {
     });
     }finally{
       // Staging is synchronous. Never leave the live workspace pointing at a
-      // synthetic request copy across the following asynchronous operations.
-      if(hosted)DB.db=liveDb;
+      // request copy across the following asynchronous operations.
+      DB.db=liveDb;
     }
-    if(!hosted) DB.save();
 
     /* Activation is not complete until the shared online source has both
        committed the activation and confirmed it on a fresh health read.  The
        same request also provisions every temporary staff password in KV. */
-    if(hosted){
-      const activationToken=SYNC.sessionToken,activationId=AUTH.user?.id,activationUsername=AUTH.user?.username;
+    const activationToken=SYNC.sessionToken,activationId=AUTH.user?.id,activationUsername=AUTH.user?.username;
       const sameSession=()=>Boolean(activationToken && SYNC.sessionToken===activationToken && AUTH.user &&
         AUTH.user.id===activationId && AUTH.user.username===activationUsername);
       SYNC._activationBusy=true;
@@ -491,7 +437,6 @@ const PROD_SETUP = {
           })
         });
       }catch(e){
-        rollback();
         toast('Global activation not confirmed', 'The shared online source could not be reached. No success is being claimed.', 'err');
         return null;
       }
@@ -505,7 +450,6 @@ const PROD_SETUP = {
           toast('Activation outcome needs review','The Chief session changed during the activation check. No credential sheet is released; the server may have applied the request.','warn');
           return null;
         }
-        rollback();
         if(authoritative){ APPX.host = authoritative; SYNC.server = authoritative; }
         toast('Global activation not confirmed', (response && response.body && response.body.error) || 'The online source refused activation or credential provisioning.', 'err');
         return null;
@@ -564,7 +508,6 @@ const PROD_SETUP = {
         row.smsText=row.whatsappBlock;
       }
       }finally{SYNC._activationBusy=false;}
-    }
 
     /* Build formatted Team WhatsApp Broadcast Sheet grouped by Department */
     const byDept = {};
@@ -602,7 +545,7 @@ const PROD_SETUP = {
     this.lastWhatsappSheet = waLines.join('\n');
     this.lastPack = {
       ok: true,
-      hostedSource: hosted,
+      hostedSource: true,
       generatedAt: todayISO(),
       chiefUsername: actor.username,
       emailDomain: domain,
@@ -616,14 +559,19 @@ const PROD_SETUP = {
   },
 
   deliverExport(format, rows, deliver) {
-    if (typeof SYNC === 'undefined' || !SYNC.available()) {
-      if(this.hasHostedContext()){
-        toast('Export not released','The shared source is unavailable; no confidential file was downloaded. Reconnect and request an authorised export.','err');
-        return false;
-      }
-      return deliver();
+    if (typeof SYNC === 'undefined' || typeof SYNC.available !== 'function' || !SYNC.available()) {
+      toast('Export not released','The shared source is unavailable; no confidential file was downloaded. Reconnect and request an authorised export.','err');
+      return false;
     }
     const pack = this.lastPack && rows===this.lastPack.rows ? this.lastPack : null;
+    if(!AUTH.user || AUTH.user.roleId!=='chief'){
+      toast('Export not released','An active shared Chief account is required. No confidential file was downloaded.','err');
+      return false;
+    }
+    if(pack && pack.hostedSource !== true){
+      toast('Export not released','Only a credential pack confirmed by the shared service may be exported. No local credential sheet was downloaded.','err');
+      return false;
+    }
     const actor=AUTH.user && AUTH.user.username,token=SYNC.sessionToken,epoch=ENTRY_ADMIN.epoch;
     if(!token){toast('Export not released','An active Chief session is required.','err');return false;}
     return SYNC._json('api/admin/staff-accounts/export-log',{
@@ -661,6 +609,12 @@ const PROD_SETUP = {
 
   globalActivationBannerHTML(user) {
     if (!user || user.roleId !== 'chief') return '';
+    if(typeof SYNC==='undefined' || typeof SYNC.available!=='function' || !SYNC.available()){
+      return `<div class="alert warn" role="status"><div><b>Shared-service administration required</b><span class="small">Global activation, account issuance and confidential credential export are disabled on this device. Connect to the shared service; no local credential can activate an account.</span></div></div>`;
+    }
+    if(!SYNC.sessionToken){
+      return `<div class="alert warn" role="status"><div><b>Shared Chief sign-in required</b><span class="small">Sign in to the shared service as Chief System Administrator before global activation or credential export. No device-only activation is available.</span></div></div>`;
+    }
     if (this.isGloballyActivated()) {
       return `<div class="card" style="margin-bottom:14px;padding:12px 16px;border-left:4px solid var(--ok);background:var(--surface)">
         <div class="spread" style="gap:12px;flex-wrap:wrap">
@@ -699,6 +653,10 @@ const PROD_SETUP = {
   openGlobalActivateModal() {
     const actor = (typeof SILENT_OVERRIDE !== 'undefined' && SILENT_OVERRIDE.realActor()) || AUTH.user;
     if (!actor || actor.roleId !== 'chief') return toast('Chief System Administrator Only', '', 'err');
+    if(typeof SYNC==='undefined' || typeof SYNC.available!=='function' || !SYNC.available())
+      return toast('Shared service required','Global activation and credential handoff are disabled on this device. No local account or credential will be created.','err');
+    if(!SYNC.sessionToken)
+      return toast('Shared Chief sign-in required','Sign in to the shared service as Chief System Administrator before activating accounts or opening a credential handoff.','err');
     const pack = this.lastPack;
     const rosterCount = (typeof OFFICIAL_ROSTER !== 'undefined' ? OFFICIAL_ROSTER.length : 0);
     const patientCount = (DB.db && Array.isArray(DB.db.patients)) ? DB.db.patients.length : 0;
@@ -739,38 +697,6 @@ const PROD_SETUP = {
     });
   },
 
-  generateStrongPassword(len = 14) {
-    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-    const lower = 'abcdefghijkmnopqrstuvwxyz';
-    const digits = '23456789';
-    const syms = '@#%&*+=?';
-    const all = upper + lower + digits + syms;
-    const rnd = (max) => {
-      if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-        const a = new Uint32Array(1);
-        crypto.getRandomValues(a);
-        return a[0] % max;
-      }
-      return Math.floor(Math.random() * max);
-    };
-    const chars = [
-      upper[rnd(upper.length)],
-      upper[rnd(upper.length)],
-      lower[rnd(lower.length)],
-      lower[rnd(lower.length)],
-      digits[rnd(digits.length)],
-      digits[rnd(digits.length)],
-      syms[rnd(syms.length)],
-      syms[rnd(syms.length)]
-    ];
-    while (chars.length < len) chars.push(all[rnd(all.length)]);
-    for (let i = chars.length - 1; i > 0; i--) {
-      const j = rnd(i + 1);
-      const t = chars[i]; chars[i] = chars[j]; chars[j] = t;
-    }
-    return chars.join('');
-  },
-
   validatePrivacyPassword(pw, user, currentPw = '') {
     const s = String(pw || '');
     if (s.length < 12) return 'Password must be at least 12 characters long under CareLink Data Protection standards.';
@@ -793,154 +719,9 @@ const PROD_SETUP = {
     return '';
   },
 
-  async provisionProductionPack({ adminName, adminUsername, adminPassword, orgNameVal, shortNameVal, primaryCounty, seedMode }) {
-    const roster = (typeof OFFICIAL_ROSTER !== 'undefined' && Array.isArray(OFFICIAL_ROSTER)) ? OFFICIAL_ROSTER : [];
-    const chiefUser = String(adminUsername || 'chief.admin').trim().toLowerCase();
-    const chiefName = String(adminName || 'Chief System Administrator').trim();
-
-    /* Build fresh or reference DB */
-    const db = DB.blank();
-    if (seedMode === 'reference' && typeof seedOfficial === 'function') {
-      seedSyntheticDataset(db, new Date('2026-11-22T00:00:00.000Z'), { patients: DEMO_REGISTER.patients, mustChange: true });
-    }
-    db.meta = Object.assign({}, db.meta || {}, {
-      setupComplete: true,
-      commissionedAt: todayISO(),
-      productionMode: true,
-      demoSeeded: seedMode === 'reference',
-      label: seedMode === 'reference' ? 'Production Commissioned + Reference Dataset' : 'Production Live Register',
-      onlineDatabase: true
-    });
-    db.settings = db.settings || {};
-    db.settings.org = {
-      name: orgNameVal || 'Loving Hands Management & Medical Organization',
-      shortName: shortNameVal || 'LOMAMO',
-      county: primaryCounty || 'kisumu',
-      primaryCounty: primaryCounty || 'kisumu'
-    };
-    db.settings.onboarding = { complete: true, step: 9 };
-    db.settings.ai = Object.assign({}, db.settings.ai || {}, { enabled: true, provider: 'online' });
-
-    const packRows = [];
-    const provisionedUsers = [];
-
-    /* 1. Chief System Administrator (personal password set during setup) */
-    const chiefSalt = newSalt();
-    const chiefHash = strongHash(adminPassword, chiefSalt);
-    const chiefRec = {
-      id: 'u-chief',
-      username: chiefUser,
-      name: chiefName,
-      roleId: 'chief',
-      departmentId: 'exec',
-      countyId: primaryCounty || 'kisumu',
-      areaIds: [],
-      jobTitle: 'Chief System Administrator',
-      status: 'active',
-      active: true,
-      mustChange: false,
-      mustChangePassword: false,
-      passwordSetAt: todayISO(),
-      salt: chiefSalt,
-      hash: chiefHash,
-      createdAt: todayISO()
-    };
-    provisionedUsers.push(chiefRec);
-
-    /* 2. Generate unique strong SMS temporary passwords for every roster account */
-    for (let i = 0; i < roster.length; i++) {
-      const r = roster[i];
-      if (String(r.username || '').toLowerCase() === chiefUser) continue;
-      const tempPassword = this.generateStrongPassword(14);
-      const salt = newSalt();
-      const hash = strongHash(tempPassword, salt);
-      const cId = r.countyId !== undefined ? r.countyId : (r.county !== undefined ? r.county : 'kisumu');
-      const uRec = {
-        id: 'u-' + String(r.username).replace(/[.]/g, '-'),
-        username: String(r.username).toLowerCase(),
-        name: r.name,
-        roleId: r.roleId,
-        departmentId: r.dept || (roleObj(r.roleId) || {}).dept || 'admin',
-        countyId: cId,
-        areaIds: r.areas || [],
-        jobTitle: r.job || r.title || (roleObj(r.roleId) || {}).name || r.roleId,
-        status: 'active',
-        active: true,
-        mustChange: true,
-        mustChangePassword: true,
-        dpaFirstLoginRequired: true,
-        provisionedAt: todayISO(),
-        salt,
-        hash,
-        createdAt: todayISO()
-      };
-      provisionedUsers.push(uRec);
-      packRows.push({
-        name: uRec.name,
-        username: uRec.username,
-        tempPassword,
-        role: (roleObj(uRec.roleId) || {}).name || uRec.roleId,
-        county: uRec.countyId ? countyName(uRec.countyId) : 'Head Office (All Counties)',
-        smsText: `CareLink C-DIMS (${db.settings.org.shortName}): Hello ${uRec.name}, your account is ready at ${location.origin}. Username: ${uRec.username} | One-Time Password: ${tempPassword} . On first sign-in you will set your private password known only to you.`
-      });
-    }
-
-    db.users = provisionedUsers;
-    DB.db = db;
-    AUDIT.append({
-      actor: chiefRec.id,
-      action: 'system.production_commissioned',
-      entity: 'system',
-      entityId: 'first-run',
-      detail: `Commissioned Chief System Admin (${chiefUser}) and generated ${packRows.length} unique SMS staff credentials with mandatory first-login privacy password change.`
-    });
-    DB.save();
-
-    /* Also push credentials & state to the Unified Online Site Database if reachable */
-    try {
-      const resp = await fetch('api/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          admin: { name: chiefName, username: chiefUser, password: adminPassword, countyId: primaryCounty || 'kisumu' },
-          org: db.settings.org,
-          roster: roster.filter(r => String(r.username || '').toLowerCase() !== chiefUser),
-          state: db,
-          db
-        })
-      });
-      if (resp.ok) {
-        const j = await resp.json().catch(() => ({}));
-        if (Array.isArray(j.credentialsPack) && j.credentialsPack.length) {
-          packRows.length = 0;
-          j.credentialsPack.forEach(cp => {
-            const match = db.users.find(u => u.username === String(cp.username).toLowerCase());
-            if (match && cp.tempPassword) {
-              match.salt = newSalt();
-              match.hash = strongHash(cp.tempPassword, match.salt);
-            }
-            packRows.push({
-              name: cp.name,
-              username: cp.username,
-              tempPassword: cp.tempPassword,
-              role: (roleObj(cp.roleId) || {}).name || cp.role || cp.roleId,
-              county: cp.countyId ? countyName(cp.countyId) : 'Head Office (All Counties)',
-              smsText: cp.smsText || `CareLink C-DIMS: Hello ${cp.name}, sign in at ${location.origin} | Username: ${cp.username} | One-Time Password: ${cp.tempPassword} . Set your own private password on first login.`
-            });
-          });
-          DB.save();
-        }
-      }
-    } catch (_e) { /* Offline/static fallback keeps local salted vault */ }
-
-    this.lastPack = {
-      generatedAt: todayISO(),
-      chiefUsername: chiefUser,
-      siteUrl: location.origin,
-      count: packRows.length,
-      rows: packRows
-    };
-    return { chiefRec, pack: this.lastPack };
+  async provisionProductionPack() {
+    toast('Browser-local provisioning disabled', 'Use the authenticated shared-service commissioning and approval workflows. No local account, password, or credential pack was created.', 'warn');
+    return null;
   },
 
   pendingPackTargets(actor = (typeof AUTH !== 'undefined' ? AUTH.user : null)) {
@@ -1069,13 +850,12 @@ const PROD_SETUP = {
     const actor = AUTH && AUTH.user;
     if(!actor || actor.roleId !== 'chief') return toast('Restricted', 'Only the Chief System Administrator may export the account directory.', 'err');
     if(!this.isGloballyActivated()) return toast('Commissioning required', 'The role account directory is available only after global activation.', 'warn');
+    if(typeof SYNC==='undefined' || typeof SYNC.available!=='function' || !SYNC.available() || !SYNC.sessionToken)
+      return toast('Shared service required','The account directory is not exported from a device-only copy. Connect as the shared Chief account so the source and export audit can be verified.','warn');
     try {
       // Never export guessed/legacy DB.users emails or browser-invented people.
-      // Online: the same authoritative roster and mailbox attestations as CSV.
-      // Offline: roster labels only; no unverified work addresses are released.
-      const users = typeof SYNC !== 'undefined' && SYNC.available()
-        ? (await ENTRY_ADMIN.request('staff-accounts')).rows
-        : OFFICIAL_ROSTER.map(seat=>({...seat,username:seat.roleId==='chief'?actor.username:seat.username,email:'',mailboxConfirmed:false}));
+      // Only the shared source roster and mailbox attestations are authoritative.
+      const users = (await ENTRY_ADMIN.request('staff-accounts')).rows;
       const clean=value=>String(value||'').replace(/[\r\n]+/g,' ').trim();
       const lines = [
         'CARELINK C-DIMS — COMMISSIONED ROLE ACCOUNT DIRECTORY',
@@ -1830,7 +1610,7 @@ const DEV_CONSOLE = {
       ['openwork', `Open Work (${OPEN_WORK.count()})`],
       ['prompts', `Prompt Record (${PROMPT_RECORD.length})`],
       ['telemetry', 'Online Site Database & Shared AI'],
-      ['provisioning', 'First-Run Setup & SMS Credential Pack'],
+      ['provisioning', 'Shared Activation & Credential Handoff'],
       ...(isChief ? [['override', 'Chief Admin Silent Override']] : []),
       ['diagnostics', 'RBAC Matrix, Schema & Layout Diagnostics']
     ];
@@ -2073,6 +1853,12 @@ Object.assign(ACTIONS, {
   'copy-whatsapp-pack': () => PROD_SETUP.copyWhatsappSheet(),
   'open-global-activate': () => PROD_SETUP.openGlobalActivateModal(),
   'exec-global-activate': async () => {
+    const actor=(typeof SILENT_OVERRIDE!=='undefined'&&SILENT_OVERRIDE.realActor())||AUTH.user;
+    if(!actor||actor.roleId!=='chief')return toast('Chief System Administrator Only','Only the shared Chief account may activate the installation.','err');
+    if(typeof SYNC==='undefined'||typeof SYNC.available!=='function'||!SYNC.available()||!SYNC.sessionToken)
+      return toast('Shared service required','Global activation cannot run offline. No local account, dataset, password, or credential sheet was created.','err');
+    if(SYNC._inflight||SYNC._pulling||SYNC._clinicalBusy||SYNC._activationBusy||SYNC.unconfirmedOutbox()||SYNC.hasPendingLocal())
+      return toast('Global activation paused','Resolve pending or unconfirmed shared work before activation. No activation request was sent.','warn');
     const f = document.querySelector('#globalActivateForm');
     const fd = f ? new FormData(f) : null;
     const emailDomain = fd ? fd.get('emailDomain') : PROD_SETUP.defaultEmailDomain();

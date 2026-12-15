@@ -33,7 +33,15 @@
       zero roles and a perfectly clean, perfectly empty result.
    ========================================================================== */
 const { makeCtx } = require('./dom');
-const { run } = makeCtx({ setTimeout: () => 0 });
+/* This is an identity/rendering audit, not a 4,000-patient seed benchmark.
+   The local/file fixture in dom.js makes DB.load() synthesize the full
+   reference dataset before seedDemo replaces it with 50 demo records. Boot as
+   a hosted client so DB.load() starts empty; seedDemo below still gives this
+   audit its complete demo roster, accounts and representative records. */
+const { run } = makeCtx({
+  setTimeout: () => 0,
+  location: { hash: '', protocol: 'https:', origin: 'https://identity.test', host: 'identity.test', hostname: 'identity.test' }
+});
 
 let passed = 0;
 const ok = (name, cond, detail) => {

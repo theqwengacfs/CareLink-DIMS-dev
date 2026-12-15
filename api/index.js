@@ -2828,6 +2828,9 @@ function noticeReaches(state, notice, scope, account) {
 const SERVER_STATE_ONLY = new Set([
   'sessions', 'revokedSessions', 'loginFailures', 'deltas', 'mergeJournal',
   'presence', 'weatherCache', 'activations', 'emergencies', 'masterImports',
+  /* Recovery challenges are minted and consumed only by dedicated server
+     routes. A generic account-admin patch must never create its own proof. */
+  'pendingActivations', 'emergencyCodes',
 ]);
 /* The collections a browser may write through the generic patch path at all.
 
@@ -2865,7 +2868,7 @@ const CLIENT_WRITABLE_COLLECTIONS = new Set([
   'costStandards', 'counties', 'credits', 'customRoles', 'dataElements', 'delegations',
   'developmentDesks', 'developmentReferrals', 'developmentReports', 'devices', 'devicesPending',
   'devotionCommandReceipts', 'devotionMeetings', 'devotionRosters', 'documents', 'dqIssues',
-  'drafts', 'emergencyCodes', 'employees', 'encounters', 'enquiries', 'equipmentLoanLedger',
+  'drafts', 'employees', 'encounters', 'enquiries', 'equipmentLoanLedger',
   'execIssues', 'execMeetings', 'formRecords', 'handoverPackets', 'handoverPartners',
   'hardcopyBatches', 'homestays', 'hospitalEpisodes', 'householdLinks', 'imports', 'indicators',
   'interns', 'intlPdcaDossiers', 'inventoryItems', 'inventoryMoves', 'kbDocs', 'leaveCover',
@@ -2875,7 +2878,7 @@ const CLIENT_WRITABLE_COLLECTIONS = new Set([
   'mondayProcessedPlans', 'mondayProposals', 'mondaySittingMinutes', 'notifications',
   'ohsChecks', 'ohsIncidents', 'omahaPlans', 'oversightSummary', 'passwordCeremonies',
   'passwordVault', 'patientConditions', 'patients', 'pdcaDiscussions', 'pdcas',
-  'pendingActivations', 'personalPrefs', 'presence', 'procRequisitions', 'programAdmissions',
+  'personalPrefs', 'presence', 'procRequisitions', 'programAdmissions',
   'publicFeed', 'publications', 'recoveryRequests', 'referralEntities', 'referrals', 'reports',
   'requests', 'reviewQueueReleases', 'rewardEvents', 'roles', 'scheduleDrafts', 'securityTests',
   'settings', 'soapCommandReceipts', 'specialBudgetLines', 'stakeholders',
@@ -3562,7 +3565,7 @@ function clinicalPatchPolicy(patch, db, sess) {
 function sanitizeDbForClient(db) {
   if (!db || typeof db !== 'object') return db;
   const copy = { ...db };
-  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes','stateDeleteTombstones']) delete copy[key];
+  for (const key of ['devices','devicesPending','passwordVault','creds','credentialExports','reactivationPack','referralSeatPacks','mailboxes','stateDeleteTombstones','pendingActivations','emergencyCodes']) delete copy[key];
   if (Array.isArray(db.users)) {
     copy.users = db.users.map((u) => {
       const clean = { ...u };
@@ -3570,6 +3573,16 @@ function sanitizeDbForClient(db) {
       delete clean.salt;
       for(const key of ['digest','temporary','password','tempPassword','sessionEpoch']) delete clean[key];
       return clean;
+    });
+  }
+  /* Older account/recovery rows may contain browser-minted one-time secrets.
+     Even reviewers receive only request metadata, never a copied code. */
+  for (const name of ['accountRequests','recoveryRequests']) if (Array.isArray(db[name])) {
+    copy[name] = db[name].map(row => {
+      if (!row || typeof row !== 'object') return row;
+      const safe = { ...row };
+      for (const key of ['code','activationCode','password','tempPassword','issuedPassword']) delete safe[key];
+      return safe;
     });
   }
   /* A call record keeps only a bounded, text-only handshake. The payload is
@@ -4681,6 +4694,29 @@ function scopedPatchesForSession(patches, state, sess) {
   };
   return (patches || []).flatMap((patch) => {
     if (!patch) return [patch];
+    /* Historical generic-write deltas may contain recovery codes from before
+       the server-owned boundary. Never republish them, including to account
+       administrators; one-time secrets are returned only by their issuer. */
+    if (['pendingActivations','emergencyCodes'].includes(patch.c)) return [];
+    if (['accountRequests','recoveryRequests'].includes(patch.c)) {
+      const reviewRole=scope.roleId==='chief' || scope.roleId==='countyadmin';
+      const matches=(Array.isArray(state.db?.[patch.c])?state.db[patch.c]:[])
+        .filter(row=>row && String(row.id)===String(patch.id));
+      if(matches.length>1) return [];
+      const row=matches[0] || patch.set || patch.before || null;
+      if(!reviewRole){
+        if(ACCOUNT_ADMIN_ROLES.has(scope.roleId)){
+          if(!row || String(row.countyId||'')!==String(scope.countyId||'')) return [];
+        }else if(!row || String(row.username||'').toLowerCase()!==scope.username) return [];
+      }
+      const safe={...patch};
+      for(const part of ['set','before']) if(safe[part] && typeof safe[part]==='object') {
+        safe[part]={...safe[part]};
+        for(const key of ['code','activationCode','password','tempPassword','issuedPassword']) delete safe[part][key];
+        if(!reviewRole && ACCOUNT_ADMIN_ROLES.has(scope.roleId)) delete safe[part].username;
+      }
+      return [safe];
+    }
     const deltaCap = COLLECTION_CAPABILITY.get(patch.c);
     if (deltaCap === OWNER_ONLY) { if (!deltaRowOwned(patch)) return []; }
     else if (deltaCap && !collectionCaps.allowed.has(deltaCap) && !deltaRowOwned(patch)) return [];
@@ -4694,14 +4730,6 @@ function scopedPatchesForSession(patches, state, sess) {
       if(!rows.length)return [{c:'users',id:patch.id,del:true}];
       const row=sanitizeDbForClient({users:[rows[0]]}).users[0];
       return [{c:'users',id:row.id,set:scopedSelfUser(row,scope),replace:true}];
-    }
-    if (!ACCOUNT_ADMIN_ROLES.has(scope.roleId)) {
-      if (['pendingActivations','emergencyCodes'].includes(patch.c)) return [];
-      if (['accountRequests','recoveryRequests'].includes(patch.c)) {
-        const safe = { ...patch };
-        for (const part of ['set','before']) if (safe[part]) { safe[part] = { ...safe[part] }; delete safe[part].code; delete safe[part].activationCode; }
-        return [safe];
-      }
     }
     if (['transactions', 'adminOpsPayg'].includes(patch.c) && FINANCIAL_DATA_ROLES.has(scope.roleId) && !CLINICAL_READ_ROLES.has(scope.roleId)) {
       if (!financialPatchInScope(patch, state, sess)) return [];
@@ -5372,6 +5400,61 @@ function recordLoginFailure(state, username) {
   state.loginFailures[username] = rec;
 }
 
+const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function createRecoveryCode(prefix) {
+  const bytes = crypto.randomBytes(16);
+  const body = [...bytes].map(value => RECOVERY_CODE_ALPHABET[value & 31]).join('');
+  return `${prefix}-${body}`;
+}
+function recoveryCodeDigest(code) {
+  return crypto.createHash('sha256').update(String(code || '').trim().toUpperCase()).digest('hex');
+}
+function recoveryCodeMatches(record, code) {
+  if (!record || !/^[a-f0-9]{64}$/.test(String(record.codeDigest || ''))) return false;
+  const submitted = Buffer.from(recoveryCodeDigest(code), 'hex');
+  const expected = Buffer.from(record.codeDigest, 'hex');
+  return submitted.length === expected.length && crypto.timingSafeEqual(submitted, expected);
+}
+function revokeRecoveryCodes(state, username) {
+  const uname = String(username || '').toLowerCase();
+  const now = nowISO();
+  for (const field of ['activations','emergencies']) {
+    if (!Array.isArray(state[field])) continue;
+    for (const record of state[field]) {
+      if (record && String(record.username || '').toLowerCase() === uname && !record.usedAt && !record.revokedAt)
+        record.revokedAt = now;
+    }
+  }
+}
+function activationUsernameCandidate(value) {
+  const uname = String(value || '').trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9._-]{0,78}[a-z0-9]$/.test(uname) && !uname.includes('..') && !FORBIDDEN_KEYS.has(uname) ? uname : '';
+}
+function generatedActivationUsername(state, name) {
+  const base = String(name || 'staff member').trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 48) || 'staff.member';
+  const used = new Set([
+    ...Object.keys(state.creds || {}).map(value => String(value).toLowerCase()),
+    ...(Array.isArray(state.db?.users) ? state.db.users : []).map(user => String(user?.username || '').toLowerCase()),
+  ]);
+  for (let suffix = 1; suffix < 10000; suffix++) {
+    const candidate = activationUsernameCandidate(suffix === 1 ? base : `${base}.${suffix}`);
+    if (candidate && !used.has(candidate)) return candidate;
+  }
+  return '';
+}
+function activationRoleAllowed(sess, roleId) {
+  const role = officialStructure.roles.find(row => row && row.id === roleId);
+  if (!role || roleId === 'chief') return false;
+  if (sess?.roleId === 'countyadmin') {
+    const scope = role.scope || {};
+    const grantsAdministration = (role.perms || []).some(permission =>
+      permission === 'user.approve' || permission === 'user.*' || permission === 'system.*' || permission === 'role.manage');
+    return ['county','areas'].includes(scope.geo) && !scope.crossCounty && !grantsAdministration;
+  }
+  return true;
+}
+
 /* Unauthenticated forms keep only flat text fields of bounded size, so a public caller
    cannot override routing/status fields or bloat the shared database. */
 function sanitizePublicSubmission(body) {
@@ -5722,12 +5805,10 @@ function rebuildOfficialAccounts(state, sess) {
   state.creds = nextCreds;
   state.sessions = Object.fromEntries(Object.entries(state.sessions || {}).filter(([,s])=>s && String(s.username || '').toLowerCase()===sess.username));
   state.loginFailures = {};
-  for (const field of ['pendingActivations', 'emergencyCodes']) {
-    if (Array.isArray(db[field])) db[field] = db[field].filter(x=>x && String(x.username || '').toLowerCase()===sess.username);
-  }
-  for (const field of ['activations', 'emergencies']) {
-    if (Array.isArray(state[field])) state[field] = state[field].filter(x=>x && String(x.username || '').toLowerCase()===sess.username);
-  }
+  /* A hierarchy rebuild rotates every staff credential; no earlier one-time
+     onboarding or emergency token may survive that boundary. */
+  delete db.pendingActivations; delete db.emergencyCodes;
+  state.activations=[]; state.emergencies=[];
   state.org = { ...(state.org || {}), emailDomain:OFFICIAL_EMAIL_DOMAIN };
   db.settings = { ...(db.settings || {}), org:{ ...((db.settings && db.settings.org) || {}), emailDomain:OFFICIAL_EMAIL_DOMAIN } };
   state.rev = (Number(state.rev) || 0) + 1;
@@ -7208,6 +7289,105 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok:true, rev:state.rev, issued:usable, expiresAt:state.reactivationPack.expiresAt });
   }
 
+  /* Server-issued one-time onboarding codes. The opaque code is shown only in
+     this response; KV stores a one-way digest in the server-owned activation
+     register, never in db.pendingActivations or an account-request row. */
+  if (route === 'credentials/activation' && method === 'POST') {
+    const sess = await getSession(state, req);
+    if (!sess) return sendJson(res,401,{ok:false,error:'Sign in to issue an onboarding code.'});
+    if (!ACCOUNT_ADMIN_ROLES.has(sess.roleId)) return sendJson(res,403,{ok:false,error:'Only an authorised account administrator may approve onboarding.'});
+    if (!isGloballyActivated(state)) return sendJson(res,409,{ok:false,code:'activation_not_ready',error:'Complete Chief global activation before issuing shared onboarding codes.'});
+    const body = await readJsonBody(req);
+    const requestId = clipString(body.requestId || '',160).trim();
+    const reqLists = [state.accountRequests, state.db?.accountRequests].filter(Array.isArray);
+    let request = null;
+    if (requestId) {
+      request = (reqLists[0] || []).find(row => row && String(row.id || row.ref || '') === requestId) ||
+        (reqLists[1] || []).find(row => row && String(row.id || row.ref || '') === requestId) || null;
+      if (!request) return sendJson(res,404,{ok:false,code:'account_request_unavailable',error:'That account request is unavailable for approval.'});
+      if (!['open','pending','submitted','under_review'].includes(String(request.status || 'open')))
+        return sendJson(res,409,{ok:false,code:'account_request_already_reviewed',error:'That request is no longer open. No code was issued.'});
+    }
+    const personName = clipString(body.name || request?.name || '',240).trim();
+    const roleId = clipString(body.roleId || request?.roleId || 'caregiver',80).trim();
+    if (!activationRoleAllowed(sess,roleId))
+      return sendJson(res,403,{ok:false,code:'account_role_out_of_scope',error:'That role is not available for onboarding by this account administrator.'});
+    let username = activationUsernameCandidate(body.username) || '';
+    if (body.username && !username)
+      return sendJson(res,400,{ok:false,code:'account_username_invalid',error:'Use a valid 2–80 character username containing letters, digits, dots, hyphens or underscores.'});
+    if (!username) username = generatedActivationUsername(state,personName || 'staff member');
+    if (!username || FORBIDDEN_KEYS.has(username)) return sendJson(res,409,{ok:false,code:'account_username_unavailable',error:'A unique username could not be issued. No account or code was created.'});
+    const users = Array.isArray(state.db?.users) ? state.db.users : (state.db.users = []);
+    const matches = users.filter(row => row && String(row.username || '').toLowerCase() === username);
+    if (matches.length > 1) return sendJson(res,409,{ok:false,code:'account_identity_ambiguous',error:'The account directory contains duplicate usernames. Arrange account review; no code was issued.'});
+    if (state.creds && Object.hasOwn(state.creds,username))
+      return sendJson(res,409,{ok:false,code:'credential_already_exists',error:'This account already has a server credential. Use the authorised onboarding or recovery process; no code was issued.'});
+    const existingUser = matches[0] || null;
+    const countyId = String(existingUser?.countyId || request?.assignedCountyId || request?.countyId || body.countyId || sess.countyId || 'kisumu').trim().toLowerCase();
+    const counties = new Set([
+      ...officialStructure.roster.map(row => String(row.countyId || '').toLowerCase()).filter(Boolean),
+      ...(Array.isArray(state.db?.counties) ? state.db.counties.map(row => String(row?.id || row?.code || '').toLowerCase()).filter(Boolean) : []),
+    ]);
+    if (!counties.has(countyId)) return sendJson(res,400,{ok:false,code:'account_county_invalid',error:'Choose a recognised county office.'});
+    if (sess.roleId === 'countyadmin' && (existingUser?.roleId === 'chief' || countyId !== String(sess.countyId || '').toLowerCase()))
+      return sendJson(res,403,{ok:false,code:'account_recovery_scope_denied',error:'County administrators may issue onboarding only within their own county.'});
+    if (existingUser && (existingUser.unconfirmed || (existingUser.status !== 'pending_activation' && existingUser.active !== false)))
+      return sendJson(res,409,{ok:false,code:'account_not_pending_activation',error:'Only a new, inactive account awaiting activation may receive an onboarding code.'});
+    if (existingUser && String(existingUser.roleId || '') !== roleId)
+      return sendJson(res,409,{ok:false,code:'account_role_changed',error:'The directory role changed. Refresh the account and review it again before issuing a code.'});
+    const now = nowISO();
+    let user = existingUser;
+    if (!user) {
+      user = {
+        id:`u-onboarding-${crypto.randomUUID()}`, username, name:personName || username,
+        roleId, countyId,
+        areaIds:[], departmentId:clipString(request?.departmentId || body.departmentId || '',80),
+        jobTitle:clipString(request?.jobTitle || body.jobTitle || 'Staff member',160),
+        email:'', status:'pending_activation', active:false,
+        mustChange:true, mustChangePassword:true, dpaFirstLoginRequired:true,
+        created:now, createdBy:sess.userId || sess.username, approvedBy:sess.userId || sess.username,
+      };
+      users.push(user);
+    }
+    state.activations = Array.isArray(state.activations) ? state.activations : [];
+    if (state.activations.length >= 5000)
+      return sendJson(res,503,{ok:false,code:'activation_register_full',error:'The server activation register is full and needs authorised retention review. No code was issued.'});
+    revokeRecoveryCodes(state,username);
+    const code = createRecoveryCode('ACT');
+    const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
+    state.activations.push({
+      id:crypto.randomUUID(), username, userId:user.id, codeDigest:recoveryCodeDigest(code),
+      issuedBy:sess.username, issuedAt:now, expiresAt, usedAt:null, revokedAt:null,
+      requestId:requestId || null,
+    });
+    if (requestId) {
+      for (const list of reqLists) {
+        const row = list.find(item => item && String(item.id || item.ref || '') === requestId);
+        if (!row) continue;
+        row.status='approved'; row.reviewedBy=sess.userId || sess.username; row.reviewedAt=now;
+        row.decidedBy=sess.userId || sess.username; row.decidedAt=now; row.issuedUsername=username;
+        delete row.activationCode; delete row.code;
+      }
+    }
+    state.rev = (state.rev || 0) + 1;
+    state.deltas = [];
+    appendServerAudit(state,sess.userId || sess.username,'account.activation_issued','user',user.id,
+      `Server-issued one-time onboarding code for @${username}; expires ${expiresAt}.`,
+      {deviceId:sess.deviceId,requestId:requestId || null});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,username,name:user.name,roleId:user.roleId,countyId:user.countyId,code,expiresAt});
+  }
+
+  /* Password reset issuance is paused until recovery approvals can be verified
+     by a server-owned ceremony. A browser-created vote or code is not proof. */
+  if (route === 'credentials/emergency' && method === 'POST') {
+    const sess = await getSession(state,req);
+    if (!sess) return sendJson(res,401,{ok:false,error:'Sign in to request account recovery.'});
+    if (!ACCOUNT_ADMIN_ROLES.has(sess.roleId)) return sendJson(res,403,{ok:false,error:'Account administration access is required.'});
+    return sendJson(res,409,{ok:false,code:'credential_recovery_unverified',
+      error:'Shared emergency-code issuance is paused until the server can verify required recovery approvals. No password or code was changed.'});
+  }
+
   /* 5. Provision Unique Strong SMS Credential Pack (Chief System Admin or Account Admin) */
   if (route === 'credentials/provision' && method === 'POST') {
     const sess = await getSession(state, req);
@@ -8506,14 +8686,6 @@ async function handleRequest(req, res) {
         }
         void current;
       }
-      if (['pendingActivations', 'emergencyCodes'].includes(p.c)) {
-        const current = (Array.isArray(state.db[p.c]) ? state.db[p.c] : []).find(x=>x && String(x.id || '') === String(p.id || ''));
-        const username = String((p.set && p.set.username) || (current && current.username) || '').toLowerCase();
-        const target = (state.db.users || []).find(u=>u && String(u.username || '').toLowerCase() === username);
-        const allowed = canAdminAccounts && target && (sess.roleId === 'chief' ||
-          (target.roleId !== 'chief' && (sess.roleId !== 'countyadmin' || target.countyId === sess.countyId)));
-        if (!allowed) { rejected.push({index, c:p.c, id:p.id, reason:'account_recovery_scope_denied'}); continue; }
-      }
       if (p.c === 'messages' && !messagePatchAllowed(p, state, sess)) {
         rejected.push({index,  c: p.c, id: p.id, reason: 'message_scope_denied' });
         continue;
@@ -8950,138 +9122,62 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true, reference: ref, assignedCountyId: countyId, assignedAdminUsername });
   }
 
-  /* 10b. Public Account Activation Code (ACT-XXXXXX) & 24h Emergency Code (EMG-XXXX) Redemption */
+  /* 10b. Redeem only an ACT token minted by credentials/activation. The code
+     hash lives in state.activations, never in the client database or a delta. */
   if (route === 'public/activate' && method === 'POST') {
     const body = await readJsonBody(req);
     const rawUser = String(body.username || '').trim().toLowerCase();
     const code = String(body.code || '').trim().toUpperCase();
     const newPw = String(body.password || '');
-    if (!rawUser || !code || !newPw) {
-      return sendJson(res, 400, { ok: false, error: 'Enter your username, activation code, and new password.' });
-    }
-    const dbUsers = (state.db && Array.isArray(state.db.users)) ? state.db.users : [];
-    const matchedUser = dbUsers.find((u) => u && (String(u.username || '').toLowerCase() === rawUser || String(u.email || '').toLowerCase() === rawUser));
-    const existingCred = Object.prototype.hasOwnProperty.call(state.creds || {}, rawUser)
-      ? state.creds[rawUser]
-      : Object.values(state.creds || {}).find((c) => String(c.email || '').toLowerCase() === rawUser);
-    const uname = clipString((existingCred && existingCred.username) || (matchedUser && matchedUser.username) || rawUser, 120).toLowerCase();
-    const pendingList = (state.db && Array.isArray(state.db.pendingActivations)) ? state.db.pendingActivations : [];
-    const act = pendingList.find((a) => a && String(a.username || '').toLowerCase() === uname && String(a.code || '').toUpperCase() === code && !a.used && new Date(a.expiresAt) > new Date());
-    if (!act || (!matchedUser && !existingCred)) {
-      recordLoginFailure(state, uname || 'anonymous');
+    if (!rawUser || !code || !newPw) return sendJson(res,400,{ok:false,error:'Enter your username, activation code, and new password.'});
+    const uname = activationUsernameCandidate(rawUser);
+    const codeShape = /^ACT-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}$/.test(code);
+    const now = Date.now();
+    const matches = codeShape ? (Array.isArray(state.activations) ? state.activations : []).filter(record =>
+      record && String(record.username || '').toLowerCase() === uname && !record.usedAt && !record.revokedAt &&
+      Number.isFinite(Date.parse(record.expiresAt)) && Date.parse(record.expiresAt) > now && recoveryCodeMatches(record,code)) : [];
+    const act = matches.length === 1 ? matches[0] : null;
+    const users = Array.isArray(state.db?.users) ? state.db.users : [];
+    const matchingUsers = uname ? users.filter(user => user && String(user.username || '').toLowerCase() === uname) : [];
+    const user = matchingUsers.length === 1 ? matchingUsers[0] : null;
+    if (!act || !user || String(act.userId || '') !== String(user.id || '') ||
+        Object.hasOwn(state.creds || {},uname) || user.unconfirmed || user.status !== 'pending_activation') {
+      recordLoginFailure(state,uname || 'anonymous');
       await saveCloudState(state);
-      return sendJson(res, 400, { ok: false, error: 'Invalid or expired activation code for that username.' });
+      return sendJson(res,400,{ok:false,code:'activation_invalid',error:'Invalid, expired, already used, or unavailable activation code for that username.'});
     }
-    const pwErr = validatePrivacyPassword(newPw, uname);
-    if (pwErr) return sendJson(res, 400, { ok: false, error: pwErr });
-    const { salt, digest } = hashPassword(newPw);
-    act.used = true;
+    const pwErr = validatePrivacyPassword(newPw,uname);
+    if (pwErr) return sendJson(res,400,{ok:false,error:pwErr});
+    const {salt,digest} = hashPassword(newPw);
     act.usedAt = nowISO();
+    revokeRecoveryCodes(state,uname);
     state.creds = state.creds || {};
+    const email = rosterMailbox(state,{username:uname});
     state.creds[uname] = {
-      ...(existingCred || {}),
-      id: (existingCred && existingCred.id) || (matchedUser && matchedUser.id) || `u-${uname.replace(/\./g, '-')}`,
-      username: uname,
-      email: (existingCred && existingCred.email) || '',
-      name: (existingCred && existingCred.name) || (matchedUser && matchedUser.name) || uname,
-      roleId: (existingCred && existingCred.roleId) || (matchedUser && matchedUser.roleId) || 'staff',
-      countyId: (existingCred && existingCred.countyId) || (matchedUser && matchedUser.countyId) || 'kisumu',
-      salt,
-      digest,
-      sessionEpoch: crypto.randomBytes(16).toString('hex'),
-      mustChange: false,
-      privateSetAt: nowISO(),
-      updatedAt: nowISO(),
+      id:user.id, username:uname, email, name:String(user.name || uname),
+      roleId:String(user.roleId || 'staff'), countyId:String(user.countyId || 'kisumu'),
+      areaIds:Array.isArray(user.areaIds) ? user.areaIds.slice(0,20) : [],
+      departmentId:String(user.departmentId || ''), salt, digest,
+      sessionEpoch:crypto.randomBytes(16).toString('hex'), mustChange:false,
+      privateSetAt:nowISO(), updatedAt:nowISO(), active:true,
     };
-    delete state.creds[uname].temporary;
-    delete state.creds[uname].revokedAt;
-    if (matchedUser) {
-      matchedUser.email = state.creds[uname].email;
-      matchedUser.active = true;
-      matchedUser.status = 'active';
-      matchedUser.mustChange = false;
-      matchedUser.mustChangePassword = false;
-      matchedUser.dpaFirstLoginRequired = false;
-      matchedUser.privacyPasswordSet = true;
-      matchedUser.privacyPasswordAt = state.creds[uname].privateSetAt;
-      delete matchedUser.hash;
-      delete matchedUser.salt;
-    }
-    if (state.loginFailures) {
-      delete state.loginFailures[uname];
-      delete state.loginFailures[rawUser];
-    }
-    state.rev = (state.rev || 0) + 1;
-    appendServerAudit(state, state.creds[uname].id, 'account.activated', 'user', state.creds[uname].id, `Account @${uname} activated via issued ACT code`);
+    user.email=email; user.active=true; user.status='active'; user.mustChange=false;
+    user.mustChangePassword=false; user.dpaFirstLoginRequired=false;
+    user.privacyPasswordSet=true; user.privacyPasswordAt=state.creds[uname].privateSetAt;
+    delete user.hash; delete user.salt;
+    if (state.loginFailures) { delete state.loginFailures[uname]; delete state.loginFailures[rawUser]; }
+    state.rev=(state.rev||0)+1; state.deltas=[];
+    appendServerAudit(state,user.id,'account.activated','user',user.id,`Account @${uname} activated with a server-issued, single-use code.`);
     await saveCloudState(state);
-    return sendJson(res, 200, { ok: true, rev: state.rev, username: uname });
+    return sendJson(res,200,{ok:true,rev:state.rev,username:uname});
   }
 
   if (route === 'auth/emergency' && method === 'POST') {
-    const body = await readJsonBody(req);
-    const rawUser = String(body.username || '').trim().toLowerCase();
-    const code = String(body.code || '').trim().toUpperCase();
-    const newPw = String(body.password || '');
-    if (!rawUser || !code || !newPw) {
-      return sendJson(res, 400, { ok: false, error: 'Enter your username, 24-hour EMG code, and new password.' });
-    }
-    const dbUsers = (state.db && Array.isArray(state.db.users)) ? state.db.users : [];
-    const matchedUser = dbUsers.find((u) => u && (String(u.username || '').toLowerCase() === rawUser || String(u.email || '').toLowerCase() === rawUser));
-    const existingCred = Object.prototype.hasOwnProperty.call(state.creds || {}, rawUser)
-      ? state.creds[rawUser]
-      : Object.values(state.creds || {}).find((c) => String(c.email || '').toLowerCase() === rawUser);
-    const uname = clipString((existingCred && existingCred.username) || (matchedUser && matchedUser.username) || rawUser, 120).toLowerCase();
-    const emgList = (state.db && Array.isArray(state.db.emergencyCodes)) ? state.db.emergencyCodes : [];
-    const emg = emgList.find((e) => e && String(e.username || '').toLowerCase() === uname && String(e.code || '').toUpperCase() === code && !e.used && new Date(e.expiresAt) > new Date());
-    if (!emg || (!matchedUser && !existingCred)) {
-      recordLoginFailure(state, uname || 'anonymous');
-      await saveCloudState(state);
-      return sendJson(res, 400, { ok: false, error: 'Invalid or expired 24-hour emergency code for that username.' });
-    }
-    const pwErr = validatePrivacyPassword(newPw, uname);
-    if (pwErr) return sendJson(res, 400, { ok: false, error: pwErr });
-    const { salt, digest } = hashPassword(newPw);
-    emg.used = true;
-    emg.usedAt = nowISO();
-    state.creds = state.creds || {};
-    state.creds[uname] = {
-      ...(existingCred || {}),
-      id: (existingCred && existingCred.id) || (matchedUser && matchedUser.id) || `u-${uname.replace(/\./g, '-')}`,
-      username: uname,
-      email: (existingCred && existingCred.email) || '',
-      name: (existingCred && existingCred.name) || (matchedUser && matchedUser.name) || uname,
-      roleId: (existingCred && existingCred.roleId) || (matchedUser && matchedUser.roleId) || 'staff',
-      countyId: (existingCred && existingCred.countyId) || (matchedUser && matchedUser.countyId) || 'kisumu',
-      salt,
-      digest,
-      sessionEpoch: crypto.randomBytes(16).toString('hex'),
-      mustChange: false,
-      privateSetAt: nowISO(),
-      updatedAt: nowISO(),
-    };
-    delete state.creds[uname].temporary;
-    delete state.creds[uname].revokedAt;
-    if (matchedUser) {
-      matchedUser.email = state.creds[uname].email;
-      matchedUser.active = true;
-      matchedUser.status = 'active';
-      matchedUser.mustChange = false;
-      matchedUser.mustChangePassword = false;
-      matchedUser.dpaFirstLoginRequired = false;
-      matchedUser.failedLogins = 0;
-      matchedUser.privacyPasswordSet = true;
-      matchedUser.privacyPasswordAt = state.creds[uname].privateSetAt;
-      delete matchedUser.hash;
-      delete matchedUser.salt;
-    }
-    if (state.loginFailures) {
-      delete state.loginFailures[uname];
-      delete state.loginFailures[rawUser];
-    }
-    state.rev = (state.rev || 0) + 1;
-    appendServerAudit(state, state.creds[uname].id, 'auth.emergency_reset', 'user', state.creds[uname].id, `Password reset via 24h emergency code for @${uname}`);
-    await saveCloudState(state);
-    return sendJson(res, 200, { ok: true, rev: state.rev, username: uname });
+    /* A browser-visible code is not a verified recovery ceremony. Do not read
+       legacy db.emergencyCodes, accept legacy plaintext records, or mutate a
+       credential/session until approvals can be independently established. */
+    return sendJson(res,409,{ok:false,code:'credential_recovery_unverified',
+      error:'Shared emergency password recovery is paused until the required approvals can be verified by the service. No password or session was changed.'});
   }
 
   return sendJson(res, 404, { ok: false, error: `Unknown CareLink API endpoint: /api/${route}` });
@@ -9157,10 +9253,8 @@ export async function ownerRecoverChief({ username, password, deviceId = null, o
       delete user.hash; delete user.salt;
     }
     if (state.loginFailures) delete state.loginFailures[uname];
-    for (const field of ['emergencyCodes', 'pendingActivations']) {
-      if (Array.isArray(state.db[field])) state.db[field] = state.db[field]
-        .filter(item => String(item && item.username || '').toLowerCase() !== uname);
-    }
+    delete state.db.pendingActivations; delete state.db.emergencyCodes;
+    revokeRecoveryCodes(state,uname);
     state.rev = (Number(state.rev) || 0) + 1;
     appendServerAudit(state, cred.id || uname, 'auth.owner_recovery', 'user', cred.id || uname,
       'Chief password reset by database owner; previous sessions and recovery codes invalidated');

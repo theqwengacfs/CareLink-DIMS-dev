@@ -649,17 +649,19 @@ test('generated reports carry charts as well as aligned tables', ()=>{
 
 /* ============================== 9. first-run setup ====================== */
 test('first-run setup cannot strand a person on step 3 of 4', ()=>{
-  ok('the wizard state can carry an already-set-up host', run(`(()=>{ ONB.step=3; APPX.screen='onboard'; ONB.hostSetup={host:'office-host',accounts:47,admins:['chief.admin']}; return !!ONB.hostSetup; })()`)===true);
+  run(`globalThis.__v61PrevSyncAvailable=SYNC.available; globalThis.__v61PrevHost=APPX.host; globalThis.__v61PrevServer=SYNC.server;`);
+  ok('the wizard state can carry an already-set-up shared host', run(`(()=>{ ONB.step=3; APPX.screen='onboard'; APPX.host={host:'office-host',setup:true,commissioned:true,globallyActivated:false}; SYNC.server=APPX.host; SYNC.available=()=>true; ONB.hostSetup={host:'office-host',accounts:47,admins:['chief.admin']}; return !!ONB.hostSetup; })()`)===true);
   const html = run(`String(renderOnboarding6())`);
-  ok('step 3 explains the situation instead of failing', /already holds an installation/i.test(html));
+  ok('step 3 explains the already-set-up shared installation', /already holds an installation/i.test(html));
   ok('it offers sign-in', /data-act="ob-attach-signin"/.test(html));
   ok('it offers an account request', /data-act="ob-attach-request"/.test(html));
-  ok('it offers device-only continuation', /data-act="ob-attach-device"/.test(html));
+  ok('device-only account access is explicitly disabled', /Device-only account access is disabled/.test(html));
+  ok('no device-only continuation action is exposed', !/data-act="ob-attach-device"/.test(html));
   ok('the primary button no longer re-posts setup', /data-act="ob-next"/.test(html)===false);
   run(`ACTIONS['ob-attach-signin']()`);
   ok('choosing sign-in leaves the wizard', run(`APPX.screen`)==='login');
   ok('and it says why nothing was changed', /already set up/i.test(run(`LOGIN6.notice`))===true);
-  run(`ONB.hostSetup=null; ONB.step=3; APPX.screen='onboard';`);
+  run(`ONB.hostSetup=null; ONB.step=3; APPX.screen='onboard'; SYNC.available=globalThis.__v61PrevSyncAvailable; APPX.host=globalThis.__v61PrevHost; SYNC.server=globalThis.__v61PrevServer; delete globalThis.__v61PrevSyncAvailable; delete globalThis.__v61PrevHost; delete globalThis.__v61PrevServer;`);
   return true;
 });
 

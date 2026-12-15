@@ -34,7 +34,11 @@ const BASELINE = path.join(__dirname, 'nav-baseline.json');
 const ALWAYS = ['home', 'settings'];
 
 function collect() {
-  const { run } = makeCtx();
+  /* Keep this navigation-only fixture small: a file/local context auto-seeds
+     the full synthetic register before seedDemo replaces it. A hosted fixture
+     avoids that unrelated 4,000-row startup; seedDemo still provides every
+     role and destination pinned below. */
+  const { run } = makeCtx({location:{hash:'',protocol:'https:',origin:'https://nav.test',host:'nav.test',hostname:'nav.test'}});
   run('DB.load(); DB.seedDemo();');
   const J = (c) => JSON.parse(run('JSON.stringify(' + c + ')'));
   const users = J(`DB.db.users

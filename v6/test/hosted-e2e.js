@@ -95,7 +95,8 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
   assert.ok(freshHealth && !freshHealth.commissioned);
   pc.run(`APPX.host = ${JSON.stringify(freshHealth)};`);
   const stepFour = pc.run(`(()=>{ APPX.screen='onboard'; ONB.step=4; return renderOnboarding6(); })()`);
-  assert.match(stepFour, /Staff credential downloads follow global activation/);
+  assert.match(stepFour, /Credential handoff follows shared global activation/);
+  assert.match(stepFour, /browser does not generate local passwords or a master sheet/);
   assert.doesNotMatch(stepFour, /data-act="dev-dl-sms-(csv|txt)"/, 'unauthenticated setup must not expose staff credentials');
 
   const setup = await pc.run(`PROD_SETUP.completeFourStepHostSetup({

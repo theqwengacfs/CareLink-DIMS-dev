@@ -336,47 +336,24 @@ test('Hospital Focal Person rename, JOOTRH request slip, single-click sheet canc
   ok('overwrite blocked with only 2 votes', (run(`GOV6.castVote(AUTH.user, '${cid}')`), run(`GOV6.adminOverwrite(AUTH.user, '${cid}').ok`)) === false);
   as('program.admin'); run(`GOV6.castVote(AUTH.user, '${cid}')`);
   as('program.assistant'); const v4 = run(`GOV6.castVote(AUTH.user, '${cid}')`);
-  ok('4th office vote unlocks approved_for_overwrite stage', v4.count === 4 && v4.ceremony.stage === 'approved_for_overwrite');
+  ok('4th local note advances only the non-authoritative review stage', v4.count === 4 && v4.ceremony.stage === 'approved_for_overwrite');
   as('chief.admin');
   const ow = run(`GOV6.adminOverwrite(AUTH.user, '${cid}')`);
-  ok('System Admin overwrite succeeds only after 4/4 votes', ow.ok === true && ow.ceremony.stage === 'overwritten_awaiting_county');
+  ok('Chief can record the local review step without unlocking the account', ow.ok === true && ow.ceremony.stage === 'overwritten_awaiting_county');
   as('kisumu.admin');
-  /* countySetPassword became async in v6.11.62 (#218): the shared service is the
-     authority on the credential that results, so the client now reads its reply
-     instead of discarding it. run() is synchronous, so this check used to be
-     handed a Promise, `{}.ok` read as undefined, and the suite reported a refused
-     password reset when nothing had been refused.
-
-     The split below is on the real seam, not a convenience. Everything that
-     changes local state - the new hash, mustChange, and the ceremony reaching
-     'completed' - happens before the first await inside the function, so it is
-     true the instant the call returns. Only the RETURN VALUE needs awaiting.
-     And the sign-in has to be checked here rather than at the end of the file,
-     because later tests re-seed the database and would replace the very account
-     this ceremony just changed.
-     */
-  const rstP = runAsyncPromised(`GOV6.countySetPassword(AUTH.user, '${cid}', 'NewTempPass2026!')`);
-  AUTH_CHECK: {
-    const loginRes = run(`AUTH.logout(); AUTH.login('caregiver.nyalenda', 'NewTempPass2026!')`);
-    ok('County Admin assigns temporary password and enables forced change on first login',
-      loginRes.ok === true && run(`AUTH.user.mustChange`) === true,
-      JSON.stringify({ ok: loginRes.ok, msg: loginRes.msg }));
-  }
-  resetClaims = async () => {
-    const rst = await rstP;
-    ok('the reset reports a completed ceremony, not merely that it was asked for',
-      Boolean(rst && rst.ok === true && rst.ceremony && rst.ceremony.stage === 'completed'),
-      JSON.stringify(rst && { ok: rst.ok, stage: rst.ceremony && rst.ceremony.stage, error: rst.error, localOnly: rst.localOnly }));
-    /* The service generates its own temporary password and never accepts the one
-       typed here, so the officer has to be handed the ISSUED one or the sheet
-       gives out a credential that does not work. Whether the service confirmed is
-       a separate fact: localOnly means it did not, and the ceremony is still
-       complete locally because the change and its audit line have both happened. */
-    ok('the password handed over is the one the service issued, not the one typed',
-      Boolean(rst && rst.issuedPassword && (rst.deviceOnly === true
-        ? rst.issuedPassword === 'NewTempPass2026!'
-        : rst.issuedPassword !== 'NewTempPass2026!' && rst.differs === true)),
-      JSON.stringify(rst && { issued: rst.issuedPassword, proposed: rst.proposedPassword, differs: rst.differs, deviceOnly: rst.deviceOnly }));
+  /* Browser-only votes cannot authorize a credential reset. The county step
+     must refuse without changing the local user or returning a password. */
+  const resetTargetBefore=run(`JSON.stringify(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))`);
+  const resetCeremonyBefore=run(`JSON.stringify(DB.db.passwordCeremonies.find(c=>c.id==='${cid}'))`);
+  const rstP=runAsyncPromised(`GOV6.countySetPassword(AUTH.user,'${cid}','NewTempPass2026!')`);
+  ok('requesting a county reset does not mutate a local password or ceremony',
+    run(`JSON.stringify(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))`)===resetTargetBefore &&
+    run(`JSON.stringify(DB.db.passwordCeremonies.find(c=>c.id==='${cid}'))`)===resetCeremonyBefore);
+  resetClaims=async()=>{
+    const rst=await rstP;
+    ok('county password reset remains paused',Boolean(rst && rst.ok===false && /recovery is paused/i.test(rst.error)),
+      JSON.stringify(rst&&{ok:rst.ok,error:rst.error}));
+    ok('paused recovery returns no local or shared password',Boolean(rst && !rst.issuedPassword && !rst.code));
   };
 
   /* Official 4,000-patient demonstration register profile check */

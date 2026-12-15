@@ -852,7 +852,8 @@ assert.equal(ownerView.includes('SYNTHETIC-OTHER-DRAFT'), false, "another person
    refusing them by name cannot break a real screen.
    --------------------------------------------------------------------------- */
 {
-  const serverState = ['sessions', 'revokedSessions', 'deltas', 'mergeJournal', 'presence', 'weatherCache'];
+  const serverState = ['sessions', 'revokedSessions', 'deltas', 'mergeJournal', 'presence', 'weatherCache',
+    'pendingActivations', 'emergencyCodes'];
   const putPatch = (patch, opId) => fixture.call('state', {
     method: 'PUT', token: fixture.tokens[caregiver], body: { patches: [patch], opId },
   });
