@@ -1,8 +1,25 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withInputStream { localProperties.load(it) }
+}
+def rawUrl = localProperties.getProperty('SUPABASE_URL', '""').trim()
+def rawKey = localProperties.getProperty('SUPABASE_ANON_KEY', '""').trim()
+def supabaseUrl = (rawUrl.startsWith('"') && rawUrl.endsWith('"')) ? rawUrl : "\"${rawUrl}\""
+def supabaseAnonKey = (rawKey.startsWith('"') && rawKey.endsWith('"')) ? rawKey : "\"${rawKey}\""
 
 android {
     namespace = "com.lomamofoundation.org"
     compileSdk = rootProject.ext.compileSdkVersion
+
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId "com.lomamofoundation.org"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -10,6 +27,10 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField "String", "SUPABASE_URL", supabaseUrl
+        buildConfigField "String", "SUPABASE_ANON_KEY", supabaseAnonKey
+
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -36,6 +57,14 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+
+    // Supabase Kotlin SDK & Ktor Client
+    implementation platform('io.github.jan-tennert.supabase:bom:3.0.3')
+    implementation 'io.github.jan-tennert.supabase:postgrest-kt'
+    implementation 'io.github.jan-tennert.supabase:auth-kt'
+    implementation 'io.ktor:ktor-client-android:3.0.3'
+    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3'
+
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
