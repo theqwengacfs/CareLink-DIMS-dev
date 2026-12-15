@@ -3661,7 +3661,7 @@ const LEGACY_HANDOVER_GLOBAL_ROLES = new Set(['chief','president','director','me
 function legacyHandoverForSession(state,sess,row) {
   const scope=principalScope(state,sess), account=capabilityAccount(state,sess);
   const allowed=capabilityAllowed(account,'handover.use',LEGACY_HANDOVER_ROLES) ||
-    (scope.roleId==='chief' && !account && !(state.db?.users||[]).some(u=>u && String(u.username||'').toLowerCase()===scope.username));
+    (scope.roleId==='chief' && !account && Array.isArray(state.db?.users) && !state.db.users.some(u=>u && String(u.username||'').toLowerCase()===scope.username));
   if(!allowed || !row || row.id==null || !row.countyId ||
      !(LEGACY_HANDOVER_GLOBAL_ROLES.has(scope.roleId) || scope.countyId && String(row.countyId)===scope.countyId))return null;
   if(!['string','number'].includes(typeof row.id) || typeof row.countyId!=='string')return null;
