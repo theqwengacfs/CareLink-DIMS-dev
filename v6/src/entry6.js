@@ -136,13 +136,13 @@ HOW TO USE THIS FILE
   3. Each person signs in and is required to choose a new password before
      the console opens. Their new password is stored on the host as a
      salted PBKDF2 hash and cannot be read back by anyone.
-  4. If a password must be recovered, the four senior offices (Country
-     Director, Chief System Administrator, Chief Program Administrator and
-     Program Administrator Assistant) must each approve in their own
-     console. The system then replaces the password with a new temporary
-     one; the old one is never revealed.
-  5. Losing this sheet does not lock anyone out: the administrator can
-     re-issue a temporary password from Users & accounts.
+  4. The shared service does not yet verify the four-office recovery
+     approvals shown on the governance screen. Do not treat those entries
+     as proof that recovery was independently approved.
+  5. If this sheet is lost, unused temporary credentials may be re-issued
+     by the Chief. Once a private password is set, including if it is
+     revoked, roster export cannot restore access. Verified recovery is not
+     yet available; losing access may lock the account out.
 
 ${line}\n  ACCOUNTS\n${line}\n
 ${rows}

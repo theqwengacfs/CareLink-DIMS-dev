@@ -607,10 +607,8 @@ const GOV6 = {
     return { ok:true, ceremony:c };
   },
 
-  /* Async because the shared service is the authority on the credential that
-     results. This used to set the local hash, fire the provisioning call and
-     discard the reply, telling the officer "password reset complete" - so the
-     password they were told to hand over was not the one the account held. */
+  /* A browser ceremony is not shared recovery authority. Hosted sessions stop
+     before either a local credential mutation or a shared provisioning call. */
   async countySetPassword(actor, ceremonyId, newPassword){
     this.ensureStore();
     const c = DB.db.passwordCeremonies.find(x=>x.id===ceremonyId);
@@ -622,46 +620,19 @@ const GOV6 = {
 
     const target = (DB.db.users||[]).find(u=>u.id===c.userId);
     if(!target) return { ok:false, error:'Account no longer exists.' };
+    /* Local ceremony votes are not server-attested. Do not mutate even the
+       local credential when a hosted session is present: a failed shared reset
+       must not appear completed or leave a conflicting local password. */
+    if(typeof SYNC!=='undefined' && SYNC.sessionToken)
+      return {ok:false, error:'Shared recovery is paused until the service can verify approvals. No password was changed.'};
     target.salt = newSalt(); target.hash = strongHash(newPassword, target.salt);
     target.mustChange = true;
     c.stage = 'completed';
     c.resetAt = new Date().toISOString();
     c.resetBy = actor.id;
     AUDIT.append({ actor:actor.id, action:'credential.county_reset', entity:'user', entityId:target.id,
-      detail:`Replacement password set by County Administrator for ${target.username}; forced change on next login enabled.` });
+      detail:`Local-only replacement password set by County Administrator for ${target.username}; not a shared recovery approval.` });
     DB.save();
-    /* The shared service always generates its own temporary password; it never
-       accepts the one typed here, so the typed one is used for this device only.
-       What the account on the service will hold is in the reply, and that is
-       what the officer has to be given. */
-    if(typeof SYNC!=='undefined' && SYNC.available && SYNC.available() && SYNC.sessionToken){
-      try{
-        const r = await SYNC._json('api/credentials/provision', {
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ id:target.id, username:target.username, email:target.email, name:target.name, roleId:target.roleId, countyId:target.countyId, password:newPassword, mustChange:true })
-        });
-        const row = r && r.body && Array.isArray(r.body.issued)
-          ? r.body.issued.find(x=>String(x.username||'').toLowerCase()===String(target.username).toLowerCase()) : null;
-        if(!r || !r.ok || !row || !row.password){
-          /* The local change has been made and audited by this point, so the
-             ceremony IS complete on this device even when the service did not
-             confirm. Reporting stage 'overwritten_awaiting_county' here would
-             assert that the county step still has to happen, which is false, and
-             would leave the officer unable to close a ceremony they completed.
-             localOnly is what says "the service did not confirm" - so the stage
-             must still say what is true locally. */
-          return { ok:false, localOnly:true, stage:'completed',
-            error:(r && r.body && r.body.error) || 'The shared service did not confirm the reset. The password was changed on this device only; the account on the service still holds its previous credential.' };
-        }
-        return { ok:true, ceremony:c, issuedPassword:row.password, proposedPassword:newPassword,
-          differs: row.password !== newPassword,
-          deviceOnly: !SYNC.available() };
-      }catch(_e){
-        return { ok:false, localOnly:true, stage:'completed',
-          error:'The shared service could not be reached. The password was changed on this device only; do not tell the staff member a password until it is confirmed online.' };
-      }
-    }
     return { ok:true, ceremony:c, issuedPassword:newPassword, proposedPassword:newPassword,
       differs:false, deviceOnly:true };
   },

@@ -6403,8 +6403,9 @@ async function handleRequest(req, res) {
     for (const seat of staffExportRoster(sess, state).filter(r => !wanted || wanted.has(r.username))) {
       const row = credentialExportRow(state,seat), previous = state.creds[seat.username];
       if (seat.unconfirmed) { row.credentialStatus = 'unconfirmed seat — no credential'; rows.push(row); continue; }
-      if (seat.roleId === 'chief' || (previous && previous.privateSetAt && !previous.mustChange && !previous.revokedAt)) {
-        row.credentialStatus = 'private password retained — not exported'; rows.push(row); continue;
+      if (seat.roleId === 'chief' || (previous && previous.privateSetAt)) {
+        row.credentialStatus = previous?.revokedAt ? 'revoked private credential retained — recovery required' : 'private password retained — not exported';
+        rows.push(row); continue;
       }
       const password = generateStrongPassword(), {salt,digest} = hashPassword(password);
       const id = previous?.id || `u-${seat.username.replace(/\./g,'-')}`;
@@ -6457,7 +6458,7 @@ async function handleRequest(req, res) {
     cred.revokedAt = nowISO(); cred.sessionEpoch = crypto.randomBytes(16).toString('hex');
     delete cred.temporary;
     state.rev = (state.rev || 0) + 1;
-    appendServerAudit(state,sess.username,'staff.password_revoked','user',cred.username,'Password and all existing sessions revoked. Re-issue from the roster console.',{deviceId:sess.deviceId});
+    appendServerAudit(state,sess.username,'staff.password_revoked','user',cred.username,'Password and all existing sessions revoked. Recovery of a private credential is not available through roster export.',{deviceId:sess.deviceId});
     await saveCloudState(state);
     return sendJson(res,200,{ok:true,rev:state.rev});
   }
@@ -6513,10 +6514,10 @@ async function handleRequest(req, res) {
       const target=(state.db.users||[]).find(u=>u && u.username===uname);
       if(acc.roleId==='chief' || target?.unconfirmed || officialStructure.roster.some(r=>r.username===uname && r.unconfirmed)) continue;
       if (existing && existing.roleId === 'chief') continue;
-      if (existing && existing.privateSetAt && !existing.mustChange) {
+      if (existing && existing.privateSetAt) {
         preserved.push(uname);
         const existingUser = (state.db.users || []).find((u) => String(u.username || '').toLowerCase() === uname);
-        if (existingUser) {
+        if (existingUser && !existing.revokedAt) {
           existingUser.mustChange = false;
           existingUser.mustChangePassword = false;
           existingUser.dpaFirstLoginRequired = false;
@@ -7220,6 +7221,16 @@ async function handleRequest(req, res) {
     if (Array.isArray(body.accounts) && sess.roleId !== 'chief') {
       return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may provision bulk user credential packs.' });
     }
+    /* This legacy endpoint can onboard, but it cannot verify the claimed
+       recovery approvals. Never use it to replace an existing credential,
+       including a revoked or temporary one. Validate the whole pack first so
+       a mixed request cannot partially issue before an existing name is seen. */
+    const names = accounts.map(acc => clipString(acc && acc.username, 120).trim().toLowerCase())
+      .filter(name => name && name !== sess.username && !FORBIDDEN_KEYS.has(name));
+    const existingNames = new Set(Object.keys(state.creds || {}).map(name => name.toLowerCase()));
+    if (new Set(names).size !== names.length || names.some(name => existingNames.has(name))) {
+      return sendJson(res, 409, { ok:false, code:'credential_recovery_unverified', error:'This provisioning route cannot replace an existing credential or issue the same account twice. No credentials were changed.' });
+    }
     const issued = [];
     const origin = `${req.headers['x-forwarded-proto'] || 'https'}://${req.headers.host || 'care-link-dims-dev-three.vercel.app'}`;
     for (const acc of accounts) {
@@ -7327,29 +7338,9 @@ async function handleRequest(req, res) {
     if (!sess || sess.roleId !== 'chief') {
       return sendJson(res, 403, { ok: false, error: 'Only the Chief System Administrator may re-issue a temporary SMS password.' });
     }
-    const body = await readJsonBody(req);
-    const uname = String(body.username || '').trim().toLowerCase();
-    const cred = (state.creds || {})[uname];
-    if (!cred) return sendJson(res, 404, { ok: false, error: 'Account not found.' });
-    const tempPassword = generateStrongPassword();
-    const { salt, digest } = hashPassword(tempPassword);
-    cred.salt = salt;
-    cred.digest = digest;
-    cred.mustChange = true;
-    cred.temporary = temporaryMetadata(state,sess.username);
-    delete cred.revokedAt;
-    delete cred.privateSetAt;
-    cred.sessionEpoch = crypto.randomBytes(16).toString('hex');
-    cred.updatedAt = nowISO();
-    if (state.db && Array.isArray(state.db.users)) {
-      const u = state.db.users.find((x) => String(x.username).toLowerCase() === uname);
-      if (u) u.mustChange = true;
-    }
-    state.rev = (state.rev || 0) + 1;
-    appendServerAudit(state, sess.userId || sess.username, 'credentials.temp_reissued', 'user', uname,
-      `Temporary SMS reset password issued for @${uname}; mandatory first-login privacy reset armed`,{deviceId:sess.deviceId,rowCount:1});
-    await saveCloudState(state);
-    return sendJson(res, 200, { ok: true, username: uname, password: tempPassword, mustChange: true, expiresAt:new Date(cred.temporary.expiresAt).toISOString() });
+    /* This legacy single-actor reset has no server-attested recovery approval.
+       Do not turn a client-side ceremony into authority to replace a password. */
+    return sendJson(res, 409, { ok:false, code:'credential_recovery_unverified', error:'Legacy temporary-password reissue is paused until recovery approvals can be verified. No credential was changed.' });
   }
 
   /* 5c. Full reference-master import: authenticated, chunked and KV-backed.

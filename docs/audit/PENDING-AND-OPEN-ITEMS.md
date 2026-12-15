@@ -319,3 +319,19 @@ are paused. Historical and offline claims are unverified, and the local seat
 preference is not a shared lock. Implement server-bound independent, value-bound,
 replay-safe approval and a real shared lease before treating either as a control.
 This does not remediate the separate credential recovery/provisioning bypass.
+
+**Credential recovery containment, pending release (supersedes the earlier
+legacy-provision reproduction):** generic `credentials/provision` refuses a
+whole request when an existing credential or duplicate account is included;
+first-time issuance remains available. `credentials/temp` is paused. Hosted
+county reset stops before local changes or a provisioning call. Roster export
+and repeated global activation preserve credentials with `privateSetAt`, even
+if revoked. The handoff and revoke screens warn that verified recovery is not
+available and revocation may lock someone out. Offline ceremonies remain local
+simulations, not approval evidence. This is not a complete recovery system:
+unused temporary credentials can still be re-issued by the Chief, older
+credentials may lack `privateSetAt`, and existing activation/emergency-code and
+owner-maintenance paths have different authority and need review. No four-office
+server-verified, distinct-actor, value-bound and replay-safe recovery exists.
+Staff may be unable to recover a lost or revoked private credential; operator
+acceptance, a safe recovery design and full release verification remain open.

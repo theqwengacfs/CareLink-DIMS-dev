@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import {BOARD_ROLES,boardSnapshot,executiveMember,referralVisible} from '../../api/coordination-policy.mjs';
 const require=createRequire(import.meta.url);const {makeCtx}=require('./dom');
@@ -28,4 +29,9 @@ assert.match(dual,/Cross-check signatures are not independently verified/);
 assert.match(dual,/does not yet verify two independent approvals/);
 run('openModal=c=>{globalThis.__recoveryModal=c}; ACTIONS["gov-county-reset-modal"]({id:"synthetic"});');
 assert.match(run('globalThis.__recoveryModal.body'),/has not independently verified those approvals/);
+const handoff=fs.readFileSync(new URL('../src/entry6.js',import.meta.url),'utf8');
+assert.match(handoff,/roster export cannot restore access/);
+assert.match(handoff,/does not yet verify the four-office recovery/);
+const securityConsole=fs.readFileSync(new URL('../src/security6.js',import.meta.url),'utf8');
+assert.match(securityConsole,/Revocation can leave this person locked out/);
 console.log('Governance/referral/forms: scoped oversight, canonical forms and honest recovery and cross-check warnings passed.');

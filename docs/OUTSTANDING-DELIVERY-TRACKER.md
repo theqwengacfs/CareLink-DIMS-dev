@@ -953,3 +953,18 @@ server-bound, distinct-actor, value-bound and replay-safe approvals and a real
 shared lease are still required. Cached clients may see rejected writes and
 need held-work review. Reads and historical claims have not been certified.
 Credential provisioning/recovery bypass remains a separate release blocker.
+
+### Credential recovery containment (6.11.76, pending release)
+
+The previously reproduced county-administrator replacement through legacy
+`credentials/provision` is now refused for any existing credential; mixed packs
+and duplicate names fail before issuance. Legacy `credentials/temp` is paused,
+and hosted county reset refuses before touching the local user or ceremony.
+Roster export and repeated global activation preserve credentials marked with
+`privateSetAt` even if revoked. First-time legacy issuance and Chief reissue of
+unused temporary credentials remain available. A revoked private account may be
+locked out: the UI and credential handoff now say so. Older credentials may
+lack private-set metadata; activation/emergency-code and owner-maintenance
+paths need separate review. Four-office recovery is still not server-attested;
+this is containment rather than a replacement recovery workflow. No production
+operator acceptance or full release verification is claimed.

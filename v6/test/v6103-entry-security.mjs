@@ -146,25 +146,31 @@ await chief.call('admin/devices/decision',{method:'POST',token:chiefToken,body:{
 await chief.call('admin/staff-accounts/revoke',{method:'POST',token:chiefToken,body:{password:chiefPassword,username:caregiver.username}});
 assert.equal((await staff.call('state',{token:staffToken})).status,401,'per-account revocation invalidates existing signed sessions');
 assert.equal((await staff.call('auth/login',{method:'POST',body:{username:caregiver.username,password:privatePassword}})).body.code,'account_revoked');
-// Retain private credentials in an export, expire new issuance under config.
+// Revoking a private credential must not make roster export a reset bypass.
+const revokedPrivate=structuredClone(stored().creds[caregiver.username]);
 await chief.call('admin/system-config',{method:'POST',token:chiefToken,body:{temporaryPasswordDays:1}});
-r=await chief.call('admin/staff-accounts/export',{method:'POST',token:chiefToken,body:{password:chiefPassword,confirm:'ISSUE TEMPORARY PASSWORDS',usernames:[caregiver.username]}});assert.equal(r.status,200);const reissued=r.body.rows[0];
+r=await chief.call('admin/staff-accounts/export',{method:'POST',token:chiefToken,body:{password:chiefPassword,confirm:'ISSUE TEMPORARY PASSWORDS',usernames:[caregiver.username]}});assert.equal(r.status,200);
+ok(!r.body.rows[0].temporaryPassword && JSON.stringify(stored().creds[caregiver.username])===JSON.stringify(revokedPrivate),'revoked private credentials are not replaced by roster export');
+// First-time issuance still honors the configured expiry.
+const expiryUser='coord.nyalenda';
+r=await chief.call('admin/staff-accounts/export',{method:'POST',token:chiefToken,body:{password:chiefPassword,confirm:'ISSUE TEMPORARY PASSWORDS',usernames:[expiryUser]}});assert.equal(r.status,200);const reissued=r.body.rows[0];
 ok(Date.parse(reissued.expiresAt)<Date.now()+1.01*86400000,'configurable validity is used by new issuance');
-let current=stored();current.creds[caregiver.username].temporary.expiresAt=Date.now()-1;kv.set('carelink_cloud_v66',JSON.stringify(current));__resetCloudCachesForTests();
-assert.equal((await staff.call('auth/login',{method:'POST',body:{username:caregiver.username,password:reissued.temporaryPassword}})).body.code,'temporary_password_unavailable');
+let current=stored();current.creds[expiryUser].temporary.expiresAt=Date.now()-1;kv.set('carelink_cloud_v66',JSON.stringify(current));__resetCloudCachesForTests();
+assert.equal((await staff.call('auth/login',{method:'POST',body:{username:expiryUser,password:reissued.temporaryPassword}})).body.code,'temporary_password_unavailable');
 // The legacy route cannot accept a chosen/reusable no-change password.
 r=await chief.call('credentials/provision',{method:'POST',token:chiefToken,body:{username:'fixture.staff',name:'Synthetic Test Staff',roleId:'me',password:'ClientChosen#2028!',mustChange:false}});assert.equal(r.status,200);ok(r.body.issued[0].password!=='ClientChosen#2028!'&&stored().creds['fixture.staff'].mustChange&&stored().creds['fixture.staff'].temporary,'legacy provisioning also uses server-generated, expiring, mandatory-change credentials');
 // Credential handoffs use the serving origin for previews/local testing, with
 // the current official address only as a fallback when Host is absent. All KV
 // requests still go exclusively to the in-memory entry-security.test fixture.
 ok(r.body.issued[0].smsText.includes('ready at https://carelink.test |'),'credential handoff retains the request host');
+let handoffCase=0;
 for(const [headers,origin] of [
   [{host:undefined},'https://care-link-dims-dev-three.vercel.app'],
   [{host:'care-link-dims-dev-three.vercel.app'},'https://care-link-dims-dev-three.vercel.app'],
   [{host:'carelink-preview.test','x-forwarded-proto':'https'},'https://carelink-preview.test'],
   [{host:'localhost:5173','x-forwarded-proto':'http'},'http://localhost:5173'],
 ]){
-  r=await chief.call('credentials/provision',{method:'POST',token:chiefToken,headers,body:{username:'fixture.staff',name:'Synthetic Test Staff',roleId:'me'}});
+  r=await chief.call('credentials/provision',{method:'POST',token:chiefToken,headers,body:{username:'fixture.origin'+(++handoffCase),name:'Synthetic Test Staff',roleId:'me'}});
   assert.equal(r.status,200);
   ok(r.body.issued[0].smsText.includes(`ready at ${origin} |`),'credential handoff uses the correct canonical/fallback/request origin');
 }
@@ -189,10 +195,12 @@ r=await chief.call('admin/system-config',{method:'POST',token:chiefToken,body:{t
 // The full-state cache may hold old shard credentials/devices. Every read and
 // write must overlay the authoritative manifest head, including when its
 // revision and shard digests did not change during an auth-only write.
-r=await chief.call('admin/staff-accounts/export',{method:'POST',token:chiefToken,body:{password:chiefPassword,confirm:'ISSUE TEMPORARY PASSWORDS',usernames:[caregiver.username]}});
-assert.equal(r.status,200);const shardPassword=r.body.rows[0].temporaryPassword;
-r=await staff.call('auth/login',{method:'POST',body:{username:caregiver.username,password:shardPassword}});assert.equal(r.status,200,JSON.stringify(r.body));const shardToken=r.body.token;
-assert.equal((await staff.call('auth/change-password',{method:'POST',token:shardToken,body:{current:shardPassword,password:privatePassword}})).status,200);
+// Fixture-only restoration of the earlier private credential exercises the
+// unrelated shard-head assertions without a production recovery bypass.
+current=stored(); delete current.creds[caregiver.username].revokedAt;
+current.creds[caregiver.username].sessionEpoch=crypto.randomBytes(16).toString('hex');
+kv.set('carelink_cloud_v66',JSON.stringify(current));__resetCloudCachesForTests();
+r=await staff.call('auth/login',{method:'POST',body:{username:caregiver.username,password:privatePassword}});assert.equal(r.status,200,JSON.stringify(r.body));const shardToken=r.body.token;
 const authoritative=stored(),oldSnapshot=structuredClone(authoritative);
 oldSnapshot.devices[staffDevice].status='revoked';oldSnapshot.creds[caregiver.username].revokedAt='stale-shard-value';
 const part=zlib.gzipSync(Buffer.from(JSON.stringify(oldSnapshot))).toString('base64');
