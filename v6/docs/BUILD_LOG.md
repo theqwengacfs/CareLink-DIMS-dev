@@ -26,9 +26,11 @@ appointment and unlink histories are not independently attested. The target
 versioning rule brought forward from v6.11.75 now also checks the writer's level
 and area: a county administrator can no longer set a national target, and a
 coordinator is limited to assigned areas. Empty values are not treated as zero.
-The client still has an additional legacy target gate that can block roles the
-level catalogue otherwise permits; that workflow mismatch remains open. These
-changes do not close the wider collection review or replace clinical and device
+The client now uses level-specific authority instead of the legacy blanket
+grant, while respecting explicit denials and the server's county/area and value
+boundaries. Synthetic action tests cover the previously blocked roles; hosted
+end-to-end and real-user acceptance remain unverified. These changes do not
+close the wider collection review or replace clinical and device
 review. A targeted calendar fix also refuses changing or removing the patient
 link to rewrite an out-of-scope existing event; other calendar authority and
 privacy questions remain open. Full regression verification is pending.

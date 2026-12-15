@@ -3422,12 +3422,13 @@ function financeActions(){ return {
          <p class="small" style="margin-top:10px">Measurement and target setting are separate duties. An M&amp;E or Data Officer reads targets, reports against them and raises a data-quality exception; the County Office Administrator sets county targets and baselines, a Ministry Area Coordinator proposes area targets, and only the Director, the President or the Chief Program Administrator sets a national target.</p>`),
         footer:`<button class="btn btn-primary" data-act="close-modal">Understood</button>`});
     }
-    const counties = levels.includes('national')? COUNTIES : COUNTIES.filter(c=>c.id===AUTH.user.countyId);
-    const areas = COUNTIES.flatMap(c=>c.areas).filter(a=>!counties.length || counties.some(c=>c.id===a.id))
-      .filter(a=> levels.includes('national') || counties.some(c=>c.id===AUTH.user.countyId));
+    /* The hosted target ledger currently binds every level to the actor's
+       county, including national targets. Do not offer choices it will refuse. */
+    const counties = COUNTIES.filter(c=>c.id===AUTH.user.countyId);
+    const areas = counties.flatMap(c=>c.areas);
     openModal({title:'Set target or baseline', sub:'Levels available to you: '+levels.map(titleCase).join(', '), body:`<form data-form="target" id="tgtForm">
       ${field('Level','level','select',{options:levels.map(l=>({v:l,l:l==='area'?'Ministry area (proposal)':l==='county'?'County office':'National'}))})}
-      ${levels.includes('area')? field('Ministry area (area level only)','areaId','select',{options:(AUTH.user.areaIds||[]).map(a=>({v:a,l:areaName(a)})).concat(areas.filter(a=>(AUTH.user.areaIds||[]).includes(a.id)).length?[]:areas.map(a=>({v:a.id,l:a.name})).filter(o=>levels.includes('county')||levels.includes('national')))}):''}
+      ${levels.includes('area')? field('Ministry area (area level only)','areaId','select',{options:areas.filter(a=>AUTH.user.roleId!=='coordinator' || (AUTH.user.areaIds||[]).includes(a.id)).map(a=>({v:a.id,l:a.name}))}):''}
       ${field('County office','countyId','select',{options:counties.map(c=>({v:c.id,l:c.name}))})}
       ${field('Indicator','indicator','select',{options:Object.keys(INDICATORS).map(k=>({v:k,l:INDICATORS[k].l}))})}
       ${field('Period (YYYY-MM)','period','text',{value:new Date().toISOString().slice(0,7)})}
@@ -3443,18 +3444,29 @@ function financeActions(){ return {
     const areaId = String(d.get('areaId')||'');
     /* The gate, not the form, decides. A target is versioned only if the
        account holds the level and the geography it is written for. */
-    const cap = level==='national'? 'report.targets.national' : level==='area'? 'report.targets.area' : 'report.targets.county';
+    if(!['national','county','area'].includes(level)) return toast('Target not saved','Choose a valid target level.','err');
+    const cap = `report.targets.${level}`;
+    const roles = {national:['director','president','program.admin'],county:['countyadmin','director','program.admin'],area:['coordinator','countyadmin','director','program.admin']};
+    if(!roles[level].includes(AUTH.user.roleId)) return toast('Target not saved','This office cannot set that target level.','err');
+    const denied = AUTH.user.permOverrides?.deny;
+    if(Array.isArray(denied) && denied.some(p=>p==='*' || p==='report.*' || p==='report.targets.manage' || p===cap))
+      return toast('Target not saved','Target setting is explicitly denied for this account.','err');
     const chk = RBAC.can(AUTH.user, cap, {countyId, areaId, level});
     if(!chk.ok){
       AUDIT.deny(AUTH.user, cap, {countyId, areaId, level}, chk.reason);
       return toast('Target not saved', chk.reason, 'err');
     }
-    const legacy = RBAC.can(AUTH.user,'report.targets.manage',{countyId, areaId, level});
-    if(!legacy.ok) return toast('Target not saved', legacy.reason, 'err');
-    if(level==='area' && !areaId) return toast('Choose a ministry area','An area-level target names the area it belongs to.','err');
+    if(countyId!==AUTH.user.countyId) return toast('Target not saved','Choose your assigned county.','err');
+    const county=COUNTIES.find(c=>c.id===countyId);
+    if(level==='area' && (!areaId || !county?.areas.some(a=>a.id===areaId)))
+      return toast('Choose a ministry area','Choose an area belonging to your county.','err');
+    const rawValue=d.get('value');
+    const value=Number(rawValue);
+    if(rawValue==null || String(rawValue).trim()==='' || !Number.isFinite(value) || value<0)
+      return toast('Target not saved','Enter a non-negative target value.','err');
     const v=DB.db.targets.filter(t=>t.countyId===countyId&&(t.areaId||'')===(level==='area'?areaId:'')&&t.indicator===d.get('indicator')&&t.period===d.get('period')).length+1;
     DB.db.targets.push({id:uid('t'),level,countyId,areaId:level==='area'?areaId:'',indicator:d.get('indicator'),period:d.get('period'),
-      value:+d.get('value'),version:v,note:d.get('note'),setBy:AUTH.user.id,setAt:todayISO()});
+      value,version:v,note:d.get('note'),setBy:AUTH.user.id,setAt:todayISO()});
     AUDIT.append({actor:AUTH.user.id,action:'target.versioned',entity:'target',entityId:d.get('indicator'),
       detail:`${level} level · ${countyName(countyId)}${level==='area'?' · '+areaName(areaId):''} · ${d.get('period')} v${v} = ${d.get('value')} · ${d.get('note')}`});
     DB.save(); closeModal(); toast('Target saved',`${titleCase(level)}-level target versioned and dated.`, 'ok'); render();

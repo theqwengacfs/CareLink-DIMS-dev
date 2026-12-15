@@ -15,6 +15,7 @@
    capability a READER needs. The write capability is the one the client uses. */
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import { clinicalFixture } from './clinical-api-fixture.mjs';
 
 const baseline=JSON.parse(readFileSync(new URL('./capability-baseline.json',import.meta.url),'utf8'));
@@ -174,5 +175,36 @@ function ok(name, condition, detail) {
   res=await patch('kisumu.admin',[target('tg-probe-denied')]);
   ok('explicit level denial is respected',reasons(res).includes('target_level_authority_required'),JSON.stringify(reasons(res)));
   fixture.change(s=>{delete s.db.users.find(u=>u.username==='kisumu.admin').permOverrides;});
+}
+/* Drive the actual client action, not merely its capability helpers. The old
+   blanket manage gate blocked a director despite national-level authority. */
+{
+  const require=createRequire(import.meta.url), {makeCtx}=require('./dom.js');
+  const {run,ctx}=makeCtx();
+  run(`DB.load(); DB.seedDemo(); DB.save=()=>{}; render=()=>{}; closeModal=()=>{};
+    toast=(a,b)=>{globalThis.__targetToast=[a,b]}; openModal=c=>{globalThis.__targetModal=c};`);
+  const submit=(user,values,override=null)=>{
+    run(`AUTH.user=DB.db.users.find(u=>u.username===${JSON.stringify(user)}); AUTH.user.permOverrides=${JSON.stringify(override)};`);
+    ctx.__form={level:'county',countyId:'kisumu',areaId:'',indicator:'active',period:'2027-01',value:'12',note:'Synthetic basis',...values};
+    const before=run('DB.db.targets.length');
+    run("ACTIONS['submit-target']()");
+    return run('DB.db.targets.length')-before;
+  };
+  ok('client director can save a national target without the retired blanket grant', submit('director',{level:'national'})===1);
+  ok('client president can save a zero national target', submit('president',{level:'national',value:'0'})===1);
+  ok('client county administrator can save a county target', submit('kisumu.admin',{})===1);
+  ok('client coordinator can save a target for an assigned area', submit('coord.nairobird',{level:'area',areaId:'nairobird'})===1);
+  const clientRow=JSON.parse(run('JSON.stringify(DB.db.targets[DB.db.targets.length-1])'));
+  const hosted=await patch('coord.nairobird',[{c:'targets',id:clientRow.id,set:clientRow}]);
+  ok('the coordinator client row is accepted by the synthetic hosted ledger', reasons(hosted).length===0, JSON.stringify(reasons(hosted)));
+  ok('client coordinator cannot save a target outside their assigned area', submit('coord.nairobird',{level:'area',areaId:'manyatta'})===0);
+  ok('client cannot save an empty value', submit('director',{level:'national',value:''})===0);
+  ok('client respects an explicit legacy manage denial', submit('director',{level:'national'},{deny:['report.targets.manage']})===0);
+  ok('client respects a report-wide denial', submit('director',{level:'national'},{deny:['report.*']})===0);
+  ok('client refuses a cross-county target the hosted ledger will refuse', submit('director',{level:'national',countyId:'homabay'})===0);
+  ok('client refuses a delegated level grant for an ineligible role', submit('mcm.kisumu',{level:'county'},{grant:['report.targets.county']})===0);
+  run(`AUTH.user=DB.db.users.find(u=>u.username==='kisumu.admin'); ACTIONS['set-target']();`);
+  ok('county target form offers an area in the actor county', String(ctx.__targetModal.body).includes('Nairobi Road'));
+  ok('county target form does not offer another county', !String(ctx.__targetModal.body).includes('Makongeni'));
 }
 console.log(`\n${passed} target-write checks passed\n`);

@@ -213,8 +213,10 @@ The full list with the exact wording stays in
    Follow-up in the current working tree: a county administrator could still
    submit a national-level target. Level-specific authority, assigned-area and
    county checks now refuse that; blank values no longer become zero. The client
-   still applies a separate legacy management gate which can block otherwise
-   level-authorized users, so end-to-end target-setting remains open.
+   action now uses the level authority while honoring explicit denials; synthetic
+   action tests cover formerly blocked roles and county/area choices. Hosted
+   end-to-end and real-user acceptance remain open, including the policy for
+   binding national targets to the actor's county.
 
 7. **CLOSED in v6.11.73 — a loan's dates decide whether it is overdue.**
    `borrowRequests` carries `from`/`to` and `workplace.js` derives overdue from

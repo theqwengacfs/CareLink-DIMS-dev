@@ -840,9 +840,11 @@ remain unverified.
 
 The v6.11.75 target gate was also found to accept a county administrator's
 national target. The working tree checks level-specific roles, county and area,
-and rejects empty numeric values. The client still applies an extra legacy
-`report.targets.manage` gate which can block a level-authorized role; the
-end-to-end target workflow is therefore not closed by the server fix alone.
+and rejects empty numeric values. The client now uses level-specific authority
+instead of requiring the legacy blanket grant, honors explicit denials and
+limits the form to the server's current county/area rules. Synthetic tests drive
+the actual submit action; a hosted end-to-end and real-user acceptance review
+remain open, including whether a national target should be county-bound.
 
 This does **not** close the wider collection review: the other measured
 collections still require individual workflow and authority analysis. These
