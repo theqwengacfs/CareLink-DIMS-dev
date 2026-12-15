@@ -311,3 +311,11 @@ The full list with the exact wording stays in
 - A small count is withheld **with its subtrahends**. Withholding a row while printing the total it belongs to publishes the row back; withholding one side of a partition while printing the other does the same. Withheld figures are never rendered as zero, and never summed into a total as if they were zero.
 - A captured stroke is **not** a verified signature and is never presented as one.
 - A green test suite, a green deployment or the platform's "production" label is **not** acceptance.
+
+**Co-work containment, pending release:** shared generic co-work patches now
+refuse signature/commit claims and deletion for authorized actors as well as
+outsiders; unsigned draft edits remain possible. Hosted signing and committing
+are paused. Historical and offline claims are unverified, and the local seat
+preference is not a shared lock. Implement server-bound independent, value-bound,
+replay-safe approval and a real shared lease before treating either as a control.
+This does not remediate the separate credential recovery/provisioning bypass.

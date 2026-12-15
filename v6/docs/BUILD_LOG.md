@@ -4727,3 +4727,15 @@ Modules added: `forms.js`, `pharmacy.js`, `leave.js`, `omaha.js`, `schedule.js`,
 - **Governance.** New capability `patient.ministry.view` (Patients group, sensitive) gates the recorded-decision count. It is held by the Chief System Administrator, President, Country Director and Ministry Area Coordinator; everyone else sees the number of blank records, which is the figure an audit can act on, and no aggregate they are not entitled to.
 - **Register honesty** (`v6/src/data6.js`). Demonstration support issues were drawn from a second, parallel item list ("Enriched nutrition food bag", "Child school uniform & books", …) that no report or costing line recognises, and were all dated exactly 14 days after intake. They are now drawn from the register's own seven items (`SUPPORT_ITEMS`) and dated along the patient's programme, so the weekly page, the costing ledger and the care views count the same thing. The 4,000-patient contract is unchanged: 48,785 visits and 19,665 PDCAs still match every artefact.
 - **Tests:** new `v6/test/v6101-pwa-hardening.js` (26 checks — install button attachment with and without a body, offline strip, reload strip, worker guarantees, manifest) and `v6/test/v6102-weekly-indicators.js` (45 checks — every named indicator, the not-recorded rule, scope, period keys, archive, printed document). `views.js` now renders all eleven report documents for every account (4,866 renders). `npm run test:all` green, `npm run build` green, `npm run build:reference-master` green (sha256 `e02d12e6…`).
+
+#### Pending 6.11.76 co-work containment
+
+Shared generic co-work signatures, commits and deletion are paused for all
+actors; permitted users can still prepare unsigned drafts. Hosted client actions
+refuse signing and committing before local mutation. Existing and offline
+claims remain unverified, and a local seat preference is not a shared lease.
+A server-authoritative two-actor, value-bound, replay-safe workflow remains
+open, as does the credential provisioning/recovery bypass. Synthetic focused
+checks: collection write authority 85, v6.0 177, API security 31, bundle
+matching 15, and governance warning checks passed. Full current-tree release
+regression and real-user acceptance are still required.

@@ -628,6 +628,12 @@ test('CARELINK LATEST PROMPTS full verification: 100% 4,000-patient multi-level 
     ]);
     const created = DUALCHECK.submitNewBatch(fdBatch, AUTH.user);
     const batch = created.batch;
+    const previousToken = SYNC.sessionToken;
+    SYNC.sessionToken = 'synthetic-hosted-session';
+    const hostedSign = DUALCHECK.signBatch(batch.id, 'intl', AUTH.user);
+    const hostedCommit = DUALCHECK.commitBatch(batch.id, AUTH.user);
+    const hostedBlocked = !hostedSign.ok && !hostedCommit.ok && !batch.verifiedIntl && batch.status === 'pending_crosscheck';
+    SYNC.sessionToken = previousToken;
     const earlyCommit = DUALCHECK.commitBatch(batch.id, AUTH.user);
     DUALCHECK.pickResolution(batch.id, 1, 'admin', AUTH.user);
     DUALCHECK.signBatch(batch.id, 'intl', AUTH.user);
@@ -639,14 +645,16 @@ test('CARELINK LATEST PROMPTS full verification: 100% 4,000-patient multi-level 
     const viewHtml = renderDualCheck(AUTH.user);
     return {
       adminHoldsSolo: adminLeaseSide === 'admin',
-      counterpartSeesLock: /Single-Operator Exclusivity Lock/i.test(lockBanner),
+      hostedBlocked,
+      counterpartSeesLock: /Local solo preference/i.test(lockBanner),
       earlyBlocked: earlyCommit.ok === false,
       oneSignBlocked: oneSignCommit.ok === false,
       twoOfTwoCommitted: finalCommit.ok === true && batch.status === 'committed',
       rendersCleanly: /Compare|Cross-Check/i.test(viewHtml)
     };
   })()`);
-  ok('Admin & International Data enforce one-person-at-a-time lease lock by default', dualRes.adminHoldsSolo === true && dualRes.counterpartSeesLock === true, JSON.stringify(dualRes));
+  ok('Hosted co-work signing and committing are paused without changing the draft', dualRes.hostedBlocked === true, JSON.stringify(dualRes));
+  ok('Co-work displays its local solo preference without claiming a shared lock', dualRes.adminHoldsSolo === true && dualRes.counterpartSeesLock === true, JSON.stringify(dualRes));
   ok('Compare & Contrast module blocks 0/2 and 1/2 commits and commits ONLY after 2/2 dual verification', dualRes.earlyBlocked === true && dualRes.oneSignBlocked === true && dualRes.twoOfTwoCommitted === true && dualRes.rendersCleanly === true, JSON.stringify(dualRes));
 
   /* 5. ZERO photos/captions across Chief Admin console, KHIS/DHIS interop & ALL workspace consoles */

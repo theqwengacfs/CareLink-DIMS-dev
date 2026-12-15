@@ -8369,6 +8369,19 @@ async function handleRequest(req, res) {
         if(!scope.userId || !(['chief','countyadmin','intldata','auditor','director','president','me'].includes(scope.roleId) || scope.username.startsWith('intl.'))){
           rejected.push({index,c:p.c,id:p.id,reason:'cowork_access_required'});continue;
         }
+        const rows=Array.isArray(state.db?.coWorkBatches)?state.db.coWorkBatches:[];
+        const matching=rows.filter(row=>row && String(row.id)===String(p.id));
+        const set=safeObject(p.set), current=matching[0], candidate={...(current||{}),...set};
+        /* Generic patches cannot prove either signature or a two-party commit.
+           Keep existing claims intact; allow only unsigned draft preparation.
+           Real approvals require a separate server-owned workflow. */
+        if((state.db?.coWorkBatches!=null && !Array.isArray(state.db.coWorkBatches)) || matching.length>1 ||
+           p.del || (Object.hasOwn(set,'id') && String(set.id)!==String(p.id)) ||
+           current?.status==='committed' || candidate.verifiedAdmin!=null || candidate.verifiedIntl!=null ||
+           (candidate.status!=null && candidate.status!=='pending_crosscheck') ||
+           ['committedAt','committedBy','approvedAt','approvedBy','serverVerified'].some(k=>Object.hasOwn(set,k))) {
+          rejected.push({index,c:p.c,id:p.id,reason:'cowork_approval_workflow_paused'});continue;
+        }
       }
       if(p.c==='mcmNotes'){rejected.push({index, c:p.c,id:p.id,reason:'clinical_command_required'});continue;}
       if(p.c==='execIssues'){rejected.push({index, c:p.c,id:p.id,reason:'coordination_command_required'});continue;}

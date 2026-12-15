@@ -2816,21 +2816,21 @@ const ACTIONS = {
     toast('Feedback acknowledged', 'Caregiver clinic follow-up confirmed on Hospital Department register.', 'ok');
     render();
   },
-  'coedit-solo':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Single-operator lock active', `${AUTH.user.name} now holds the exclusive work lease.`, 'ok'); render(); },
-  'coedit-claim':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Solo seat claimed', `${AUTH.user.name} now holds the exclusive work lease.`, 'ok'); render(); },
-  'coedit-concurrent':()=>{ DUALCHECK.enableConcurrent(AUTH.user); toast('Simultaneous mode active', 'Compare & Contrast 2/2 cross-check is now enforced on all shared edits.', 'warn'); render(); },
+  'coedit-solo':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Local solo preference recorded', 'This does not establish a shared exclusive lease.', 'warn'); render(); },
+  'coedit-claim':()=>{ DUALCHECK.claimSolo(AUTH.user); toast('Local solo preference recorded', 'This does not establish a shared exclusive lease.', 'warn'); render(); },
+  'coedit-concurrent':()=>{ DUALCHECK.enableConcurrent(AUTH.user); toast('Local comparison mode recorded', 'The shared service does not enforce two-person approval for these entries.', 'warn'); render(); },
   'open-dualcheck-new':()=>{ DUALCHECK.openNewBatchModal(AUTH.user); },
   'dualcheck-pick':(d)=>{ DUALCHECK.pickResolution(d.id, Number(d.idx)||0, d.choice, AUTH.user); render(); },
   'dualcheck-sign':(d)=>{
     const r = DUALCHECK.signBatch(d.id, d.side, AUTH.user);
     if(!r.ok) return toast('Signature blocked', r.msg, 'warn');
-    toast('Cross-check signed', r.bothReady ? 'Both offices have signed (2/2). Ready to commit master state.' : '1/2 signed - awaiting counterpart office verification.', 'ok');
+    toast('Local signature claim recorded', r.bothReady ? 'Both claims are local and are not independent server verification.' : 'The local claim is not independently verified.', 'warn');
     render();
   },
   'dualcheck-commit':(d)=>{
     const r = DUALCHECK.commitBatch(d.id, AUTH.user);
     if(!r.ok) return toast('Cannot commit yet', r.msg, 'err');
-    toast('2/2 Verified & Committed', 'Both Administration and International Data signatures recorded.', 'ok');
+    toast('Local commit claim recorded', 'The shared service has not verified two independent signatures.', 'warn');
     render();
   },
   'prompt-switch-account':(d)=>{

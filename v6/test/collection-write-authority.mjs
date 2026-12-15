@@ -344,6 +344,15 @@ ok('the write-only co-work guard does not change existing reads',JSON.stringify(
 const coworkRewrite=await put(f.tokens['caregiver.nairobird'],{c:'coWorkBatches',id:'synthetic-cowork',set:{status:'committed',verifiedAdmin:{by:'forged'},verifiedIntl:{by:'forged'}}});
 ok('a caregiver cannot forge a committed batch and its two signatures',coworkRewrite.includes('cowork_access_required'),JSON.stringify(coworkRewrite));
 ok('the original batch remains pending', f.state().db.coWorkBatches.find(x=>x.id==='synthetic-cowork')?.status==='pending_crosscheck');
+for(const set of [{verifiedAdmin:{by:'forged'}},{verifiedIntl:{by:'forged'}},{status:'committed'},{committedBy:'forged'}]) {
+  const refusal=await put(f.tokens.chief,{c:'coWorkBatches',id:'synthetic-cowork',set});
+  ok('an authorized actor cannot forge a shared co-work approval or commit',refusal.includes('cowork_approval_workflow_paused'),JSON.stringify(refusal));
+}
+const deleteCowork=await put(f.tokens.chief,{c:'coWorkBatches',id:'synthetic-cowork',del:true});
+ok('generic co-work deletion is paused',deleteCowork.includes('cowork_approval_workflow_paused'),JSON.stringify(deleteCowork));
+const draftUpdate=await put(f.tokens.chief,{c:'coWorkBatches',id:'synthetic-cowork',set:{domain:'Synthetic draft updated'}});
+ok('authorized unsigned draft edits remain available',draftUpdate.length===0,JSON.stringify(draftUpdate));
+
 /* An existing patient calendar row must not lose its scope just because the
    incoming patch removes or substitutes its patient link. */
 f.change(s => { s.db.calendarEvents.push(

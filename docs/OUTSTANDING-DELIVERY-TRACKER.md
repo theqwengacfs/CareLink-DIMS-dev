@@ -940,3 +940,16 @@ still required.
 ## Completion evidence for each item
 
 Record the decision-maker and approved requirements; implementation PR/commit and deployment; synthetic positive, refusal and scope tests; migration/rollback and audit behavior; browser/device/clinical/privacy acceptance as applicable; and explicit remaining limitations. Do not close an item based only on a preview URL or a passing build. Track external decisions and private documents by reference, not by storing sensitive contents here.
+
+### Co-work approval containment (6.11.76, pending release)
+
+The shared generic patch endpoint now refuses co-work signatures, committed
+states and deletions even from the permitted co-work audience; unsigned draft
+creation and edits remain available. Hosted signing/commit controls refuse
+before changing the local draft. Existing claims remain visible but unverified;
+local/offline simulation is not an authoritative approval. The local seat
+preference is not a shared lock. This is containment, not two-person approval:
+server-bound, distinct-actor, value-bound and replay-safe approvals and a real
+shared lease are still required. Cached clients may see rejected writes and
+need held-work review. Reads and historical claims have not been certified.
+Credential provisioning/recovery bypass remains a separate release blocker.
