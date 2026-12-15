@@ -1118,7 +1118,7 @@ function contentFor(view, params, user, options = {}){
       case 'indicators': return renderIndicators(user);
       case 'analytics': return (RBAC.has(user,'report.patient_days')||RBAC.has(user,'report.patient_figures')||RBAC.has(user,'report.executive')||RBAC.has(user,'report.departmental')) ? renderAnalyticsHub(user, APPX.params) : deniedPanel('report.departmental');
       case 'interop': return (RBAC.has(user,'system.config')||RBAC.has(user,'indicator.manage')||RBAC.has(user,'report.executive')) ? renderInteropHub(user, APPX.params) : deniedPanel('system.config');
-      case 'governance': return (RBAC.has(user,'user.approve')||RBAC.has(user,'exec.agenda')||RBAC.has(user,'system.config')) ? renderGovernanceHub(user) : deniedPanel('user.approve');
+      case 'governance': return (RBAC.has(user,'user.approve')||RBAC.has(user,'exec.agenda')||RBAC.has(user,'system.config')||['director','chief','program.admin','program.assistant','countyadmin'].includes(user.roleId)) ? renderGovernanceHub(user) : deniedPanel('user.approve');
       case 'visitplan': return (RBAC.has(user,'visit.create')||RBAC.has(user,'pdca.create')) ? renderVisitPlanner(user) : deniedPanel('visit.create');
       case 'teams': return guard('team.view')||TEAMX.render(user);
       case 'households': return guard('household.view')||HOUSEHOLD.render(user, params);

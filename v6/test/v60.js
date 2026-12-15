@@ -351,9 +351,9 @@ test('Hospital Focal Person rename, JOOTRH request slip, single-click sheet canc
     run(`JSON.stringify(DB.db.passwordCeremonies.find(c=>c.id==='${cid}'))`)===resetCeremonyBefore);
   resetClaims=async()=>{
     const rst=await rstP;
-    ok('county password reset remains paused',Boolean(rst && rst.ok===false && /recovery is paused/i.test(rst.error)),
+    ok('browser-local notes have no reset authority',Boolean(rst && rst.ok===false && /browser-local review note has no reset authority/i.test(rst.error)),
       JSON.stringify(rst&&{ok:rst.ok,error:rst.error}));
-    ok('paused recovery returns no local or shared password',Boolean(rst && !rst.issuedPassword && !rst.code));
+    ok('no reset code or password is returned from a local note',Boolean(rst && !rst.issuedPassword && !rst.code));
   };
 
   /* Official 4,000-patient demonstration register profile check */

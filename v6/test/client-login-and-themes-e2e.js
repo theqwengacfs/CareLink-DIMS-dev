@@ -448,16 +448,16 @@ global.fetch = async (input, init = {}) => {
   assert.equal(freshBrowser.run('AUTH.user && AUTH.user.username'), 'nurse.activation');
   assert.equal(freshBrowser.run('AUTH.mustChange'), false);
 
-  /* Password reset remains paused rather than trusting browser-created EMG
-     records or a client-side four-office claim. Existing credentials survive. */
+  /* An invalid or browser-created EMG record cannot authorize the shared
+     four-office recovery workflow. Existing credentials survive. */
   await tabletA.run('ACTIONS.logout()');
   assert.equal(tabletA.run('AUTH.user'),null,'the active client completes sign-out before the recovery check');
   const emgAttempt = await apiFetch('api/auth/emergency', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: 'caregiver.ombeyi', code: 'EMG-FORGED', password: 'Solar#Peak2027!Safe8' }),
   });
-  assert.equal(emgAttempt.status, 409);
-  assert.equal((await emgAttempt.json()).code, 'credential_recovery_unverified');
+  assert.equal(emgAttempt.status, 400);
+  assert.equal((await emgAttempt.json()).code, 'recovery_code_invalid');
   const preservedLogin = await apiFetch('api/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: 'caregiver.ombeyi', password: nyalendaPrivPw }),
@@ -466,7 +466,7 @@ global.fetch = async (input, init = {}) => {
   const preservedSession = (await preservedLogin.json()).token;
   await apiFetch('api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${preservedSession}` }, body: '{}' });
 
-  console.log('client-login-and-themes-e2e: PC & Tablet login, server-issued ACT activation, paused EMG recovery, dark-mode unlock, zero-wipe live sync, personalPrefs cloud sync, two official entry themes & custom visual packs passed');
+  console.log('client-login-and-themes-e2e: PC & Tablet login, server-issued ACT activation, unverified EMG rejection, dark-mode unlock, zero-wipe live sync, personalPrefs cloud sync, two official entry themes & custom visual packs passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -408,6 +408,7 @@ function blankStore() {
     audit: [],
     activations: [],
     emergencies: [],
+    recoveryCeremonies: [],
     accountRequests: [],
     recoveryRequests: [],
     masterImports: [],
@@ -435,7 +436,7 @@ function normalizeStore(value) {
   for (const key of ['creds', 'sessions', 'revokedSessions', 'loginFailures', 'devices', 'mailboxes']) {
     if (!state[key] || typeof state[key] !== 'object' || Array.isArray(state[key])) state[key] = {};
   }
-  for (const key of ['deltas', 'mergeJournal', 'audit', 'activations', 'emergencies', 'accountRequests', 'recoveryRequests', 'masterImports', 'credentialExports']) {
+  for (const key of ['deltas', 'mergeJournal', 'audit', 'activations', 'emergencies', 'recoveryCeremonies', 'accountRequests', 'recoveryRequests', 'masterImports', 'credentialExports']) {
     if (!Array.isArray(state[key])) state[key] = [];
   }
   return state;
@@ -2830,7 +2831,7 @@ const SERVER_STATE_ONLY = new Set([
   'presence', 'weatherCache', 'activations', 'emergencies', 'masterImports',
   /* Recovery challenges are minted and consumed only by dedicated server
      routes. A generic account-admin patch must never create its own proof. */
-  'pendingActivations', 'emergencyCodes',
+  'pendingActivations', 'emergencyCodes', 'recoveryRequests', 'recoveryCeremonies',
 ]);
 /* The collections a browser may write through the generic patch path at all.
 
@@ -2879,7 +2880,7 @@ const CLIENT_WRITABLE_COLLECTIONS = new Set([
   'ohsChecks', 'ohsIncidents', 'omahaPlans', 'oversightSummary', 'passwordCeremonies',
   'passwordVault', 'patientConditions', 'patients', 'pdcaDiscussions', 'pdcas',
   'personalPrefs', 'presence', 'procRequisitions', 'programAdmissions',
-  'publicFeed', 'publications', 'recoveryRequests', 'referralEntities', 'referrals', 'reports',
+  'publicFeed', 'publications', 'referralEntities', 'referrals', 'reports',
   'requests', 'reviewQueueReleases', 'rewardEvents', 'roles', 'scheduleDrafts', 'securityTests',
   'settings', 'soapCommandReceipts', 'specialBudgetLines', 'stakeholders',
   'stateDeleteTombstones', 'stateWriteReceiptWindow', 'stateWriteReceipts', 'stockLots',
@@ -2889,11 +2890,9 @@ const CLIENT_WRITABLE_COLLECTIONS = new Set([
   'visits', 'waitingList', 'weatherCache', 'welfareActivities', 'welfareActs', 'workPlans',
   'workflowActionsLog', 'workspaceDrafts',
 ]);
-/* The queues and credentials an administrator *does* write through the generic
-   patch path - accountRequests, recoveryRequests, credentialExports,
-   devices, mailboxes - are already refused by collectionWriteRefusal or the
-   server-owned list, with their own reasons. They are deliberately not named
-   here, because a blanket refusal would break the admin screens that use them. */
+/* The collections that still have a dedicated, separately governed admin
+   patch path are deliberately not named here. Recovery requests are server-
+   owned: a browser can neither change their status nor cast an approval. */
 
 /* The permission catalogue is not application data. The generic patch path
    accepted it from any signed-in account: `roles` carried no governing
@@ -3581,7 +3580,7 @@ function sanitizeDbForClient(db) {
     copy[name] = db[name].map(row => {
       if (!row || typeof row !== 'object') return row;
       const safe = { ...row };
-      for (const key of ['code','activationCode','password','tempPassword','issuedPassword']) delete safe[key];
+      for (const key of ['code','activationCode','password','tempPassword','issuedPassword','targetUserId','targetCredentialVersion']) delete safe[key];
       return safe;
     });
   }
@@ -4712,7 +4711,7 @@ function scopedPatchesForSession(patches, state, sess) {
       const safe={...patch};
       for(const part of ['set','before']) if(safe[part] && typeof safe[part]==='object') {
         safe[part]={...safe[part]};
-        for(const key of ['code','activationCode','password','tempPassword','issuedPassword']) delete safe[part][key];
+        for(const key of ['code','activationCode','password','tempPassword','issuedPassword','targetUserId','targetCredentialVersion']) delete safe[part][key];
         if(!reviewRole && ACCOUNT_ADMIN_ROLES.has(scope.roleId)) delete safe[part].username;
       }
       return [safe];
@@ -5455,6 +5454,218 @@ function activationRoleAllowed(sess, roleId) {
   return true;
 }
 
+const RECOVERY_OFFICE_ROLES = ['director','chief','program.admin','program.assistant'];
+const RECOVERY_OFFICE_ROLE_SET = new Set(RECOVERY_OFFICE_ROLES);
+const RECOVERY_ISSUER_ROLES = new Set(['countyadmin','program.admin']);
+const RECOVERY_REQUEST_ACTIVE_STATES = new Set(['open','voting','awaiting_chief_confirmation','approved_for_issuance','code_issued']);
+const RECOVERY_REQUEST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const EMERGENCY_CODE_TTL_MS = 24 * 60 * 60 * 1000;
+const RECOVERY_CEREMONY_LIMIT = 5000;
+function recoveryCredentialVersion(cred) {
+  return sha256Hex(JSON.stringify([
+    cred?.id || '', cred?.username || '', cred?.roleId || '', cred?.countyId || '',
+    cred?.salt || '', cred?.digest || '', cred?.sessionEpoch || '', cred?.updatedAt || '',
+    cred?.privateSetAt || '', Boolean(cred?.mustChange), Boolean(cred?.temporary),
+  ]));
+}
+function resolveRecoveryAccount(state, identifier) {
+  const key = String(identifier || '').trim().toLowerCase();
+  if (!key || key.length > 160) return null;
+  const users = Array.isArray(state.db?.users) ? state.db.users : [];
+  const matches = users.filter(user => user && (
+    String(user.username || '').trim().toLowerCase() === key ||
+    (user.email && String(user.email).trim().toLowerCase() === key)
+  ));
+  if (matches.length !== 1) return null;
+  const user = matches[0];
+  const username = String(user.username || '').trim().toLowerCase();
+  const cred = state.creds && state.creds[username];
+  const geography=accountGeography(cred,user);
+  if (!username || !cred || cred.revokedAt || cred.active === false || cred.mustChange || cred.temporary ||
+      user.unconfirmed || !accountIsActive(state,username) || !geography.countyId ||
+      !credentialIdentityConsistent(state,username,cred) || !directoryIdentityConsistent(state,username,user.id) ||
+      String(cred.id || '') !== String(user.id || '') || String(cred.roleId || '') !== String(user.roleId || '')) return null;
+  return { username, user, cred, countyId:String(geography.countyId).trim().toLowerCase(),
+    credentialVersion:recoveryCredentialVersion(cred) };
+}
+function resolveRecoveryPrincipal(state, identifier) {
+  const key=String(identifier||'').trim().toLowerCase();
+  if(!key||key.length>160)return null;
+  const matches=Object.entries(state.creds||{}).filter(([username,cred])=>cred&&(
+    String(username||'').trim().toLowerCase()===key || String(cred.email||'').trim().toLowerCase()===key));
+  if(matches.length!==1)return null;
+  const [usernameValue,cred]=matches[0], username=String(usernameValue).trim().toLowerCase();
+  const candidates=directoryIdentityCandidates(state,username,cred.id);
+  const user=candidates.length===1?candidates[0]:null;
+  if(!username||!cred||cred.revokedAt||cred.active===false||cred.mustChange||cred.temporary||candidates.length>1||
+      !accountIsActive(state,username)||!credentialIdentityConsistent(state,username,cred)||
+      !directoryIdentityConsistent(state,username,cred.id)||
+      (user&&(String(user.username||'').toLowerCase()!==username||String(user.id||'')!==String(cred.id||'')||
+        String(user.roleId||'')!==String(cred.roleId||''))))return null;
+  const geography=accountGeography(cred,user);
+  if(!geography.countyId)return null;
+  return {username,cred,user:user||{id:cred.id,username,roleId:cred.roleId,countyId:geography.countyId},
+    countyId:String(geography.countyId).trim().toLowerCase(),credentialVersion:recoveryCredentialVersion(cred)};
+}
+function recoveryRequestMatches(state, reference) {
+  const ref = String(reference || '').trim();
+  if (!ref || !Array.isArray(state.recoveryRequests)) return [];
+  return state.recoveryRequests.filter(row => row && String(row.reference || row.id || '') === ref);
+}
+function recoveryAdminForCounty(state, countyId) {
+  const county=String(countyId||'').trim().toLowerCase();
+  const users=Array.isArray(state.db?.users)?state.db.users:[];
+  const matches=Object.entries(state.creds||{}).filter(([username,cred])=>{
+    if(!cred || cred.roleId!=='countyadmin' || cred.revokedAt || cred.active===false) return false;
+    const user=users.find(row=>row && String(row.username||'').toLowerCase()===String(username).toLowerCase());
+    return user && String(user.status||'active')==='active' && user.active!==false && !user.unconfirmed &&
+      credentialIdentityConsistent(state,String(username).toLowerCase(),cred) &&
+      directoryIdentityConsistent(state,String(username).toLowerCase(),cred.id) &&
+      accountGeography(cred,user).countyId===county;
+  }).map(([username])=>String(username).toLowerCase());
+  return matches.length===1?matches[0]:'';
+}
+function recoveryCeremonyMatches(state, reference) {
+  const ref = String(reference || '').trim();
+  if (!ref || !Array.isArray(state.recoveryCeremonies)) return [];
+  return state.recoveryCeremonies.filter(row => row && String(row.requestId || '') === ref);
+}
+function recoveryCeremonyOpen(ceremony) {
+  return Boolean(ceremony && ['voting','awaiting_chief_confirmation','approved_for_issuance','code_issued'].includes(ceremony.status));
+}
+function recoveryApprovalState(state, ceremony) {
+  const votes = Array.isArray(ceremony?.votes) ? ceremony.votes : [];
+  const offices = new Set(), actors = new Set(), usernames = new Set();
+  let valid = votes.length <= RECOVERY_OFFICE_ROLES.length;
+  for (const vote of votes) {
+    if (!vote || !RECOVERY_OFFICE_ROLE_SET.has(vote.office) || !['approve','deny'].includes(vote.decision) ||
+        typeof vote.actorUserId !== 'string' || !vote.actorUserId || typeof vote.actorUsername !== 'string' ||
+        !vote.actorUsername || offices.has(vote.office) || actors.has(vote.actorUserId) || usernames.has(vote.actorUsername)) {
+      valid = false; continue;
+    }
+    const actor=resolveRecoveryPrincipal(state,vote.actorUsername);
+    if (!actor || actor.user.id !== vote.actorUserId || actor.cred.roleId !== vote.office ||
+        actor.credentialVersion !== vote.actorCredentialVersion || actor.username === String(ceremony.username || '').toLowerCase() ||
+        actor.user.id === String(ceremony.targetUserId || '')) valid = false;
+    offices.add(vote.office); actors.add(vote.actorUserId); usernames.add(vote.actorUsername);
+  }
+  const approvals = valid ? votes.filter(vote => vote.decision === 'approve') : [];
+  const denied = valid && votes.some(vote => vote.decision === 'deny');
+  const quorum = valid && !denied && RECOVERY_OFFICE_ROLES.every(office =>
+    votes.some(vote => vote.office === office && vote.decision === 'approve'));
+  return { valid, approvals, denied, quorum };
+}
+function recoveryTargetForRequest(state, request) {
+  if (!request || !RECOVERY_REQUEST_ACTIVE_STATES.has(String(request.status || '')) ||
+      !request.targetUserId || !request.targetCredentialVersion ||
+      !Number.isFinite(Date.parse(request.submittedAt || request.at))) return null;
+  const age=Date.now()-Date.parse(request.submittedAt || request.at);
+  if (age < 0 || age > RECOVERY_REQUEST_TTL_MS) return null;
+  const resolved = resolveRecoveryAccount(state,request.username);
+  if (!resolved || String(resolved.user.id || '') !== String(request.targetUserId) ||
+      resolved.credentialVersion !== request.targetCredentialVersion ||
+      String(request.countyId || '') !== resolved.countyId) return null;
+  return resolved;
+}
+function setRecoveryRequestStatus(state, reference, status, actorId, at=nowISO()) {
+  const ref=String(reference || '');
+  for (const list of [state.recoveryRequests,state.db?.recoveryRequests]) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) if (row && String(row.reference || row.id || '') === ref) {
+      row.status=status;
+      row.reviewedAt=at;
+      if (actorId) row.reviewedBy=String(actorId);
+    }
+  }
+}
+function markRecoveryStale(state, request, ceremony, actorId='') {
+  const at=nowISO();
+  if (ceremony) { ceremony.status='stale'; ceremony.staleAt=at; }
+  if (request) setRecoveryRequestStatus(state,request.reference || request.id,'stale',actorId,at);
+}
+function cancelAccountRecovery(state, username, reason='credential_changed') {
+  const uname=String(username || '').trim().toLowerCase();
+  if (!uname) return;
+  const now=nowISO();
+  for (const ceremony of Array.isArray(state.recoveryCeremonies)?state.recoveryCeremonies:[]) {
+    if (!ceremony || !recoveryCeremonyOpen(ceremony)) continue;
+    const isTarget=String(ceremony.username||'').toLowerCase()===uname;
+    const votedBy=Array.isArray(ceremony.votes)&&ceremony.votes.some(vote=>String(vote?.actorUsername||'').toLowerCase()===uname);
+    const confirmedBy=String(ceremony.confirmedByUsername||'').toLowerCase()===uname;
+    const issuedBy=String(ceremony.issuedByUsername||'').toLowerCase()===uname;
+    if(isTarget||votedBy||confirmedBy||issuedBy){
+      ceremony.status='cancelled'; ceremony.cancelledAt=now; ceremony.cancelReason=reason;
+      setRecoveryRequestStatus(state,ceremony.requestId,'cancelled','',now);
+      revokeRecoveryCodes(state,ceremony.username);
+    }
+  }
+  for (const list of [state.recoveryRequests,state.db?.recoveryRequests]) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) if (row && String(row.username || '').toLowerCase() === uname &&
+        RECOVERY_REQUEST_ACTIVE_STATES.has(String(row.status || ''))) {
+      row.status='cancelled'; row.reviewedAt=now; row.cancelReason=reason;
+    }
+  }
+  revokeRecoveryCodes(state,uname);
+}
+function recoveryChiefConfirmationValid(state, ceremony) {
+  if (!ceremony || !ceremony.confirmedByUsername || !ceremony.confirmedByUserId || !ceremony.confirmedCredentialVersion ||
+      !Number.isFinite(Date.parse(ceremony.confirmedAt))) return false;
+  const confirmer=resolveRecoveryPrincipal(state,ceremony.confirmedByUsername);
+  return Boolean(confirmer && confirmer.cred.roleId==='chief' && confirmer.user.id===ceremony.confirmedByUserId &&
+    confirmer.credentialVersion===ceremony.confirmedCredentialVersion);
+}
+function recoveryIssuerValid(state, ceremony, record) {
+  if (!ceremony || !record || !record.issuedByUsername || !record.issuedByUserId || !record.issuerCredentialVersion ||
+      !RECOVERY_ISSUER_ROLES.has(String(record.issuerRoleId||''))) return false;
+  const issuer=resolveRecoveryPrincipal(state,record.issuedByUsername);
+  return Boolean(issuer && issuer.user.id===record.issuedByUserId && issuer.cred.roleId===record.issuerRoleId &&
+    issuer.countyId===String(record.countyId||'').toLowerCase() && issuer.countyId===String(ceremony.countyId||'').toLowerCase() &&
+    issuer.credentialVersion===record.issuerCredentialVersion);
+}
+function expireRecoveryArtifacts(state, now=Date.now()) {
+  let changed=false;
+  const revokeRequestCodes=reference=>{
+    for(const record of Array.isArray(state.emergencies)?state.emergencies:[]) if(record &&
+        String(record.requestId||'')===String(reference||'') && !record.usedAt && !record.revokedAt){
+      record.revokedAt=new Date(now).toISOString(); changed=true;
+    }
+  };
+  for(const ceremony of Array.isArray(state.recoveryCeremonies)?state.recoveryCeremonies:[]){
+    if(!recoveryCeremonyOpen(ceremony)) continue;
+    const request=recoveryRequestMatches(state,ceremony.requestId);
+    const submitted=Date.parse(request[0]?.submittedAt||request[0]?.at||'');
+    const requestExpired=!Number.isFinite(submitted)||now-submitted>RECOVERY_REQUEST_TTL_MS;
+    const codeExpires=Date.parse(ceremony.codeExpiresAt||'');
+    const codeExpired=ceremony.status==='code_issued'&&(!Number.isFinite(codeExpires)||codeExpires<=now);
+    if(requestExpired||codeExpired){
+      ceremony.status='expired'; ceremony.expiredAt=new Date(now).toISOString();
+      setRecoveryRequestStatus(state,ceremony.requestId,'expired','',ceremony.expiredAt);
+      revokeRequestCodes(ceremony.requestId); changed=true;
+    }
+  }
+  for(const request of Array.isArray(state.recoveryRequests)?state.recoveryRequests:[]){
+    if(!request || !RECOVERY_REQUEST_ACTIVE_STATES.has(String(request.status||''))) continue;
+    const submitted=Date.parse(request.submittedAt||request.at||'');
+    if(!Number.isFinite(submitted)||now-submitted>RECOVERY_REQUEST_TTL_MS){
+      request.status='expired'; request.reviewedAt=new Date(now).toISOString();
+      setRecoveryRequestStatus(state,request.reference||request.id,'expired','',request.reviewedAt);
+      revokeRequestCodes(request.reference||request.id); changed=true;
+    }
+  }
+  return changed;
+}
+function advanceRecoveryRevision(state) {
+  state.rev=(Number(state.rev)||0)+1;
+  state.deltas=[];
+}
+function accountReauthenticated(state, sess, password) {
+  const cred=sess && state.creds && state.creds[sess.username];
+  return Boolean(sess && cred && !cred.mustChange && !cred.temporary &&
+    credentialIdentityConsistent(state,sess.username,cred) && directoryIdentityConsistent(state,sess.username,cred.id) &&
+    typeof password==='string' && password.length>0 && verifyPassword(password,cred.salt,cred.digest));
+}
+
 /* Unauthenticated forms keep only flat text fields of bounded size, so a public caller
    cannot override routing/status fields or bloat the shared database. */
 function sanitizePublicSubmission(body) {
@@ -5806,8 +6017,13 @@ function rebuildOfficialAccounts(state, sess) {
   state.sessions = Object.fromEntries(Object.entries(state.sessions || {}).filter(([,s])=>s && String(s.username || '').toLowerCase()===sess.username));
   state.loginFailures = {};
   /* A hierarchy rebuild rotates every staff credential; no earlier one-time
-     onboarding or emergency token may survive that boundary. */
+     onboarding or recovery approval/token may survive that boundary. */
   delete db.pendingActivations; delete db.emergencyCodes;
+  const recoveryNames=new Set([
+    ...(Array.isArray(state.recoveryRequests)?state.recoveryRequests:[]).map(row=>String(row?.username||'').toLowerCase()),
+    ...(Array.isArray(state.recoveryCeremonies)?state.recoveryCeremonies:[]).map(row=>String(row?.username||'').toLowerCase()),
+  ].filter(Boolean));
+  for(const username of recoveryNames) cancelAccountRecovery(state,username,'hierarchy_rebuild');
   state.activations=[]; state.emergencies=[];
   state.org = { ...(state.org || {}), emailDomain:OFFICIAL_EMAIL_DOMAIN };
   db.settings = { ...(db.settings || {}), org:{ ...((db.settings && db.settings.org) || {}), emailDomain:OFFICIAL_EMAIL_DOMAIN } };
@@ -6536,6 +6752,7 @@ async function handleRequest(req, res) {
     const username = String(body.username || '');
     const cred = Object.hasOwn(state.creds || {},username) ? state.creds[username] : null;
     if (!cred || cred.roleId === 'chief') return sendJson(res,400,{ok:false,error:'Choose an issued staff account; Chief recovery is a separate procedure.'});
+    cancelAccountRecovery(state,username,'credential_revoked');
     cred.revokedAt = nowISO(); cred.sessionEpoch = crypto.randomBytes(16).toString('hex');
     delete cred.temporary;
     state.rev = (state.rev || 0) + 1;
@@ -7220,6 +7437,7 @@ async function handleRequest(req, res) {
     const newPw = body.password || body.next || body.newPassword || '';
     const err = validatePrivacyPassword(newPw, sess.username, body.current || '');
     if (err) return sendJson(res, 400, { ok: false, error: err });
+    cancelAccountRecovery(state,sess.username,'credential_changed');
     const { salt, digest } = hashPassword(newPw);
     cred.salt = salt;
     cred.digest = digest;
@@ -7378,14 +7596,239 @@ async function handleRequest(req, res) {
     return sendJson(res,200,{ok:true,rev:state.rev,username,name:user.name,roleId:user.roleId,countyId:user.countyId,code,expiresAt});
   }
 
-  /* Password reset issuance is paused until recovery approvals can be verified
-     by a server-owned ceremony. A browser-created vote or code is not proof. */
+  /* The shared recovery queue and every decision are backed by the server's
+     private root state. No browser patch, local vote or database row can create
+     an approval. The reset code itself is returned once and only its digest is
+     retained in `state.emergencies`. */
+  if (route === 'credentials/recovery-queue' && method === 'GET') {
+    const sess=await getSession(state,req);
+    if(!sess) return sendJson(res,401,{ok:false,error:'Sign in to review shared password recovery.'});
+    const officeReviewer=RECOVERY_OFFICE_ROLE_SET.has(sess.roleId);
+    const countyIssuer=RECOVERY_ISSUER_ROLES.has(sess.roleId);
+    if(!officeReviewer&&!countyIssuer) return sendJson(res,403,{ok:false,error:'This account is not assigned to the shared recovery queue.'});
+    const requests=[];
+    const seen=new Set();
+    for(const request of Array.isArray(state.recoveryRequests)?state.recoveryRequests:[]){
+      const reference=String(request?.reference||request?.id||'');
+      if(!reference || seen.has(reference) || !RECOVERY_REQUEST_ACTIVE_STATES.has(String(request.status||'')) ||
+          !request.targetUserId || !request.targetCredentialVersion) continue;
+      seen.add(reference);
+      if(recoveryRequestMatches(state,reference).length!==1) continue;
+      if(sess.roleId==='countyadmin' && String(request.countyId||'').toLowerCase()!==String(sess.countyId||'').toLowerCase()) continue;
+      const ceremonies=recoveryCeremonyMatches(state,reference);
+      if(ceremonies.length>1) continue;
+      const ceremony=ceremonies[0]||null;
+      const target=recoveryTargetForRequest(state,request);
+      const approval=ceremony?recoveryApprovalState(state,ceremony):{valid:true,approvals:[],quorum:false,denied:false};
+      const bindingValid=!ceremony || (ceremony.username===request.username &&
+        String(ceremony.targetUserId||'')===String(request.targetUserId) &&
+        String(ceremony.targetCredentialVersion||'')===String(request.targetCredentialVersion) &&
+        String(ceremony.countyId||'')===String(request.countyId||''));
+      const submitted=Date.parse(request.submittedAt||request.at||'');
+      const expired=!Number.isFinite(submitted)||Date.now()-submitted>RECOVERY_REQUEST_TTL_MS ||
+        Boolean(ceremony?.status==='code_issued' && (!Number.isFinite(Date.parse(ceremony.codeExpiresAt)) || Date.parse(ceremony.codeExpiresAt)<=Date.now()));
+      const valid=Boolean(target&&approval.valid&&bindingValid);
+      requests.push({reference,username:target?.username||String(request.username||''),countyId:String(request.countyId||''),
+        status:expired?'expired':valid?(ceremony?.status||request.status):'stale',submittedAt:String(request.submittedAt||request.at||''),
+        approvedCount:valid?approval.approvals.length:0,approvedOffices:valid?approval.approvals.map(vote=>vote.office):[],
+        requiredApprovals:RECOVERY_OFFICE_ROLES.length});
+    }
+    requests.sort((a,b)=>String(b.submittedAt).localeCompare(String(a.submittedAt)));
+    return sendJson(res,200,{ok:true,requests,requiredApprovals:RECOVERY_OFFICE_ROLES.length});
+  }
+
+  if (route === 'credentials/recovery-vote' && method === 'POST') {
+    const sess=await getSession(state,req);
+    if(!sess) return sendJson(res,401,{ok:false,error:'Sign in with an authorised office account to vote.'});
+    if(!RECOVERY_OFFICE_ROLE_SET.has(sess.roleId)) return sendJson(res,403,{ok:false,error:'Only the Director, Chief, Chief Program Administrator, or Program Assistant office may vote.'});
+    const body=await readJsonBody(req);
+    const reference=String(body.reference||'').trim().toUpperCase();
+    const decision=String(body.decision||'').trim().toLowerCase();
+    if(!/^REC-[A-F0-9]{24}$/.test(reference)||!['approve','deny'].includes(decision))
+      return sendJson(res,400,{ok:false,code:'recovery_vote_invalid',error:'Choose an available request and record approve or deny.'});
+    const expired=expireRecoveryArtifacts(state);
+    const requests=recoveryRequestMatches(state,reference);
+    if(requests.length!==1){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,404,{ok:false,code:'recovery_request_unavailable',error:'That recovery request is unavailable.'});
+    }
+    const request=requests[0], ceremonies=recoveryCeremonyMatches(state,reference);
+    if(ceremonies.length>1){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,409,{ok:false,code:'recovery_ceremony_ambiguous',error:'The recovery record requires authorised review; no vote was recorded.'});
+    }
+    let ceremony=ceremonies[0]||null;
+    if(!RECOVERY_REQUEST_ACTIVE_STATES.has(String(request.status||'')) ||
+        (!ceremony && request.status!=='open') || (ceremony && (request.status!=='voting' || ceremony.status!=='voting'))){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,409,{ok:false,code:'recovery_request_not_open',error:'That recovery request is no longer open for voting.'});
+    }
+    const target=recoveryTargetForRequest(state,request);
+    if(!target){
+      markRecoveryStale(state,request,ceremony,sess.userId||sess.username);
+      advanceRecoveryRevision(state);
+      appendServerAudit(state,sess.userId||sess.username,'credential.recovery_stale','recoveryRequest',reference,
+        'Recovery stopped because the account identity, credential state or request age no longer matches the server verification.');
+      await saveCloudState(state);
+      return sendJson(res,409,{ok:false,code:'recovery_request_stale',error:'The account or request changed. Submit a new request after account review.'});
+    }
+    if(String(sess.userId||'')===String(target.user.id||'') || String(sess.username||'')===target.username)
+      return sendJson(res,403,{ok:false,code:'recovery_self_vote_denied',error:'An account cannot approve its own password recovery.'});
+    if(ceremony && (ceremony.username!==target.username || String(ceremony.targetUserId||'')!==String(target.user.id||'') ||
+        String(ceremony.targetCredentialVersion||'')!==target.credentialVersion || String(ceremony.countyId||'')!==target.countyId)){
+      markRecoveryStale(state,request,ceremony,sess.userId||sess.username);
+      advanceRecoveryRevision(state);
+      await saveCloudState(state);
+      return sendJson(res,409,{ok:false,code:'recovery_request_stale',error:'The verified account binding changed. Submit a new request.'});
+    }
+    if(!ceremony){
+      if((state.recoveryCeremonies||[]).filter(row=>row&&recoveryCeremonyOpen(row)).length>=RECOVERY_CEREMONY_LIMIT)
+        return sendJson(res,503,{ok:false,code:'recovery_register_full',error:'The recovery register is full and requires authorised retention review.'});
+      const otherOpen=(state.recoveryCeremonies||[]).some(row=>row&&row.username===target.username&&recoveryCeremonyOpen(row));
+      if(otherOpen) return sendJson(res,409,{ok:false,code:'recovery_already_in_progress',error:'Another verified recovery request is already in progress for this account.'});
+      ceremony={id:crypto.randomUUID(),requestId:reference,username:target.username,targetUserId:target.user.id,
+        targetCredentialVersion:target.credentialVersion,countyId:target.countyId,status:'voting',votes:[],openedAt:nowISO()};
+      state.recoveryCeremonies=Array.isArray(state.recoveryCeremonies)?state.recoveryCeremonies:[];
+      state.recoveryCeremonies.unshift(ceremony);
+    }
+    const prior=recoveryApprovalState(state,ceremony);
+    if(!prior.valid || prior.denied){
+      markRecoveryStale(state,request,ceremony,sess.userId||sess.username);
+      advanceRecoveryRevision(state);
+      await saveCloudState(state);
+      return sendJson(res,409,{ok:false,code:'recovery_approval_invalid',error:'The approval record is invalid or no longer independently verifiable. Submit a new request.'});
+    }
+    if(ceremony.votes.some(vote=>vote.office===sess.roleId))
+      return sendJson(res,409,{ok:false,code:'recovery_office_already_voted',error:'This office has already recorded its decision for the request.'});
+    if(ceremony.votes.some(vote=>vote.actorUserId===String(sess.userId||'') || vote.actorUsername===sess.username))
+      return sendJson(res,409,{ok:false,code:'recovery_actor_already_voted',error:'One person cannot satisfy more than one office approval.'});
+    const actor=resolveRecoveryPrincipal(state,sess.username);
+    if(!actor || actor.user.id!==String(sess.userId||'') || actor.cred.roleId!==sess.roleId)
+      return sendJson(res,403,{ok:false,code:'recovery_office_identity_invalid',error:'The office account could not be independently verified.'});
+    const vote={office:sess.roleId,actorUserId:actor.user.id,actorUsername:actor.username,
+      actorCredentialVersion:actor.credentialVersion,decision,at:nowISO()};
+    ceremony.votes.push(vote);
+    const approval=recoveryApprovalState(state,ceremony);
+    if(!approval.valid){
+      ceremony.votes.pop();
+      return sendJson(res,409,{ok:false,code:'recovery_approval_invalid',error:'The approval could not be verified. No vote was recorded.'});
+    }
+    if(decision==='deny') ceremony.status='rejected';
+    else if(approval.quorum) ceremony.status='awaiting_chief_confirmation';
+    else ceremony.status='voting';
+    setRecoveryRequestStatus(state,reference,ceremony.status,actor.user.id);
+    advanceRecoveryRevision(state);
+    appendServerAudit(state,actor.user.id,'credential.recovery_vote','recoveryRequest',reference,
+      `One independently authenticated ${sess.roleId} office recorded a ${decision} decision.`,
+      {office:sess.roleId,decision,approvedCount:approval.approvals.length});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,reference,status:ceremony.status,approvedCount:approval.approvals.length,
+      requiredApprovals:RECOVERY_OFFICE_ROLES.length,approvedOffices:approval.approvals.map(row=>row.office)});
+  }
+
+  if (route === 'credentials/recovery-confirm' && method === 'POST') {
+    const sess=await getSession(state,req);
+    if(!sess) return sendJson(res,401,{ok:false,error:'Sign in again to confirm password recovery.'});
+    if(sess.roleId!=='chief') return sendJson(res,403,{ok:false,error:'Only the Chief System Administrator may confirm the four-office decision.'});
+    const body=await readJsonBody(req);
+    const reference=String(body.reference||'').trim().toUpperCase();
+    if(!/^REC-[A-F0-9]{24}$/.test(reference)) return sendJson(res,400,{ok:false,code:'recovery_reference_invalid',error:'Choose an available recovery request.'});
+    const expired=expireRecoveryArtifacts(state);
+    const requests=recoveryRequestMatches(state,reference), ceremonies=recoveryCeremonyMatches(state,reference);
+    if(requests.length!==1||ceremonies.length>1){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,404,{ok:false,code:'recovery_request_unavailable',error:'That recovery request is unavailable.'});
+    }
+    if(ceremonies.length===0){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,409,{ok:false,code:'recovery_quorum_required',error:'A complete four-office decision is required. No reset code was issued.'});
+    }
+    const request=requests[0], ceremony=ceremonies[0];
+    const target=recoveryTargetForRequest(state,request), approval=recoveryApprovalState(state,ceremony);
+    if(!target || ceremony.status!=='awaiting_chief_confirmation' || request.status!=='awaiting_chief_confirmation' ||
+        !approval.valid || !approval.quorum || approval.denied || ceremony.username!==target.username ||
+        String(ceremony.targetUserId||'')!==String(target.user.id||'') || ceremony.targetCredentialVersion!==target.credentialVersion ||
+        String(ceremony.countyId||'')!==target.countyId){
+      if(!target){markRecoveryStale(state,request,ceremony,sess.userId||sess.username);advanceRecoveryRevision(state);await saveCloudState(state);}
+      else if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,409,{ok:false,code:'recovery_quorum_required',error:'Four current, independent office approvals are required before Chief confirmation.'});
+    }
+    if(!accountReauthenticated(state,sess,typeof body.password==='string'?body.password:''))
+      return sendJson(res,403,{ok:false,code:'recovery_reauthentication_failed',error:'Re-enter the Chief private password to confirm this recovery.'});
+    const confirmer=resolveRecoveryPrincipal(state,sess.username);
+    if(!confirmer || confirmer.cred.roleId!=='chief' || confirmer.user.id!==String(sess.userId||''))
+      return sendJson(res,403,{ok:false,code:'recovery_chief_identity_invalid',error:'The Chief account could not be independently verified.'});
+    ceremony.status='approved_for_issuance';
+    ceremony.confirmedByUsername=confirmer.username;
+    ceremony.confirmedByUserId=confirmer.user.id;
+    ceremony.confirmedCredentialVersion=confirmer.credentialVersion;
+    ceremony.confirmedAt=nowISO();
+    setRecoveryRequestStatus(state,reference,'approved_for_issuance',confirmer.user.id);
+    advanceRecoveryRevision(state);
+    appendServerAudit(state,confirmer.user.id,'credential.recovery_confirmed','recoveryRequest',reference,
+      'The Chief reauthenticated and confirmed the complete four-office recovery quorum.',{approvedCount:approval.approvals.length});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,reference,status:ceremony.status,approvedCount:approval.approvals.length});
+  }
+
   if (route === 'credentials/emergency' && method === 'POST') {
-    const sess = await getSession(state,req);
-    if (!sess) return sendJson(res,401,{ok:false,error:'Sign in to request account recovery.'});
-    if (!ACCOUNT_ADMIN_ROLES.has(sess.roleId)) return sendJson(res,403,{ok:false,error:'Account administration access is required.'});
-    return sendJson(res,409,{ok:false,code:'credential_recovery_unverified',
-      error:'Shared emergency-code issuance is paused until the server can verify required recovery approvals. No password or code was changed.'});
+    const sess=await getSession(state,req);
+    if(!sess) return sendJson(res,401,{ok:false,error:'Sign in to issue a shared recovery code.'});
+    if(!RECOVERY_ISSUER_ROLES.has(sess.roleId)) return sendJson(res,403,{ok:false,error:'County-scoped account administration is required to issue a recovery code.'});
+    const body=await readJsonBody(req);
+    const reference=String(body.reference||'').trim().toUpperCase();
+    if(!/^REC-[A-F0-9]{24}$/.test(reference)) return sendJson(res,400,{ok:false,code:'recovery_reference_invalid',error:'Choose an approved recovery request.'});
+    const expired=expireRecoveryArtifacts(state);
+    const requests=recoveryRequestMatches(state,reference), ceremonies=recoveryCeremonyMatches(state,reference);
+    if(requests.length!==1||ceremonies.length>1){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,404,{ok:false,code:'recovery_request_unavailable',error:'That approved recovery request is unavailable.'});
+    }
+    if(ceremonies.length===0){
+      if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,409,{ok:false,code:'recovery_quorum_required',error:'A complete four-office decision is required. No reset code was issued.'});
+    }
+    const request=requests[0], ceremony=ceremonies[0];
+    const target=recoveryTargetForRequest(state,request), approval=recoveryApprovalState(state,ceremony);
+    if(!target || ceremony.status!=='approved_for_issuance' || request.status!=='approved_for_issuance' ||
+        !approval.valid || !approval.quorum || approval.denied || !recoveryChiefConfirmationValid(state,ceremony) ||
+        ceremony.username!==target.username || String(ceremony.targetUserId||'')!==String(target.user.id||'') ||
+        ceremony.targetCredentialVersion!==target.credentialVersion || String(ceremony.countyId||'')!==target.countyId){
+      if(!target){markRecoveryStale(state,request,ceremony,sess.userId||sess.username);advanceRecoveryRevision(state);await saveCloudState(state);}
+      else if(expired){advanceRecoveryRevision(state);await saveCloudState(state);}
+      return sendJson(res,409,{ok:false,code:'recovery_approval_required',error:'A current Chief-confirmed four-office approval is required. No code was issued.'});
+    }
+    if(String(sess.countyId||'').trim().toLowerCase()!==target.countyId)
+      return sendJson(res,403,{ok:false,code:'recovery_county_scope_denied',error:'This issuer may only issue a recovery code for their own county.'});
+    if(String(sess.userId||'')===String(target.user.id||'') || sess.username===target.username)
+      return sendJson(res,403,{ok:false,code:'recovery_self_issue_denied',error:'An account cannot issue its own recovery code.'});
+    if(!accountReauthenticated(state,sess,typeof body.password==='string'?body.password:''))
+      return sendJson(res,403,{ok:false,code:'recovery_reauthentication_failed',error:'Re-enter the county office private password to issue this code.'});
+    if((state.emergencies||[]).some(record=>record&&record.requestId===reference&&!record.usedAt&&!record.revokedAt))
+      return sendJson(res,409,{ok:false,code:'recovery_code_already_issued',error:'A one-time code has already been issued. No second copy can be retrieved.'});
+    if(!Array.isArray(state.emergencies)) state.emergencies=[];
+    if(state.emergencies.length>=5000)
+      return sendJson(res,503,{ok:false,code:'recovery_code_register_full',error:'The one-time code register is full and requires authorised retention review.'});
+    const issuer=resolveRecoveryPrincipal(state,sess.username);
+    if(!issuer || issuer.user.id!==String(sess.userId||'') || issuer.cred.roleId!==sess.roleId || issuer.countyId!==target.countyId)
+      return sendJson(res,403,{ok:false,code:'recovery_issuer_identity_invalid',error:'The county issuer could not be independently verified. No code was issued.'});
+    revokeRecoveryCodes(state,target.username);
+    const code=createRecoveryCode('EMG'), issuedAt=nowISO();
+    const expiresAt=new Date(Date.now()+EMERGENCY_CODE_TTL_MS).toISOString();
+    state.emergencies.push({id:crypto.randomUUID(),username:target.username,userId:target.user.id,requestId:reference,
+      targetCredentialVersion:target.credentialVersion,countyId:target.countyId,codeDigest:recoveryCodeDigest(code),
+      issuedByUserId:issuer.user.id,issuedByUsername:issuer.username,issuerRoleId:issuer.cred.roleId,
+      issuerCredentialVersion:issuer.credentialVersion,issuedAt,expiresAt,usedAt:null,revokedAt:null});
+    ceremony.status='code_issued';
+    ceremony.issuedAt=issuedAt; ceremony.codeExpiresAt=expiresAt;
+    ceremony.issuedByUserId=issuer.user.id; ceremony.issuedByUsername=issuer.username;
+    setRecoveryRequestStatus(state,reference,'code_issued',issuer.user.id,issuedAt);
+    advanceRecoveryRevision(state);
+    appendServerAudit(state,issuer.user.id,'credential.recovery_code_issued','recoveryRequest',reference,
+      'A county-scoped issuer reauthenticated and issued a one-time recovery code after Chief-confirmed approvals.',
+      {countyId:target.countyId,expiresAt});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,reference,username:target.username,code,expiresAt});
   }
 
   /* 5. Provision Unique Strong SMS Credential Pack (Chief System Admin or Account Admin) */
@@ -9105,21 +9548,37 @@ async function handleRequest(req, res) {
 
   if (route === 'auth/forgot' && method === 'POST') {
     const body = sanitizePublicSubmission(await readJsonBody(req));
-    const ref = publicRef('REC');
-    const countyId = body.assignedCountyId === 'homabay' || body.countyId === 'homabay' ? 'homabay' : 'kisumu';
-    const assignedAdminUsername = countyId === 'homabay' ? 'homabay.admin' : 'kisumu.admin';
-    const rec = { ...body, id: ref, reference: ref, countyId, assignedCountyId: countyId, assignedAdminUsername, urgent: true, status: 'open', at: nowISO() };
-    state.recoveryRequests = state.recoveryRequests || [];
+    const identifier=String(body.username || body.identifier || '').trim().toLowerCase().slice(0,160);
+    const target=resolveRecoveryAccount(state,identifier);
+    const selectedCounty=body.assignedCountyId==='homabay'||body.countyId==='homabay'?'homabay':'kisumu';
+    const countyId=target?target.countyId:selectedCounty;
+    const assignedAdminUsername=recoveryAdminForCounty(state,countyId);
+    const expired=expireRecoveryArtifacts(state);
+    state.recoveryRequests=Array.isArray(state.recoveryRequests)?state.recoveryRequests:[];
+    let ref='';
+    do { ref=`REC-${crypto.randomBytes(12).toString('hex').toUpperCase()}`; }
+    while(state.recoveryRequests.some(row=>row && String(row.reference||row.id||'')===ref));
+    const at=nowISO();
+    const rec={id:ref,reference:ref,username:target?target.username:'',targetUserId:target?target.user.id:'',
+      targetCredentialVersion:target?target.credentialVersion:'',countyId,assignedCountyId:countyId,assignedAdminUsername,
+      urgent:true,status:target?'open':'unverified',at,submittedAt:at};
     state.recoveryRequests.unshift(rec);
     state.recoveryRequests.splice(MAX_PUBLIC_REQUESTS);
-    if (state.db) {
-      state.db.recoveryRequests = state.db.recoveryRequests || [];
-      state.db.recoveryRequests.unshift(rec);
+    if(state.db){
+      state.db.recoveryRequests=Array.isArray(state.db.recoveryRequests)?state.db.recoveryRequests:[];
+      state.db.recoveryRequests.unshift({id:ref,reference:ref,username:rec.username,countyId,assignedCountyId:countyId,
+        assignedAdminUsername,urgent:true,status:rec.status,at,submittedAt:at});
       state.db.recoveryRequests.splice(MAX_PUBLIC_REQUESTS);
     }
-    appendServerAudit(state, body.username || 'unknown', 'auth.recovery_requested.county_urgent', 'user', body.username || '-', `URGENT -> ${assignedAdminUsername} · Recovery ${ref}`);
+    advanceRecoveryRevision(state);
+    appendServerAudit(state,'public','auth.recovery_requested.county_urgent','recoveryRequest',ref,
+      'A public password-recovery request was received. Account eligibility and approvals remain subject to shared verification.',
+      {expiredRequestsCleaned:expired});
     await saveCloudState(state);
-    return sendJson(res, 200, { ok: true, reference: ref, assignedCountyId: countyId, assignedAdminUsername });
+    /* Return the same shape for known and unknown identifiers. The caller learns
+       only that the request was received, never whether an account exists or
+       which office it belongs to. */
+    return sendJson(res,200,{ok:true,reference:ref});
   }
 
   /* 10b. Redeem only an ACT token minted by credentials/activation. The code
@@ -9173,11 +9632,76 @@ async function handleRequest(req, res) {
   }
 
   if (route === 'auth/emergency' && method === 'POST') {
-    /* A browser-visible code is not a verified recovery ceremony. Do not read
-       legacy db.emergencyCodes, accept legacy plaintext records, or mutate a
-       credential/session until approvals can be independently established. */
-    return sendJson(res,409,{ok:false,code:'credential_recovery_unverified',
-      error:'Shared emergency password recovery is paused until the required approvals can be verified by the service. No password or session was changed.'});
+    const body=await readJsonBody(req);
+    const identifier=String(body.username||'').trim().toLowerCase().slice(0,160);
+    const inputCode=String(body.code||'').trim().toUpperCase();
+    const newPassword=typeof body.password==='string'?body.password:'';
+    if(!identifier||!inputCode||!newPassword)
+      return sendJson(res,400,{ok:false,code:'recovery_code_invalid',error:'The recovery code or account details are invalid, expired, already used, or unavailable.'});
+    const expired=expireRecoveryArtifacts(state);
+    const initialTarget=resolveRecoveryAccount(state,identifier);
+    const username=initialTarget?.username||identifier;
+    const codeShape=/^EMG-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}$/.test(inputCode);
+    const now=Date.now();
+    const matches=codeShape?(Array.isArray(state.emergencies)?state.emergencies:[]).filter(record=>record&&
+      String(record.username||'').toLowerCase()===username&&!record.usedAt&&!record.revokedAt&&
+      Number.isFinite(Date.parse(record.expiresAt))&&Date.parse(record.expiresAt)>now&&recoveryCodeMatches(record,inputCode)):[];
+    if(matches.length!==1){
+      recordLoginFailure(state,username||'anonymous');
+      if(expired) advanceRecoveryRevision(state);
+      await saveCloudState(state);
+      return sendJson(res,400,{ok:false,code:'recovery_code_invalid',error:'The recovery code or account details are invalid, expired, already used, or unavailable.'});
+    }
+    const record=matches[0], target=initialTarget||resolveRecoveryAccount(state,username);
+    const requests=recoveryRequestMatches(state,record.requestId), ceremonies=recoveryCeremonyMatches(state,record.requestId);
+    const request=requests.length===1?requests[0]:null, ceremony=ceremonies.length===1?ceremonies[0]:null;
+    const approval=ceremony?recoveryApprovalState(state,ceremony):{valid:false,approvals:[],quorum:false,denied:false};
+    const targetBinding=Boolean(target&&request&&recoveryTargetForRequest(state,request)&&
+      target.username===record.username&&String(target.user.id||'')===String(record.userId||'')&&
+      target.credentialVersion===record.targetCredentialVersion&&target.credentialVersion===request.targetCredentialVersion&&
+      String(target.user.id||'')===String(request.targetUserId||'')&&target.countyId===record.countyId&&
+      request.status==='code_issued'&&ceremony?.status==='code_issued'&&ceremony.username===target.username&&
+      String(ceremony.targetUserId||'')===String(target.user.id||'')&&ceremony.targetCredentialVersion===target.credentialVersion&&
+      String(ceremony.countyId||'')===target.countyId&&ceremony.codeExpiresAt===record.expiresAt&&
+      ceremony.issuedByUsername===record.issuedByUsername&&String(ceremony.issuedByUserId||'')===String(record.issuedByUserId||''));
+    const ceremonyValid=Boolean(targetBinding&&approval.valid&&approval.quorum&&!approval.denied&&
+      recoveryChiefConfirmationValid(state,ceremony)&&recoveryIssuerValid(state,ceremony,record));
+    if(!ceremonyValid){
+      record.revokedAt=nowISO();
+      if(request&&ceremony) markRecoveryStale(state,request,ceremony,'');
+      recordLoginFailure(state,username);
+      advanceRecoveryRevision(state);
+      appendServerAudit(state,'public','credential.recovery_code_rejected','recoveryCode',record.id,
+        'A one-time recovery code failed current account or approval binding checks; no credential was changed.');
+      await saveCloudState(state);
+      return sendJson(res,400,{ok:false,code:'recovery_code_invalid',error:'The recovery code or account details are invalid, expired, already used, or unavailable.'});
+    }
+    if(newPassword.length>256)
+      return sendJson(res,400,{ok:false,code:'recovery_password_invalid',error:'Choose a private password of no more than 256 characters.'});
+    const passwordError=validatePrivacyPassword(newPassword,username);
+    if(passwordError) return sendJson(res,400,{ok:false,code:'recovery_password_invalid',error:passwordError});
+    const {salt,digest}=hashPassword(newPassword), changedAt=nowISO();
+    record.usedAt=changedAt;
+    target.cred.salt=salt; target.cred.digest=digest;
+    target.cred.sessionEpoch=crypto.randomBytes(16).toString('hex');
+    target.cred.mustChange=false; target.cred.active=true;
+    target.cred.privateSetAt=changedAt; target.cred.updatedAt=changedAt;
+    delete target.cred.temporary; delete target.cred.revokedAt;
+    target.user.active=true; target.user.status='active'; target.user.mustChange=false;
+    target.user.mustChangePassword=false; target.user.dpaFirstLoginRequired=false;
+    target.user.privacyPasswordSet=true; target.user.privacyPasswordAt=changedAt;
+    target.user.failedLogins=0; target.user.failedAttempts=0; target.user.lockedUntil=null;
+    delete target.user.hash; delete target.user.salt;
+    if(state.loginFailures){delete state.loginFailures[username];delete state.loginFailures[identifier];}
+    ceremony.status='redeemed'; ceremony.redeemedAt=changedAt; ceremony.redeemedByUserId=target.user.id;
+    setRecoveryRequestStatus(state,record.requestId,'redeemed',target.user.id,changedAt);
+    cancelAccountRecovery(state,username,'recovery_code_redeemed');
+    advanceRecoveryRevision(state);
+    appendServerAudit(state,target.user.id,'credential.recovery_code_redeemed','user',target.user.id,
+      'The account holder redeemed a verified, single-use recovery code; the credential version and session epoch were rotated.',
+      {requestId:record.requestId});
+    await saveCloudState(state);
+    return sendJson(res,200,{ok:true,rev:state.rev,username,sessionInvalidated:true});
   }
 
   return sendJson(res, 404, { ok: false, error: `Unknown CareLink API endpoint: /api/${route}` });
@@ -9254,7 +9778,7 @@ export async function ownerRecoverChief({ username, password, deviceId = null, o
     }
     if (state.loginFailures) delete state.loginFailures[uname];
     delete state.db.pendingActivations; delete state.db.emergencyCodes;
-    revokeRecoveryCodes(state,uname);
+    cancelAccountRecovery(state,uname,'owner_credential_recovery');
     state.rev = (Number(state.rev) || 0) + 1;
     appendServerAudit(state, cred.id || uname, 'auth.owner_recovery', 'user', cred.id || uname,
       'Chief password reset by database owner; previous sessions and recovery codes invalidated');

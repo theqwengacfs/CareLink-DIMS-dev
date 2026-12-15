@@ -32,11 +32,10 @@ for(const available of [true,false]){
   const before=run(`JSON.stringify({user:DB.db.users.find(u=>u.username==='caregiver.nyalenda'),ceremony:DB.db.passwordCeremonies.find(c=>c.id==='${id}')})`);
   run(`SYNC.sessionToken='synthetic-token';SYNC.available=()=>${available};globalThis.__called=false;SYNC._json=async()=>{globalThis.__called=true;throw Error('synthetic unavailable')};`);
   const result=await run(`GOV6.countySetPassword(AUTH.user,'${id}','${TYPED}')`);
-  ok('hosted or disconnected reset is refused',result.ok===false && /recovery is paused|could not verify/i.test(result.error),result.error);
+  ok('hosted or disconnected browser-local reset is refused',result.ok===false && /browser-local review note has no reset authority/i.test(result.error),result.error);
   ok('the local password, user and ceremony are unchanged',run(`JSON.stringify({user:DB.db.users.find(u=>u.username==='caregiver.nyalenda'),ceremony:DB.db.passwordCeremonies.find(c=>c.id==='${id}')})`)===before);
   ok('no temporary password or code is returned',result.issuedPassword===undefined && result.code===undefined);
-  ok('no endpoint is called when unavailable',available || run('globalThis.__called')===false);
-  if(available) ok('the server refusal is attempted only online',run('globalThis.__called')===true);
+  ok('a local review note never calls the server issuance route',run('globalThis.__called')===false);
 }
 
 /* A sessionless local browser is not an alternate credential authority. */
@@ -45,7 +44,7 @@ for(const available of [true,false]){
   run("SYNC.sessionToken='';SYNC.available=()=>false;globalThis.__called=false");
   const before=run("JSON.stringify(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))");
   const result=await run(`GOV6.countySetPassword(AUTH.user,'${id}','${TYPED}')`);
-  ok('device-only recovery refuses',result.ok===false && /paused/i.test(result.error),result.error);
+  ok('device-only browser-local recovery note has no reset authority',result.ok===false && /browser-local review note has no reset authority/i.test(result.error),result.error);
   ok('device-only refusal preserves the local credential',run("JSON.stringify(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))")===before);
   ok('device-only recovery makes no network request',run('globalThis.__called')===false);
 }
@@ -55,7 +54,7 @@ for(const available of [true,false]){
   const {run}=makeCtx(); const {id}=ready(run);
   const before=run("JSON.stringify(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))");
   const result=await run(`GOV6.countySetPassword((DB.db.users||[]).find(u=>u.roleId==='caregiver'),'${id}','${TYPED}')`);
-  ok('unauthorised actors remain refused',result.ok===false && /County Administrator/i.test(result.error),result.error);
+  ok('no account role can turn a browser-local note into reset authority',result.ok===false && /browser-local review note has no reset authority/i.test(result.error),result.error);
   ok('unauthorised attempts do not mutate credentials',run("JSON.stringify(DB.db.users.find(u=>u.username==='caregiver.nyalenda'))")===before);
 }
 

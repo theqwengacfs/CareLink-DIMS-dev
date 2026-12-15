@@ -28,22 +28,22 @@ await run(`ACTIONS['county-approve-req']({id:'synthetic-offline-account-request'
 await run(`ACTIONS['county-resolve-rec']({id:'synthetic-offline-recovery-request'})`);
 for(const [label,result] of [
   ['governance onboarding',await run(`GOV6.issueActivation(AUTH.user,'synthetic-offline-account-request','synthetic.offline','caregiver')`)],
-  ['governance recovery',await run(`GOV6.issueEmergency(AUTH.user,'caregiver.nyalenda')`)],
+  ['governance recovery',await run(`GOV6.issueEmergency(AUTH.user,'REC-${'A'.repeat(24)}','Synthetic#Private2031!')`)],
   ['legacy master export',await run(`GOV6.generateMasterSheet(AUTH.user)`)],
 ]){
   assert.equal(result?.ok,false,`${label} is refused offline`);
-  assert.match(String(result?.error||''),/disabled|unavailable|paused|server-owned/i,`${label} explains the fail-closed result`);
+  assert.match(String(result?.error||''),/disabled|unavailable|paused|server-owned|online shared sign-in is required/i,`${label} explains the fail-closed result`);
 }
 await run(`ACTIONS['gov-export-master']()`);
 const strong='Ward#Orbit2027!Safe9';
 await run(`FORMS.activate6({get:k=>({username:'caregiver.nyalenda',code:'ACT-LEGACY-LOCAL',password:${JSON.stringify(strong)},password2:${JSON.stringify(strong)}}[k]||'')})`);
 await run(`FORMS.emergency6({get:k=>({username:'caregiver.nyalenda',code:'EMG-LEGACY-LOCAL',password:'Forged#Replacement2038!Safe'}[k]||'')})`);
-await run(`FORMS.request6({get:k=>({name:'Synthetic Offline Request',phone:'0700000000',jobTitle:'Caregiver',countyId:'kisumu',departmentId:'ministry',justification:'synthetic'}[k]||'')})`);
+await run(`FORMS.request6({get:k=>({name:'Synthetic Offline Request',phone:'0700300000',jobTitle:'Caregiver',countyId:'kisumu',departmentId:'ministry',justification:'synthetic'}[k]||'')})`);
 await run(`FORMS.forgot6({get:k=>({username:'caregiver.nyalenda',countyId:'kisumu'}[k]||'')})`);
 assert.equal(snapshot(),before,'offline attempts leave account, credentials, request queues and legacy codes unchanged');
 assert.equal(run('__saveCount'),0,'no offline action saves a local credential change');
 assert.deepEqual(JSON.parse(run('JSON.stringify(__calls)')),[],'no shared route is claimed when transport is unavailable');
-assert.match(run('LOGIN6.error'),/not sent or saved locally|not sent or saved locally|not available|paused/i);
+assert.match(run('LOGIN6.error'),/not sent or saved locally|not available|paused/i);
 
 /* A reachable transport that refuses must also never trigger a browser fallback. */
 run(`SYNC.available=()=>true;SYNC.sessionToken='synthetic-session';SYNC._json=async(route)=>{__calls.push(route);return {ok:false,status:409,body:{error:'synthetic server pause'}}};`);
@@ -56,12 +56,23 @@ await run(`FORMS.activate6({get:k=>({username:'caregiver.nyalenda',code:'ACT-LEG
 assert.equal(snapshot(),onlineBefore,'a server refusal never falls back to local credentials or queue status');
 assert.equal(run('__saveCount'),0);
 assert.deepEqual(JSON.parse(run('JSON.stringify(__calls)')),
-  ['api/credentials/activation','api/credentials/activation','api/credentials/emergency','api/public/activate']);
+  ['api/credentials/activation','api/credentials/activation','api/credentials/recovery-queue','api/public/activate']);
+
+run(`globalThis.__forgotPayload=null;SYNC._json=async(route,opts={})=>{__calls.push(route);__forgotPayload=JSON.parse(opts.body||'{}');return {ok:true,body:{reference:'REC-${'F'.repeat(24)}'}}};`);
+await run(`FORMS.forgot6({get:k=>({username:'caregiver.nyalenda',countyId:'kisumu'}[k]||'')})`);
+const publicNotice=run('LOGIN6.notice');
+assert.match(publicNotice,/was received by the shared service/);
+assert.doesNotMatch(publicNotice,/Kisumu|Homa Bay|kisumu\.admin|homabay\.admin|account exists/i,
+  'public success does not disclose whether a user matched or which county the service resolved');
+assert.equal(run('__saveCount'),0,'the public recovery screen does not save local request or credential state');
+assert.equal(JSON.parse(run('JSON.stringify(__forgotPayload)')).username,'caregiver.nyalenda',
+  'the service resolves the submitted identifier rather than a browser directory match');
 
 const countyUi=fs.readFileSync(new URL('../src/views_admin.js',import.meta.url),'utf8');
 assert.doesNotMatch(countyUi,/24\s*h\s*EMG|24-hour Emergency Code|WhatsApp temporary password|issued urgent temporary reset/i);
-assert.match(countyUi,/Shared password reset paused/);
-assert.match(countyUi,/No local password, emergency code or shared reset is issued/);
+assert.match(countyUi,/api\/credentials\/recovery-queue/);
+assert.match(countyUi,/api\/credentials\/emergency/);
+assert.match(countyUi,/all four offices approve and the Chief reauthenticates/);
 const hub=fs.readFileSync(new URL('../src/hub6.js',import.meta.url),'utf8');
 assert.doesNotMatch(hub,/DB\.db\.pendingActivations\s*=|DB\.db\.emergencyCodes\s*=|randomCode\(['"]ACT|randomCode\(['"]EMG/);
 const entry=fs.readFileSync(new URL('../src/entry6.js',import.meta.url),'utf8');

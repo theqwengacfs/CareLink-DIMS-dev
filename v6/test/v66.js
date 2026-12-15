@@ -359,7 +359,7 @@ test('8. Device-only setup, activation, credential-pack generation and export ar
 
   /* The local synthetic fixtures remain available for the non-authoritative UI
      queue presentation, but do not create or approve shared accounts. */
-  run(`DB.db.accountRequests.unshift({ id:'req-hb-test', name:'Synthetic Requester', phone:'0700000000', jobTitle:'Synthetic Caregiver', departmentId:'ministry', countyId:'homabay', assignedCountyId:'homabay', priority:'urgent', status:'pending', submittedAt:todayISO() });
+  run(`DB.db.accountRequests.unshift({ id:'req-hb-test', name:'Synthetic Requester', phone:'0700100000', jobTitle:'Synthetic Caregiver', departmentId:'ministry', countyId:'homabay', assignedCountyId:'homabay', priority:'urgent', status:'pending', submittedAt:todayISO() });
        DB.db.recoveryRequests.unshift({ id:'rec-hb-test', username:'caregiver.sofia', countyId:'homabay', assignedCountyId:'homabay', priority:'urgent', status:'pending', submittedAt:todayISO() });
        DB.save();`);
   as('homabay.admin');

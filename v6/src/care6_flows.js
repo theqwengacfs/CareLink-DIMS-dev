@@ -980,6 +980,7 @@ const ROLE_CTX = {
         'Partner & referral':'Government & MoH Partnerships',
         'Patients & field':'Programme Caseload Oversight',
         'People':'Executive HR & Delegation',
+        'System':'Executive Credential Governance',
         'Assurance':'Institutional Risk & Assurance',
         'Hospital operations':'Emergency Referral Escalations',
         'Clinical & pharmacy':'Specialist 120d PDCA Oversight',
@@ -1020,7 +1021,7 @@ const ROLE_CTX = {
         'Patients & field':'Programme Beneficiary Overview',
         'Ministry & teams':'Area Team Coordination',
         'People':'Leave & Coverage Coordination',
-        'System':'Programme Desk Preferences',
+        'System':'Programme Credential & Recovery Desk',
         'Department life':'Programme Office Directory',
         'Hospital operations':'Programme Hospital & Clinic Dates'
       },

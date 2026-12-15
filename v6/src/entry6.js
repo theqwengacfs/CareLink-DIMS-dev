@@ -565,7 +565,7 @@ function renderLogin6(){
     </form>`;
 
   const forgot = `
-    <p class="lg-note">Submit an <b>urgent password recovery request</b> directly to your <b>County Office Administrator</b>. Shared emergency password resets are paused until the service can verify required approvals.</p>
+    <p class="lg-note">Send an <b>urgent password recovery request</b> to the shared service. The service resolves account eligibility and county from its own directory; the selected county is only a routing hint if no verified match is found. For privacy, this screen does not reveal whether an account exists. Any reset requires shared office approvals and county-scoped issuance.</p>
     <form data-form="forgot6" style="margin-bottom:7px">
       <div class="grid g3" style="gap:6px;align-items:flex-end">
         <div class="field" style="margin:0"><label for="lg-forgot6-username">Username / Email *</label><input class="input" id="lg-forgot6-username" name="username" required autocomplete="username" placeholder="Username"></div>
@@ -573,7 +573,7 @@ function renderLogin6(){
         <button class="btn btn-primary" type="submit" style="white-space:nowrap;padding:7px 10px">Alert County Admin</button>
       </div>
     </form>
-    <div class="alert warn"><div><b>Emergency password reset is paused</b><span class="small">A code from a browser-only ceremony cannot prove approval to the shared service. Contact the installation operator for the verified recovery process. No password will be changed here.</span></div></div>`;
+    <div class="alert info"><div><b>Shared review is required before a reset</b><span class="small">The shared service requires four independent office approvals, Chief reauthentication, and a county-scoped issuer. This public form only submits a request; it never issues a code or changes a password.</span></div></div>`;
 
   const body = t==='activate' ? activate : t==='request' ? request : t==='forgot' ? forgot : signIn;
 
@@ -1512,13 +1512,12 @@ Object.assign(FORMS, {
   forgot6: async (d) => {
     const rawId = String(d.get('username')||'').trim().toLowerCase();
     if(!rawId){ LOGIN6.error = 'Enter your username or official email.'; return render(); }
-    const matchedUser = (DB.db && DB.db.users || []).find(u => String(u.username||'').toLowerCase()===rawId || String(u.email||'').toLowerCase()===rawId);
-    const cId = String(d.get('countyId') || (matchedUser && matchedUser.countyId) || 'kisumu').trim();
+    const cId = String(d.get('countyId') || 'kisumu').trim();
     if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available() || !SYNC._json){
       LOGIN6.error='The shared service is unavailable. This recovery request was not sent or saved locally; no password or code was issued.';
       return render();
     }
-    const payload = { username:matchedUser?matchedUser.username:rawId, identifier:rawId, countyId:cId, assignedCountyId:cId, urgent:true, priority:'urgent' };
+    const payload = { username:rawId, identifier:rawId, countyId:cId, assignedCountyId:cId, urgent:true, priority:'urgent' };
     let response;
     try{
       response=await SYNC._json('api/auth/forgot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -1528,16 +1527,15 @@ Object.assign(FORMS, {
       return render();
     }
     const ref=response.body.reference;
-    const countyLabel=countyName(response.body.assignedCountyId||cId);
     LOGIN6.error='';
-    LOGIN6.notice=`Urgent recovery request ${ref} was received by the shared service and routed to the ${countyLabel} County Office Administrator (${response.body.assignedAdminUsername||'the assigned administrator'}). Shared password reset remains paused; no reset or code was issued.`;
+    LOGIN6.notice=`Urgent recovery request ${ref} was received by the shared service. For privacy, this response does not identify a matching account or county. If the account is eligible, its county office will review it through the shared approval process. No reset or code was issued.`;
     LOGIN6.tab='forgot';
     render();
   },
 
   emergency6: async () => {
     LOGIN6.tab='forgot';
-    LOGIN6.error='Shared emergency password recovery is paused until the service can verify the required approvals. No local or shared password, session or recovery code was changed.';
+    LOGIN6.error='A shared recovery code is accepted only after the server verifies four office approvals, Chief confirmation and county-scoped issuance. Submit a recovery request; no local or shared password was changed.';
     render();
   }
 });

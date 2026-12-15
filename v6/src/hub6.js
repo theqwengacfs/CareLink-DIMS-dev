@@ -530,11 +530,89 @@ function secureGovernanceToken(prefix, length=32){
   return `${prefix}-${Array.from(bytes,value=>alphabet[value&31]).join('')}`;
 }
 
+function recoveryQueueActorKey(user){
+  return user?`${String(user.id||user.username||'')}:${String(user.username||'')}:${String(user.roleId||'')}:${String(user.countyId||'').toLowerCase()}`:'';
+}
+function recoveryQueueSessionMatches(actorKey,sessionToken){
+  return Boolean(actorKey&&sessionToken&&typeof SYNC!=='undefined'&&SYNC.sessionToken===sessionToken&&
+    typeof AUTH!=='undefined'&&AUTH.user&&recoveryQueueActorKey(AUTH.user)===actorKey);
+}
+const RECOVERY_QUEUE_REFRESH_MS=15000;
 const GOV6 = {
+  sharedRecovery:{requests:[],loaded:false,loading:false,error:'',updatedAt:'',forActor:''},
   officeOf(user){
     if(!user) return null;
     if(['director','chief','program.admin','program.assistant'].includes(user.roleId)) return user.roleId;
     return null;
+  },
+
+  async refreshSharedRecovery(actor,force=false){
+    if(!actor) return {ok:false,error:'Sign in before loading the shared recovery queue.'};
+    const actorKey=recoveryQueueActorKey(actor);
+    if(this.sharedRecovery.forActor!==actorKey){
+      this._sharedQueueGeneration=(this._sharedQueueGeneration||0)+1;
+      this.sharedRecovery={requests:[],loaded:false,loading:false,error:'',updatedAt:'',forActor:actorKey};
+      this._sharedQueueTask=null;
+    }
+    if(typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken){
+      const error='The shared recovery queue requires an online, signed-in session. No local vote or reset was recorded.';
+      this.sharedRecovery={...this.sharedRecovery,error,updatedAt:new Date().toISOString()};
+      return {ok:false,error};
+    }
+    if(this._sharedQueueTask?.actorKey===actorKey&&!force) return this._sharedQueueTask.promise;
+    const generation=(this._sharedQueueGeneration||0)+1;
+    this._sharedQueueGeneration=generation;
+    this.sharedRecovery={...this.sharedRecovery,loading:true,error:''};
+    const current=()=>this._sharedQueueGeneration===generation&&this.sharedRecovery.forActor===actorKey;
+    const promise=(async()=>{
+      try{
+        const response=await SYNC._json('api/credentials/recovery-queue',{method:'GET'});
+        if(!response?.ok||!Array.isArray(response.body?.requests)){
+          const error=response?.body?.error||'The shared service did not return a verified recovery queue.';
+          if(current()) this.sharedRecovery={...this.sharedRecovery,loaded:true,loading:false,error,updatedAt:new Date().toISOString()};
+          return {ok:false,error};
+        }
+        if(current()) this.sharedRecovery={requests:response.body.requests,loaded:true,loading:false,error:'',updatedAt:new Date().toISOString(),forActor:actorKey};
+        return {ok:true,requests:response.body.requests};
+      }catch(_e){
+        const error='The shared recovery queue could not be verified. No local vote or reset was recorded.';
+        if(current()) this.sharedRecovery={...this.sharedRecovery,loaded:true,loading:false,error,updatedAt:new Date().toISOString()};
+        return {ok:false,error};
+      }finally{
+        if(this._sharedQueueTask?.generation===generation) this._sharedQueueTask=null;
+        if(current()&&this.sharedRecovery.loading) this.sharedRecovery={...this.sharedRecovery,loading:false};
+      }
+    })();
+    this._sharedQueueTask={actorKey,generation,promise};
+    return promise;
+  },
+
+  async voteSharedRecovery(actor,reference,decision){
+    if(!this.officeOf(actor)) return {ok:false,error:'Only one of the four named review offices may vote.'};
+    if(typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken)
+      return {ok:false,error:'Online shared sign-in is required. No local vote was recorded.'};
+    try{
+      const response=await SYNC._json('api/credentials/recovery-vote',{method:'POST',headers:{'Content-Type':'application/json',
+        },body:JSON.stringify({reference:String(reference||''),decision:String(decision||'')})});
+      if(!response?.ok) return {ok:false,error:response?.body?.error||'The shared service did not record this recovery vote.'};
+      try{await SYNC.pullFull({minRev:Number(response.body.rev)||0});}catch(_e){}
+      await this.refreshSharedRecovery(actor,true);
+      return {ok:true,...response.body};
+    }catch(_e){return {ok:false,error:'The shared service could not confirm this vote. No local approval was created.'};}
+  },
+
+  async confirmSharedRecovery(actor,reference,password){
+    if(!actor||actor.roleId!=='chief') return {ok:false,error:'Only the Chief System Administrator may confirm the four-office decision.'};
+    if(typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken)
+      return {ok:false,error:'Online Chief sign-in is required. No recovery was confirmed.'};
+    try{
+      const response=await SYNC._json('api/credentials/recovery-confirm',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({reference:String(reference||''),password:String(password||'')})});
+      if(!response?.ok) return {ok:false,error:response?.body?.error||'The shared service did not confirm recovery.'};
+      try{await SYNC.pullFull({minRev:Number(response.body.rev)||0});}catch(_e){}
+      await this.refreshSharedRecovery(actor,true);
+      return {ok:true,...response.body};
+    }catch(_e){return {ok:false,error:'The shared service could not confirm this decision. No recovery was authorised.'};}
   },
 
   ensureStore(){
@@ -604,26 +682,13 @@ const GOV6 = {
     return { ok:true, ceremony:c };
   },
 
-  /* A browser ceremony is not shared recovery authority. Hosted sessions stop
-     before either a local credential mutation or a shared provisioning call. */
+  /* Historical browser ceremonies are display-only. Even a complete set of
+     local notes cannot authorize a request or send a recovery-code operation. */
   async countySetPassword(actor, ceremonyId){
-    this.ensureStore();
-    if(!actor) return {ok:false,error:'Sign in with an authorised account administrator before reviewing recovery.'};
-    const c = DB.db.passwordCeremonies.find(x=>x.id===ceremonyId);
-    if(!c) return { ok:false, error:'Recovery ceremony not found.' };
-    if(c.stage !== 'overwritten_awaiting_county') return { ok:false, error:'System Administrator review step must complete after 4-office approval first.' };
-    const isCountyAdmin = (actor.roleId==='countyadmin' && (!actor.countyId || actor.countyId===c.countyId)) || actor.roleId==='program.admin';
-    if(!isCountyAdmin) return { ok:false, error:`Only the County Administrator for ${countyName(c.countyId)} (or Chief Program Administrator) may review this request.` };
-    if(!(DB.db.users||[]).some(u=>u.id===c.userId)) return { ok:false, error:'Account no longer exists.' };
-    if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available() || !SYNC.sessionToken)
-      return {ok:false,error:'Shared password recovery is paused. Reconnect and contact the installation operator for verified recovery. No local password, session or recovery code was changed.'};
-    try{
-      const response=await SYNC._json('api/credentials/emergency',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({username:c.username})});
-      return {ok:false,error:response?.body?.error||'Shared password recovery is paused. No local password, session or recovery code was changed.'};
-    }catch(_e){
-      return {ok:false,error:'The shared service could not verify recovery approvals. No local password, session or recovery code was changed.'};
-    }
+    if(!actor) return {ok:false,error:'Sign in before reviewing recovery.'};
+    const c=(DB.db.passwordCeremonies||[]).find(row=>row.id===ceremonyId);
+    if(!c) return {ok:false,error:'Recovery review note not found.'};
+    return {ok:false,error:'This browser-local review note has no reset authority. Use the shared server recovery queue; no password, session or code was changed.'};
   },
 
   async issueActivation(actor, reqId, username, roleId){
@@ -650,16 +715,50 @@ const GOV6 = {
       code:response.body.code,expiresAt:response.body.expiresAt};
   },
 
-  async issueEmergency(actor, username){
-    this.ensureStore();
-    if(!RBAC.has(actor,'user.approve') && actor.roleId!=='chief') return { ok:false, error:'Only an authorised administrator may request account recovery.' };
-    if(typeof SYNC==='undefined' || !SYNC.available || !SYNC.available() || !SYNC.sessionToken)
-      return {ok:false,error:'Emergency password recovery is paused. No local password, session or code was changed.'};
+  async issueEmergency(actor, reference, password){
+    if(!actor||!['countyadmin','program.admin'].includes(actor.roleId)) return {ok:false,error:'Only a county-scoped administrator may issue a one-time recovery code.'};
+    if(!/^REC-[A-F0-9]{24}$/i.test(String(reference||''))) return {ok:false,error:'Select a Chief-confirmed recovery request from the shared queue.'};
+    if(typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken)
+      return {ok:false,error:'Online shared sign-in is required. No local password, session or recovery code was changed.'};
+    const issuerKey=recoveryQueueActorKey(actor),issuerToken=SYNC.sessionToken;
+    const sameIssuer=()=>recoveryQueueSessionMatches(issuerKey,issuerToken);
+    if(!sameIssuer()) return {ok:false,error:'The issuer session changed before code issuance. Sign in again; no recovery code was requested.'};
+    let response,code='';
     try{
-      const response=await SYNC._json('api/credentials/emergency',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({username:String(username||'').trim().toLowerCase()})});
-      return {ok:false,error:response?.body?.error||'Shared emergency recovery is paused. No password or code was changed.'};
+      response=await SYNC._json('api/credentials/emergency',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({reference:String(reference),password:String(password||'')})});
+      if(!sameIssuer()){
+        if(response?.body&&Object.hasOwn(response.body,'code')) response.body.code='';
+        return {ok:false,error:'The issuer session changed while recovery was being processed. Any one-time code returned by the service was withheld and cannot be retrieved.'};
+      }
+      if(!response?.ok||!response.body?.code){
+        if(response?.body&&Object.hasOwn(response.body,'code')) response.body.code='';
+        return {ok:false,error:response?.body?.error||'The shared service did not issue a one-time recovery code.'};
+      }
+      code=String(response.body.code);
+      const username=String(response.body.username||'').trim().toLowerCase();
+      const expiresAt=String(response.body.expiresAt||'');
+      if(!/^EMG-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}$/.test(code)||!username||username.length>160||
+          String(response.body.reference||'').toUpperCase()!==String(reference).toUpperCase()||
+          !Number.isFinite(Date.parse(expiresAt))||Date.parse(expiresAt)<=Date.now()){
+        response.body.code='';code='';
+        return {ok:false,error:'The shared service returned an incomplete recovery issuance. No code was displayed.'};
+      }
+      response.body.code='';
+      try{const refresh=SYNC.pullFull({minRev:Number(response.body.rev)||0});refresh?.catch?.(()=>{});}catch(_e){}
+      if(!sameIssuer()){
+        code='';
+        return {ok:false,error:'The issuer session changed after code issuance. The one-time code was withheld and cannot be retrieved.'};
+      }
+      try{const refresh=this.refreshSharedRecovery(actor,true);refresh?.catch?.(()=>{});}catch(_e){}
+      if(!sameIssuer()){
+        code='';
+        return {ok:false,error:'The issuer session changed after code issuance. The one-time code was withheld and cannot be retrieved.'};
+      }
+      return {ok:true,reference:String(response.body.reference),username,code,expiresAt};
     }catch(_e){
+      if(response?.body&&Object.hasOwn(response.body,'code')) response.body.code='';
+      code='';
       return {ok:false,error:'The shared service could not verify recovery approvals. No local password or code was changed.'};
     }
   },
@@ -669,32 +768,63 @@ const GOV6 = {
   }
 };
 
+function scheduleGovernanceRecoveryRefresh(user){
+  const actorKey=recoveryQueueActorKey(user);
+  if(GOV6.sharedRecovery.forActor!==actorKey){
+    GOV6._sharedQueueGeneration=(GOV6._sharedQueueGeneration||0)+1;
+    GOV6.sharedRecovery={requests:[],loaded:false,loading:false,error:'',updatedAt:'',forActor:actorKey};
+    GOV6._sharedQueueTask=null;
+  }
+  const eligible=Boolean(GOV6.officeOf(user)||['countyadmin','program.admin'].includes(user?.roleId));
+  if(!eligible||typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken) return;
+  const refreshIfStale=actor=>{
+    if(!actor||!GOV6.officeOf(actor)&&!['countyadmin','program.admin'].includes(actor.roleId)||
+        typeof SYNC==='undefined'||!SYNC.available||!SYNC.available()||!SYNC.sessionToken) return;
+    const key=recoveryQueueActorKey(actor), current=GOV6.sharedRecovery;
+    const updated=Date.parse(current.updatedAt||'');
+    if(current.forActor===key&&current.loading) return;
+    if(current.forActor===key&&current.loaded&&Number.isFinite(updated)&&Date.now()-updated<RECOVERY_QUEUE_REFRESH_MS) return;
+    GOV6.refreshSharedRecovery(actor).finally(()=>{
+      if(AUTH.user&&recoveryQueueActorKey(AUTH.user)===key&&APPX.view==='governance') render();
+    });
+  };
+  refreshIfStale(user);
+  if(GOV6._sharedRecoveryTimer===undefined&&typeof setInterval==='function'){
+    GOV6._sharedRecoveryTimer=setInterval(()=>{
+      if(APPX.view==='governance') refreshIfStale(AUTH.user);
+    },RECOVERY_QUEUE_REFRESH_MS);
+  }
+}
+
 function renderGovernanceHub(user){
   GOV6.ensureStore();
+  scheduleGovernanceRecoveryRefresh(user);
   const isChief = user.roleId === 'chief';
   const office = GOV6.officeOf(user);
   const canApprove = RBAC.has(user,'user.approve') || isChief;
   const openReqs = (DB.db.accountRequests||[]).filter(r=>!r.status || r.status==='pending');
-  const openRecs = (DB.db.recoveryRequests||[]).filter(r=>!r.status || r.status==='open');
+  const serverRecovery=GOV6.sharedRecovery||{requests:[],loaded:false,error:'',updatedAt:''};
+  const serverRecoveryRows=Array.isArray(serverRecovery.requests)?serverRecovery.requests:[];
+  const canIssueRecovery=['countyadmin','program.admin'].includes(user.roleId);
   const chain = AUDIT.verify();
 
   return pageHead('Credentials, Recovery Status & Sync Policy',
-    'Server-issued onboarding, paused password recovery, non-authoritative local review notes, sync policy and audit chain status.',
+    'Server-issued onboarding and a shared, server-verified four-office recovery workflow with county-scoped one-time code delivery.',
     `${isChief ? `<button class="btn btn-sm btn-primary" data-act="go" data-v="devconsole" data-tab="provisioning">${ic('key',15)} Open server Credential Vault</button>` : ''}
      <button class="btn btn-sm btn-ghost" data-act="verify-chain">${ic('shieldcheck',15)} Verify audit chain (${chain.unavailable?'unavailable':chain.ok?'intact':'alert'})</button>`)
 
-  + alertBox('warn','Shared password recovery is paused',
-      'This browser cannot verify the four required offices. Local votes and review notes do not authorize a reset. No browser-only password reset or emergency code is available; contact the installation operator for the verified recovery process.')
+  + alertBox('info','Shared recovery is now server-verified',
+      'Every vote, Chief reauthentication, county-scoped code issuance and one-time redemption is verified and recorded by the shared service. Browser-local review notes never authorize a reset.')
   + `<div class="grid g4" style="margin-bottom:16px">
       ${kpi('Official accounts', num((DB.db.users||[]).length), `${(DB.db.users||[]).filter(u=>u.mustChange).length} awaiting first-login password change`, 'info', 'users')}
       ${kpi('Pending account requests', num(openReqs.length), 'One-time activation codes are server-issued and shown once', openReqs.length?'warn':'ok', 'userplus')}
-      ${kpi('Recovery ceremonies', num((DB.db.passwordCeremonies||[]).filter(c=>c.stage!=='completed').length), office?`Your vote seat: ${office}`:'Observer / County role', 'info', 'key')}
+      ${kpi('Shared recovery requests', num(serverRecoveryRows.length), serverRecovery.loaded?`Server queue${serverRecovery.updatedAt?' refreshed '+fmtDateTime(serverRecovery.updatedAt):''}`:'Refresh the server queue to load requests', serverRecovery.error?'warn':'info', 'key')}
       ${kpi('Audit hash chain', chain.unavailable?'Unavailable':chain.ok?'Verified':'Broken', chain.unavailable?'Shared history withheld':`${num((DB.db.audit||[]).length)} local entries`, chain.unavailable?'warn':chain.ok?'ok':'crit', 'shieldcheck')}
     </div>`
 
-  + card('Local Recovery Review Notes (Not Authoritative)', `
-      <div class="note" style="margin-bottom:12px">${ic('lock',15)}<span>The local ceremony can record review notes only. Its votes are not independently verified and cannot change an account password, session or shared credential. The shared service keeps password recovery paused until it can verify the required approvals.</span></div>
-      ${(canApprove || office) ? `<form data-form="gov-open-ceremony" class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px">
+  + card('Historical Browser Recovery Notes (Not Used for Resets)', `
+      <div class="note" style="margin-bottom:12px">${ic('lock',15)}<span>Legacy notes remain visible for audit context only. New approvals and credential changes use the server-owned queue below; local votes cannot satisfy any office approval.</span></div>
+      ${false ? `<form data-form="gov-open-ceremony" class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px">
         <div class="field" style="margin:0;min-width:220px"><label>Account requiring recovery review</label>
           <select class="input" name="username">${(DB.db.users||[]).map(u=>`<option value="${esc(u.username)}">${esc(u.name)} (${esc(u.username)})</option>`).join('')}</select></div>
         <div class="field" style="margin:0;flex:1;min-width:220px"><label>Documented reason</label>
@@ -710,19 +840,19 @@ function renderGovernanceHub(user){
         { label:'Stage', render:c=>badge(c.stage.replace(/_/g,' '), c.stage==='completed'?'b-ok':'b-warn', false) },
         { label:'Authorised action', render:c=>{
             const out = [];
-            if(c.stage!=='completed' && office && !c.votes[office]){
+            if(false && c.stage!=='completed' && office && !c.votes[office]){
               out.push(`<button class="btn btn-xs btn-primary" data-act="gov-vote" data-id="${esc(c.id)}">Cast my vote</button>`);
             }
-            if(c.stage==='approved_for_overwrite' && isChief){
+            if(false && c.stage==='approved_for_overwrite' && isChief){
               out.push(`<button class="btn btn-xs btn-primary" data-act="gov-overwrite" data-id="${esc(c.id)}">Record local review step</button>`);
             }
-            if(c.stage==='overwritten_awaiting_county' && (user.roleId==='countyadmin' || user.roleId==='program.admin')){
+            if(false && c.stage==='overwritten_awaiting_county' && (user.roleId==='countyadmin' || user.roleId==='program.admin')){
               out.push(`<button class="btn btn-xs btn-primary" data-act="gov-county-reset-modal" data-id="${esc(c.id)}">Set new password</button>`);
             }
             return out.join(' ') || `<span class="xs muted">Awaiting required office</span>`;
           } }
       ], DB.db.passwordCeremonies, { compact:true })
-      : emptyState('No local recovery review notes','Shared password recovery remains paused; local notes cannot authorize or perform a credential reset.','key')}`)
+      : emptyState('No historical recovery notes','Use the server-owned queue below for current requests and decisions.','key')}`)
 
   + `<div class="grid g2" style="margin-top:16px">
       ${card('Account Onboarding & One-Time Activation Codes', `
@@ -741,14 +871,29 @@ function renderGovernanceHub(user){
         ], openReqs, { compact:true }) : `<p class="xs muted">No pending sign-in account requests.</p>`}
         <div class="alert info" style="margin-top:10px">${ic('info',15)}<div><b>One-time handoff</b><span class="small">Copy the code from the approval confirmation and deliver it directly to the applicant. The shared service does not keep a readable copy.</span></div></div>`)}
 
-      ${card('Forgotten Password Queue — Shared Reset Paused', `
-        <div class="alert warn" style="margin-bottom:12px">${ic('alert',15)}<div><b>Shared emergency reset is paused</b><span class="small">The service cannot yet verify the required recovery approvals. No hosted password reset or EMG code can be issued here.</span></div></div>
-        ${openRecs.length ? table([
-          { label:'Username', render:r=>`<b class="mono">${esc(r.username)}</b>` },
-          { label:'Requested', render:r=>`<span class="xs">${fmtDateTime(r.at)}</span>` },
-          { label:'', render:()=>`<span class="badge b-warn">Recovery paused</span>` }
-        ], openRecs, { compact:true }) : `<p class="xs muted">No unanswered forgotten-password requests.</p>`}
-        <p class="xs muted" style="margin-top:10px">Browser-generated recovery codes are not accepted by the shared service.</p>`)}
+      ${card('Shared Password Recovery Queue', `
+        <div class="row" style="justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
+          <p class="xs muted" style="margin:0">Only server-resolved active accounts are listed. One approval per office, four distinct people, then Chief reauthentication and county-scoped code delivery.</p>
+          <button class="btn btn-xs btn-primary" data-act="gov-refresh-recovery">${ic('refresh',12)} Refresh server queue</button>
+        </div>
+        ${serverRecovery.error?`<div class="alert warn" style="margin-bottom:10px">${ic('alert',14)}<div><b>Queue unavailable</b><span class="small">${esc(serverRecovery.error)}</span></div></div>`:''}
+        ${serverRecoveryRows.length ? table([
+          {label:'Account / request',render:r=>`<div class="cellname mono">${esc(r.username)}<span class="sm">${esc(countyName(r.countyId))} · ${esc(r.reference)}</span></div>`},
+          {label:'Approvals',render:r=>`<span class="small">${num(r.approvedCount)}/${num(r.requiredApprovals)}</span><div class="xs muted">${(r.approvedOffices||[]).map(esc).join(', ')||'No office votes yet'}</div>`},
+          {label:'Stage',render:r=>badge(String(r.status||'unknown').replace(/_/g,' '),['approved_for_issuance','code_issued'].includes(r.status)?'b-ok':['rejected','stale','expired','cancelled'].includes(r.status)?'b-crit':'b-warn',false)},
+          {label:'Action',cls:'act',render:r=>{
+            const buttons=[];
+            if(office&&['open','voting'].includes(r.status)&&!(r.approvedOffices||[]).includes(office)){
+              buttons.push(`<button class="btn btn-xs btn-primary" data-act="gov-shared-vote" data-id="${esc(r.reference)}" data-decision="approve">Approve</button>`);
+              buttons.push(`<button class="btn btn-xs btn-ghost" data-act="gov-shared-vote" data-id="${esc(r.reference)}" data-decision="deny">Deny</button>`);
+            }
+            if(isChief&&r.status==='awaiting_chief_confirmation') buttons.push(`<button class="btn btn-xs btn-primary" data-act="gov-shared-confirm-modal" data-id="${esc(r.reference)}">Chief confirm</button>`);
+            const inIssuerCounty=String(r.countyId||'').toLowerCase()===String(user.countyId||'').toLowerCase();
+            if(canIssueRecovery&&inIssuerCounty&&r.status==='approved_for_issuance') buttons.push(`<button class="btn btn-xs btn-primary" data-act="gov-shared-issue-modal" data-id="${esc(r.reference)}">Issue one-time code</button>`);
+            return buttons.join(' ')||`<span class="xs muted">${canIssueRecovery&&r.status==='approved_for_issuance'&&!inIssuerCounty?'Awaiting issuer in this county':'Awaiting next authorised step'}</span>`;
+          }}
+        ],serverRecoveryRows,{compact:true}) : serverRecovery.loading?emptyState('Checking the shared queue','The service is verifying current recovery requests and approvals.','refresh'):serverRecovery.loaded?emptyState('No eligible shared requests','New verified requests will appear automatically when the shared queue refreshes.','check'):emptyState('Queue not loaded','The shared queue refreshes automatically when you open this page.','refresh')}
+        <p class="xs muted" style="margin-top:10px">Raw recovery codes are shown once after county reauthentication, stored as one-way digests, and never appear in snapshots or browser queues.</p>`)}
     </div>`
 
   + card('Real-Time Shared Online Sync & Rollback Policy', `
@@ -810,6 +955,31 @@ Object.assign(ACTIONS, {
     render();
   },
   'gov-export-master': () => toast('Browser-local export disabled','Use the server-owned Credential Vault for any authorized credential handoff. No local password or credential was changed.','warn'),
+  'gov-refresh-recovery': async () => {
+    const result=await GOV6.refreshSharedRecovery(AUTH.user,true);
+    toast(result.ok?'Shared queue refreshed':'Queue unavailable',result.ok?`${result.requests.length} server-verified request(s) are available.`:result.error,result.ok?'ok':'warn');
+    render();
+  },
+  'gov-shared-vote': async d => {
+    const result=await GOV6.voteSharedRecovery(AUTH.user,String(d.id||''),String(d.decision||''));
+    if(!result.ok) return toast('Shared vote not recorded',result.error,'err');
+    toast('Shared vote recorded',`${result.approvedCount} of ${result.requiredApprovals} independent offices have approved.`,result.status==='rejected'?'warn':'ok');
+    render();
+  },
+  'gov-shared-confirm-modal': d => {
+    openModal({title:'Chief confirmation required',sub:'Four current office approvals are verified by the shared service.',narrow:true,
+      body:`<form data-form="gov-shared-confirm" id="sharedRecoveryConfirm"><input type="hidden" name="reference" value="${esc(d.id)}">
+        <div class="field"><label>Re-enter the Chief private password</label><input class="input" name="password" type="password" autocomplete="current-password" required maxlength="256"></div>
+        <button class="btn btn-primary" type="submit">Confirm four-office recovery</button></form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>`});
+  },
+  'gov-shared-issue-modal': d => {
+    openModal({title:'Issue one-time county recovery code',sub:'The code is shown once and cannot be retrieved again.',narrow:true,
+      body:`<form data-form="gov-shared-issue" id="sharedRecoveryIssue"><input type="hidden" name="reference" value="${esc(d.id)}">
+        <div class="field"><label>Re-enter your private password</label><input class="input" name="password" type="password" autocomplete="current-password" required maxlength="256"></div>
+        <button class="btn btn-primary" type="submit">Issue code for this county</button></form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>`});
+  },
   'gov-vote': d => {
     const r = GOV6.castVote(AUTH.user, d.id);
     if(!r.ok) return toast('Vote refused', r.error, 'err');
@@ -819,14 +989,14 @@ Object.assign(ACTIONS, {
   'gov-overwrite': d => {
     const r = GOV6.adminOverwrite(AUTH.user, d.id);
     if(!r.ok) return toast('Overwrite refused', r.error, 'err');
-    toast('Local review step recorded', 'No account was unlocked and no password or session was changed. Shared recovery remains paused.', 'warn');
+    toast('Local review step recorded', 'This note has no reset authority. Use the shared server recovery queue; no password or session was changed.', 'warn');
     render();
   },
   'gov-county-reset-modal': d => {
     const row=(DB.db.passwordCeremonies||[]).find(c=>c.id===d.id);
-    openModal({ title:'Shared password recovery is paused', narrow:true,
-      body:`<div class="alert warn"><div><b>No password was changed</b><span class="small">The four-office votes shown on this device are not verified by the shared service. No local or shared replacement password, session or recovery code will be created.</span></div></div>
-        <p class="small" style="margin-top:12px">${row?`Account under review: <b class="mono">${esc(row.username)}</b>. `:''}Contact the installation operator for the verified recovery process.</p>`,
+    openModal({ title:'Browser-local notes cannot authorize a reset', narrow:true,
+      body:`<div class="alert warn"><div><b>No password was changed</b><span class="small">The votes shown on this device are historical review notes, not verified office approvals. Only the shared server queue can authorize a one-time reset code.</span></div></div>
+        <p class="small" style="margin-top:12px">${row?`Account under review: <b class="mono">${esc(row.username)}</b>. `:''}Open the Shared Password Recovery Queue to review current requests. No local password, session or recovery code was changed.</p>`,
       footer:`<button class="btn btn-primary" data-act="close-modal">Close</button>` });
   },
   'gov-approve-req': async d => {
@@ -866,6 +1036,32 @@ Object.assign(ACTIONS, {
 });
 
 Object.assign(FORMS, {
+  'gov-shared-confirm': async d => {
+    const reference=String(d.get('reference')||''), password=String(d.get('password')||'');
+    const result=await GOV6.confirmSharedRecovery(AUTH.user,reference,password);
+    if(!result.ok) return toast('Recovery not confirmed',result.error,'err');
+    closeModal(true);
+    toast('Chief confirmation recorded','The shared service verified the Chief private password and complete four-office quorum.','ok');
+    render();
+  },
+  'gov-shared-issue': async d => {
+    const actor=AUTH.user,issuerKey=recoveryQueueActorKey(actor),issuerToken=SYNC.sessionToken;
+    const reference=String(d.get('reference')||''), password=String(d.get('password')||'');
+    const result=await GOV6.issueEmergency(actor,reference,password);
+    if(!recoveryQueueSessionMatches(issuerKey,issuerToken)){
+      if(result?.code) result.code='';
+      return toast('Code withheld','The issuer session changed before the one-time code could be shown. If the service issued it, the code cannot be retrieved.','warn');
+    }
+    if(!result.ok) return toast('Code not issued',result.error,'err');
+    const code=result.code;result.code='';
+    closeModal(true);
+    openModal({title:'One-time recovery code',sub:`${result.username} · ${countyName(actor.countyId)}`,narrow:true,
+      body:`<div class="alert ok"><div><b>Shared reset is authorised</b><span class="small">Copy this code now and deliver it directly to the verified account holder. It cannot be retrieved again.</span></div></div>
+        <dl class="dl" style="margin-top:12px"><dt>Username</dt><dd class="mono">${esc(result.username)}</dd><dt>Recovery code</dt><dd class="mono" style="user-select:all">${esc(code)}</dd><dt>Expires</dt><dd>${esc(result.expiresAt)}</dd></dl>
+        <p class="xs muted">The server stores only a one-way digest. Redemption changes the password and invalidates existing sessions.</p>`,
+      footer:`<button class="btn btn-primary" data-act="close-modal">Done</button>`});
+    render();
+  },
   'pivot-config': d => {
     ANALYTICS_STATE.rowDim = String(d.get('row')||'area');
     ANALYTICS_STATE.colDim = String(d.get('col')||'status');

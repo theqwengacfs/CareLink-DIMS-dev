@@ -1,6 +1,6 @@
 /* Recovery tokens are server-owned. This suite reproduces the former county
    admin code-forgery path and checks one-time onboarding, privacy projections,
-   legacy-code invalidation and the deliberately paused shared EMG workflow. */
+   legacy-code invalidation and rejection of unverified shared EMG issuance. */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {clinicalFixture} from './clinical-api-fixture.mjs';
@@ -10,7 +10,7 @@ const token=fx.tokens['kisumu.admin'];
 const hash=value=>crypto.createHash('sha256').update(String(value).trim().toUpperCase()).digest('hex');
 
 const request=await fx.call('public/account-request',{method:'POST',body:{
-  name:'Synthetic Recovery Applicant',jobTitle:'Supporting Caregiver',departmentId:'ministry',countyId:'kisumu',phone:'0700000000',
+  name:'Synthetic Recovery Applicant',jobTitle:'Supporting Caregiver',departmentId:'ministry',countyId:'kisumu',phone:'0700100000',
 }});
 assert.equal(request.status,200,JSON.stringify(request.body));
 const issue=await fx.call('credentials/activation',{method:'POST',token,body:{
@@ -102,18 +102,19 @@ const replay=await fx.call('public/activate',{method:'POST',body:{username:issue
 assert.equal(replay.status,400,'a code cannot be redeemed a second time');
 assert.equal(JSON.stringify(fx.state().creds['synthetic.activation']),activatedCredential,'replay cannot replace the newly chosen password');
 
-/* Existing credentials can no longer be changed by either a client-issued
-   EMG code or the hosted recovery route. This is intentionally a refusal. */
+/* Existing credentials change only through the server-owned approval flow.
+   A caller without an approved request cannot obtain a code, and a forged code
+   cannot replace a private credential. */
 const beforeEmergency=JSON.stringify(fx.state().creds['caregiver.nairobird']);
 const issueEmergency=await fx.call('credentials/emergency',{method:'POST',token,body:{username:'caregiver.nairobird'}});
-assert.equal(issueEmergency.status,409);
-assert.equal(issueEmergency.body.code,'credential_recovery_unverified');
+assert.equal(issueEmergency.status,400);
+assert.equal(issueEmergency.body.code,'recovery_reference_invalid');
 const redeemEmergency=await fx.call('auth/emergency',{method:'POST',body:{
   username:'caregiver.nairobird',code:'EMG-FORGED-ADMIN-SECRET',password:'Forged#Replacement2038!Safe',
 }});
-assert.equal(redeemEmergency.status,409);
-assert.equal(redeemEmergency.body.code,'credential_recovery_unverified');
-assert.equal(JSON.stringify(fx.state().creds['caregiver.nairobird']),beforeEmergency,'paused EMG recovery leaves the private credential unchanged');
+assert.equal(redeemEmergency.status,400);
+assert.equal(redeemEmergency.body.code,'recovery_code_invalid');
+assert.equal(JSON.stringify(fx.state().creds['caregiver.nairobird']),beforeEmergency,'forged EMG recovery leaves the private credential unchanged');
 
 const homabay=await fx.call('public/account-request',{method:'POST',body:{name:'Synthetic Homa Bay Applicant',jobTitle:'Supporting Caregiver',countyId:'homabay'}});
 assert.equal(homabay.status,200);
@@ -122,4 +123,4 @@ assert.equal(crossCounty.status,403,'a Kisumu administrator cannot issue a Homa 
 const adminRole=await fx.call('credentials/activation',{method:'POST',token,body:{username:'synthetic.newcountyadmin',roleId:'countyadmin',countyId:'kisumu'}});
 assert.equal(adminRole.status,403,'a county administrator cannot mint another account-administrator role');
 
-console.log('recovery-code-authority: server-issued one-use ACT digests, client-write denial, snapshot/delta redaction, scope checks and paused EMG reset passed');
+console.log('recovery-code-authority: server-issued one-use ACT digests, client-write denial, snapshot/delta redaction, scope checks and rejection of unverified EMG resets passed');
