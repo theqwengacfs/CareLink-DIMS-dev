@@ -211,21 +211,17 @@ function submitPdcaExtension(){return toast('Full report required','Record conti
 
 /* ---------------- AI probe ---------------- */
 async function probeAI(){
-  const ai = DB.db.settings.ai;
-  if(typeof SYNC==='undefined' || SYNC.state!=='connected'){
-    APPX.aiProbe = { ok:false, error:'The connection test must run through the served model endpoint. Open the application from its served address.' };
-    render(); return;
-  }
-  APPX.aiProbe = { ok:false, error:'Testing…' };
+  /* This deliberately probes only the fixed loopback companion. It never sends
+     a browser-configurable endpoint or model through the hosted CareLink API. */
+  APPX.aiProbe = { ok:false, error:'Checking the local companion…' };
   render();
   try{
-    const r = await fetch('api/ai/probe',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({endpoint:ai.ollama, model:ai.model})});
-    APPX.aiProbe = await r.json();
-  }catch(e){
-    APPX.aiProbe = { ok:false, error:'The server could not complete the test.' };
+    const ok=await AI.ollamaProbe();
+    APPX.aiProbe = ok
+      ? {ok:true,model:AI.status.activeModel||'device-selected',models:AI.status.models||[]}
+      : {ok:false,error:AI.status.error||'The local companion is not available.'};
+  }catch(_error){
+    APPX.aiProbe = {ok:false,error:'The local companion is not available.'};
   }
-  AUDIT.append({actor:AUTH.user.id, action:'ai.probe', entity:'setting', entityId:'ai.ollama',
-    detail: APPX.aiProbe.ok? 'Endpoint answered' : 'Endpoint did not answer'});
   render();
 }

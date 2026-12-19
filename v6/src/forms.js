@@ -1108,7 +1108,7 @@ function openFormEditor(kind, patientId, recordId){
   openModal({title:(recordId?'Edit ':'New ')+meta.short, sub:`${meta.code||''} · ${meta.source}`,
     wide:true, body:formEditor(kind, patientId, recordId),
     footer:`<button class="btn btn-ghost" data-act="close-modal">Cancel</button>
-      <button class="btn btn-ghost" data-act="proofread-form" data-kind="${kind}">${ic('eye',14)} Proofread offline</button>
+      <button class="btn btn-ghost" data-act="proofread-form" data-kind="${kind}">${ic('eye',14)} Check form & wording privacy</button>
       <button class="btn btn-ghost" data-act="save-form-draft" data-kind="${kind}">Save draft</button>
       <button class="btn btn-primary" data-act="submit-form" data-kind="${kind}">Submit for verification</button>`});
 }

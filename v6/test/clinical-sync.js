@@ -42,7 +42,7 @@ async function check(name,fn){await fn();checks++;console.log('  ok  '+name);}
  await check('AI default reads / dock renders never mutate Chief-owned configuration or block a clinical preflight',async()=>{
   const c=hosted(),before=c.run('JSON.stringify(DB.db.settings)');
   assert.equal(c.run(`Object.hasOwn(DB.db.settings.ai,'mode')`),false,'fixture matches a hosted row without the optional default');
-  assert.equal(c.run('AI.cfg().mode'),'auto');c.run(`AI.cfg().mode='offline';renderAIDock();`);
+  assert.equal(c.run('AI.cfg().mode'),'local-companion');c.run(`AI.cfg().mode='offline';renderAIDock();`);
   assert.equal(c.run('JSON.stringify(DB.db.settings)'),before);assert.equal(c.run('SYNC.patches().length'),0);
   await c.run(`ACTIONS['ai-save-cfg']()`);assert.equal(c.run('JSON.stringify(DB.db.settings)'),before,'a field role cannot explicitly change shared configuration either');
   const result=await c.run(`CARE_REVIEW.command('enrol_fresh',{patientId:'synthetic-p1'},'synthetic-pure-config-read')`);

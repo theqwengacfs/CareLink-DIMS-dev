@@ -109,6 +109,7 @@
     "weather.view"
   ],
   "ccc.clinician": [
+    "ai.use",
     "ccc.desk",
     "message.use",
     "pmi.check",
@@ -438,6 +439,7 @@
     "team.view"
   ],
   "gov.partner": [
+    "ai.use",
     "condition.aggregate",
     "gov.oversight",
     "message.use",

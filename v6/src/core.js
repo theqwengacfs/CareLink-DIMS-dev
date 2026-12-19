@@ -213,7 +213,7 @@ const DB = {
         theme:'light', consoleTheme:'foundation', density:'comfortable', accentMode:'department', animations:true, sounds:false,
         idleMinutes:20, mondayReport:{ enabled:true, lastRun:null, manualRuns:0 },
         reportCutoff:'23:59',
-        ai:{ enabled:true, provider:'online', ollama:'/api/ai', model:'carelink-online-v6.4', allowExternal:false },
+        ai:{ enabled:true, provider:'local-companion', ollama:'http://127.0.0.1:11435', model:'device-selected', allowExternal:false },
         backup:{ schedule:'daily', lastBackup:null, lastVerified:null, location:'Local secure volume', destination:'' },
         security:{ mfaRequiredForAdmins:true, passwordMinLength:12, sessionLock:true, loginAttempts:5 },
         onboarding:{ complete:false, step:1 },

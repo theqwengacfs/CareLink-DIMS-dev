@@ -1,5 +1,6 @@
-/* Local rule-based assistant: outputs and access controls are unvalidated.
-   Online model processing is paused pending privacy and security review. */
+/* CareLink rule assistant. Hosted/server model processing remains paused.
+   An optional loopback companion may handle only non-record, scope-bounded
+   guidance or an explicitly non-sensitive wording draft on the same device. */
 
 const AI_PROFILES = {
   executive: {
@@ -231,7 +232,8 @@ const AI = {
     if(['director','president','program.admin','program.assistant'].includes(r) || d==='exec') return AI_PROFILES.executive;
     if(['chief','it','countyadmin','assistant'].includes(r) || d==='it') return AI_PROFILES.it;
     if(['mcm','clinician','nurse','depthead'].includes(r) || d==='medical') return AI_PROFILES.clinical;
-    if(r==='liaison') return AI_PROFILES.hospital;
+    if(['liaison','ccc.clinician'].includes(r)) return AI_PROFILES.hospital;
+    if(r==='gov.partner') return AI_PROFILES.executive;
     if(r==='homestay') return AI_PROFILES.homestay;
     if(['coordinator','caregiver','chw'].includes(r) || d==='field') return AI_PROFILES.field;
     if(['finance','procurement'].includes(r) || d==='finance' || d==='procurement') return AI_PROFILES.finance;
@@ -246,19 +248,114 @@ const AI = {
 
   cfg(){
     if(!DB.db) DB.load();
-    // Rendering / probing is a read, not a settings migration. Adding a
-    // missing default to the shared row in a caregiver session creates a
-    // rightly refused Chief-only patch and can block unrelated clinical work.
-    return Object.assign(
-      { enabled:true, mode:'auto', provider:'online', ollama:'/api/ai', model:'carelink-online-v6.4' },
-      DB.db.settings?.ai || {}
-    );
+    /* A hosted page must never treat a configurable URL as permission to reach
+       an arbitrary model. The only model connector this client understands is
+       the loopback companion on the same device; it is unavailable on HTTPS
+       hosted pages and on another user's computer. The companion itself owns
+       its Ollama model configuration. */
+    const stored=DB.db.settings?.ai || {};
+    return Object.freeze({
+      enabled:stored.enabled!==false,
+      mode:AI_SCOPE.localPage()?'local-companion':'remote-pc-agent',
+      provider:AI_SCOPE.localPage()?'local-companion':'carelink-remote-pc-agent',
+      ollama:AI_SCOPE.localPage()?AI_SCOPE.companionOrigin:'/api/ai',
+      model:this.status.activeModel||'approved-device-model',
+      localOnly:AI_SCOPE.localPage()
+    });
   },
 
-  /* No network probe while model processing is paused. */
+  /* A hosted browser talks only to CareLink's same-origin API. The API queues
+     an encrypted task for the owner's outbound PC agent; this code never learns
+     the PC address and never calls localhost from a hosted HTTPS page. */
   async ollamaProbe(){
-    this.status = { online:false, via:'offline', models:[], activeModel:'', lastChecked:new Date().toISOString(), error:'Online processing paused; local rule responses are unverified' };
-    return false;
+    const checkedAt=new Date().toISOString();
+    try{
+      if(AI_SCOPE.localPage()){
+        const response=await fetch(AI_SCOPE.companionUrl('/v1/health'),{method:'GET',headers:{Accept:'application/json'},cache:'no-store'});
+        const body=response.ok?await response.json():null;
+        if(!body || body.ok!==true || body.protocol!==AI_SCOPE.protocol) throw new Error('Local companion did not return the CareLink protocol.');
+        this.status={ online:true, via:'loopback companion', models:Array.isArray(body.models)?body.models:[], activeModel:String(body.model||'device-selected'), lastChecked:checkedAt, error:'' };
+        return true;
+      }
+      const headers={Accept:'application/json'};
+      const token=(typeof SYNC!=='undefined'&&SYNC.sessionToken)||'';
+      if(token){headers['X-CareLink-Session']=token;headers.Authorization=`Bearer ${token}`;}
+      const response=await fetch('/api/ai/probe',{method:'GET',headers,cache:'no-store',credentials:'same-origin'});
+      const body=await response.json().catch(()=>null);
+      if(!response.ok || !body || body.ok!==true || body.online!==true) throw new Error(body?.error||'Remote CareLink AI PC is unavailable.');
+      this.status={online:true,via:'encrypted outbound PC agent',models:Array.isArray(body.models)?body.models:[],activeModel:String(body.model||'approved-device-model'),lastChecked:checkedAt,error:''};
+      return true;
+    }catch(error){
+      this.status={ online:false, via:'unavailable', models:[], activeModel:'', lastChecked:checkedAt,
+        error:AI_SCOPE.localPage()?'The local CareLink AI companion or Ollama model is not available on this device.':String(error?.message||'The approved CareLink AI PC is unavailable.') };
+      return false;
+    }
+  },
+
+  async localCompanion(user, action, content, profile, extra={}){
+    const gate=action==='carelink_help' ? AI_SCOPE.companionGate(user,content,profile) : AI_SCOPE.proofreadGate(user,extra);
+    if(!gate.ok) return {ok:false,code:gate.code,message:gate.message};
+    if(!AI_SCOPE.localPage()) return {ok:false,code:'local_companion_unavailable',message:'Local AI is unavailable from a hosted HTTPS page.'};
+    try{
+      const request=AI_SCOPE.companionRequest(user,action,content,profile);
+      const response=await fetch(AI_SCOPE.companionUrl('/v1/respond'),{
+        method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},cache:'no-store',body:JSON.stringify(request)
+      });
+      const body=await response.json().catch(()=>null);
+      if(!response.ok || !body || body.ok!==true) return {ok:false,code:body?.code||'local_companion_failed',message:'The local model could not complete this request.'};
+      const safe=AI_SCOPE.safeModelText(body.reply);
+      return safe.ok ? {ok:true,text:safe.text,model:String(body.model||'device-selected')} : safe;
+    }catch(_error){
+      return {ok:false,code:'local_companion_failed',message:'The local model could not complete this request.'};
+    }
+  },
+
+  async remotePcAgent(user, action, content, profile, extra={}){
+    const gate=action==='carelink_help' ? AI_SCOPE.questionGate(user,content) : AI_SCOPE.proofreadGate(user,extra);
+    if(!gate.ok) return {ok:false,code:gate.code,message:gate.message};
+    if(action==='carelink_help' && ['patients','clinical'].includes(gate.domain))
+      return {ok:false,code:'record_domain_not_for_model',message:'Patient and clinical workflow questions stay in CareLink’s authorised record workflow and are not sent to the remote model.'};
+    const token=(typeof SYNC!=='undefined'&&SYNC.sessionToken)||'';
+    if(!token) return {ok:false,code:'signin_required',message:'Sign in to use the CareLink AI service.'};
+    const headers={'Content-Type':'application/json',Accept:'application/json','X-CareLink-Session':token,Authorization:`Bearer ${token}`};
+    try{
+      const start=await fetch('/api/ai/chat',{method:'POST',headers,credentials:'same-origin',cache:'no-store',body:JSON.stringify({action,content:String(content||''),profile:String(profile?.id||'field'),declaredNonSensitive:action==='proofread'})});
+      const created=await start.json().catch(()=>null);
+      if(!start.ok || !created?.ok || !created.jobId) return {ok:false,code:created?.code||'remote_ai_failed',message:created?.error||'The approved CareLink AI PC could not accept this request.'};
+      for(let attempt=0;attempt<36;attempt++){
+        const wait=Math.max(350,Math.min(1600,Number(created.retryAfterMs)||900));
+        await new Promise(resolve=>setTimeout(resolve,wait));
+        const result=await fetch(`/api/ai/result?jobId=${encodeURIComponent(created.jobId)}`,{method:'GET',headers:{Accept:'application/json','X-CareLink-Session':token,Authorization:`Bearer ${token}`},credentials:'same-origin',cache:'no-store'});
+        const body=await result.json().catch(()=>null);
+        if(result.status===202 && body?.pending===true) continue;
+        if(!result.ok || !body?.ok || body.pending===true) return {ok:false,code:body?.code||'remote_ai_failed',message:body?.error||'The approved CareLink AI PC could not complete this request.'};
+        const safe=AI_SCOPE.safeModelText(body.reply);
+        return safe.ok?{ok:true,text:safe.text,model:String(body.model||'approved-device-model')} : safe;
+      }
+      return {ok:false,code:'remote_ai_timeout',message:'The approved CareLink AI PC did not finish before this request timed out. No record was changed.'};
+    }catch(_error){ return {ok:false,code:'remote_ai_failed',message:'The approved CareLink AI PC could not complete this request.'}; }
+  },
+
+  async proofreadNarrative(user, input={}){
+    const profile=this.profileFor(user,(typeof APPX!=='undefined' && APPX.view)||'forms');
+    const gate=AI_SCOPE.proofreadGate(user,input);
+    if(!gate.ok) return gate;
+    const basic=[];
+    if(/\s{2,}/.test(gate.text)) basic.push('Remove repeated spaces.');
+    if(/(^|[.!?]\s+)[a-z]/.test(gate.text)) basic.push('Check sentence capitalisation.');
+    if(gate.text.length>0 && !/[.!?…]$/.test(gate.text)) basic.push('Check the final sentence ending.');
+    const result={ok:true,source:'local deterministic check',suggestions:basic.length?basic:['No basic wording issue was detected. Read the draft against the source record before submitting.'],modelText:'',notice:'No form field was changed or saved.'};
+    const local=AI_SCOPE.localPage()
+      ? await this.localCompanion(user,'proofread',gate.text,profile,{kind:gate.kind,text:gate.text,patientName:'',declaredNonSensitive:true})
+      : await this.remotePcAgent(user,'proofread',gate.text,profile,{kind:gate.kind,text:gate.text,patientName:'',declaredNonSensitive:true});
+    if(local.ok){
+      result.source=AI_SCOPE.localPage()?'local companion':'approved remote PC agent'; result.modelText=local.text; result.notice='AI wording suggestions are advisory only and were not saved.';
+    }else if(local.code==='local_companion_unavailable'){
+      result.notice='The private deterministic check completed. This page did not call a local model, and no form content left this browser.';
+    }else{
+      result.notice='The deterministic check completed. The model was unavailable; no form content left this browser.';
+    }
+    return result;
   },
 
   context(user){
@@ -414,7 +511,7 @@ const AI = {
       const hostInfo = (typeof APPX!=='undefined' && APPX.host)
         ? `Shared online KV source connected (revision ${APPX.host.rev}).`
         : 'Standalone browser storage active on this device.';
-      return out(`**AI & Host Connectivity Status**\n• Active specialist: **${prof.title}**\n• Engine mode: **${cfg.mode}** (${this.status.online ? `Connected via ${this.status.via} · model ${this.status.activeModel}` : 'Unverified local rules'})\n• Configured Ollama URL: \`${cfg.ollama}\`\n• Database host: ${hostInfo}\n\nOnline model processing is paused pending review. Local rules are unverified.`, [FACT], ['system settings','ai connector']);
+      return out(`**AI & Host Connectivity Status**\n• Active specialist: **${prof.title}**\n• Engine mode: **${cfg.mode}** (${this.status.online ? `Connected via ${this.status.via} · model ${this.status.activeModel}` : 'deterministic CareLink rules only'})\n• Local companion: \`${cfg.ollama}\` (loopback only; not called from hosted HTTPS)\n• Database host: ${hostInfo}\n\nThe optional companion receives no CareLink records. It may assist only with a non-record, role-scoped guidance question or an explicitly non-sensitive wording draft. It is not live web research.`, [FACT], ['system settings','ai connector']);
     }
 
     /* Executive Cross-County & Governance Summary */
@@ -607,8 +704,30 @@ What I can confirm from your scope (${prof.badge}): ${available.patients.active}
 Try a workspace prompt below. Local responses are unverified and online model processing is paused.`, [AIX]);
   },
 
-  /* External processing is paused pending processor and privacy approval.
-     Local rule output is unvalidated; it must not be treated as clinical advice. */
-  async ask(user, qRaw, view){ return this.answer(user, qRaw); }
+  /* The companion is intentionally limited to non-record, CareLink-bounded
+     guidance. Facts, counts, patient lookups and status summaries remain in
+     the deterministic, RBAC-aware engine above; the model sees no database
+     context and cannot turn an unverified sentence into a record fact. */
+  modelQuestionEligible(qRaw){
+    const q=String(qRaw||'').toLowerCase();
+    if(/caseload|how many|\bcount\b|which patient|patient need|open hospital|summari[sz]e|show .*record|latest visit|status of|\b(patient|beneficiary|household|referral|hospital|visit|pdca|clinical|diagnos|prescrib|medication|treatment)\b/.test(q)) return false;
+    return /\b(research|explain|guidance|policy|procedure|how do|how can|help|draft|wording|carelink)\b/.test(q);
+  },
+
+  async ask(user, qRaw, view, baseline=null){
+    const fallback=baseline||this.answer(user,qRaw);
+    if(!this.modelQuestionEligible(qRaw)) return fallback;
+    const profile=this.profileFor(user,view||((typeof APPX!=='undefined' && APPX.view)||''));
+    const local=AI_SCOPE.localPage()
+      ? await this.localCompanion(user,'carelink_help',qRaw,profile)
+      : await this.remotePcAgent(user,'carelink_help',qRaw,profile);
+    if(!local.ok) return fallback;
+    const remote=!AI_SCOPE.localPage();
+    return {
+      text:`**${remote?'Approved PC model':'Local model'} draft — not independently verified**\n\n${local.text}\n\n_This response used only the non-record question and your server-verified role/county/area label. It did not read or change CareLink records, and it is not live web research. Verify against approved CareLink policies and authorised sources before acting._`,
+      evidence:[remote?'Encrypted outbound PC agent':'Local device model'], sources:[remote?'CareLink remote AI transport':'local companion'], at:todayISO(), draft:true,
+      specialist:profile.title, model:remote?'approved PC agent':'local companion', localOnly:!remote
+    };
+  }
 
 };

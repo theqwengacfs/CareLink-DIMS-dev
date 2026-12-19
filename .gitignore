@@ -37,6 +37,11 @@ sensitive_vault/
 .vercel/
 .env*
 /public/master/
+# The remote PC Ollama agent stores its bootstrap secret and X25519 private key
+# beside the local operator configuration. Never commit either file.
+remote-ai-agent.json
+remote-ai-agent.json.x25519.json
+*.x25519.json
 
 # Generated distribution kits must be explicitly rebuilt from reviewed source.
 /v6/*Office-Kit.zip

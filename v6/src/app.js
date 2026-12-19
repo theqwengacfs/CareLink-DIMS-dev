@@ -4084,7 +4084,9 @@ function systemActions(){ return {
   },
   'probe-ai':async()=>{
     const ok=await AI.ollamaProbe();
-    toast('Online processing paused','Local rule responses are unverified and need review.','warn');
+    toast(ok?'Local companion checked':'Local companion unavailable',ok
+      ? 'Only non-record, scope-bounded guidance may use the loopback companion.'
+      : (AI.status.error||'CareLink will continue to use deterministic local guidance.'),ok?'ok':'warn');
   },
   /* ---- scoped announcements (D21) ------------------------------------- */
   'notice-new':()=>{
@@ -4302,9 +4304,11 @@ function aiActions(){ return {
     AI.busy=true; renderAIDock();
     const ok = await AI.ollamaProbe();
     AI.busy=false; renderAIDock();
-    toast('Online processing paused','Local rule responses are unverified and need review.','warn');
+    toast(ok?'Local companion checked':'Local companion unavailable', ok
+      ? 'The loopback companion is available for non-record, scope-bounded guidance only.'
+      : (AI.status.error||'CareLink will continue to use local deterministic guidance only.'), ok?'ok':'warn');
   },
-  'ai-save-cfg':()=>toast('Configuration paused','Existing settings were preserved; online processing is paused pending review.','warn'),
+  'ai-save-cfg':()=>toast('No browser model configuration','The local companion owns its fixed loopback model configuration. Hosted CareLink does not call Ollama.','info'),
   'ai-send':async ()=>{
     const inp=$('#aiInput'); if(!inp||!inp.value.trim()) return;
     const q=inp.value.trim(); inp.value='';
@@ -4316,7 +4320,7 @@ function aiActions(){ return {
     if(AI.cfg().mode !== 'offline'){
       try{
         const idx = AI.history.length - 1;
-        const enriched = await AI.ask(AUTH.user, q, APPX.view);
+        const enriched = await AI.ask(AUTH.user, q, APPX.view, baseline);
         if(enriched && enriched.text && AI.history[idx]){
           AI.history[idx] = { role:'bot', ...enriched };
           renderAIDock();
@@ -4335,7 +4339,7 @@ function aiActions(){ return {
     if(AI.cfg().mode !== 'offline'){
       try{
         const idx = AI.history.length - 1;
-        const enriched = await AI.ask(AUTH.user, q, APPX.view);
+        const enriched = await AI.ask(AUTH.user, q, APPX.view, baseline);
         if(enriched && enriched.text && AI.history[idx]){
           AI.history[idx] = { role:'bot', ...enriched };
           renderAIDock();
@@ -4378,10 +4382,8 @@ function saveSetting(key, value){
     case 'sounds': s.sounds=value; break;
     case 'mondayEnabled': s.mondayReport.enabled=value; break;
     case 'reportCutoff': s.reportCutoff=value; break;
-    case 'aiEnabled': s.ai.enabled=value; break;
-    case 'aiProvider': s.ai.provider=value; break;
-    case 'ollama': s.ai.ollama=value; break;
-    case 'aiModel': s.ai.model=value; break;
+    case 'aiEnabled': case 'aiProvider': case 'ollama': case 'aiModel':
+      return toast('No browser model configuration','CareLink uses deterministic rules or the fixed local companion; browser settings cannot select a model, endpoint, or provider.','info');
     case 'pwMin': s.security.passwordMinLength=+value||12; break;
     case 'idle': s.idleMinutes=+value||20; break;
     case 'sessionLock': s.security.sessionLock=value; break;
@@ -4571,8 +4573,8 @@ function renderAIDock(){
     'Show data quality findings'
   ]).slice(0,5);
   const connLabel = AI.status && AI.status.online
-    ? `Ollama Live · ${esc(AI.status.activeModel||cfg.model)} (${esc(AI.status.via)})`
-    : 'Local rule responses · unverified';
+    ? `Local companion · ${esc(AI.status.activeModel||cfg.model)} (${esc(AI.status.via)})`
+    : 'CareLink local rules · model unavailable';
 
 
   dock.innerHTML = `
@@ -4581,7 +4583,7 @@ function renderAIDock(){
         <div class="av">${ic('sparkles',17)}</div>
         <div>
           <b>${esc(prof.title)} <span class="ai-draft-tag">AI DRAFT</span></b>
-          <span>${esc(prof.badge)} · ${esc(roleObj(AUTH.user.roleId)?.name||'')} · local rules; access scope unverified</span>
+          <span>${esc(prof.badge)} · ${esc(roleObj(AUTH.user.roleId)?.name||'')} · role and county/area scope applied</span>
         </div>
         <button type="button" class="x" data-act="close-ai" aria-label="Close assistant">${ic('x',16)}</button>
       </div>
@@ -4608,7 +4610,7 @@ function renderAIDock(){
 
 Welcome to <b>${esc(prof.title)}</b> inside <b>${esc(countyName(AUTH.user.countyId))}</b>${(AUTH.user.areaIds||[]).length?' ('+AUTH.user.areaIds.map(areaName).map(esc).join(', ')+')':''}.
 
-Local responses can be incomplete or incorrect. Do not enter confidential patient information; verify every answer against authorized source records. Online processing is paused.</div>`}
+CareLink rules apply your authorised role and county/area scope. Do not enter confidential patient information. If this page is hosted over HTTPS, it will not call a local Ollama service. On this device's local HTTP CareLink page, the optional companion accepts only non-record guidance or an explicitly non-sensitive wording draft. Verify every suggestion against authorised source records.</div>`}
       </div>
       <div class="ai-chips">${chipList.map(c=>`<button type="button" class="ai-chip" data-act="ai-chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="ai-in"><input id="aiInput" placeholder="Ask ${esc(prof.badge)} AI..." aria-label="Ask the assistant"><button type="button" data-act="ai-send" aria-label="Send">${ic('chevron',16)}</button></div>
