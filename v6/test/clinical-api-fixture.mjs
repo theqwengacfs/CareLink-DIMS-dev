@@ -9,7 +9,9 @@ import {dispatchWithDeviceCookie} from './device-cookies.cjs';
 import {isSnapshotRead,conditionalPrimaryRead} from './kv-primary-read.cjs';
 import R from '../src/care_rules.js';
 export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
- const kv=new Map(),jar={cookie:''};let failWrite=false,beforeCommit=null,onSnapshotRead=null,loseCommitResponse=false,maxPrimaryBytes=Infinity;
+ const kv=new Map(),jar={cookie:''},redisLists=new Map(),redisZsets=new Map();let failWrite=false,beforeCommit=null,onSnapshotRead=null,loseCommitResponse=false,maxPrimaryBytes=Infinity;
+ const listFor=key=>{if(!redisLists.has(key))redisLists.set(key,[]);return redisLists.get(key);};
+ const zsetFor=key=>{if(!redisZsets.has(key))redisZsets.set(key,new Map());return redisZsets.get(key);};
  const reply=(result,status=200)=>({ok:status>=200&&status<300,status,json:async()=>({result})});
  globalThis.fetch=async(input,init={})=>{
   const url=new URL(String(input));assert.equal(url.origin,'https://clinical-fixture.test','synthetic tests must not contact a provider');
@@ -23,7 +25,20 @@ export async function clinicalFixture({referralDesk=false,extraAccounts=[]}={}){
    if(a.includes('NX')&&kv.has(a[0]))return reply(null);kv.set(a[0],String(a[1]));return reply('OK');
   }
   if(op==='GET')return reply(kv.get(a[0])??null);
-  assert.equal(op,'EVAL');const [script,count,key,...args]=a;assert.equal(Number(count),1);
+  if(op==='LPUSH'){const rows=listFor(a[0]);rows.unshift(String(a[1]));return reply(rows.length);}
+  if(op==='RPOP'){const rows=listFor(a[0]);return reply(rows.length?rows.pop():null);}
+  if(op==='LLEN')return reply(listFor(a[0]).length);
+  if(op==='LREM'){const rows=listFor(a[0]),count=Number(a[1]),needle=String(a[2]);let removed=0;for(let i=rows.length-1;i>=0;i--){if(rows[i]===needle&&(count===0||removed<count)){rows.splice(i,1);removed++;}}return reply(removed);}
+  if(op==='ZADD'){zsetFor(a[0]).set(String(a[2]),Number(a[1]));return reply(1);}
+  if(op==='ZREM'){const set=zsetFor(a[0]);return reply(set.delete(String(a[1]))?1:0);}
+  if(op==='ZRANGEBYSCORE'){const max=Number(a[2]);return reply([...zsetFor(a[0]).entries()].filter(([,score])=>score<=max).map(([id])=>id));}
+  assert.equal(op,'EVAL');const [script,count,...rest]=a;const keyCount=Number(count),keys=rest.slice(0,keyCount),args=rest.slice(keyCount),key=keys[0];
+  if(script.includes('-- carelink-remote-ai-prune-v1')){const [pending,working,leases]=keys;const [prefix,now]=args;let removed=0;for(const name of [pending,working]){const rows=listFor(name);for(let i=rows.length-1;i>=0;i--){const row=(()=>{try{return JSON.parse(kv.get(`${prefix}${rows[i]}`)||'');}catch{return null;}})();if(!row||Number(row.expiresAt)<=Number(now)){zsetFor(leases).delete(rows[i]);rows.splice(i,1);removed++;}}}return reply(removed);}
+  if(script.includes('-- carelink-remote-ai-enqueue-v1')){const [jobKey,pending,working]=keys;const [jobText,ttl,limit,id]=args;if(listFor(pending).length+listFor(working).length>=Number(limit))return reply(-1);if(kv.has(jobKey))return reply(0);kv.set(jobKey,String(jobText));listFor(pending).unshift(String(id));return reply(1);}
+  if(script.includes('-- carelink-remote-ai-claim-v1')){const [pending,working,leases]=keys;const id=listFor(pending).pop();if(!id)return reply(null);listFor(working).unshift(id);zsetFor(leases).set(id,Number(args[0]));return reply(id);}
+  if(script.includes('-- carelink-remote-ai-recover-v1')){const [pending,working,leases]=keys;const due=[...zsetFor(leases).entries()].filter(([,score])=>score<=Number(args[0])).slice(0,Number(args[1])).map(([id])=>id);for(const id of due){const rows=listFor(working),at=rows.indexOf(id);if(at>=0){rows.splice(at,1);listFor(pending).unshift(id);}zsetFor(leases).delete(id);}return reply(due);}
+  if(script.includes('-- carelink-remote-ai-complete-v1')){const [jobKey,working,pending,leases]=keys;const [prior,next,,id]=args;if(kv.get(jobKey)!==String(prior))return reply(0);kv.set(jobKey,String(next));for(const name of [working,pending]){const rows=listFor(name);for(let i=rows.length-1;i>=0;i--)if(rows[i]===String(id))rows.splice(i,1);}zsetFor(leases).delete(String(id));return reply(1);}
+  assert.equal(keyCount,1);
   if(isSnapshotRead(script)){
    if(onSnapshotRead)onSnapshotRead(key);
    return reply(conditionalPrimaryRead(kv,key,args[0]));

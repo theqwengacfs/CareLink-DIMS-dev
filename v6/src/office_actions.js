@@ -99,13 +99,38 @@ const FORMS_ACTIONS = {
     const filled = formFields(kind).filter(x=>data[x.k]!==undefined && String(data[x.k]).trim()!=='');
     let box = f.querySelector('#proofreadBanner');
     if(!box){ box = document.createElement('div'); box.id='proofreadBanner'; f.prepend(box); }
+    const mayUseAI=RBAC.has(AUTH.user,'ai.use')&&RBAC.has(AUTH.user,'form.view');
     box.innerHTML = `<div class="alert ${v.ok?'ok':'warn'}" style="margin-bottom:12px">
       ${ic(v.ok?'check':'alert',16)}
-      <div><b>Offline Proofread Check · ${filled.length} field(s) completed${data.bmi?` · Recorded BMI: ${esc(data.bmi)} kg/m² (provenance unverified; not classified)`:''}</b>
-        <div class="xs" style="margin-top:3px">${v.ok ? 'All required Trial Report fields & skip-logic dependencies pass validation. Ready to submit for County Admin Assistant verification.' : 'Please review before submitting: '+v.errors.map(esc).join(' · ')}</div>
+      <div><b>Form check · ${filled.length} field(s) completed${data.bmi?` · Recorded BMI: ${esc(data.bmi)} kg/m² (provenance unverified; not classified)`:''}</b>
+        <div class="xs" style="margin-top:3px">${v.ok ? 'All required Trial Report fields and skip-logic dependencies pass validation. The form still needs human review and the authorised verification workflow.' : 'Please review before submitting: '+v.errors.map(esc).join(' · ')}</div>
+        ${mayUseAI?`<div class="xs" style="margin-top:7px">A separate local wording review can check only a short, explicitly non-sensitive draft. It never reads, sends, changes, or saves this form's patient content.</div><button type="button" class="btn btn-xs btn-ghost" style="margin-top:7px" data-act="open-safe-proofread" data-kind="${esc(kind)}">${ic('sparkles',13)} Review non-sensitive wording</button>`:''}
       </div>
     </div>`;
     box.scrollIntoView({behavior:'smooth', block:'nearest'});
+  },
+  'open-safe-proofread':(d)=>{
+    if(!RBAC.has(AUTH.user,'ai.use')||!RBAC.has(AUTH.user,'form.view'))
+      return toast('Not available','Your role may not use local AI wording review for forms.','err');
+    openModal({title:'Private wording review',sub:'Non-sensitive wording only · advisory · nothing is saved',wide:true,
+      body:`<form id="safeProofreadForm">
+        <input type="hidden" name="kind" value="${esc(d?.kind||'')}">
+        <div class="alert warn">${ic('lock',16)}<div><b>Do not paste any form field or patient information here.</b><span class="small">Do not include names, codes, dates of birth, contacts, identifiers, diagnoses, medication, test results, or clinical details. CareLink checks wording only; it cannot diagnose, prescribe, approve, publish, or edit a record.</span></div></div>
+        ${field('Non-sensitive wording draft','text','textarea',{required:true,hint:'Example: “Please bring the signed paper form to the county office for verification by Friday.”'})}
+        ${field('I confirm this draft contains no patient, clinical, contact, identifier, or other restricted content','confirm','checkbox',{})}
+        <div id="safeProofreadResult" style="margin-top:12px"></div>
+      </form>`,
+      footer:`<button class="btn btn-ghost" data-act="close-modal">Close</button><button class="btn btn-primary" data-act="submit-safe-proofread">Review wording</button>`});
+  },
+  'submit-safe-proofread':async()=>{
+    const form=document.querySelector('#safeProofreadForm'); if(!form) return;
+    const fd=new FormData(form);
+    if(!fd.get('confirm')) return toast('Confirmation required','Confirm that this is non-sensitive wording before requesting review.','err');
+    const result=await AI.proofreadNarrative(AUTH.user,{kind:fd.get('kind')||'',text:fd.get('text')||'',declaredNonSensitive:true});
+    if(!result.ok) return toast('Not reviewed',result.message||'The wording draft was not eligible for local review.','err');
+    const target=document.querySelector('#safeProofreadResult'); if(!target) return;
+    const bullets=(result.suggestions||[]).map(x=>`<li>${esc(x)}</li>`).join('');
+    target.innerHTML=`<div class="alert info">${ic('info',16)}<div><b>${esc(result.source)} · advisory wording suggestions</b><span class="small">${esc(result.notice||'No form field was changed or saved.')}</span>${bullets?`<ul class="small" style="margin:7px 0 0;padding-left:18px">${bullets}</ul>`:''}${result.modelText?`<div class="small" style="margin-top:8px"><b>Local model draft (verify before using):</b><br>${esc(result.modelText).replace(/\n/g,'<br>')}</div>`:''}</div></div>`;
   },
   'edit-form':(d)=>{
     const rec=(DB.db.formRecords||[]).find(r=>r.id===d.id);

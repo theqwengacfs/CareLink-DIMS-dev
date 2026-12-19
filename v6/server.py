@@ -849,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {
                     "ok": True, "apiVersion": "v1", "app": APP_VERSION, "schema": SCHEMA_VERSION,
                     "rev": cur["rev"], "saved": cur["saved"], "idleSeconds": IDLE_SECONDS,
-                    "capabilities": ["tracker", "aggregate", "dhis2-dataValueSets", "fhir-r4-bundle", "ollama-lan-proxy"]
+                    "capabilities": ["tracker", "aggregate", "dhis2-dataValueSets", "fhir-r4-bundle", "ai_review_paused"]
                 })
             if path in ("/api/v1/orgUnits", "/api/v1/dataElements", "/api/v1/indicators", "/api/v1/dhis2/dataValueSets", "/api/v1/fhir/Bundle"):
                 sess = self._session_or_401()

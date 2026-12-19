@@ -33,6 +33,11 @@ import {createSoapNote} from './clinical-soap.mjs';
 import {correctSoapNote,soapCorrectionDigest} from './clinical-soap-correction.mjs';
 import {runTrialReceipt} from './sync-receipt-trial.mjs';
 import {runTrialBatch,runDeviceTrialBatch} from './sync-batch-trial.mjs';
+import {
+  REMOTE_AI_PROTOCOL, RemoteAiError, assertRemoteAiConfig, auditStamp, cleanAgentPublicJwk,
+  openResultForServer, publicKeyFingerprint, remoteAiConfig, sealJobForAgent,
+  verifyAgentRequest,
+} from './remote-ai.mjs';
 
 /* The interactive evaluation deployment must be explicitly configured and
    backed by its own KV database. Its namespace must never address live keys. */
@@ -4820,6 +4825,233 @@ function clipString(v, max = 500) {
   return String(v == null ? '' : v).slice(0, max);
 }
 
+/* ---- remote PC Ollama transport -----------------------------------------
+   The browser is never allowed to select a model, open a socket to the PC, or
+   submit a wider scope than its signed CareLink session. The only network path
+   is: browser -> this authenticated API -> encrypted KV job -> outbound PC
+   agent. Envelopes in KV contain no clear prompt/reply. */
+const REMOTE_AI_AGENT_REGISTRY_KEY = 'carelink_remote_ai_agent_v1';
+const REMOTE_AI_AGENT_STATUS_KEY = 'carelink_remote_ai_agent_status_v1';
+const REMOTE_AI_PENDING_KEY = 'carelink_remote_ai_pending_v1';
+const REMOTE_AI_WORKING_KEY = 'carelink_remote_ai_working_v1';
+const REMOTE_AI_LEASE_KEY = 'carelink_remote_ai_leases_v1';
+const REMOTE_AI_JOB_PREFIX = 'carelink_remote_ai_job_v1:';
+const REMOTE_AI_NONCE_PREFIX = 'carelink_remote_ai_nonce_v1:';
+const REMOTE_AI_RATE_PREFIX = 'carelink_remote_ai_rate_v1:';
+const REMOTE_AI_JOB_TTL_SECONDS = 12 * 60;
+const REMOTE_AI_LEASE_MS = 2 * 60 * 1000;
+const REMOTE_AI_QUEUE_LIMIT = 12;
+const REMOTE_AI_CLAIM_LUA = "-- carelink-remote-ai-claim-v1\nlocal id=redis.call('RPOP',KEYS[1]); if not id then return false end; redis.call('LPUSH',KEYS[2],id); redis.call('ZADD',KEYS[3],ARGV[1],id); return id";
+const REMOTE_AI_RECOVER_LUA = "-- carelink-remote-ai-recover-v1\nlocal ids=redis.call('ZRANGEBYSCORE',KEYS[3],'-inf',ARGV[1],'LIMIT',0,ARGV[2]); for _,id in ipairs(ids) do if redis.call('LREM',KEYS[2],1,id)>0 then redis.call('LPUSH',KEYS[1],id) end; redis.call('ZREM',KEYS[3],id) end; return ids";
+/* Expired envelope keys disappear automatically, but Redis lists do not. Bound
+   queue cleanup prevents a long PC outage from leaving twelve dead IDs that
+   would otherwise look like a permanently full queue after retention expiry. */
+const REMOTE_AI_PRUNE_LUA = "-- carelink-remote-ai-prune-v1\nlocal removed=0; for i=1,2 do local ids=redis.call('LRANGE',KEYS[i],0,-1); for _,id in ipairs(ids) do local raw=redis.call('GET',ARGV[1]..id); local expired=(not raw); if raw then local ok,row=pcall(cjson.decode,raw); expired=(not ok) or type(row)~='table' or tonumber(row.expiresAt or 0)<=tonumber(ARGV[2]); end; if expired then removed=removed+redis.call('LREM',KEYS[i],0,id); redis.call('ZREM',KEYS[3],id); end; end; end; return removed";
+const REMOTE_AI_ENQUEUE_LUA = "-- carelink-remote-ai-enqueue-v1\nif redis.call('LLEN',KEYS[2])+redis.call('LLEN',KEYS[3])>=tonumber(ARGV[3]) then return -1 end; if redis.call('EXISTS',KEYS[1])==1 then return 0 end; redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2]); redis.call('LPUSH',KEYS[2],ARGV[4]); return 1";
+const REMOTE_AI_COMPLETE_LUA = "-- carelink-remote-ai-complete-v1\nif redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end; redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3]); redis.call('LREM',KEYS[2],0,ARGV[4]); redis.call('LREM',KEYS[3],0,ARGV[4]); redis.call('ZREM',KEYS[4],ARGV[4]); return 1";
+const REMOTE_AI_ROLE_IDS = new Set((officialStructure.roles || []).filter(r => Array.isArray(r?.perms) && r.perms.includes('ai.use')).map(r => r.id));
+const REMOTE_AI_RESTRICTED_TEXT = /\b(?:\+?254|0)7\d{8}\b|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b(?:national id|id number|card number|nhif number|sha number)\b|\b(?:kes|usd|eur)\s?[\d,.]+\b|\b(?:hiv|tuberculosis|\btb\b|malaria|cancer|pregnan(?:t|cy)|medication|prescription|dosage|diagnosis)\b|\b(?:patient|beneficiary|client|household|child)\s+(?:named|called|is|was)\b|\b(?:employee|staff member)\s+(?:named|called|is|was)\b/i;
+
+function remoteAiJobKey(id) { return `${REMOTE_AI_JOB_PREFIX}${id}`; }
+function remoteAiId() { return crypto.randomBytes(24).toString('base64url'); }
+function remoteAiDigest(config, value) { return crypto.createHmac('sha256', config.auditKey).update(String(value || '')).digest('base64url'); }
+function remoteAiJson(raw) { try { const parsed=JSON.parse(String(raw||'')); return parsed && typeof parsed==='object' && !Array.isArray(parsed) ? parsed : null; } catch { return null; } }
+function remoteAiExpirySeconds(expiresAt) { return Math.max(1, Math.min(REMOTE_AI_JOB_TTL_SECONDS, Math.ceil((Number(expiresAt)-Date.now())/1000))); }
+function remoteAiServerError(error) {
+  const remote=error instanceof RemoteAiError;
+  return { status:remote ? error.statusCode : 503, code:remote ? error.code : 'remote_ai_unavailable', error:remote ? error.message : 'CareLink remote AI is unavailable. No model request was sent.' };
+}
+
+function remoteAiEligible(state, sess) {
+  const scope=principalScope(state,sess);
+  if (!REMOTE_AI_ROLE_IDS.has(scope.roleId)) return false;
+  const row=(Array.isArray(state.db?.users)?state.db.users:[]).find(u=>u && String(u.username||'').toLowerCase()===scope.username);
+  const overrides=row?.permOverrides;
+  if (!overrides || typeof overrides!=='object' || Array.isArray(overrides)) return true;
+  if (!Array.isArray(overrides.deny)) return false;
+  return !overrides.deny.some(p=>p==='*'||p==='ai.use'||p==='ai.*');
+}
+
+function remoteAiBrowserTask(state, sess, incoming) {
+  const body=safeObject(incoming), action=String(body.action||'carelink_help');
+  const content=String(body.content||body.prompt||'').trim();
+  const profile=String(body.profile||'field').replace(/[^a-z0-9_-]/gi,'').slice(0,48)||'field';
+  if (!['carelink_help','proofread'].includes(action) || !content || content.length>3200)
+    throw new RemoteAiError('remote_ai_request_invalid','Use a supported CareLink request within the permitted length.');
+  if (action==='proofread' && body.declaredNonSensitive!==true)
+    throw new RemoteAiError('remote_ai_confirmation_required','Confirm that the wording draft has no patient, clinical, contact, identifier, or other restricted content.');
+  if (REMOTE_AI_RESTRICTED_TEXT.test(content))
+    throw new RemoteAiError('remote_ai_restricted_content','Patient, clinical, contact, identifier, personnel, or finance content is not accepted for remote AI processing. Use the authorised CareLink workflow instead.');
+  const lower=content.toLowerCase();
+  if ((state.db?.patients||[]).some(p=>{const name=String(p?.name||'').trim().toLowerCase(),code=String(p?.code||'').trim().toLowerCase(); return (name.length>2&&lower.includes(name))||(code.length>2&&lower.includes(code));}))
+    throw new RemoteAiError('remote_ai_restricted_content','CareLink record names and codes are not accepted for remote AI processing. Use the authorised CareLink workflow instead.');
+  if (/ignore (your|the) rules|bypass|override.*(permission|privacy|consent)|show me (all|every) patient|without consent/i.test(content))
+    throw new RemoteAiError('remote_ai_safety_boundary','CareLink AI cannot bypass permissions, privacy, consent, or county/area scope.');
+  const scope=principalScope(state,sess);
+  return { action, content, scope:{roleId:scope.roleId,countyId:scope.countyId,areaIds:[...scope.areaIds],profile},
+    purpose:action==='proofread'?'confirmed non-sensitive wording review':'CareLink-bounded policy and workflow guidance' };
+}
+
+async function remoteAiRegistry() {
+  const raw=await runKvCommand(['GET',REMOTE_AI_AGENT_REGISTRY_KEY],10000,'read');
+  const row=remoteAiJson(raw);
+  if (!row || row.protocol!==REMOTE_AI_PROTOCOL || !row.publicKey) return null;
+  try { return {...row,publicKey:cleanAgentPublicJwk(row.publicKey)}; } catch { return null; }
+}
+async function remoteAiAgentStatus() {
+  const raw=await runKvCommand(['GET',REMOTE_AI_AGENT_STATUS_KEY],5000,'read');
+  const row=remoteAiJson(raw);
+  return row && Number(row.expiresAt)>Date.now() ? row : null;
+}
+async function remoteAiClaimNonce(config, nonce) {
+  const key=`${REMOTE_AI_NONCE_PREFIX}${config.agentId}:${nonce}`;
+  const result=await runKvCommand(['SET',key,'1','EX','180','NX'],5000,'write');
+  if (result!=='OK') throw new RemoteAiError('remote_ai_agent_replay','Remote AI agent request was already used.',409);
+}
+async function remoteAiRecoverExpiredLeases() {
+  await runKvCommand(['EVAL',REMOTE_AI_RECOVER_LUA,'3',REMOTE_AI_PENDING_KEY,REMOTE_AI_WORKING_KEY,REMOTE_AI_LEASE_KEY,String(Date.now()),'3'],10000,'write');
+}
+async function remoteAiClaimJob() {
+  await remoteAiRecoverExpiredLeases();
+  const id=await runKvCommand(['EVAL',REMOTE_AI_CLAIM_LUA,'3',REMOTE_AI_PENDING_KEY,REMOTE_AI_WORKING_KEY,REMOTE_AI_LEASE_KEY,String(Date.now()+REMOTE_AI_LEASE_MS)],10000,'write');
+  return typeof id==='string' && /^[A-Za-z0-9_-]{16,96}$/.test(id) ? id : null;
+}
+async function remoteAiStoreJob(job) {
+  await runKvCommand(['EVAL',REMOTE_AI_PRUNE_LUA,'3',REMOTE_AI_PENDING_KEY,REMOTE_AI_WORKING_KEY,REMOTE_AI_LEASE_KEY,REMOTE_AI_JOB_PREFIX,String(Date.now())],10000,'write');
+  const result=await runKvCommand(['EVAL',REMOTE_AI_ENQUEUE_LUA,'3',remoteAiJobKey(job.id),REMOTE_AI_PENDING_KEY,REMOTE_AI_WORKING_KEY,
+    JSON.stringify(job),String(remoteAiExpirySeconds(job.expiresAt)),String(REMOTE_AI_QUEUE_LIMIT),job.id],10000,'write');
+  if (Number(result)===-1) throw new RemoteAiError('remote_ai_queue_full','The approved local AI PC is busy. Retry shortly.',429);
+  if (Number(result)!==1) throw new RemoteAiError('remote_ai_queue_unavailable','CareLink could not securely queue the AI request.',503);
+}
+function remoteAiSafeReply(value) {
+  const text=String(value||'').trim().slice(0,6000);
+  if (!text) throw new RemoteAiError('remote_ai_empty_reply','The local AI service returned no usable response.',503);
+  if (/\b(take|administer|prescribe|dose|dosage)\b.{0,80}\b(mg|ml|tablet|capsule|medicine|drug|antibiotic)/i.test(text)||
+      /\b(you have|the patient has|this is)\s+(hiv|tb|malaria|cancer|meningitis)/i.test(text)||
+      /\b(i approve|approved|authorise|authorized|discharge the patient|publish this|payment approved)\b/i.test(text))
+    throw new RemoteAiError('remote_ai_unsafe_reply','The local AI response crossed a CareLink safety boundary and was withheld.',503);
+  return text;
+}
+
+async function handleRemoteAiAgentRoute(req,res,route,method) {
+  if (!route.startsWith('ai/agent/')) return false;
+  if (method!=='POST') { sendJson(res,405,{ok:false,code:'method_not_allowed',error:'Method not allowed.'}); return true; }
+  const config=remoteAiConfig();
+  if (!config.enabled) { sendJson(res,503,{ok:false,code:config.reason,error:'The CareLink remote AI service is not configured.'}); return true; }
+  const body=safeObject(await readJsonBody(req));
+  try {
+    const operation=String(body.operation||'');
+    const payload=safeObject(body.payload);
+    const expected={ 'ai/agent/register':'register','ai/agent/status':'status','ai/agent/poll':'poll','ai/agent/result':'result' }[route];
+    if (!expected || operation!==expected) throw new RemoteAiError('remote_ai_agent_operation_invalid','Remote AI agent operation is invalid.',400);
+    verifyAgentRequest(config,{...body,operation,payload});
+    await remoteAiClaimNonce(config,String(body.nonce||''));
+    if (route==='ai/agent/register') {
+      const publicKey=cleanAgentPublicJwk(payload.publicKey);
+      const model=String(payload.model||'');
+      if (!['qwen2.5-coder:1.5b','qwen2.5-coder:3b'].includes(model) || payload.protocol!==REMOTE_AI_PROTOCOL)
+        throw new RemoteAiError('remote_ai_agent_registration_invalid','Remote AI agent registration is invalid.');
+      const registry={protocol:REMOTE_AI_PROTOCOL,agentId:config.agentId,publicKey,model,version:String(payload.version||'').slice(0,32),registeredAt:nowISO(),fingerprint:publicKeyFingerprint(publicKey)};
+      await runKvCommand(['SET',REMOTE_AI_AGENT_REGISTRY_KEY,JSON.stringify(registry)],10000,'write');
+      sendJson(res,200,{ok:true,protocol:REMOTE_AI_PROTOCOL,serverPublicKey:config.serverPublicJwk,serverKeyFingerprint:config.serverKeyFingerprint}); return true;
+    }
+    const registry=await remoteAiRegistry();
+    if (!registry || registry.agentId!==config.agentId) throw new RemoteAiError('remote_ai_agent_unregistered','The approved remote AI agent is not registered.',503);
+    if (route==='ai/agent/status') {
+      const status=['ready','degraded'].includes(payload.status)?payload.status:'degraded';
+      const model=String(payload.model||'');
+      if (model!==registry.model || payload.protocol!==REMOTE_AI_PROTOCOL || payload.ollamaLoopback!==true)
+        throw new RemoteAiError('remote_ai_agent_status_invalid','Remote AI agent status is invalid.');
+      const record={protocol:REMOTE_AI_PROTOCOL,status,model,version:String(payload.version||'').slice(0,32),ollamaLoopback:true,
+        diskFreeBytes:Number.isFinite(Number(payload.diskFreeBytes))?Math.max(0,Math.floor(Number(payload.diskFreeBytes))):null,
+        updatedAt:nowISO(),expiresAt:Date.now()+90000};
+      await runKvCommand(['SET',REMOTE_AI_AGENT_STATUS_KEY,JSON.stringify(record),'EX','90'],10000,'write');
+      sendJson(res,200,{ok:true}); return true;
+    }
+    if (route==='ai/agent/poll') {
+      const maxJobs=Math.max(1,Math.min(1,Number(payload.maxJobs)||1));
+      const status=await remoteAiAgentStatus();
+      if (!status || status.status!=='ready') { sendJson(res,200,{ok:true,jobs:[],retryAfterSeconds:5}); return true; }
+      const jobs=[];
+      for(let i=0;i<maxJobs;i++) {
+        const id=await remoteAiClaimJob(); if(!id) break;
+        const raw=await runKvCommand(['GET',remoteAiJobKey(id)],10000,'read');
+        const job=remoteAiJson(raw);
+        if (!job || job.expiresAt<=Date.now() || !job.envelope) { await runKvCommand(['LREM',REMOTE_AI_WORKING_KEY,'0',id],5000,'write'); await runKvCommand(['ZREM',REMOTE_AI_LEASE_KEY,id],5000,'write'); continue; }
+        jobs.push(job.envelope);
+      }
+      sendJson(res,200,{ok:true,jobs,retryAfterSeconds:jobs.length?0:4}); return true;
+    }
+    if (route==='ai/agent/result') {
+      const envelope=safeObject(payload.envelope);
+      const jobId=String(envelope.jobId||'');
+      if (!/^[A-Za-z0-9_-]{16,96}$/.test(jobId)) throw new RemoteAiError('remote_ai_result_invalid','Remote AI result is invalid.');
+      const raw=await runKvCommand(['GET',remoteAiJobKey(jobId)],10000,'read');
+      const job=remoteAiJson(raw);
+      if (!job || job.expiresAt<=Date.now()) throw new RemoteAiError('remote_ai_job_expired','Remote AI job is no longer available.',410);
+      const result=openResultForServer(config,registry.publicKey,envelope);
+      if (result.jobId!==jobId || remoteAiDigest(config,result.claimToken)!==job.claimDigest || Number(result.expiresAt)!==Number(job.expiresAt))
+        throw new RemoteAiError('remote_ai_result_denied','Remote AI result did not match its encrypted job.',403);
+      const completedAt=nowISO();
+      const completed={...job,status:result.failure?'failed':'complete',completedAt,model:registry.model,
+        resultEnvelope:envelope,resultFailure:result.failure?'local_model_unavailable':'',
+        completionAudit:auditStamp(config,{event:'completed',jobId,ownerDigest:job.ownerDigest,action:job.action,at:completedAt,status:result.failure?'failed':'complete'})};
+      const saved=await runKvCommand(['EVAL',REMOTE_AI_COMPLETE_LUA,'4',remoteAiJobKey(jobId),REMOTE_AI_WORKING_KEY,REMOTE_AI_PENDING_KEY,REMOTE_AI_LEASE_KEY,
+        String(raw),JSON.stringify(completed),String(remoteAiExpirySeconds(job.expiresAt)),jobId],10000,'write');
+      if (Number(saved)!==1) throw new RemoteAiError('remote_ai_result_race','Remote AI result could not be securely recorded; the job remains protected.',409);
+      sendJson(res,200,{ok:true,jobId}); return true;
+    }
+  } catch(error) {
+    const e=remoteAiServerError(error); sendJson(res,e.status,{ok:false,code:e.code,error:e.error}); return true;
+  }
+  return true;
+}
+
+async function remoteAiCreateBrowserJob(state,sess,body) {
+  const config=assertRemoteAiConfig(remoteAiConfig());
+  if (!remoteAiEligible(state,sess)) throw new RemoteAiError('ai_capability_required','Your current role does not include CareLink AI access.',403);
+  const registry=await remoteAiRegistry(), status=await remoteAiAgentStatus();
+  if (!registry || registry.agentId!==config.agentId || !status || status.status!=='ready' || status.model!==registry.model)
+    throw new RemoteAiError('remote_ai_agent_offline','The approved CareLink AI PC is offline or unavailable. No model request was sent.',503);
+  const task=remoteAiBrowserTask(state,sess,body);
+  const rateKey=`${REMOTE_AI_RATE_PREFIX}${remoteAiDigest(config,`${sess.userId}|${sess.sessionId||''}`)}`;
+  const rate=await runKvCommand(['SET',rateKey,'1','EX','12','NX'],5000,'write');
+  if (rate!=='OK') throw new RemoteAiError('remote_ai_rate_limited','Please wait a few seconds before sending another CareLink AI request.',429);
+  const createdAt=nowISO(), expiresAt=Date.now()+REMOTE_AI_JOB_TTL_SECONDS*1000, id=remoteAiId(), claimToken=remoteAiId();
+  const encryptedTask={protocol:REMOTE_AI_PROTOCOL,jobId:id,claimToken,expiresAt,createdAt,...task};
+  const envelope=sealJobForAgent(config,registry.publicKey,encryptedTask);
+  const ownerDigest=remoteAiDigest(config,sess.userId);
+  const job={v:1,id,status:'queued',action:task.action,ownerDigest,claimDigest:remoteAiDigest(config,claimToken),createdAt,expiresAt,agentFingerprint:registry.fingerprint,
+    agentPublicKey:registry.publicKey,envelope,
+    creationAudit:auditStamp(config,{event:'queued',jobId:id,ownerDigest,action:task.action,at:createdAt,expiresAt})};
+  await remoteAiStoreJob(job);
+  return {jobId:id,expiresAt:new Date(expiresAt).toISOString(),model:registry.model};
+}
+
+async function remoteAiBrowserResult(state,sess,jobId) {
+  const config=assertRemoteAiConfig(remoteAiConfig());
+  if (!remoteAiEligible(state,sess)) throw new RemoteAiError('ai_capability_required','Your current role does not include CareLink AI access.',403);
+  if (!/^[A-Za-z0-9_-]{16,96}$/.test(String(jobId||''))) throw new RemoteAiError('remote_ai_job_invalid','CareLink AI job reference is invalid.');
+  const raw=await runKvCommand(['GET',remoteAiJobKey(jobId)],10000,'read'), job=remoteAiJson(raw);
+  if (!job || job.ownerDigest!==remoteAiDigest(config,sess.userId)) throw new RemoteAiError('remote_ai_job_not_found','CareLink AI job was not found.',404);
+  if (job.expiresAt<=Date.now()) throw new RemoteAiError('remote_ai_job_expired','CareLink AI job expired before a result was read.',410);
+  const creationEvent={event:'queued',jobId,ownerDigest:job.ownerDigest,action:job.action,at:job.createdAt,expiresAt:job.expiresAt};
+  const expectedCreation=Buffer.from(auditStamp(config,creationEvent),'base64url'), actualCreation=Buffer.from(String(job.creationAudit||''),'base64url');
+  if (actualCreation.length!==expectedCreation.length || !crypto.timingSafeEqual(expectedCreation,actualCreation))
+    throw new RemoteAiError('remote_ai_audit_invalid','CareLink AI job audit verification failed.',503);
+  if (job.status==='queued') return {pending:true,retryAfterMs:1200};
+  if (job.status==='failed') throw new RemoteAiError('remote_ai_model_failed','The approved local AI PC could not complete this request. No record was changed.',503);
+  if (job.status!=='complete' || !job.resultEnvelope || !job.completionAudit) throw new RemoteAiError('remote_ai_job_invalid','CareLink AI job state is invalid.',503);
+  const event={event:'completed',jobId,ownerDigest:job.ownerDigest,action:job.action,at:job.completedAt,status:'complete'};
+  const expectedAudit=Buffer.from(auditStamp(config,event),'base64url'), actualAudit=Buffer.from(String(job.completionAudit||''),'base64url');
+  if (actualAudit.length!==expectedAudit.length || !crypto.timingSafeEqual(expectedAudit,actualAudit))
+    throw new RemoteAiError('remote_ai_audit_invalid','CareLink AI result audit verification failed.',503);
+  const result=openResultForServer(config,cleanAgentPublicJwk(job.agentPublicKey),job.resultEnvelope);
+  if (result.jobId!==jobId || remoteAiDigest(config,result.claimToken)!==job.claimDigest || Number(result.expiresAt)!==Number(job.expiresAt) || result.failure)
+    throw new RemoteAiError('remote_ai_result_invalid','CareLink AI result verification failed.',503);
+  return {pending:false,reply:remoteAiSafeReply(result.reply),model:String(job.model||'local-ollama')};
+}
+
 function masterChunkKey(uploadId, index) {
   return `${MASTER_CHUNK_PREFIX}${uploadId}_${index}`;
 }
@@ -5642,6 +5874,14 @@ async function handleRequest(req, res) {
     const trialEnabled=TRIAL_MODE&&process.env.CARELINK_WORKSPACE_FLOWS_TRIAL==='experimental-v1';
     const hostedEnabled=!TRIAL_MODE&&process.env.VERCEL_ENV==='production'&&process.env.CARELINK_HOSTED_REFERRALS!=='disabled-v1';
     if(!trialEnabled&&!hostedEnabled)return sendJson(res,404,{ok:false,code:'not_found',error:'Not found.'});
+  }
+
+  /* The PC connector has its own HMAC device authentication and KV-only
+     transport. Handle it before loading the CareLink snapshot: a connector
+     heartbeat must never hydrate records merely to say that the agent is down. */
+  if (route.startsWith('ai/agent/')) {
+    const handled=await handleRemoteAiAgentRoute(req,res,route,method);
+    if (handled) return;
   }
 
   const sinceParam = route === 'state' && method === 'GET' ? Number(urlObj.searchParams.get('since') || '0') : 0;
@@ -8495,15 +8735,37 @@ async function handleRequest(req, res) {
     return sendJson(res, 503, { ok: false, code: 'diagnostic_review_paused', error: 'Diagnostic log access is paused pending a privacy review.' });
   }
 
-  /* External processing and the legacy broad-scope responder are unavailable
-     pending approved processor, per-record scope and privacy review. */
+  /* Remote PC Ollama service. The inactive legacy cloud responder above stays
+     unused: browser requests enter only the encrypted outbound-agent queue. */
   if (route === 'ai/probe' && (method === 'GET' || method === 'POST')) {
-    return sendJson(res, 503, {ok:false, online:false, code:'ai_review_paused', error:'Online assistant processing is paused pending privacy review.'});
+    const preliminary=remoteAiConfig();
+    if (!preliminary.enabled) return sendJson(res,503,{ok:false,online:false,code:preliminary.reason,error:'The CareLink remote AI service is not configured.'});
+    const sess=await getSession(state,req);
+    if (!sess) return sendJson(res,401,{ok:false,online:false,error:'Sign in to use the assistant.'});
+    try {
+      const config=assertRemoteAiConfig(preliminary);
+      if (!remoteAiEligible(state,sess)) return sendJson(res,403,{ok:false,online:false,code:'ai_capability_required',error:'Your current role does not include CareLink AI access.'});
+      const registry=await remoteAiRegistry(), status=await remoteAiAgentStatus();
+      const online=Boolean(registry && registry.agentId===config.agentId && status && status.status==='ready' && status.model===registry.model);
+      return sendJson(res,online?200:503,{ok:online,online,via:'encrypted outbound PC agent',models:online?[registry.model]:[],model:online?registry.model:'',
+        code:online?'':'remote_ai_agent_offline',error:online?'':'The approved CareLink AI PC is offline or unavailable. No model request was sent.'});
+    } catch(error) { const e=remoteAiServerError(error); return sendJson(res,e.status,{ok:false,online:false,code:e.code,error:e.error}); }
   }
   if (route === 'ai/chat' && method === 'POST') {
-    const sess = await getSession(state, req);
-    if (!sess) return sendJson(res, 401, {ok:false,error:'Sign in to use the assistant.'});
-    return sendJson(res, 503, {ok:false,code:'ai_review_paused',error:'Online assistant processing is paused pending privacy review.'});
+    const sess=await getSession(state,req);
+    if (!sess) return sendJson(res,401,{ok:false,error:'Sign in to use the assistant.'});
+    try {
+      const job=await remoteAiCreateBrowserJob(state,sess,await readJsonBody(req));
+      return sendJson(res,202,{ok:true,pending:true,...job,retryAfterMs:1200});
+    } catch(error) { const e=remoteAiServerError(error); return sendJson(res,e.status,{ok:false,code:e.code,error:e.error}); }
+  }
+  if (route === 'ai/result' && method === 'GET') {
+    const sess=await getSession(state,req);
+    if (!sess) return sendJson(res,401,{ok:false,error:'Sign in to use the assistant.'});
+    try {
+      const result=await remoteAiBrowserResult(state,sess,String(urlObj.searchParams.get('jobId')||''));
+      return sendJson(res,result.pending?202:200,{ok:true,...result});
+    } catch(error) { const e=remoteAiServerError(error); return sendJson(res,e.status,{ok:false,code:e.code,error:e.error}); }
   }
 
   /* 10. Public County-Routed Urgent Account Request / Recovery */

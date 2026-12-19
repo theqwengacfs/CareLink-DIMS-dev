@@ -1987,7 +1987,8 @@ export default {
       "perms": [
         "ccc.desk",
         "pmi.check",
-        "message.use"
+        "message.use",
+        "ai.use"
       ]
     },
     {
@@ -2006,7 +2007,8 @@ export default {
       "perms": [
         "gov.oversight",
         "condition.aggregate",
-        "message.use"
+        "message.use",
+        "ai.use"
       ]
     },
     {

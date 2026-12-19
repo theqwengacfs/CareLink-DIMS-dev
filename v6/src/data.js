@@ -339,12 +339,12 @@ const ROLES = [
   { id:'ccc.clinician', name:'CCC / PSC / Hospital Clinician', dept:'medical', accent:'#0E7490', consoleTitle:'CCC / PSC Hospital Referral Console',
     external:true,
     scope:{ geo:'county', records:'own' },
-    perms:['ccc.desk','pmi.check','message.use'] },
+    perms:['ccc.desk','pmi.check','message.use','ai.use'] },
 
   { id:'gov.partner', name:'County & National Government Partner', dept:'exec', accent:'#1D4ED8', consoleTitle:'Government Health Partnership Console',
     external:true,
     scope:{ geo:'global', records:'own', crossCounty:true, readOnly:true },
-    perms:['gov.oversight','condition.aggregate','message.use'] },
+    perms:['gov.oversight','condition.aggregate','message.use','ai.use'] },
 
   /* External clinicians, so their reach is the dossiers that were explicitly
      shared with them and nothing else.

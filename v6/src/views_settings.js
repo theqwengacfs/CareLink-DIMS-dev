@@ -302,27 +302,19 @@ function settingsReports(user){
 
 /* ---------------- 9. AI ---------------- */
 function settingsAI(user){
-  const ai = DB.db.settings.ai;
-  const probe = APPX.aiProbe;
-  const serverMode = typeof SYNC!=='undefined' && SYNC.state==='connected';
-  return `${card('Assistant mode', `
-    ${settingRow('Enable the assistant','The assistant answers from records you are already allowed to see. It never widens access.',
-      toggleControl('ai.enabled', ai.enabled))}
-    ${settingRow('Reasoning source','The rule-based engine always works offline. A local model adds written summaries, never decisions.',
-      segControl('ai.provider', [{v:'local',l:'Offline + local model'},{v:'disabled',l:'Offline only'}], ai.provider==='disabled'?'disabled':'local'))}
-    ${settingRow('Model endpoint','A local Ollama address. The server refuses anything outside the private network.',
-      `<input class="input" data-setting="ai.ollama" value="${esc(ai.ollama)}">`)}
-    ${settingRow('Model name','For example llama3.1, qwen2.5 or mistral.',
-      `<input class="input" data-setting="ai.model" value="${esc(ai.model)}">`)}
-    ${settingRow('Allow cloud providers','Locked off. Patient context must not leave the organisation.',
+  const status = AI.status||{};
+  return `${card('CareLink local AI boundary', `
+    <div class="alert info">${ic('lock',16)}<div><b>Hosted CareLink never calls an Ollama endpoint.</b><span class="small">The browser keeps deterministic CareLink guidance. An optional companion is loopback-only on the same device and accepts only non-record, scope-bounded questions or explicitly non-sensitive wording.</span></div></div>
+    ${settingRow('Provider, endpoint and model','These are fixed by the locally installed companion. Browser settings cannot select or expose a model.',
+      `<span class="badge b-neutral">Companion-managed</span>`)}
+    ${settingRow('Cloud providers','Not permitted. The companion has no web-research tool and receives no CareLink record data.',
       `<span class="badge b-neutral">Not permitted</span>`)}
-    <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="ai-probe">${ic('pulse',14)} Test the endpoint</button></div>
-    ${probe? `<div class="alert ${probe.ok?'ok':'warn'}" style="margin-top:12px">${ic(probe.ok?'check':'alert',16)}<div>
-      <b>${probe.ok?'Endpoint answered':'Endpoint did not answer'}</b>
-      <span class="small">${esc(probe.ok? `${probe.models.length} model${probe.models.length===1?'':'s'} available${probe.modelPresent?'':' · the configured model is not in the list'} · ${probe.ms} ms` : probe.error)}</span>
-      ${probe.ok?`<div class="xs muted" style="margin-top:4px">${esc((probe.models||[]).slice(0,8).join(', '))}</div>`:''}</div></div>`:''}
-    ${!serverMode? `<div class="note" style="margin-top:12px">${ic('info',14)}<span>This page cannot reach the model endpoint directly when the application is opened as a file. Open the application from its served address to test from here.</span></div>`:''}`,
-    {sub:'The connection test runs through the configured model-service endpoint, so a tablet never needs direct access to the model process.'})}
+    <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="ai-probe">${ic('pulse',14)} Check local companion</button></div>
+    <div class="alert ${status.online?'ok':'warn'}" style="margin-top:12px">${ic(status.online?'check':'info',16)}<div>
+      <b>${status.online?'Local companion available':'Local companion not available'}</b>
+      <span class="small">${esc(status.online?`Loopback companion · ${status.activeModel||'device-selected'}`:status.error||'Use deterministic CareLink guidance. Hosted HTTPS will not call localhost.')}</span>
+    </div></div>`,
+    {sub:'The companion is optional and local-only; it cannot read or change CareLink records.'})}
     ${card('What the assistant may and may not do', `
       <div class="grid g2" style="gap:10px">
         <div><b class="small">It may</b><ul class="small muted" style="margin:6px 0 0 18px;padding:0">

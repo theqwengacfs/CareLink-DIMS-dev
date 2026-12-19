@@ -571,7 +571,7 @@ function renderHealth(user){
     { l:'Audit chain', v: integrity.unavailable?'Unavailable':integrity.ok?'Intact':'Broken', tone: integrity.unavailable?'warn':integrity.ok?'ok':'crit', d:integrity.unavailable?'Shared history withheld':`${integrity.entries} entries verified` },
     { l:'Last backup', v: DB.db.settings.backup.lastBackup? fmtDate(DB.db.settings.backup.lastBackup):'Never', tone: DB.db.settings.backup.lastBackup?'ok':'warn', d: DB.db.settings.backup.schedule+' schedule' },
     { l:'Monday automation', v: DB.db.settings.mondayReport.enabled?'Armed':'Paused', tone: DB.db.settings.mondayReport.enabled?'ok':'warn', d: 'Next '+fmtDateTime(REPORTS.mondayStatus().nextRun) },
-    { l:'Local AI model', v: DB.db.settings.ai.provider==='local'?'Ollama configured':'External (blocked)','tone':'info', d: DB.db.settings.ai.ollama },
+    { l:'CareLink AI', v: AI.status?.online?'Local companion available':'Deterministic local rules', tone:AI.status?.online?'ok':'info', d:AI.status?.online?'Loopback companion only; no CareLink records sent':'Hosted HTTPS never calls a local Ollama service' },
     { l:'Authentication failures', v: integrity.unavailable?'Unavailable':String(failLogins), tone: integrity.unavailable?'warn':failLogins>5?'warn':'ok', d:integrity.unavailable?'Shared history withheld':'Recorded in the audit trail' },
     { l:'Access denials', v: integrity.unavailable?'Unavailable':String(denials), tone:'info', d:integrity.unavailable?'Shared history withheld':'Authorisation enforcement events' }
   ];
@@ -685,15 +685,9 @@ function renderSettingsLegacy(user){
         <div class="field"><label>Last run</label><input class="input" value="${s.mondayReport.lastRun?fmtDateTime(s.mondayReport.lastRun):'Never'}" disabled></div>
         <div class="field"><label>Reporting cut-off</label><input class="input" data-set="reportCutoff" value="${esc(s.reportCutoff)}"></div>
         <div class="row"><button class="btn btn-sm btn-ghost" data-act="monday-now">${ic('refresh',14)} Run scheduled set now</button></div>`)}
-      ${card('Local AI assistant', `
-        <div class="field"><label class="switch"><input type="checkbox" data-set="aiEnabled" ${s.ai.enabled?'checked':''}><span class="track"></span> Enable assistant</label></div>
-        <div class="field"><label>Provider</label><select class="input" data-set="aiProvider">
-          <option value="local" ${s.ai.provider==='local'?'selected':''}>Local only (Ollama)</option>
-          <option value="disabled" ${s.ai.provider==='disabled'?'selected':''}>Disabled</option></select>
-          <div class="hint">External cloud providers are intentionally not offered. Patient data must not leave the organisation's control.</div></div>
-        <div class="field"><label>Ollama endpoint</label><input class="input" data-set="ollama" value="${esc(s.ai.ollama)}"></div>
-        <div class="field"><label>Model</label><input class="input" data-set="aiModel" value="${esc(s.ai.model)}"></div>
-        <div class="row"><button class="btn btn-sm btn-ghost" data-act="probe-ai">${ic('pulse',14)} Test local model</button></div>`)}
+      ${card('CareLink local AI boundary', `
+        <div class="alert info">${ic('lock',16)}<div><b>Hosted CareLink does not connect to Ollama.</b><span class="small">A per-device loopback companion may be used only from local HTTP CareLink, for non-record guidance or explicitly non-sensitive wording. Browser settings cannot select a provider, endpoint, or model.</span></div></div>
+        <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-act="probe-ai">${ic('pulse',14)} Check local companion</button></div>`)}
       ${card('Security', `
         <div class="field"><label>Minimum password length</label><input class="input" type="number" data-set="pwMin" value="${s.security.passwordMinLength}"></div>
         <div class="field"><label>Idle lock (minutes)</label><input class="input" type="number" data-set="idle" value="${s.idleMinutes}"></div>
